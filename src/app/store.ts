@@ -207,7 +207,7 @@ export type AppStore = {
   readPluginLog(name: string): Promise<PluginLog>;
   /** Reads the plugins and their statuses again, as after a change in their state folders. */
   refreshPlugins(): Promise<void>;
-  /** Shows the request in the menu bar extra. An unchanged request sends nothing, and a failure leaves the extra as it was. */
+  /** Shows the request in the menu bar extra once a listener hears its choices (`onMenuBarCommand`); until then the latest request waits. An unchanged request sends nothing, and a failure leaves the extra as it was. */
   updateMenuBar(request: UpdateMenuBarRequest): void;
   /** Calls the listener with each choice in the menu bar extra that the window carries out, until the returned function is called. */
   onMenuBarCommand(listener: (command: MenuBarCommand) => void): () => void;
@@ -268,6 +268,10 @@ export function createAppStore(api: AppApi): AppStore {
   let pluginRefreshRequested = false;
   // The menu bar request last sent, as JSON: the window recomputes it on every change of the store.
   let menuBarSent: string | null = null;
+  // The menu bar extra shows only once the window listens for its choices, so no click goes unheard;
+  // until then the latest request waits here.
+  let menuBarListening = false;
+  let menuBarWaiting: UpdateMenuBarRequest | null = null;
   let disposed = false;
   let unlisten: (() => void) | null = null;
 
@@ -467,6 +471,10 @@ export function createAppStore(api: AppApi): AppStore {
   }
 
   function updateMenuBar(request: UpdateMenuBarRequest) {
+    if (!menuBarListening) {
+      menuBarWaiting = request;
+      return;
+    }
     const sent = JSON.stringify(request);
     if (disposed || sent === menuBarSent) return;
     menuBarSent = sent;
@@ -483,9 +491,12 @@ export function createAppStore(api: AppApi): AppStore {
     api.listenToMenuBar((command) => {
       if (!stopped && !disposed) listener(command);
     }).then((unlisten) => {
-      if (stopped) unlisten();
-      else stopListening = unlisten;
-    }, (reason: unknown) => console.warn("Could not listen to the menu bar icon.", reason));
+      if (stopped) return unlisten();
+      stopListening = unlisten;
+      menuBarListening = true;
+      if (menuBarWaiting) updateMenuBar(menuBarWaiting);
+      menuBarWaiting = null;
+    }, (reason: unknown) => console.warn("Could not listen to the menu bar icon, so it does not show.", reason));
     return () => {
       stopped = true;
       stopListening?.();

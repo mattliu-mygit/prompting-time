@@ -633,6 +633,21 @@ describe("menu bar", () => {
     await waitFor(() => expect(lastRequest()?.visible).toBe(true));
     expect(window.localStorage.getItem("prompting-time.menu-bar")).toBe("on");
   });
+
+  it("shows the menu bar extra only once the window hears its choices", async () => {
+    const { api, lastRequest } = menuBarApi();
+    let listening: (() => void) | null = null;
+    const listen = api.listenToMenuBar;
+    api.listenToMenuBar = vi.fn((next: (command: MenuBarCommand) => void) => new Promise<() => void>((resolve) => {
+      listening = () => void listen(next).then(resolve);
+    }));
+    renderApp(api);
+    await screen.findByText("Can't review · Docker isn't running");
+    await settle();
+    expect(api.updateMenuBar).not.toHaveBeenCalled();
+    listening!();
+    await waitFor(() => expect(lastRequest()).toMatchObject({ visible: true, needsYou: 3 }));
+  });
 });
 
 describe("status format 2", () => {
@@ -888,6 +903,36 @@ describe("status format 2", () => {
       expect(deletes.map((sent) => [sent.args[1], sent.confirmedFingerprint !== null])).toEqual([
         ["run-74c91b1d", false], ["run-second", false], ["run-review-2", false], ["run-74c91b1d", true], ["run-second", true], ["run-review-2", true],
       ]);
+    });
+
+    it("keeps the bulk confirmation as it is while the plugin briefly leaves the list", async () => {
+      const { api, pluginRequest, emit } = v2Api(status);
+      renderApp(api);
+      await screen.findByRole("treeitem", { name: /^Score last week's sessions/ });
+      check(failedTitle);
+      check("Tighten upload retries");
+      click(within(bar()).getByRole("button", { name: "Delete run" }));
+      const dialog = await screen.findByRole("alertdialog", { name: "Delete run" });
+      await within(dialog).findByRole("list", { name: "What it will send" });
+      const previews = () => pluginRequest.mock.calls.filter(([sent]) => sent.action === "delete" && sent.confirmedFingerprint === null).length;
+      expect(previews()).toBe(2);
+
+      // A reinstall: the list is read between the old copy's removal and the new one's arrival.
+      api.listPlugins = vi.fn(async () => []);
+      emit({ kind: "pluginChanged", sequence: "1", plugin: "fixture-runs", files: null });
+      await waitFor(() => expect(api.listPlugins).toHaveBeenCalled());
+      await settle();
+      api.listPlugins = vi.fn(async () => [fixtureV2Plugin()]);
+      emit({ kind: "pluginChanged", sequence: "2", plugin: "fixture-runs", files: null });
+      await waitFor(() => expect(api.listPlugins).toHaveBeenCalled());
+      await settle();
+
+      expect(screen.getByRole("alertdialog", { name: "Delete run" })).toBe(dialog);
+      expect(previews()).toBe(2);
+      const confirm = within(dialog).getByRole("button", { name: "Delete run" });
+      await waitFor(() => expect(confirm).toBeEnabled());
+      fireEvent.click(confirm);
+      await waitFor(() => expect(notice()).toHaveTextContent("Delete run ran on 2"));
     });
 
     it("runs nothing when the user cancels the bulk confirmation", async () => {

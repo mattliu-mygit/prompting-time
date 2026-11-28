@@ -25,7 +25,9 @@ export type PageHost = {
 
 /**
  * The flags with which Prompting Time previews a confirm action and then runs what the user
- * confirmed. A page never passes them itself, so it cannot run a confirm action unconfirmed.
+ * confirmed. A page never passes them itself, so it cannot run a confirm action unconfirmed. The
+ * plugin host refuses them for every caller; this copy of its check refuses before a confirmation
+ * opens, which the host's refusal would otherwise leave showing an error.
  */
 const CONFIRM_FLAGS = ["--print", "--expect"];
 

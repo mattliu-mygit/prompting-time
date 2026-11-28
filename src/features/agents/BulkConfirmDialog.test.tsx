@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/dom";
 import { describe, expect, it, vi } from "vitest";
 import type { PluginActionRequest, PluginActionResult } from "../../bridge/types";
 import { actionResult, fixtureV2Plugin } from "../../test/plugins";
-import { axeViolations, render } from "../../test/render";
+import { axeViolations, render, settle } from "../../test/render";
 import { BulkConfirmDialog } from "./BulkConfirmDialog";
 
 const ITEMS = [
@@ -21,9 +21,9 @@ const idOf = (sent: PluginActionRequest) => sent.args[1]!;
 function renderBulk(answer: (sent: PluginActionRequest) => PluginActionResult = (sent) => (sent.confirmedFingerprint === null ? preview(idOf(sent)) : actionResult({ stdout: "deleted\n" }))) {
   const pluginRequest = vi.fn(async (sent: PluginActionRequest) => answer(sent));
   const onClose = vi.fn();
-  render(() => <BulkConfirmDialog plugin={fixtureV2Plugin()} action="delete" items={ITEMS} actions={{ pluginRequest, savePluginSettings: vi.fn() }} onClose={onClose} />);
+  const { unmount } = render(() => <BulkConfirmDialog plugin={fixtureV2Plugin()} action="delete" items={ITEMS} actions={{ pluginRequest, savePluginSettings: vi.fn() }} onClose={onClose} />);
   const calls = () => pluginRequest.mock.calls.map(([sent]) => [idOf(sent), sent.confirmedFingerprint]);
-  return { pluginRequest, onClose, calls };
+  return { pluginRequest, onClose, calls, unmount };
 }
 const list = () => screen.findByRole("list", { name: "What it will send" });
 const items = async () => within(await list()).getAllByRole("listitem").map((item) => item.textContent);
@@ -82,6 +82,21 @@ describe("confirming a bulk plugin action once", () => {
       ["run-a", fingerprint("run-a")], ["run-b", fingerprint("run-b")], ["run-c", fingerprint("run-c")],
       ["run-b", null], ["run-b", fingerprint("run-b", 2)],
     ]);
+  });
+
+  it("sends nothing more once it is gone", async () => {
+    let finish: (result: PluginActionResult) => void = () => {};
+    const { onClose, calls, unmount } = renderBulk((sent) => (sent.confirmedFingerprint === null ? preview(idOf(sent)) : new Promise((resolve) => {
+      finish = resolve;
+    }) as never));
+    await list();
+    await confirm();
+    await waitFor(() => expect(calls()).toHaveLength(4));
+    unmount();
+    finish(actionResult({ stdout: "deleted\n" }));
+    await settle();
+    expect(calls().slice(3)).toEqual([["run-a", fingerprint("run-a")]]);
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("offers only Close when no item's preview succeeded", async () => {

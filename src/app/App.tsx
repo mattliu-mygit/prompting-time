@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, Match, onSettled, Show, Switch, untrack } from "solid-js";
 import { CloseIcon, CommandPalette, ConfirmDialog, EllipsisIcon, FilterIcon, IconButton, Menu, PanelRightIcon, PlusIcon, SearchIcon, StatusDot, type Status } from "@prompting-time/ui";
-import type { MenuBarCommand, PluginSource, ProviderId } from "../bridge/types";
+import type { MenuBarCommand, PluginSnapshot, PluginSource, ProviderId } from "../bridge/types";
 import { ACTIONS, messageOf, runPluginAction } from "../features/agents/actions";
 import { AgentScreen } from "../features/agents/AgentScreen";
 import { agentMenuItems, itemsInProgress, type AgentAction, type AgentTab } from "../features/agents/agentMenu";
@@ -52,7 +52,8 @@ type PluginView =
 /** A row action of a format-2 plugin that waits for the user's confirmation. */
 type EntryConfirmation = { plugin: string; action: string; args: string[] };
 /** A bulk row action marked confirm, while its one confirmation for all the checked items is open; `done` hears how it ended. */
-type BulkConfirmation = { plugin: string; action: string; items: { title: string; args: string[] }[]; done: (outcome: BulkOutcome) => void };
+/** A bulk confirmation, with the plugin as it was when it opened, so a refresh does not remount it. */
+type BulkConfirmation = { plugin: PluginSnapshot; action: string; items: { title: string; args: string[] }[]; done: (outcome: BulkOutcome) => void };
 
 /**
  * The command center: the All work sidebar (Needs you, the chats, and the Plugins section), the
@@ -278,7 +279,7 @@ export function App(props: { store: AppStore }) {
     if (declared.confirm) {
       setBulkProgress(`${declared.title} · confirming ${entries.length}`);
       const items = entries.map(({ title, itemId }) => ({ title, args: ["--item", itemId!] }));
-      outcome = await new Promise<BulkOutcome>((done) => setBulkConfirmation({ plugin: plugin.name, action, items, done }));
+      outcome = await new Promise<BulkOutcome>((done) => setBulkConfirmation({ plugin, action, items, done }));
     } else {
       for (const [index, entry] of entries.entries()) {
         setBulkProgress(`${declared.title} · ${index + 1} of ${entries.length}`);
@@ -856,20 +857,16 @@ export function App(props: { store: AppStore }) {
         </Show>
         <Show when={bulkConfirmation()} keyed>
           {(confirmation: BulkConfirmation) => (
-            <Show when={pluginNamed(confirmation.plugin)}>
-              {(plugin) => (
-                <BulkConfirmDialog
-                  plugin={plugin()}
-                  action={confirmation.action}
-                  items={confirmation.items}
-                  actions={store.pluginActions}
-                  onClose={(outcome) => {
-                    setBulkConfirmation(null);
-                    confirmation.done(outcome);
-                  }}
-                />
-              )}
-            </Show>
+            <BulkConfirmDialog
+              plugin={confirmation.plugin}
+              action={confirmation.action}
+              items={confirmation.items}
+              actions={store.pluginActions}
+              onClose={(outcome) => {
+                setBulkConfirmation(null);
+                confirmation.done(outcome);
+              }}
+            />
           )}
         </Show>
         <Show when={creating()}>

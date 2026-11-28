@@ -84,6 +84,8 @@ export function BulkConfirmDialog(props: Props) {
     const items = ready();
     const changed: Row[] = [];
     for (const [index, row] of items.entries()) {
+      // A dialog that is gone sends nothing more.
+      if (!active) return;
       setStep({ kind: "running", done: index, total: items.length });
       try {
         const result = await request(row.args, row.fingerprint);
@@ -98,6 +100,7 @@ export function BulkConfirmDialog(props: Props) {
         totals.failure ??= messageFor(reason);
       }
     }
+    if (!active) return;
     if (changed.length === 0) return close(0);
     // This round's items that won't run count now, as a second round lists only the changed items.
     totals.failed += refused().length;

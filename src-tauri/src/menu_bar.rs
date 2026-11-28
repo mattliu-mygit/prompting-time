@@ -92,11 +92,12 @@ pub fn handle_menu_event(app: &AppHandle, id: &str) {
         Some(Choice::Quit) => app.exit(0),
         Some(Choice::Window(command)) => {
             // Pause, Resume, Start, and Poll now run without taking the user away from what they
-            // do, unless the window cannot hear the command; then it comes forward, so the click
-            // does not silently do nothing. The window always exists while the menu bar extra
-            // does: closing it quits Prompting Time.
-            let delivered = app.emit(MENU_BAR_EVENT, &command).is_ok();
-            if !delivered || !matches!(command, MenuBarCommand::Agent { .. }) {
+            // do. The window hears them: it asks for the menu bar extra only once it listens for
+            // its commands, and it always exists while the extra does, since closing it quits
+            // Prompting Time. Tauri's emit succeeds also when nothing listens, so its result
+            // cannot tell.
+            let _ = app.emit(MENU_BAR_EVENT, &command);
+            if !matches!(command, MenuBarCommand::Agent { .. }) {
                 show_window(app);
             }
         }
