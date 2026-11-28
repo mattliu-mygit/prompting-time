@@ -57,6 +57,14 @@ const SETTINGS: &str = r#"#!/bin/sh
 settings="$XDG_STATE_HOME/fake-agent.settings.json"
 case "$1" in
   get)
+    # Once the test leaves settings-gate, this run says it started and waits until the test lets it
+    # go on; later runs do not wait.
+    if [ -f "$XDG_STATE_HOME/settings-gate" ]; then
+      rm "$XDG_STATE_HOME/settings-gate"
+      touch "$XDG_STATE_HOME/settings-started"
+      while [ ! -f "$XDG_STATE_HOME/settings-go" ]; do sleep 0.05; done
+      cat bin/fake-settings > /dev/null || exit 9
+    fi
     if [ -f "$settings" ]; then cat "$settings"; else printf '{"jobs": {"review": "sh"}}\n'; fi ;;
   set)
     case "$2" in
@@ -84,6 +92,8 @@ fi
 while [ $# -gt 0 ]; do
   case "$1" in
     --print)
+      # The run "huge" prints more than PT keeps before its request and fingerprint.
+      [ "$run" = huge ] && head -c 9000000 /dev/zero | tr '\0' x && echo
       file="$XDG_STATE_HOME/fake-agent/runs/$run/submit-request.json"
       [ "$run" = outside ] && file="$XDG_STATE_HOME/outside-request.json"
       mkdir -p "$(dirname "$file")"
@@ -1134,6 +1144,11 @@ async fn an_install_waits_for_the_actions_running_from_the_copy_it_replaces() {
         !install.is_finished(),
         "the install waits while an action runs from the files it replaces"
     );
+    // Waiting for the action does not hold up the lifecycle of plugins.
+    tokio::time::timeout(Duration::from_secs(5), host.stop(NAME))
+        .await
+        .expect("stop does not wait for the install")
+        .unwrap();
 
     fs::write(fixture.path("state/slow-go"), "").unwrap();
     let slow = slow.await.unwrap().unwrap();
@@ -1173,5 +1188,67 @@ async fn arguments_larger_than_pt_passes_are_refused_before_anything_runs() {
         host.run_action(action("rerun", &many, None)).await,
         Err(PluginError::InvalidRequest(message)) if message.contains("256 KiB")
     ));
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_install_waits_for_the_settings_check_after_a_save() {
+    let fixture = Fixture::new();
+    let (archive, sha256) = fixture.archive(&fixture.plugin(json!([])));
+    let source = PluginSource::Archive {
+        path: archive,
+        sha256,
+    };
+    let host = fixture.host();
+    host.install(source.clone()).await.unwrap();
+
+    fs::write(fixture.path("state/settings-gate"), "").unwrap();
+    let save = tokio::spawn({
+        let host = host.clone();
+        async move {
+            host.save_settings(NAME, r#"{"jobs": {"review": "sh"}}"#)
+                .await
+        }
+    });
+    eventually("the settings check runs", || {
+        fixture.path("state/settings-started").exists()
+    })
+    .await;
+    let install = tokio::spawn({
+        let host = host.clone();
+        async move { host.install(source).await }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        !install.is_finished(),
+        "the install waits while get-settings runs from the files it replaces"
+    );
+
+    fs::write(fixture.path("state/settings-go"), "").unwrap();
+    let saved = save.await.unwrap().unwrap();
+    assert_eq!(saved.exit_code, Some(0), "{}", saved.stderr);
+    install.await.unwrap().unwrap();
+    assert_eq!(only_plugin(&host).await.settings_error, None);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_preview_whose_output_is_cut_off_says_so() {
+    let fixture = Fixture::new();
+    let host = fixture.host();
+    host.install(PluginSource::Folder {
+        path: fixture.plugin(json!([])),
+    })
+    .await
+    .unwrap();
+
+    let error = host
+        .run_action(action("submit", &["huge"], None))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, PluginError::PreviewTooLarge(ref action) if action == "submit"),
+        "{error:?}"
+    );
     host.shutdown().await;
 }

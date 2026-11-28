@@ -98,9 +98,11 @@ impl Queue {
     }
 
     fn push(&self, path: Option<PathBuf>) {
-        // A full queue holds paths, so the forwarding task wakes and reads the mark.
         if self.paths.try_send(path).is_err() {
             self.overflowed.store(true, Ordering::Release);
+            // The forwarding task reads the mark with the next path it takes. A queue that is still
+            // full holds one; a queue the task emptied since gets a None, so it reads the mark now.
+            let _ = self.paths.try_send(None);
         }
     }
 }

@@ -58,7 +58,8 @@ after a burst of more than 100 files, it says instead that anything may have cha
 
 ### Action names
 
-Some names have a meaning of their own. Each is optional, and none may be marked `confirm`.
+Some names have a meaning of their own. Each is optional, and Prompting Time refuses a manifest
+that marks one `confirm`.
 
 | Name | Prompting Time runs it | It should |
 | --- | --- | --- |
@@ -113,6 +114,6 @@ frame sandboxed to scripts only, under a Content Security Policy that allows the
 inline styles, and data URLs, and no fetches. HTML files load only at the address Prompting Time
 gives the frame, which carries a token in its query (`?pt=…`), so a page can reload itself but
 cannot load another plugin's page, and another of its own HTML files loads only with the same
-query; build the page as one HTML file with relative asset paths (Vite's `base: "./"`). The page speaks page protocol 2, which the README's Page messages describe:
+query. SVG files run no script, also when opened as a document. Build the page as one HTML file with relative asset paths (Vite's `base: "./"`). The page speaks page protocol 2, which the README's Page messages describe:
 each call holds at most 64 arguments of at most 64 KiB together, at most 16 of a page's calls run at
 once, and a call whose output passes 8 MiB gets an error instead of a cut-off part.

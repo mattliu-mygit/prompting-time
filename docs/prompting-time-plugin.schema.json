@@ -103,10 +103,12 @@
           "description": { "type": "string" },
           "command": { "description": "A path and its fixed arguments; Prompting Time adds the rest, such as a run ID.", "$ref": "#/$defs/command" },
           "confirm": {
-            "description": "Prompting Time runs the action only after the user confirms what it will do, as docs/plugin-contract.md describes; for an action that acts outside this Mac, such as posting to GitHub.",
+            "description": "Prompting Time runs the action only after the user confirms what it will do, as docs/plugin-contract.md describes; for an action that acts outside this Mac, such as posting to GitHub. An action name with a meaning of its own may not be marked confirm.",
             "type": "boolean"
           }
-        }
+        },
+        "if": { "properties": { "name": { "enum": ["status", "round", "pause", "resume", "get-settings", "save-settings"] } } },
+        "then": { "properties": { "confirm": { "const": false } } }
       }
     }
   },

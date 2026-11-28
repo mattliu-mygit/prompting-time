@@ -226,7 +226,8 @@ checks, starts, and stops them, and the window shows them.
   the same check) or a local folder, which runs in place, works too. Installed copies live in
   `<Application Support>/plugins/<name>/`, beside a record of where each came from. Installing
   over a plugin waits until the actions running from its old files end, so an action that runs for
-  minutes holds the install up that long.
+  minutes holds the install up that long. Meanwhile the plugin's new actions, including the status
+  read behind its row and Needs you entries, wait for the install.
 - **Prerequisites.** Before starting a plugin, Prompting Time looks for each program its manifest
   lists on the PATH plugin commands get, the same one provider CLIs get. A program needed only
   for some settings is checked against what the plugin's `get-settings` action prints.
@@ -260,7 +261,8 @@ checks, starts, and stops them, and the window shows them.
   origin "null" and reaches neither the window nor Tauri. Its HTML files load only with
   `?pt=<token>`, a token Prompting Time makes for each plugin when it runs and puts only in the
   address it gives the plugin's frame, so a page can reload itself but cannot navigate its frame to
-  another plugin's page, which the window would take for its own. Prompting Time serves only files inside
+  another plugin's page, which the window would take for its own. SVG files, which a frame can also
+  open as a document, are served under a policy that runs no script. Prompting Time serves only files inside
   that folder (403 for `..` or a symlink out of it), of at most 64 MiB each, each with `Access-Control-Allow-Origin: null`,
   for the page's module scripts and fonts, and a Content Security Policy that allows the page's own
   files, inline styles, and data URLs, and no fetches. The window has its own policy, in

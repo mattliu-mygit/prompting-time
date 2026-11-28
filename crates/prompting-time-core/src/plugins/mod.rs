@@ -205,6 +205,10 @@ pub enum PluginError {
     #[error("{0} printed no fingerprint line, so there is nothing to confirm")]
     MissingFingerprint(String),
     #[error(
+        "{0} printed more than Prompting Time reads for a confirmation, so there is nothing to confirm"
+    )]
+    PreviewTooLarge(String),
+    #[error(
         "{0} named no file in its state folder whose SHA-256 is its fingerprint, so there is nothing to show for confirmation"
     )]
     MissingPreview(String),
@@ -316,15 +320,17 @@ impl PluginHost {
     /// Installs a plugin in place of any plugin of the same name, then starts it as PT does when it
     /// opens. Nothing changes when the download, checksum, archive, or manifest fails. The
     /// replacement waits until the actions running from the copy it replaces end, and actions
-    /// called meanwhile wait for the new copy; an action that runs for minutes, such as a question
-    /// to a coding agent, holds the install up that long.
+    /// called meanwhile, such as the window's status reads, wait for the new copy; an action that
+    /// runs for minutes, such as a question to a coding agent, holds the install up that long.
     pub async fn install(&self, source: PluginSource) -> Result<PluginSnapshot, PluginError> {
         let _run = self.inner.begin_run()?;
         let prepared =
             install::prepare(&self.inner.config, source, self.inner.quitting.subscribe()).await?;
-        let _operations = self.inner.operations.lock().await;
         let name = prepared.installed.manifest.name.clone();
+        // The plugin's lock comes first, so waiting for its actions holds up no other plugin's
+        // start or stop. Nothing takes a plugin's lock while it holds `operations`.
         let actions = self.inner.action_lock(&name).write_owned().await;
+        let _operations = self.inner.operations.lock().await;
         if *self.inner.quitting.borrow() {
             return Err(PluginError::Quitting);
         }
@@ -355,9 +361,13 @@ impl PluginHost {
     /// Runs one of a plugin's actions to its end and returns its output and exit code, which say
     /// how it went: Whooper's submit exits 10 to 13 for its refusals, for example.
     pub async fn run_action(&self, request: ActionRequest) -> Result<ActionOutput, PluginError> {
-        self.inner.installed(&request.plugin)?;
-        let _running = self.inner.action_lock(&request.plugin).read_owned().await;
-        // Read again under the lock: an install may have replaced the plugin while this waited.
+        let _running = self.inner.lock_actions(&request.plugin).await?;
+        self.run_action_locked(request).await
+    }
+
+    /// `run_action` for a caller that holds the plugin's action lock.
+    async fn run_action_locked(&self, request: ActionRequest) -> Result<ActionOutput, PluginError> {
+        // Read under the lock: an install may have replaced the plugin while the caller waited.
         let installed = self.inner.installed(&request.plugin)?;
         let action = installed
             .manifest
@@ -426,6 +436,10 @@ impl PluginHost {
             preview: None,
         };
         if preview && output.exit_code == Some(0) {
+            // The fingerprint is the last line, which a cut-off output lacks.
+            if output.stdout_truncated {
+                return Err(PluginError::PreviewTooLarge(action.name));
+            }
             let fingerprint = printed_fingerprint(&output.stdout)
                 .ok_or_else(|| PluginError::MissingFingerprint(action.name.clone()))?;
             let state_dir = self.inner.config.state_home.join(&installed.manifest.name);
@@ -511,8 +525,10 @@ impl PluginHost {
             serde_json::from_str(values).map_err(|_| {
                 PluginError::InvalidRequest("The settings must be a JSON object.".to_owned())
             })?;
+        // The check after a save runs get-settings, so it holds the lock as the save does.
+        let _running = self.inner.lock_actions(plugin).await?;
         let output = self
-            .run_action(ActionRequest {
+            .run_action_locked(ActionRequest {
                 plugin: plugin.to_owned(),
                 action: SAVE_SETTINGS_ACTION.to_owned(),
                 args: vec![Value::Object(values).to_string()],
@@ -591,6 +607,15 @@ impl Inner {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         Arc::clone(locks.entry(name.to_owned()).or_default())
+    }
+
+    /// Holds the installed plugin's action lock shared, as an action does while it runs.
+    async fn lock_actions(
+        &self,
+        name: &str,
+    ) -> Result<tokio::sync::OwnedRwLockReadGuard<()>, PluginError> {
+        self.installed(name)?;
+        Ok(self.action_lock(name).read_owned().await)
     }
 
     fn begin_run(&self) -> Result<mpsc::Sender<()>, PluginError> {

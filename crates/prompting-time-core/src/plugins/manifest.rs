@@ -17,6 +17,16 @@ pub const MANIFEST_FILE: &str = "prompting-time-plugin.json";
 pub const GET_SETTINGS_ACTION: &str = "get-settings";
 /// The action that checks and saves settings, given as one JSON argument.
 pub const SAVE_SETTINGS_ACTION: &str = "save-settings";
+/// The action names with a meaning of their own (`docs/plugin-contract.md`), which PT runs without
+/// a confirmation, so none may be marked `confirm`.
+const SPECIAL_ACTIONS: [&str; 6] = [
+    "status",
+    "round",
+    "pause",
+    "resume",
+    GET_SETTINGS_ACTION,
+    SAVE_SETTINGS_ACTION,
+];
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -202,6 +212,12 @@ impl Manifest {
                 return invalid(format!("two actions are named {}", action.name));
             }
             check_command(&format!("the action {}", action.name), &action.command)?;
+            if action.confirm && SPECIAL_ACTIONS.contains(&action.name.as_str()) {
+                return invalid(format!(
+                    "the action {} has a meaning of its own, which Prompting Time runs without a confirmation, so it may not be marked confirm",
+                    action.name
+                ));
+            }
         }
         if self
             .prerequisites

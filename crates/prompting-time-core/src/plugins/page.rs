@@ -3,6 +3,7 @@
 //! `page/dist/index.html`.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Component, Path};
 
 use super::PluginHost;
@@ -62,6 +63,14 @@ impl PluginHost {
         if metadata.len() > PAGE_FILE_LIMIT {
             return Err(PageFileError::TooLarge(path.to_owned()));
         }
-        fs::read(&file).map_err(not_found)
+        // The file may grow after the size check, so the read stops just past the limit.
+        let mut bytes = Vec::with_capacity(metadata.len() as usize);
+        fs::File::open(&file)
+            .and_then(|opened| opened.take(PAGE_FILE_LIMIT + 1).read_to_end(&mut bytes))
+            .map_err(not_found)?;
+        if bytes.len() as u64 > PAGE_FILE_LIMIT {
+            return Err(PageFileError::TooLarge(path.to_owned()));
+        }
+        Ok(bytes)
     }
 }

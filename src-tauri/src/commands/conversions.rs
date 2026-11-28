@@ -1048,6 +1048,13 @@ impl From<PluginError> for CommandError {
                 format!("{action} printed no fingerprint, so there is nothing to confirm."),
                 None,
             ),
+            PluginError::PreviewTooLarge(action) => (
+                "plugin-protocol-error",
+                format!(
+                    "{action} printed more than Prompting Time reads, so there is nothing to confirm."
+                ),
+                None,
+            ),
             PluginError::MissingPreview(action) => (
                 "plugin-protocol-error",
                 format!(

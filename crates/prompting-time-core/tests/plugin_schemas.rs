@@ -86,6 +86,9 @@ fn the_manifest_schema_agrees_with_what_prompting_time_reads() {
         ("an action without confirm", |m| {
             m["actions"][1].as_object_mut().unwrap().remove("confirm");
         }),
+        ("a special action marked confirm", |m| {
+            m["actions"][0]["confirm"] = true.into()
+        }),
     ];
     for (what, change) in refused {
         let mut value = manifest();
