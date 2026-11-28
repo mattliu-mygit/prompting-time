@@ -44,8 +44,8 @@ import { Button } from "@prompting-time/ui";
 <Button variant="primary" onClick={submit}>Submit review</Button>;
 ```
 
-Prompting Time's app imports the TypeScript source through the workspace. Plugin pages get a
-built tarball instead, attached to each Prompting Time release.
+Prompting Time's app imports the TypeScript source through the workspace. Plugin pages install
+the npm package instead.
 
 ## Use in a plugin page
 
