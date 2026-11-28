@@ -7,7 +7,8 @@
 //! plugin's HTML documents are served only with a token this process makes for that plugin and
 //! puts only in the page URL it gives the window: a page can reload itself, but cannot load another
 //! plugin's page, whose token it never sees. The page's other files, such as its scripts, need no
-//! token; another page could load them, but only as its own code.
+//! token; another page could load them, but only as its own code. An SVG image, which a frame can
+//! also open as a document, runs no script.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -22,6 +23,11 @@ pub const SCHEME: &str = "pt-plugin";
 /// data URLs. It may fetch nothing, so the page reaches no network, and submits no forms. The frame's
 /// sandbox (scripts only) already keeps it from Prompting Time's window and from Tauri.
 pub const PAGE_CSP: &str = "default-src 'none'; script-src pt-plugin:; style-src pt-plugin: 'unsafe-inline'; img-src pt-plugin: data:; font-src pt-plugin: data:; connect-src 'none'; form-action 'none'; base-uri 'none'";
+
+/// What an SVG file may load. A frame can open an SVG image as a document, where it could run
+/// script as an HTML document does, so it runs none and loads only inline styles and data URLs.
+const SVG_CSP: &str =
+    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
 
 /// Characters a file name cannot hold as they are in a URL path segment.
 const SEGMENT: &AsciiSet = &CONTROLS
@@ -98,7 +104,14 @@ pub fn respond(plugins: Option<&PluginHost>, request: &Request<Vec<u8>>) -> Resp
         }
         Ok(bytes) => with_common_headers(Response::builder())
             .header(header::CONTENT_TYPE, content_type)
-            .header(header::CONTENT_SECURITY_POLICY, PAGE_CSP)
+            .header(
+                header::CONTENT_SECURITY_POLICY,
+                if content_type == "image/svg+xml" {
+                    SVG_CSP
+                } else {
+                    PAGE_CSP
+                },
+            )
             .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
             // An update replaces the files while the window runs, so nothing is reused.
             .header(header::CACHE_CONTROL, "no-store")
@@ -195,6 +208,11 @@ mod tests {
         )
         .unwrap();
         fs::write(folder.join("page/dist/assets/index.js"), "export {};").unwrap();
+        fs::write(
+            folder.join("page/dist/assets/icon.svg"),
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><script href="index.js"/></svg>"#,
+        )
+        .unwrap();
         // Sparse, so it takes no space.
         fs::File::create(folder.join("page/dist/huge.wasm"))
             .unwrap()
@@ -374,6 +392,13 @@ mod tests {
             get(&host, "pt-plugin://page-agent/assets/index.js").status(),
             StatusCode::OK
         );
+        // An SVG image is a document too when a frame opens it, so it runs no script.
+        let icon = get(&host, "pt-plugin://page-agent/assets/icon.svg");
+        assert_eq!(icon.status(), StatusCode::OK);
+        assert_eq!(header_value(&icon, header::CONTENT_TYPE), "image/svg+xml");
+        let policy = header_value(&icon, header::CONTENT_SECURITY_POLICY);
+        assert!(policy.starts_with("default-src 'none'"), "{policy}");
+        assert!(!policy.contains("script-src"), "{policy}");
         host.shutdown().await;
     }
 }
