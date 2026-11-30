@@ -3,7 +3,7 @@ import type { PluginActionRequest, PluginActionResult } from "../../bridge/types
 import { actionResult, fixtureV2Plugin, fixtureV2Status } from "../../test/plugins";
 import type { ConfirmOutcome } from "../agents/ConfirmActionDialog";
 import { createPageHost } from "./pageHost";
-import { MAX_CALL_ARGS, MAX_CALL_ARGS_LENGTH, MAX_CALLS_IN_FLIGHT, readPageMessage } from "./protocol";
+import { callArgsRefusal, MAX_CALL_ARGS, MAX_CALL_ARGS_LENGTH, MAX_CALLS_IN_FLIGHT, readPageMessage } from "./protocol";
 
 const call = (id: number, action: string, args: string[] = []) => ({ version: 2, type: "call", id, action, args });
 const openUrl = (id: number, url: string) => ({ version: 2, type: "open_url", id, url });
@@ -63,7 +63,7 @@ describe("page protocol 2 messages", () => {
     expect(readPageMessage(openUrl(3, "https://github.com/"))).toEqual(openUrl(3, "https://github.com/"));
   });
 
-  it("refuses a message that does not fit, including one with too many or too long arguments", () => {
+  it("refuses a message that does not fit", () => {
     for (const message of [
       "ready",
       null,
@@ -85,8 +85,6 @@ describe("page protocol 2 messages", () => {
       { ...call(1, "rerun"), action: ["rerun"] },
       { ...call(1, "rerun"), args: "--item run-1" },
       { ...call(1, "rerun"), args: ["--item", 1] },
-      call(1, "rerun", Array.from({ length: MAX_CALL_ARGS + 1 }, () => "x")),
-      call(1, "rerun", ["x".repeat(MAX_CALL_ARGS_LENGTH), "y"]),
       { version: 2, type: "open_url", id: 1 },
       { version: 2, type: "open_url", url: "https://github.com/" },
       { ...openUrl(1, "https://github.com/"), extra: true },
@@ -95,8 +93,17 @@ describe("page protocol 2 messages", () => {
     ]) {
       expect(readPageMessage(message), JSON.stringify(message)?.slice(0, 80)).toBeNull();
     }
-    expect(readPageMessage(call(1, "rerun", Array.from({ length: MAX_CALL_ARGS }, () => "x")))).not.toBeNull();
-    expect(readPageMessage(call(1, "rerun", ["x".repeat(MAX_CALL_ARGS_LENGTH)]))).not.toBeNull();
+  });
+
+  it("reads a call past the argument limits, which the host then refuses with an error", () => {
+    const many = call(1, "rerun", Array.from({ length: MAX_CALL_ARGS + 1 }, () => "x"));
+    expect(readPageMessage(many)).toEqual(many);
+    expect(callArgsRefusal(many.args)).toBe(`Prompting Time passes at most ${MAX_CALL_ARGS} arguments to one call, and this call has ${MAX_CALL_ARGS + 1}; nothing ran. Split it into calls of ${MAX_CALL_ARGS} or fewer.`);
+    expect(callArgsRefusal(["x".repeat(MAX_CALL_ARGS_LENGTH), "y"])).toBe(
+      `Prompting Time passes at most ${MAX_CALL_ARGS_LENGTH} characters of arguments to one call, and this call's arguments hold ${MAX_CALL_ARGS_LENGTH + 1}; nothing ran.`,
+    );
+    expect(callArgsRefusal(Array.from({ length: MAX_CALL_ARGS }, () => "x"))).toBeNull();
+    expect(callArgsRefusal(["x".repeat(MAX_CALL_ARGS_LENGTH)])).toBeNull();
   });
 });
 
@@ -151,6 +158,21 @@ describe("the page host", () => {
     // A refusal still says how the plugin refused.
     await page.send(call(3, "rerun", ["--item", "huge-refused"]));
     expect(page.posted.at(-1)).toEqual({ version: 2, type: "error", reply_to: 3, message: "fixture-runs: too much", stage: "run", exit_code: 3, stderr: "fixture-runs: too much\n" });
+  });
+
+  it("answers a call with too many or too long arguments with an error naming the limit, and runs nothing", async () => {
+    const page = setup();
+    await page.send(call(1, "rerun", Array.from({ length: MAX_CALL_ARGS + 1 }, (_, i) => `run-${i}`)));
+    await page.send(call(2, "delete", ["x".repeat(MAX_CALL_ARGS_LENGTH), "y"]));
+    expect(page.posted).toEqual([
+      { version: 2, type: "error", reply_to: 1, message: `Prompting Time passes at most ${MAX_CALL_ARGS} arguments to one call, and this call has ${MAX_CALL_ARGS + 1}; nothing ran. Split it into calls of ${MAX_CALL_ARGS} or fewer.` },
+      { version: 2, type: "error", reply_to: 2, message: `Prompting Time passes at most ${MAX_CALL_ARGS_LENGTH} characters of arguments to one call, and this call's arguments hold ${MAX_CALL_ARGS_LENGTH + 1}; nothing ran.` },
+    ]);
+    expect(page.pluginRequest).not.toHaveBeenCalled();
+    expect(page.confirm).not.toHaveBeenCalled();
+    // A call at the limits runs.
+    await page.send(call(3, "rerun", Array.from({ length: MAX_CALL_ARGS }, (_, i) => `run-${i}`)));
+    expect(page.posted.at(-1)).toEqual({ version: 2, type: "result", reply_to: 3, json: "queued again\n" });
   });
 
   it("runs at most a few of a page's calls at once and refuses the rest until one ends", async () => {

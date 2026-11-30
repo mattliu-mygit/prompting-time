@@ -287,7 +287,7 @@ checks, starts, and stops them, and the window shows them.
   whoever passes them: a page, or an item ID a row action passes. Unasked, the page gets `open {route}` for the item or blocker the user opened and
   `changed {files}` when files in the plugin's state folder change, null when more changed than
   one event lists. A call holds at most 64 arguments of at most 64 KiB together, and a page runs at most 16
-  calls at once; one past that gets an `error` at once.
+  calls at once; a call past either limit gets an `error` at once that names the limit, and nothing runs.
   The page may also send `open_url {id, url}` to open a link in the user's browser. Prompting Time
   opens it only when it is https and its origin (scheme, host, and port) is exactly one of the
   manifest's `page.open_urls`, such as `"open_urls": ["https://github.com"]`, and answers

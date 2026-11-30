@@ -12,7 +12,8 @@
  * action is marked `confirm`, and answers with `result` (what the action printed, as JSON when it
  * is JSON, else as text) or `error`, each with the call's `id` as `reply_to`. A `result` holds the
  * whole output: an action that printed more than PLUGIN_ACTION_OUTPUT_LIMIT bytes gets an `error`
- * with `truncated: true` instead. An `error` always has a `message` to show; one for a call that
+ * with `truncated: true` instead. A call past MAX_CALL_ARGS or MAX_CALL_ARGS_LENGTH, or past
+ * MAX_CALLS_IN_FLIGHT, gets an `error` naming that limit at once, and nothing runs. An `error` always has a `message` to show; one for a call that
  * reached the plugin or the confirmation also says how far it got (`stage`) and, when the
  * plugin's command refused, its `exit_code` and `stderr` (see ActionFailure).
  *
@@ -22,7 +23,7 @@
  */
 export const PROTOCOL_VERSION = 2;
 
-/** The most arguments one call passes, and the most characters they hold together. */
+/** The most arguments one call passes, and the most characters they hold together; a call past either gets an `error` naming it. */
 export const MAX_CALL_ARGS = 64;
 export const MAX_CALL_ARGS_LENGTH = 64 * 1024;
 /**
@@ -71,9 +72,24 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function fitsArgs(args: unknown): args is string[] {
-  if (!Array.isArray(args) || args.length > MAX_CALL_ARGS || !args.every((arg) => typeof arg === "string")) return false;
-  return args.reduce((total: number, arg: string) => total + arg.length, 0) <= MAX_CALL_ARGS_LENGTH;
+function isStrings(args: unknown): args is string[] {
+  return Array.isArray(args) && args.every((arg) => typeof arg === "string");
+}
+
+/**
+ * Why Prompting Time runs no call with these arguments, naming the limit it passes, or null when
+ * they fit: at most MAX_CALL_ARGS arguments of at most MAX_CALL_ARGS_LENGTH characters together. The
+ * page hears the reason as the call's `error`, so it can split the call, rather than waiting forever.
+ */
+export function callArgsRefusal(args: readonly string[]): string | null {
+  if (args.length > MAX_CALL_ARGS) {
+    return `Prompting Time passes at most ${MAX_CALL_ARGS} arguments to one call, and this call has ${args.length}; nothing ran. Split it into calls of ${MAX_CALL_ARGS} or fewer.`;
+  }
+  const length = args.reduce((total, arg) => total + arg.length, 0);
+  if (length > MAX_CALL_ARGS_LENGTH) {
+    return `Prompting Time passes at most ${MAX_CALL_ARGS_LENGTH} characters of arguments to one call, and this call's arguments hold ${length}; nothing ran.`;
+  }
+  return null;
 }
 
 /** The message in `data` when it fits protocol version 2, or null: the check before anything runs. */
@@ -81,7 +97,7 @@ export function readPageMessage(data: unknown): PageMessage | null {
   if (!isRecord(data) || data.version !== PROTOCOL_VERSION || typeof data.type !== "string" || !Object.hasOwn(MESSAGE_FIELDS, data.type)) return null;
   const fields = MESSAGE_FIELDS[data.type as PageMessage["type"]];
   if (Object.keys(data).length !== fields.length || !fields.every((field) => Object.hasOwn(data, field))) return null;
-  if (data.type === "call" && !(Number.isSafeInteger(data.id) && typeof data.action === "string" && data.action !== "" && fitsArgs(data.args))) return null;
+  if (data.type === "call" && !(Number.isSafeInteger(data.id) && typeof data.action === "string" && data.action !== "" && isStrings(data.args))) return null;
   if (data.type === "open_url" && !(Number.isSafeInteger(data.id) && typeof data.url === "string")) return null;
   return data as unknown as PageMessage;
 }

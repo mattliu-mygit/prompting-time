@@ -116,7 +116,8 @@ gives the frame, which carries a token in its query (`?pt=…`), so a page can r
 cannot load another plugin's page, and another of its own HTML files loads only with the same
 query. SVG files run no script, also when opened as a document. Build the page as one HTML file with relative asset paths (Vite's `base: "./"`). The page speaks page protocol 2, which the README's Page messages describe:
 each call holds at most 64 arguments of at most 64 KiB together, at most 16 of a page's calls run at
-once, and a call whose output passes 8 MiB gets an error instead of a cut-off part.
+once (a call past any of these gets an error naming the limit, and nothing runs), and a call whose
+output passes 8 MiB gets an error instead of a cut-off part.
 
 The frame cannot open links itself. A page that links out, such as to a pull request, lists the
 origins it links to in `page.open_urls` and sends `open_url {id, url}`. Prompting Time opens the URL

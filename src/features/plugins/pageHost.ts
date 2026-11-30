@@ -1,7 +1,7 @@
 import type { PluginActions } from "../../app/store";
 import { PLUGIN_ACTION_OUTPUT_LIMIT, type PluginActionResult, type PluginSnapshot } from "../../bridge/types";
 import type { ConfirmOutcome } from "../agents/ConfirmActionDialog";
-import { MAX_CALLS_IN_FLIGHT, PROTOCOL_VERSION, readPageMessage, type ActionFailure, type ActionStage, type HostMessage, type HostUpdate } from "./protocol";
+import { callArgsRefusal, MAX_CALLS_IN_FLIGHT, PROTOCOL_VERSION, readPageMessage, type ActionFailure, type ActionStage, type HostMessage, type HostUpdate } from "./protocol";
 
 export type PageHostOptions = {
   /** The plugin's latest snapshot: its title, declared actions, each with its confirm flag, and the origins its page may open. */
@@ -14,7 +14,7 @@ export type PageHostOptions = {
 };
 
 export type PageHost = {
-  /** A message from the page's frame; one that does not fit protocol 2 is dropped. */
+  /** A message from the page's frame; one that does not fit protocol 2 is dropped, and a call past a limit gets an error. */
   receive(data: unknown): void;
   /** Shows this route in the page: now when the page is ready, else once it says it is. */
   open(route: string | null): void;
@@ -138,6 +138,11 @@ export function createPageHost(options: PageHostOptions): PageHost {
           (json) => post({ type: "result", reply_to: message.id, json }),
           (reason) => post({ type: "error", reply_to: message.id, message: reason instanceof Error ? reason.message : "Prompting Time could not open the URL." }),
         );
+        return;
+      }
+      const refusal = callArgsRefusal(message.args);
+      if (refusal) {
+        post({ type: "error", reply_to: message.id, message: refusal });
         return;
       }
       if (inFlight >= MAX_CALLS_IN_FLIGHT) {
