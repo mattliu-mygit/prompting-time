@@ -364,7 +364,9 @@ describe("the Plugins section", () => {
     click(name);
 
     expect(await screen.findByRole("heading", { name: "Whooper", level: 1 })).toBeInTheDocument();
-    const frame = screen.getByTitle("Whooper's page") as HTMLIFrameElement;
+    const frame = screen.getByLabelText("Whooper's page") as HTMLIFrameElement;
+    // Named for screen readers without a title, which would show as a tooltip over the page on hover.
+    expect(frame).not.toHaveAttribute("title");
     const posted = vi.spyOn(frame.contentWindow!, "postMessage");
     window.dispatchEvent(new MessageEvent("message", { data: { version: 2, type: "ready" }, source: frame.contentWindow }));
     await settle();
@@ -381,31 +383,31 @@ describe("the Plugins section", () => {
     expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual(["Stop", "Settings", "Logs"]);
     click(screen.getByRole("menuitem", { name: "Logs" }));
     expect(await screen.findByRole("tab", { name: "Logs" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.queryByTitle("Whooper's page")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Whooper's page")).not.toBeInTheDocument();
     click(screen.getByRole("tab", { name: "Settings" }));
     expect(await screen.findByRole("spinbutton", { name: "Poll every" })).toHaveValue(15);
     click(screen.getByRole("button", { name: "Show inspector" }));
     expect(within(screen.getByRole("complementary", { name: "Inspector" })).getByText("Asks you first")).toBeInTheDocument();
     click(within(screen.getByRole("banner")).getByRole("button", { name: "More" }));
     click(await screen.findByRole("menuitem", { name: "Open page" }));
-    expect(await screen.findByTitle("Whooper's page")).toBeInTheDocument();
+    expect(await screen.findByLabelText("Whooper's page")).toBeInTheDocument();
 
     // The rail unfolds the sidebar; the plugin stays until a chat is chosen. « at the sidebar's top
     // folds it again, and focus follows to whichever control is on screen.
     click(screen.getByRole("button", { name: "All work" }));
     expect(screen.getByRole("complementary", { name: "All work" })).toBeVisible();
     expect(rail()).toBeNull();
-    expect(screen.getByTitle("Whooper's page")).toBeInTheDocument();
+    expect(screen.getByLabelText("Whooper's page")).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("button", { name: "Fold All work" })).toHaveFocus());
     expect(screen.getByRole("button", { name: "Fold All work" })).toHaveTextContent("«");
     click(screen.getByRole("button", { name: "Fold All work" }));
     expect(screen.queryByRole("complementary", { name: "All work" })).not.toBeInTheDocument();
     await waitFor(() => expect(rail()).toHaveFocus());
-    expect(screen.getByTitle("Whooper's page")).toBeInTheDocument();
+    expect(screen.getByLabelText("Whooper's page")).toBeInTheDocument();
     click(rail()!);
     expect(screen.getByRole("treeitem", { name: /Auth refactor/ })).toHaveAttribute("aria-selected", "false");
     click(screen.getByRole("treeitem", { name: /Auth refactor/ }));
-    await waitFor(() => expect(screen.queryByTitle("Whooper's page")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByLabelText("Whooper's page")).not.toBeInTheDocument());
     expect(screen.getByRole("heading", { name: "Auth refactor", level: 1 })).toBeInTheDocument();
     expect(screen.getByRole("complementary", { name: "All work" })).toBeVisible();
   });
@@ -714,7 +716,7 @@ describe("status format 2", () => {
     press("j");
     expect(selected()).toMatch(/^Codex is signed out/);
     expect(screen.getByRole("main", { name: "Plugin" })).toBeInTheDocument();
-    expect(screen.getByTitle("Fixture runs's page")).toHaveAttribute("src", "pt-plugin://fixture-runs/index.html");
+    expect(screen.getByLabelText("Fixture runs's page")).toHaveAttribute("src", "pt-plugin://fixture-runs/index.html");
     press("j");
     expect(selected()).toMatch(new RegExp(`^${failedTitle.replaceAll(".", "\\.")}`));
     press("j");

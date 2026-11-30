@@ -69,7 +69,8 @@ export function PluginPage(props: Props) {
           frame = element;
         }}
         class="plugin-frame"
-        title={`${props.plugin.title}'s page`}
+        // aria-label, not title: a title shows as the browser's tooltip over the page on hover.
+        aria-label={`${props.plugin.title}'s page`}
         sandbox="allow-scripts"
         src={props.plugin.pageUrl}
       />
