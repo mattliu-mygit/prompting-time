@@ -2,7 +2,7 @@ import type { ThemeMode } from "@prompting-time/ui";
 import type { PluginActions } from "../../app/store";
 import { PLUGIN_ACTION_OUTPUT_LIMIT, type PluginActionResult, type PluginSnapshot } from "../../bridge/types";
 import type { ConfirmOutcome } from "../agents/ConfirmActionDialog";
-import { callArgsRefusal, MAX_CALLS_IN_FLIGHT, PROTOCOL_VERSION, readPageMessage, type ActionFailure, type ActionStage, type HostMessage, type HostUpdate } from "./protocol";
+import { callArgsRefusal, MAX_CALLS_IN_FLIGHT, MAX_CALLS_QUEUED, PROTOCOL_VERSION, readPageMessage, type ActionFailure, type ActionStage, type HostMessage, type HostUpdate } from "./protocol";
 
 export type PageHostOptions = {
   /** The plugin's latest snapshot: its title, declared actions, each with its confirm flag, and the origins its page may open. */
@@ -15,7 +15,7 @@ export type PageHostOptions = {
 };
 
 export type PageHost = {
-  /** A message from the page's frame; one that does not fit protocol 2 is dropped, and a call past a limit gets an error. */
+  /** A message from the page's frame; one that does not fit protocol 2 is dropped, a call past MAX_CALLS_IN_FLIGHT waits its turn, and a call past another limit gets an error. */
   receive(data: unknown): void;
   /** Shows this route in the page: now when the page is ready, else once it says it is. */
   open(route: string | null): void;
@@ -58,6 +58,8 @@ export function createPageHost(options: PageHostOptions): PageHost {
   let route: string | null = null;
   let mode: ThemeMode | null = null;
   let inFlight = 0;
+  /** The calls past MAX_CALLS_IN_FLIGHT that wait to run, oldest first. */
+  let queued: { id: number; action: string; args: string[] }[] = [];
 
   function post(update: HostUpdate) {
     if (!disposed) options.post({ ...update, version: PROTOCOL_VERSION });
@@ -127,13 +129,30 @@ export function createPageHost(options: PageHostOptions): PageHost {
     }
   }
 
+  /** Runs the call and answers the page; when it ends, the oldest queued call runs in its place. */
+  function start(message: { id: number; action: string; args: string[] }) {
+    inFlight += 1;
+    call(message.action, message.args)
+      .then(
+        (json) => post({ type: "result", reply_to: message.id, json }),
+        (reason) => post({ type: "error", reply_to: message.id, message: messageFor(reason), ...(reason instanceof CallError ? reason.failure : {}) }),
+      )
+      .finally(() => {
+        inFlight -= 1;
+        const next = queued.shift();
+        if (next && !disposed) start(next);
+      });
+  }
+
   return {
     receive(data) {
       const message = readPageMessage(data);
       if (!message || disposed) return;
       if (message.type === "ready") {
-        // A page that loads again starts at its own start, so it hears the open route again.
+        // A page that loads again starts at its own start, so it hears the open route again. The calls
+        // its last load queued never run: nothing waits for them, and their ids are the old load's.
         ready = true;
+        queued = [];
         if (mode !== null) post({ type: "theme", mode });
         if (route !== null) post({ type: "open", route });
         return;
@@ -150,19 +169,15 @@ export function createPageHost(options: PageHostOptions): PageHost {
         post({ type: "error", reply_to: message.id, message: refusal });
         return;
       }
-      if (inFlight >= MAX_CALLS_IN_FLIGHT) {
-        post({ type: "error", reply_to: message.id, message: `Prompting Time runs at most ${MAX_CALLS_IN_FLIGHT} of a page's calls at once; call again when one ends.` });
-        return;
-      }
-      inFlight += 1;
-      call(message.action, message.args)
-        .then(
-          (json) => post({ type: "result", reply_to: message.id, json }),
-          (reason) => post({ type: "error", reply_to: message.id, message: messageFor(reason), ...(reason instanceof CallError ? reason.failure : {}) }),
-        )
-        .finally(() => {
-          inFlight -= 1;
+      if (inFlight < MAX_CALLS_IN_FLIGHT) start(message);
+      else if (queued.length < MAX_CALLS_QUEUED) queued.push(message);
+      else {
+        post({
+          type: "error",
+          reply_to: message.id,
+          message: `Prompting Time runs at most ${MAX_CALLS_IN_FLIGHT} of a page's calls at once and queues at most ${MAX_CALLS_QUEUED} more, and both are full; nothing ran. Call again when one ends.`,
         });
+      }
     },
     open(next) {
       route = next;
@@ -176,7 +191,9 @@ export function createPageHost(options: PageHostOptions): PageHost {
       if (ready) post({ type: "theme", mode: next });
     },
     dispose() {
+      // The page is gone, so its queued calls never run, and no answer could reach it.
       disposed = true;
+      queued = [];
     },
   };
 }

@@ -12,8 +12,11 @@
  * action is marked `confirm`, and answers with `result` (what the action printed, as JSON when it
  * is JSON, else as text) or `error`, each with the call's `id` as `reply_to`. A `result` holds the
  * whole output: an action that printed more than PLUGIN_ACTION_OUTPUT_LIMIT bytes gets an `error`
- * with `truncated: true` instead. A call past MAX_CALL_ARGS or MAX_CALL_ARGS_LENGTH, or past
- * MAX_CALLS_IN_FLIGHT, gets an `error` naming that limit at once, and nothing runs. An `error` always has a `message` to show; one for a call that
+ * with `truncated: true` instead. A call past MAX_CALL_ARGS or MAX_CALL_ARGS_LENGTH gets an
+ * `error` naming that limit at once, and nothing runs. A call past MAX_CALLS_IN_FLIGHT waits in a
+ * queue and runs, oldest first, when a running call ends; one past MAX_CALLS_QUEUED more gets an
+ * `error` naming both limits, and queued calls never run once the page goes away or loads again.
+ * An `error` always has a `message` to show; one for a call that
  * reached the plugin or the confirmation also says how far it got (`stage`) and, when the
  * plugin's command refused, its `exit_code` and `stderr` (see ActionFailure).
  *
@@ -33,9 +36,11 @@ export const MAX_CALL_ARGS = 64;
 export const MAX_CALL_ARGS_LENGTH = 64 * 1024;
 /**
  * The most calls of one page that run at once, each an action's process and its output in the
- * window; a call past it gets an error at once. A page's reads in parallel stay well below it.
+ * window; a call past it waits for one to end. A page's reads in parallel stay well below it.
  */
 export const MAX_CALLS_IN_FLIGHT = 16;
+/** The most calls of one page that wait to run; a call past it gets an error naming both limits. */
+export const MAX_CALLS_QUEUED = 64;
 
 export type PageMessage =
   | { version: typeof PROTOCOL_VERSION; type: "ready" }

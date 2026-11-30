@@ -115,9 +115,11 @@ inline styles, and data URLs, and no fetches. HTML files load only at the addres
 gives the frame, which carries a token in its query (`?pt=…`), so a page can reload itself but
 cannot load another plugin's page, and another of its own HTML files loads only with the same
 query. SVG files run no script, also when opened as a document. Build the page as one HTML file with relative asset paths (Vite's `base: "./"`). The page speaks page protocol 2, which the README's Page messages describe:
-each call holds at most 64 arguments of at most 64 KiB together, at most 16 of a page's calls run at
-once (a call past any of these gets an error naming the limit, and nothing runs), and a call whose
-output passes 8 MiB gets an error instead of a cut-off part.
+each call holds at most 64 arguments of at most 64 KiB together (a call past either gets an error
+naming the limit, and nothing runs), at most 16 of a page's calls run at once while up to 64 more
+wait and run oldest first as running calls end (a call past those gets an error naming both limits,
+and the queued calls never run once the page goes away or loads again), and a call whose output
+passes 8 MiB gets an error instead of a cut-off part.
 
 The frame cannot open links itself. A page that links out, such as to a pull request, lists the
 origins it links to in `page.open_urls` and sends `open_url {id, url}`. Prompting Time opens the URL

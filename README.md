@@ -293,8 +293,10 @@ checks, starts, and stops them, and the window shows them.
   `changed {files}` when files in the plugin's state folder change, null when more changed than
   one event lists, and `theme {mode}`, `"light"` or `"dark"`, once it is ready and whenever the
   window switches, which a page passes to `@prompting-time/ui`'s `applyTheme`. A page ignores a
-  type it does not know. A call holds at most 64 arguments of at most 64 KiB together, and a page runs at most 16
-  calls at once; a call past either limit gets an `error` at once that names the limit, and nothing runs.
+  type it does not know. A call holds at most 64 arguments of at most 64 KiB together; a call past
+  either limit gets an `error` at once that names the limit, and nothing runs. A page runs at most 16
+  calls at once, and up to 64 more wait their turn and run oldest first; a call past those gets an
+  `error` naming both limits. Queued calls never run once the page goes away or loads again.
   The page may also send `open_url {id, url}` to open a link in the user's browser. Prompting Time
   opens it only when it is https and its origin (scheme, host, and port) is exactly one of the
   manifest's `page.open_urls`, such as `"open_urls": ["https://github.com"]`, and answers

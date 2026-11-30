@@ -3,7 +3,7 @@ import type { PluginActionRequest, PluginActionResult } from "../../bridge/types
 import { actionResult, fixtureV2Plugin, fixtureV2Status } from "../../test/plugins";
 import type { ConfirmOutcome } from "../agents/ConfirmActionDialog";
 import { createPageHost } from "./pageHost";
-import { callArgsRefusal, MAX_CALL_ARGS, MAX_CALL_ARGS_LENGTH, MAX_CALLS_IN_FLIGHT, readPageMessage } from "./protocol";
+import { callArgsRefusal, MAX_CALL_ARGS, MAX_CALL_ARGS_LENGTH, MAX_CALLS_IN_FLIGHT, MAX_CALLS_QUEUED, readPageMessage } from "./protocol";
 
 const call = (id: number, action: string, args: string[] = []) => ({ version: 2, type: "call", id, action, args });
 const openUrl = (id: number, url: string) => ({ version: 2, type: "open_url", id, url });
@@ -13,10 +13,8 @@ function setup(
   openUrls: string[] = [],
 ) {
   const posted: Record<string, unknown>[] = [];
-  let release = () => {};
-  const hanging = new Promise<PluginActionResult>((resolve) => {
-    release = () => resolve(actionResult({ stdout: "done\n" }));
-  });
+  /** What ends each call that hangs, oldest first. */
+  const hanging: (() => void)[] = [];
   const pluginRequest = vi.fn(async (request: PluginActionRequest): Promise<PluginActionResult> => {
     switch (request.action) {
       case "status":
@@ -25,7 +23,7 @@ function setup(
         if (request.args.includes("missing")) return actionResult({ exitCode: 2, stderr: "fixture-runs: no run missing\n" });
         if (request.args.includes("killed")) return actionResult({ exitCode: null, stdout: "half done\n" });
         if (request.args.includes("unstartable")) throw new Error("Prompting Time could not start fixture-runs.");
-        if (request.args.includes("hang")) return hanging;
+        if (request.args.includes("hang")) return new Promise((resolve) => hanging.push(() => resolve(actionResult({ stdout: "done\n" }))));
         if (request.args.includes("huge")) return actionResult({ stdout: '{"runs": [{"id": "run-1"}, {"id": "ru', stdoutTruncated: true });
         if (request.args.includes("huge-refused")) return actionResult({ exitCode: 3, stdout: "x", stdoutTruncated: true, stderr: "fixture-runs: too much\n" });
         return actionResult({ stdout: "queued again\n" });
@@ -45,8 +43,10 @@ function setup(
   });
   return {
     host, posted, pluginRequest, confirm: confirmSpy, opened,
-    /** Ends every call that hangs. */
-    release: () => release(),
+    /** Ends every call that hangs now. */
+    release: () => hanging.splice(0).forEach((end) => end()),
+    /** Ends the oldest call that hangs. */
+    releaseOne: () => hanging.shift()?.(),
     /** Sends a message from the page and waits for what it starts. */
     async send(message: unknown) {
       host.receive(message);
@@ -175,19 +175,63 @@ describe("the page host", () => {
     expect(page.posted.at(-1)).toEqual({ version: 2, type: "result", reply_to: 3, json: "queued again\n" });
   });
 
-  it("runs at most a few of a page's calls at once and refuses the rest until one ends", async () => {
+  it("runs at most MAX_CALLS_IN_FLIGHT of a page's calls at once and the rest in turn, oldest first", async () => {
     const page = setup();
     for (let id = 1; id <= MAX_CALLS_IN_FLIGHT; id += 1) await page.send(call(id, "rerun", ["hang"]));
+    await page.send(call(100, "rerun", ["hang", "first queued"]));
+    await page.send(call(101, "rerun", ["second queued"]));
     expect(page.posted).toEqual([]);
-    await page.send(call(100, "rerun"));
-    expect(page.posted).toEqual([{ version: 2, type: "error", reply_to: 100, message: `Prompting Time runs at most ${MAX_CALLS_IN_FLIGHT} of a page's calls at once; call again when one ends.` }]);
     expect(page.pluginRequest).toHaveBeenCalledTimes(MAX_CALLS_IN_FLIGHT);
+
+    // One call ends, and the oldest queued call takes its place; the next waits for another.
+    page.releaseOne();
+    for (let round = 0; round < 10; round += 1) await Promise.resolve();
+    expect(page.posted).toEqual([{ version: 2, type: "result", reply_to: 1, json: "done\n" }]);
+    expect(page.pluginRequest).toHaveBeenCalledTimes(MAX_CALLS_IN_FLIGHT + 1);
+    expect(page.pluginRequest.mock.calls.at(-1)?.[0].args).toEqual(["hang", "first queued"]);
+
+    page.releaseOne();
+    for (let round = 0; round < 10; round += 1) await Promise.resolve();
+    expect(page.pluginRequest.mock.calls.at(-1)?.[0].args).toEqual(["second queued"]);
+    expect(page.posted.at(-1)).toEqual({ version: 2, type: "result", reply_to: 101, json: "queued again\n" });
 
     page.release();
     for (let round = 0; round < 10; round += 1) await Promise.resolve();
-    expect(page.posted).toHaveLength(MAX_CALLS_IN_FLIGHT + 1);
-    await page.send(call(101, "rerun"));
-    expect(page.posted.at(-1)).toEqual({ version: 2, type: "result", reply_to: 101, json: "queued again\n" });
+    expect(page.posted).toHaveLength(MAX_CALLS_IN_FLIGHT + 2);
+    expect(page.posted.filter((message) => message.type === "error")).toEqual([]);
+  });
+
+  it("refuses a call past MAX_CALLS_QUEUED queued calls, naming both limits, and queues one again once a call ends", async () => {
+    const page = setup();
+    for (let id = 1; id <= MAX_CALLS_IN_FLIGHT + MAX_CALLS_QUEUED; id += 1) await page.send(call(id, "rerun", ["hang"]));
+    expect(page.posted).toEqual([]);
+    await page.send(call(500, "rerun"));
+    expect(page.posted).toEqual([
+      {
+        version: 2,
+        type: "error",
+        reply_to: 500,
+        message: `Prompting Time runs at most ${MAX_CALLS_IN_FLIGHT} of a page's calls at once and queues at most ${MAX_CALLS_QUEUED} more, and both are full; nothing ran. Call again when one ends.`,
+      },
+    ]);
+    page.releaseOne();
+    for (let round = 0; round < 10; round += 1) await Promise.resolve();
+    await page.send(call(501, "rerun"));
+    expect(page.pluginRequest).toHaveBeenCalledTimes(MAX_CALLS_IN_FLIGHT + 1);
+    expect(page.posted.filter((message) => message.reply_to === 501)).toEqual([]);
+  });
+
+  it("drops the queued calls of a page that goes away or loads again, running none of them", async () => {
+    for (const goAway of [(page: ReturnType<typeof setup>) => page.host.dispose(), (page: ReturnType<typeof setup>) => page.send({ version: 2, type: "ready" })]) {
+      const page = setup();
+      for (let id = 1; id <= MAX_CALLS_IN_FLIGHT; id += 1) await page.send(call(id, "rerun", ["hang"]));
+      await page.send(call(100, "rerun", ["queued"]));
+      await goAway(page);
+      page.release();
+      for (let round = 0; round < 10; round += 1) await Promise.resolve();
+      expect(page.pluginRequest).toHaveBeenCalledTimes(MAX_CALLS_IN_FLIGHT);
+      expect(page.posted.some((message) => message.reply_to === 100)).toBe(false);
+    }
   });
 
   it("refuses an action the manifest does not declare, with an error and nothing run", async () => {
