@@ -19,9 +19,11 @@ export const diffTheme = {
   colors: {
     "editor.background": sigil("code-bg"),
     "editor.foreground": sigil("text"),
-    // Pierre reads these two for its added and deleted line colors.
+    // Pierre reads these for its added, deleted, and modified colors; without the third, a modified
+    // file's icon takes Pierre's own bright blue.
     "gitDecoration.addedResourceForeground": sigil("success"),
     "gitDecoration.deletedResourceForeground": sigil("error"),
+    "gitDecoration.modifiedResourceForeground": sigil("info"),
   },
   tokenColors: [
     { scope: ["comment", "punctuation.definition.comment"], settings: { foreground: sigil("code-comment-color") } },

@@ -1,7 +1,7 @@
 {
   "name": "@prompting-time/ui",
-  "version": "0.1.0",
-  "description": "Prompting Time's shared UI: Sigil's default theme with Katagami fonts, and Solid 2.0 components that read its CSS variables.",
+  "version": "0.2.0",
+  "description": "Prompting Time's shared UI: Sigil's default theme with Katagami fonts and a night palette, and Solid 2.0 components that read its CSS variables.",
   "license": "MIT",
   "repository": {
     "type": "git",

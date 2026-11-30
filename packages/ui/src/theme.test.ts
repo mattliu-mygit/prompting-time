@@ -38,13 +38,34 @@ describe("theme", () => {
     });
   });
 
-  it("changes nothing in Sigil's default preset but the fonts", () => {
-    expect(changedPaths(defaultPreset.tokens, theme.tokens).sort()).toEqual([
-      "code.font-family",
-      "typography.font-body",
-      "typography.font-display",
-      "typography.font-mono",
-      "typography.heading-family",
+  it("changes Sigil's default preset only in the fonts, the dark colors, the code colors, and the card border", () => {
+    const fonts = ["code.font-family", "typography.font-body", "typography.font-display", "typography.font-mono", "typography.heading-family"];
+    const changed = changedPaths(defaultPreset.tokens, theme.tokens);
+    expect(changed.filter((path) => !/^colors\.|^code\.(?!font-family)/.test(path)).sort()).toEqual([...fonts, "borders.card-border"].sort());
+    // Success, warning, error, and info have one value in Sigil, so they change as a whole.
+    expect(changed.filter((path) => path.startsWith("colors.") && !path.endsWith(".dark"))).toEqual([
+      "colors.success",
+      "colors.warning",
+      "colors.error",
+      "colors.info",
     ]);
+  });
+
+  it("keeps Sigil's light colors", () => {
+    // A color that has one value in Sigil, such as success or a code color, becomes light-dark() of
+    // Sigil's color and the night one; any other color has a light and a dark value.
+    const light = (value: string | { light: string }, sigil: string) =>
+      typeof value === "object" ? value.light : value.startsWith(`light-dark(${sigil}, `) ? sigil : value;
+    const sigilColors = defaultPreset.tokens.colors as unknown as Record<string, string | { light: string }>;
+    for (const [name, value] of Object.entries(theme.tokens.colors as Record<string, string | { light: string }>)) {
+      const sigil = sigilColors[name];
+      const sigilLight = typeof sigil === "object" ? sigil.light : sigil;
+      expect([name, light(value, sigilLight)]).toEqual([name, sigilLight]);
+    }
+    const sigilCode = defaultPreset.tokens.code as Record<string, string>;
+    for (const [name, value] of Object.entries(theme.tokens.code as Record<string, string>)) {
+      if (name === "font-family") continue;
+      expect([name, light(value, sigilCode[name])]).toEqual([name, sigilCode[name]]);
+    }
   });
 });

@@ -6,126 +6,126 @@ export const tokens: SigilTokens = {
   "colors": {
     "background": {
       "light": "oklch(1 0 0)",
-      "dark": "oklch(0.1473 0.0107 285.0074)"
+      "dark": "oklch(0.2134 0.006 91.6295)"
     },
     "surface": {
       "light": "oklch(0.9797 0.0026 286.3507)",
-      "dark": "oklch(0.1935 0.01 285.4272)"
+      "dark": "oklch(0.2365 0.0049 67.5895)"
     },
     "surface-elevated": {
       "light": "oklch(1 0 0)",
-      "dark": "oklch(0.2215 0.0155 285.0636)"
+      "dark": "oklch(0.285 0.0056 91.5701)"
     },
     "surface-sunken": {
       "light": "oklch(0.9563 0.0053 286.2985)",
-      "dark": "oklch(0.1246 0.0103 284.804)"
+      "dark": "oklch(0.1871 0.0043 84.5917)"
     },
     "primary": {
       "light": "oklch(0.2103 0.0059 285.8851)",
-      "dark": "oklch(0.9197 0.004 286.3201)"
+      "dark": "oklch(0.8206 0.0176 76.0879)"
     },
     "primary-hover": {
       "light": "oklch(0.2739 0.0055 286.0326)",
-      "dark": "oklch(0.8711 0.0055 286.2859)"
+      "dark": "oklch(0.861 0.0174 76.0961)"
     },
     "primary-muted": {
       "light": "oklch(0.2103 0.0059 285.8851 / 0.1)",
-      "dark": "oklch(0.9197 0.004 286.3201 / 0.1)"
+      "dark": "oklch(0.8206 0.0176 76.0879 / 0.1)"
     },
     "primary-contrast": {
       "light": "oklch(1 0 0)",
-      "dark": "oklch(0.1473 0.0107 285.0074)"
+      "dark": "oklch(0.2134 0.006 91.6295)"
     },
     "secondary": {
       "light": "oklch(0.9674 0.0013 286.3748)",
-      "dark": "oklch(0.2739 0.0055 286.0326)"
+      "dark": "oklch(0.321 0.0054 91.5498)"
     },
     "secondary-hover": {
       "light": "oklch(0.9197 0.004 286.3201)",
-      "dark": "oklch(0.3703 0.0119 285.8054)"
+      "dark": "oklch(0.3714 0.0052 91.528)"
     },
     "secondary-muted": {
       "light": "oklch(0.9674 0.0013 286.3748 / 0.6)",
-      "dark": "oklch(0.2739 0.0055 286.0326 / 0.6)"
+      "dark": "oklch(0.321 0.0054 91.5498 / 0.6)"
     },
     "accent": {
       "light": "oklch(0.9674 0.0013 286.3748)",
-      "dark": "oklch(0.2739 0.0055 286.0326)"
+      "dark": "oklch(0.321 0.0054 91.5498)"
     },
     "accent-hover": {
       "light": "oklch(0.9197 0.004 286.3201)",
-      "dark": "oklch(0.3703 0.0119 285.8054)"
+      "dark": "oklch(0.3714 0.0052 91.528)"
     },
     "accent-muted": {
       "light": "oklch(0.9674 0.0013 286.3748 / 0.6)",
-      "dark": "oklch(0.2739 0.0055 286.0326 / 0.6)"
+      "dark": "oklch(0.321 0.0054 91.5498 / 0.6)"
     },
     "text": {
       "light": "oklch(0.1473 0.0107 285.0074)",
-      "dark": "oklch(0.9851 0 0)"
+      "dark": "oklch(0.8206 0.0176 76.0879)"
     },
     "text-secondary": {
       "light": "oklch(0.4132 0.0182 285.5764)",
-      "dark": "oklch(0.7089 0.0144 286.0268)"
+      "dark": "oklch(0.712 0.0122 71.8502)"
     },
     "text-muted": {
       "light": "oklch(0.637 0.0163 285.9285)",
-      "dark": "oklch(0.635 0.0357 285.3383)"
+      "dark": "oklch(0.6931 0.0101 62.5204)"
     },
     "text-subtle": {
       "light": "oklch(0.735 0.0157 286.0072)",
-      "dark": "oklch(0.5075 0.0188 285.7093)"
+      "dark": "oklch(0.6636 0.0102 62.5095)"
     },
     "text-disabled": {
       "light": "oklch(0.8352 0.011 286.1583)",
-      "dark": "oklch(0.3524 0.0172 285.4824)"
+      "dark": "oklch(0.415 0.0098 73.6225)"
     },
     "text-inverse": {
       "light": "oklch(0.9851 0 0)",
-      "dark": "oklch(0.1473 0.0107 285.0074)"
+      "dark": "oklch(0.2134 0.006 91.6295)"
     },
     "border": {
       "light": "oklch(0.638 0.0207 285.7973)",
-      "dark": "oklch(0.3503 0.0381 284.2617)"
+      "dark": "oklch(0.3787 0.0068 95.2381)"
     },
     "border-muted": {
       "light": "oklch(0.86 0.011 286.1671)",
-      "dark": "oklch(0.2857 0.0346 283.9948)"
+      "dark": "oklch(0.3246 0.0071 95.2782)"
     },
     "border-strong": {
       "light": "oklch(0.6053 0.024 285.6594)",
-      "dark": "oklch(0.3646 0.0343 284.5726)"
+      "dark": "oklch(0.4392 0.007 84.5847)"
     },
     "border-interactive": {
       "light": "oklch(0.2103 0.0059 285.8851)",
-      "dark": "oklch(0.9197 0.004 286.3201)"
+      "dark": "oklch(0.712 0.0122 71.8502)"
     },
-    "success": "oklch(0.596 0.1274 163.2254)",
+    "success": "light-dark(oklch(0.596 0.1274 163.2254), oklch(0.8291 0.1096 128.2509))",
     "success-muted": {
       "light": "oklch(0.9793 0.0207 166.113)",
-      "dark": "oklch(0.2664 0.0628 152.9343)"
+      "dark": "oklch(0.2896 0.0358 144.5826)"
     },
-    "warning": "oklch(0.6658 0.1574 58.3183)",
+    "warning": "light-dark(oklch(0.6658 0.1574 58.3183), oklch(0.7893 0.1405 70.2513))",
     "warning-muted": {
       "light": "oklch(0.9869 0.0214 95.2774)",
-      "dark": "oklch(0.2791 0.0742 45.6352)"
+      "dark": "oklch(0.2838 0.0294 77.255)"
     },
-    "error": "oklch(0.5771 0.2152 27.325)",
+    "error": "light-dark(oklch(0.5771 0.2152 27.325), oklch(0.6991 0.1447 30.8757))",
     "error-muted": {
       "light": "oklch(0.9705 0.0129 17.3795)",
-      "dark": "oklch(0.2575 0.0886 26.0418)"
+      "dark": "oklch(0.2694 0.0412 24.8727)"
     },
-    "info": "oklch(0.5461 0.2152 262.8809)",
+    "info": "light-dark(oklch(0.5461 0.2152 262.8809), oklch(0.7674 0.0347 298.9015))",
     "info-muted": {
       "light": "oklch(0.9705 0.0142 254.6042)",
-      "dark": "oklch(0.2823 0.0874 267.9352)"
+      "dark": "oklch(0.2736 0.0208 301.6276)"
     },
     "gradient-start": "oklch(0.2103 0.0059 285.8851)",
     "gradient-end": "oklch(0.5517 0.0138 285.9384)",
     "glow": "oklch(0.2103 0.0059 285.8851 / 0.15)",
     "highlight": {
       "light": "oklch(0.9729 0.0693 103.1933)",
-      "dark": "oklch(0.8606 0.1731 91.9357 / 0.15)"
+      "dark": "oklch(0.7893 0.1405 70.2513 / 0.15)"
     }
   },
   "typography": {
@@ -307,7 +307,7 @@ export const tokens: SigilTokens = {
       "thick": "2px"
     },
     "style": "solid",
-    "card-border": "1px solid",
+    "card-border": "1px solid var(--s-border)",
     "card-border-hover": "1px solid",
     "button-border": "1px solid",
     "input-border": "1px solid",
@@ -412,12 +412,12 @@ export const tokens: SigilTokens = {
     "border-radius": "0px",
     "padding": "16px",
     "tab-size": "2",
-    "selection-bg": "rgba(59, 130, 246, 0.2)",
-    "comment-color": "var(--s-text-muted)",
-    "keyword-color": "#a855f7",
-    "string-color": "#22c55e",
-    "number-color": "#eab308",
-    "function-color": "#3b82f6"
+    "selection-bg": "light-dark(rgba(59, 130, 246, 0.2), color-mix(in srgb, var(--s-info) 25%, transparent))",
+    "comment-color": "light-dark(var(--s-text-muted), #a099ad)",
+    "keyword-color": "light-dark(#a855f7, #e0a5bb)",
+    "string-color": "light-dark(#22c55e, #a5c6a4)",
+    "number-color": "light-dark(#eab308, #e8cd81)",
+    "function-color": "light-dark(#3b82f6, #f2b295)"
   },
   "inputs": {
     "height": "36px",
