@@ -22,6 +22,16 @@ describe("theme", () => {
     await expect(themeTs).toMatchFileSnapshot("./theme/tokens.ts");
   });
 
+  it("is light by default, and dark for data-theme=\"dark\" or, without data-theme=\"light\", on a dark system", () => {
+    const background = (block: string) => new RegExp(`${block} \\{\\n\\s*--s-background: ([^;]+);`).exec(themeCss)?.[1];
+    const light = background(":root");
+    const dark = background(':root\\[data-theme="dark"\\]');
+    expect(light).toBeDefined();
+    expect(dark).toBeDefined();
+    expect(dark).not.toBe(light);
+    expect(themeCss).toContain(`@media (prefers-color-scheme: dark) {\n  :root:not([data-theme="light"]) {\n    --s-background: ${dark};`);
+  });
+
   it("uses Katagami Text for text and Katagami Mono for code in every font variable", () => {
     const fonts = Object.fromEntries(
       [...themeCss.matchAll(/^\s*(--s-[\w-]*(?:font|family)[\w-]*):\s*([^;]+);/gm)]

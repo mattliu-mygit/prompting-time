@@ -18,9 +18,14 @@
  * plugin's command refused, its `exit_code` and `stderr` (see ActionFailure).
  *
  * Host to page, unasked: `open`, the route of an item or blocker the user opened, sent once the
- * page is ready; and `changed`, the files that changed in the plugin's state folder (null when
- * more changed than one event lists), after which the page reads again with `call`.
+ * page is ready; `changed`, the files that changed in the plugin's state folder (null when
+ * more changed than one event lists), after which the page reads again with `call`; and `theme`,
+ * whether Prompting Time shows light or dark (`mode`), sent once the page is ready and again when
+ * it changes, which a page using @prompting-time/ui passes to its applyTheme. A page ignores a
+ * type it does not know, so a later Prompting Time can send more types within protocol 2.
  */
+import type { ThemeMode } from "@prompting-time/ui";
+
 export const PROTOCOL_VERSION = 2;
 
 /** The most arguments one call passes, and the most characters they hold together; a call past either gets an `error` naming it. */
@@ -58,7 +63,8 @@ export type HostUpdate =
   | { type: "result"; reply_to: number; json: unknown }
   | ({ type: "error"; reply_to?: number; message: string } & ActionFailure)
   | { type: "open"; route: string }
-  | { type: "changed"; files: string[] | null };
+  | { type: "changed"; files: string[] | null }
+  | { type: "theme"; mode: ThemeMode };
 
 export type HostMessage = HostUpdate & { version: typeof PROTOCOL_VERSION };
 

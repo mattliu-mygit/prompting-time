@@ -1,3 +1,4 @@
+import type { ThemeMode } from "@prompting-time/ui";
 import type { PluginActions } from "../../app/store";
 import { PLUGIN_ACTION_OUTPUT_LIMIT, type PluginActionResult, type PluginSnapshot } from "../../bridge/types";
 import type { ConfirmOutcome } from "../agents/ConfirmActionDialog";
@@ -20,6 +21,8 @@ export type PageHost = {
   open(route: string | null): void;
   /** Files changed in the plugin's state folder; null when more changed than one event lists. */
   filesChanged(files: readonly string[] | null): void;
+  /** Shows the page light or dark: now when the page is ready, else once it says it is, and again whenever the page loads again. */
+  theme(mode: ThemeMode): void;
   dispose(): void;
 };
 
@@ -46,13 +49,14 @@ function messageFor(reason: unknown): string {
  * Prompting Time's side of a page of protocol 2. A call runs only an action the manifest
  * declares, with the page's arguments after the action's own command; an action marked confirm
  * runs only through the confirmation, which previews it with `--print` and runs it with the
- * fingerprint the user confirmed. The page hears which route the user opened and which files
- * changed.
+ * fingerprint the user confirmed. The page hears which route the user opened, which files
+ * changed, and whether Prompting Time shows light or dark.
  */
 export function createPageHost(options: PageHostOptions): PageHost {
   let ready = false;
   let disposed = false;
   let route: string | null = null;
+  let mode: ThemeMode | null = null;
   let inFlight = 0;
 
   function post(update: HostUpdate) {
@@ -130,6 +134,7 @@ export function createPageHost(options: PageHostOptions): PageHost {
       if (message.type === "ready") {
         // A page that loads again starts at its own start, so it hears the open route again.
         ready = true;
+        if (mode !== null) post({ type: "theme", mode });
         if (route !== null) post({ type: "open", route });
         return;
       }
@@ -165,6 +170,10 @@ export function createPageHost(options: PageHostOptions): PageHost {
     },
     filesChanged(files) {
       if (ready) post({ type: "changed", files: files === null ? null : [...files] });
+    },
+    theme(next) {
+      mode = next;
+      if (ready) post({ type: "theme", mode: next });
     },
     dispose() {
       disposed = true;

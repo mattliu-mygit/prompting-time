@@ -51,6 +51,8 @@ afterEach(() => {
   stores = [];
   vi.unstubAllGlobals();
   Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+  // The app's light or dark mode, which it sets on the root element.
+  document.documentElement.removeAttribute("data-theme");
 });
 
 describe("conversation hierarchy", () => {
@@ -370,7 +372,7 @@ describe("the Plugins section", () => {
     const posted = vi.spyOn(frame.contentWindow!, "postMessage");
     window.dispatchEvent(new MessageEvent("message", { data: { version: 2, type: "ready" }, source: frame.contentWindow }));
     await settle();
-    expect(posted).toHaveBeenCalledExactlyOnceWith({ version: 2, type: "open", route: "/" }, "*");
+    expect(posted.mock.calls).toEqual([[{ version: 2, type: "theme", mode: "light" }, "*"], [{ version: 2, type: "open", route: "/" }, "*"]]);
     expect(name).toHaveAttribute("aria-current", "true");
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
     // The sidebar folds to its rail, so the header's menu is the plugin's only one on screen.
@@ -966,7 +968,10 @@ describe("status format 2", () => {
     await fromPage(window, { version: 2, type: "ready" });
     expect(page.posted).not.toHaveBeenCalled();
     await fromPage(page.window, { version: 2, type: "ready" });
-    expect(page.posted).toHaveBeenCalledExactlyOnceWith({ version: 2, type: "open", route: "/runs/run-74c91b1d" }, "*");
+    expect(page.posted.mock.calls).toEqual([
+      [{ version: 2, type: "theme", mode: "light" }, "*"],
+      [{ version: 2, type: "open", route: "/runs/run-74c91b1d" }, "*"],
+    ]);
 
     press("j");
     await settle();
@@ -978,7 +983,7 @@ describe("status format 2", () => {
     click(rail()!);
     fireEvent.click(screen.getByRole("treeitem", { name: /^Tighten upload retries/ }));
     await settle();
-    expect(page.posted).toHaveBeenCalledTimes(3);
+    expect(page.posted).toHaveBeenCalledTimes(4);
     expect(page.posted).toHaveBeenLastCalledWith({ version: 2, type: "open", route: "/runs/run-review-2" }, "*");
   });
 
@@ -1086,6 +1091,19 @@ describe("status format 2", () => {
     });
   });
 
+  it("tells the page whether the window is light or dark once it is ready, and again when that changes", async () => {
+    const { api } = v2Api();
+    renderApp(api);
+    fireEvent.click(await screen.findByRole("treeitem", { name: /^Codex is signed out/ }));
+    await settle();
+    const page = pageFrame();
+    await fromPage(page.window, { version: 2, type: "ready" });
+    expect(page.posted.mock.calls[0]).toEqual([{ version: 2, type: "theme", mode: "light" }, "*"]);
+    press("L", { shiftKey: true });
+    await settle();
+    expect(page.posted).toHaveBeenLastCalledWith({ version: 2, type: "theme", mode: "dark" }, "*");
+  });
+
   it("runs the page's calls to declared actions only, a confirm action only after the confirmation, and tells the page what changed", async () => {
     const { api, pluginRequest, emit } = v2Api();
     renderApp(api);
@@ -1137,6 +1155,76 @@ describe("status format 2", () => {
     emit({ kind: "pluginChanged", sequence: "2", plugin: "whooper", files: ["round.lock/round.json"] });
     await settle();
     expect(page.posted).toHaveBeenLastCalledWith({ version: 2, type: "changed", files: ["runs/run-74c91b1d/run.json"] }, "*");
+  });
+});
+
+describe("appearance", () => {
+  /** A dark or light macOS whose setting the test changes, as matchMedia reports it. */
+  function systemAppearance(dark: boolean) {
+    const listeners = new Set<() => void>();
+    const darkQuery = { get matches() { return dark; }, addEventListener: (_: string, listener: () => void) => listeners.add(listener), removeEventListener: (_: string, listener: () => void) => listeners.delete(listener) };
+    vi.stubGlobal("matchMedia", vi.fn((query: string) => (query === "(prefers-color-scheme: dark)" ? darkQuery : { matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
+    return (next: boolean) => {
+      dark = next;
+      listeners.forEach((listener) => listener());
+      flush();
+    };
+  }
+  const theme = () => document.documentElement.getAttribute("data-theme");
+  const runCommand = async (label: string) => {
+    press("k");
+    const input = await screen.findByRole("combobox", { name: "Search conversations, work, and commands" });
+    fireEvent.input(input, { target: { value: label } });
+    flush();
+    fireEvent.keyDown(input, { key: "Enter" });
+    flush();
+  };
+  it("follows macOS until the user chooses, and as macOS changes", async () => {
+    const setSystemDark = systemAppearance(true);
+    renderApp(createApi());
+    await screen.findByRole("treeitem", { name: /Auth refactor/ });
+    expect(theme()).toBe("dark");
+    setSystemDark(false);
+    expect(theme()).toBe("light");
+    expect(window.localStorage.getItem("prompting-time.theme")).toBeNull();
+  });
+
+  it("keeps the choice from Appearance's menu on this device, over macOS's", async () => {
+    const setSystemDark = systemAppearance(false);
+    const { unmount } = renderApp(createApi());
+    await screen.findByRole("treeitem", { name: /Auth refactor/ });
+    click(screen.getByRole("button", { name: "Appearance (⇧⌘L switches light and dark)" }));
+    expect(await screen.findByRole("menuitemradio", { name: /^System/ })).toHaveAttribute("aria-checked", "true");
+    click(screen.getByRole("menuitemradio", { name: "Dark" }));
+    await waitFor(() => expect(theme()).toBe("dark"));
+    expect(window.localStorage.getItem("prompting-time.theme")).toBe("dark");
+    setSystemDark(true);
+    setSystemDark(false);
+    expect(theme()).toBe("dark");
+
+    unmount();
+    document.documentElement.removeAttribute("data-theme");
+    renderApp(createApi());
+    await screen.findByRole("treeitem", { name: /Auth refactor/ });
+    expect(theme()).toBe("dark");
+    click(screen.getByRole("button", { name: "Appearance (⇧⌘L switches light and dark)" }));
+    expect(await screen.findByRole("menuitemradio", { name: "Dark" })).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("switches light and dark with ⇧⌘L and from the palette, and goes back to macOS's from the palette", async () => {
+    systemAppearance(true);
+    renderApp(createApi());
+    await screen.findByRole("treeitem", { name: /Auth refactor/ });
+    press("L", { shiftKey: true });
+    expect(theme()).toBe("light");
+    expect(window.localStorage.getItem("prompting-time.theme")).toBe("light");
+    press("L", { shiftKey: true });
+    expect(theme()).toBe("dark");
+    await runCommand("Switch to light mode");
+    expect(theme()).toBe("light");
+    await runCommand("Appearance: System");
+    expect(theme()).toBe("dark");
+    expect(window.localStorage.getItem("prompting-time.theme")).toBe("system");
   });
 });
 

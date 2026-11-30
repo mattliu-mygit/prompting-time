@@ -1,4 +1,5 @@
 import { createEffect, createSignal, onSettled, Show, untrack } from "solid-js";
+import type { ThemeMode } from "@prompting-time/ui";
 import type { PluginActions, PluginFilesChange } from "../../app/store";
 import type { PluginSnapshot } from "../../bridge/types";
 import { ConfirmActionDialog, type ConfirmOutcome } from "../agents/ConfirmActionDialog";
@@ -12,6 +13,8 @@ type Props = {
    * sends `open` again, so opening the same row twice shows it again after the page moved on.
    */
   target: { route: string } | null;
+  /** Whether Prompting Time shows light or dark; the page hears it in a `theme` message. */
+  theme: ThemeMode;
   actions: PluginActions;
   onPluginFilesChange(listener: (change: PluginFilesChange) => void): () => void;
 };
@@ -61,6 +64,7 @@ export function PluginPage(props: Props) {
   });
 
   createEffect(() => props.target, (target) => host.open(target?.route ?? null));
+  createEffect(() => props.theme, (mode) => host.theme(mode));
 
   return (
     <div class="plugin-page">

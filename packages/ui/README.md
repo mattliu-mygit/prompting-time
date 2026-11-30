@@ -10,8 +10,10 @@ Whooper's.
   orange, and green, a gray-violet for selection and a diff's modified files, and syntax colors in
   rose, sage, gold, and peach. Light mode keeps Sigil's colors. `theme.ts` merges these with
   `mergePresets`, and `@sigil-ui/tokens` compiles the result to CSS variables (`src/theme/sigil.css`)
-  and a typed token object (`src/theme/tokens.ts`). Prompting Time is dark only, so the dark colors
-  apply.
+  and a typed token object (`src/theme/tokens.ts`). The colors are light or dark as the root
+  element's `data-theme` says, `"light"` or `"dark"`, and as the system's setting is while it has
+  neither. `applyTheme(mode)` sets it, with transitions off while the colors change; a plugin page
+  calls it with the `mode` of each `theme` message from Prompting Time.
 - **Fonts:** the Katagami WOFF2 files and their license are in `fonts/`, so pages work offline.
 - **Components:** Solid 2.0 components that read the theme's `--s-*` variables and nothing else:
   `Button`, `IconButton`, `CopyButton`, `Checkbox`, `TextField`, `NumberField`, `Textarea`, `Select`,
@@ -47,6 +49,14 @@ import "@prompting-time/ui/styles.css";
 import { Button } from "@prompting-time/ui";
 
 <Button variant="primary" onClick={submit}>Submit review</Button>;
+```
+
+A plugin page shows light or dark as Prompting Time does by passing each `theme` message's mode on:
+
+```ts
+import { applyTheme } from "@prompting-time/ui";
+
+if (message.type === "theme") applyTheme(message.mode);
 ```
 
 Prompting Time's app imports the TypeScript source through the workspace. Plugin pages install

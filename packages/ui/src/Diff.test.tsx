@@ -194,6 +194,8 @@ describe("Diff's excerpts, marks, and target", () => {
     await waitFor(() => expect(host()?.shadowRoot?.querySelector('[data-column-number="25"]')).not.toBeNull(), { timeout: 10_000 });
     const css = [...host()!.shadowRoot!.querySelectorAll("style")].map((style) => style.textContent).join("\n");
     expect(css).toContain("color:var(--s-warning)");
+    // The diff is light or dark as the page is, not as Pierre's themeType says.
+    expect(css).toContain(":host{color-scheme:inherit}");
     expect(host()!.shadowRoot!.querySelector("pre")).not.toHaveAttribute("data-interactive-line-numbers");
   });
 

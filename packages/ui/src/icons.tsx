@@ -16,6 +16,12 @@ export const SearchIcon = () => (
     <circle cx="11" cy="11" r="8" />
   </Icon>
 );
+export const ContrastIcon = () => (
+  <Icon>
+    <circle cx="12" cy="12" r="10" />
+    <path d="M12 18a6 6 0 0 0 0-12v12z" />
+  </Icon>
+);
 export const FilterIcon = () => (
   <Icon>
     <path d="M3 6h18" />

@@ -80,15 +80,20 @@ function codeRow(line: number, deleted: boolean): string {
 const linesOf = (range: LineRange) => Array.from({ length: Math.max(0, range.end - range.start + 1) }, (_, index) => range.start + index);
 
 /**
- * The styles Pierre adds inside its Shadow DOM for the marks and the target. Pierre's unsafeCSS is
- * the only way in, and it promises no compatibility, even in patch releases: these rules lean on
- * its data-column-number, data-line, and data-line-type attributes, which Diff.test checks.
+ * The styles Pierre adds inside its Shadow DOM for the color scheme, the marks, and the target.
+ * Pierre's unsafeCSS is the only way in, and it promises no compatibility, even in patch releases:
+ * these rules lean on its data-column-number, data-line, and data-line-type attributes, which
+ * Diff.test checks. The first rule makes the diff light or dark as the page is (base.css), where
+ * Pierre would fix it to the themeType it is given.
  */
 function markStyles(marks: readonly DiffMark[], target: DiffTarget | null, deleted: boolean): string {
-  const rules = marks.flatMap((mark) => [
-    `${linesOf(mark).map((line) => numberCell(line, deleted)).join(",")}{color:var(--s-warning);background-color:color-mix(in oklch,var(--s-warning) 16%,transparent);box-shadow:inset 2px 0 0 var(--s-warning)}`,
-    `${numberCell(mark.start, deleted)}::before{content:${JSON.stringify(mark.label)};margin-inline-end:auto;padding-inline:4px;font-weight:600}`,
-  ]);
+  const rules = [
+    ":host{color-scheme:inherit}",
+    ...marks.flatMap((mark) => [
+      `${linesOf(mark).map((line) => numberCell(line, deleted)).join(",")}{color:var(--s-warning);background-color:color-mix(in oklch,var(--s-warning) 16%,transparent);box-shadow:inset 2px 0 0 var(--s-warning)}`,
+      `${numberCell(mark.start, deleted)}::before{content:${JSON.stringify(mark.label)};margin-inline-end:auto;padding-inline:4px;font-weight:600}`,
+    ]),
+  ];
   if (target) rules.push(`${linesOf(target).map((line) => codeRow(line, deleted || target.old === true)).join(",")}{background-color:color-mix(in oklch,var(--s-text) 9%,var(--diffs-bg))}`);
   return rules.join("\n");
 }

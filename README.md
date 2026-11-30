@@ -96,6 +96,11 @@ On macOS, **⌘+** (or **⌘=**) zooms the whole app in, **⌘−** zooms out, a
 **⌘0** resets to 100%. Zoom ranges from 75% to 200% in 25-point steps and is
 remembered on this device across launches. These shortcuts also work while typing.
 
+The window is light or dark as macOS is, until you choose otherwise in **Appearance**, the
+half-filled circle in the header: System, Light, or Dark, remembered on this device. Plugin pages
+switch with it. **⇧⌘L** (or **Shift+Ctrl+L**), also in the ⌘K palette, switches between light and
+dark, and the palette can go back to System.
+
 The center pane prioritizes the conversation: assistant replies and your messages
 render Markdown, tables, and copyable code blocks. Newly captured tools show an
 actual action and target in one compact row that updates as the operation finishes.
@@ -284,9 +289,11 @@ checks, starts, and stops them, and the window shows them.
   say how. Prompting Time drops any message that does not fit, refuses an action the manifest does
   not declare, runs an action marked `confirm` only through the confirmation, and refuses
   `--print` and `--expect` (or `--print=…`, `--expect=…`) among a confirm action's arguments,
-  whoever passes them: a page, or an item ID a row action passes. Unasked, the page gets `open {route}` for the item or blocker the user opened and
+  whoever passes them: a page, or an item ID a row action passes. Unasked, the page gets `open {route}` for the item or blocker the user opened,
   `changed {files}` when files in the plugin's state folder change, null when more changed than
-  one event lists. A call holds at most 64 arguments of at most 64 KiB together, and a page runs at most 16
+  one event lists, and `theme {mode}`, `"light"` or `"dark"`, once it is ready and whenever the
+  window switches, which a page passes to `@prompting-time/ui`'s `applyTheme`. A page ignores a
+  type it does not know. A call holds at most 64 arguments of at most 64 KiB together, and a page runs at most 16
   calls at once; a call past either limit gets an `error` at once that names the limit, and nothing runs.
   The page may also send `open_url {id, url}` to open a link in the user's browser. Prompting Time
   opens it only when it is https and its origin (scheme, host, and port) is exactly one of the

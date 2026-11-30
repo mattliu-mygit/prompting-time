@@ -19,4 +19,5 @@ export { changedSettings, fieldKey, formValue, leafFields, rangeError, settingFi
 export { Tabs, type Tab, type TabsProps } from "./Tabs";
 export { Textarea, type TextareaProps } from "./Textarea";
 export { tokens } from "./theme/tokens";
+export { applyTheme, type ThemeMode } from "./themeMode";
 export { parsePatchFiles, type DiffLineAnnotation, type FileContents, type FileDiffMetadata } from "@pierre/diffs";

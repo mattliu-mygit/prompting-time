@@ -126,3 +126,11 @@ in the user's browser only when it is https and its origin is exactly one listed
 `http://github.com/…`, `https://gist.github.com/…`, and `https://github.com.example/…`. Write each
 origin as a browser does: lowercase, no path or trailing slash, and no port 443. The page gets
 `result` with `json: null` once the URL is handed to the browser, or `error` with the reason.
+
+Prompting Time shows light or dark, as the user chose in Appearance or as macOS is. Once the page
+sends `ready`, and again each time that changes, the page gets `theme {mode}`, where `mode` is
+`"light"` or `"dark"`. A page that uses `@prompting-time/ui` passes `mode` to its `applyTheme`,
+which sets `data-theme` on the page's root element; the package's CSS reads it, and follows the
+system's light or dark setting until the first `theme` arrives. A page ignores a message type it
+does not know, so Prompting Time can add types like `theme` within protocol 2 without breaking
+older pages.

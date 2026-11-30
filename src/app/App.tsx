@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, Match, onSettled, Show, Switch, untrack } from "solid-js";
-import { CloseIcon, CommandPalette, ConfirmDialog, EllipsisIcon, FilterIcon, IconButton, Menu, PanelRightIcon, PlusIcon, SearchIcon, StatusDot, type Status } from "@prompting-time/ui";
+import { applyTheme, CloseIcon, CommandPalette, ConfirmDialog, ContrastIcon, EllipsisIcon, FilterIcon, IconButton, Menu, PanelRightIcon, PlusIcon, SearchIcon, StatusDot, type Status, type ThemeMode } from "@prompting-time/ui";
 import type { MenuBarCommand, PluginSnapshot, PluginSource, ProviderId } from "../bridge/types";
 import { ACTIONS, messageOf, runPluginAction } from "../features/agents/actions";
 import { AgentScreen } from "../features/agents/AgentScreen";
@@ -23,6 +23,7 @@ import { BulkBar } from "../features/work/BulkBar";
 import { NewConversationDialog } from "./NewConversationDialog";
 import { readSidebarWidth, SidebarResizer } from "./SidebarResizer";
 import { createSnapshot, selectVisibleConversations, type AppSnapshot, type AppStore, type StatusFilter } from "./store";
+import { readThemeChoice, saveThemeChoice, SYSTEM_DARK, type ThemeChoice } from "./theme";
 
 const statusOptions: Array<{ value: StatusFilter; label: string }> = [
   { value: "all", label: "All statuses" },
@@ -36,6 +37,11 @@ const statusOptions: Array<{ value: StatusFilter; label: string }> = [
 ];
 const providerNames: Record<ProviderId, string> = { codex: "Codex", claude: "Claude" };
 const NARROW_INSPECTOR = "(max-width: 72rem)";
+const themeOptions: Array<{ value: ThemeChoice; label: string; description?: string }> = [
+  { value: "system", label: "System", description: "Follows macOS" },
+  { value: "light", label: "Light" },
+  { value: "dark", label: "Dark" },
+];
 
 /** A short note at the bottom of the window about what a row action did, an alert when it failed, with Undo when it can be undone. */
 type Notice = { text: string; alert?: boolean; undo?: () => void };
@@ -99,6 +105,14 @@ export function App(props: { store: AppStore }) {
   const [query, setQuery] = createSignal("");
   // Whether the background agents show in the macOS menu bar, which the palette turns off and on.
   const [menuBarEnabled, setMenuBarEnabled] = createSignal(readMenuBarEnabled());
+  // Light or dark: the user's choice in Appearance, or macOS's while they choose System.
+  const [themeChoice, setThemeChoice] = createSignal(readThemeChoice());
+  const [systemDark, setSystemDark] = createSignal(typeof window.matchMedia === "function" && window.matchMedia(SYSTEM_DARK).matches);
+  const themeMode = (): ThemeMode => {
+    const choice = themeChoice();
+    return choice === "system" ? (systemDark() ? "dark" : "light") : choice;
+  };
+  createEffect(themeMode, applyTheme);
   let inspectorTrigger: HTMLButtonElement | undefined;
   let newConversationTrigger: HTMLButtonElement | undefined;
   let inspectorClose: HTMLButtonElement | undefined;
@@ -429,13 +443,27 @@ export function App(props: { store: AppStore }) {
     queueMicrotask(() => inspectorTrigger?.focus());
   }
 
+  function chooseTheme(choice: ThemeChoice) {
+    setThemeChoice(choice);
+    saveThemeChoice(choice);
+  }
+
+  /** ⇧⌘L: light while the window is dark, else dark. */
+  function switchTheme() {
+    chooseTheme(themeMode() === "dark" ? "light" : "dark");
+  }
+
   onSettled(() => {
     void store.initialize();
     const query = typeof window.matchMedia === "function" ? window.matchMedia(NARROW_INSPECTOR) : null;
     const updateNarrow = () => setNarrow(query?.matches ?? false);
     query?.addEventListener("change", updateNarrow);
-    // ⌘K (or Ctrl+K) toggles the palette and ⌘J (or Ctrl+J) jumps to the next item waiting on you,
-    // also while typing. Composition input and held keys do nothing.
+    const darkQuery = typeof window.matchMedia === "function" ? window.matchMedia(SYSTEM_DARK) : null;
+    const updateSystemDark = () => setSystemDark(darkQuery?.matches ?? false);
+    darkQuery?.addEventListener("change", updateSystemDark);
+    // ⌘K (or Ctrl+K) toggles the palette, ⌘J (or Ctrl+J) jumps to the next item waiting on you, and
+    // ⇧⌘L (or Shift+Ctrl+L) switches light and dark, also while typing. Composition input and held
+    // keys do nothing.
     const onKeyDown = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.isComposing || event.keyCode === 229 || event.repeat) return;
       const key = event.key.toLowerCase();
@@ -445,6 +473,9 @@ export function App(props: { store: AppStore }) {
       } else if (key === "j" && snapshot().phase === "ready" && !paletteOpen() && !overlay()) {
         event.preventDefault();
         jumpToNextWaiting();
+      } else if (key === "l" && event.shiftKey) {
+        event.preventDefault();
+        switchTheme();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -452,6 +483,7 @@ export function App(props: { store: AppStore }) {
     return () => {
       clearTimeout(noticeTimer);
       query?.removeEventListener("change", updateNarrow);
+      darkQuery?.removeEventListener("change", updateSystemDark);
       window.removeEventListener("keydown", onKeyDown);
       stopMenuBar();
     };
@@ -576,6 +608,12 @@ export function App(props: { store: AppStore }) {
             <IconButton label="Search (⌘K)" disabled={!paletteAvailable()} onClick={() => setPaletteOpen(true)}>
               <SearchIcon />
             </IconButton>
+            <Menu
+              label="Appearance (⇧⌘L switches light and dark)"
+              icon={<ContrastIcon />}
+              items={themeOptions.map((option) => ({ ...option, type: "radio" as const, checked: option.value === themeChoice() }))}
+              onSelect={(value) => chooseTheme(value as ThemeChoice)}
+            />
             <Show when={folded()}>{newConversationButton()}</Show>
             <IconButton
               ref={inspectorTrigger}
@@ -725,6 +763,7 @@ export function App(props: { store: AppStore }) {
                           <PluginPage
                             plugin={plugin()}
                             target={target()}
+                            theme={themeMode()}
                             actions={store.pluginActions}
                             onPluginFilesChange={(listener) => store.onPluginFilesChange(listener)}
                           />
@@ -932,6 +971,8 @@ export function App(props: { store: AppStore }) {
                 { id: "command:sidebar", label: folded() ? "Unfold All work" : "Fold All work" },
                 ...INSTALL_ITEMS.map((item) => ({ id: `command:install-${item.value}`, label: `Add plugin: ${item.label}` })),
                 { id: "command:menu-bar", label: menuBarEnabled() ? "Hide plugins from the menu bar" : "Show plugins in the menu bar" },
+                { id: "command:theme-switch", label: themeMode() === "dark" ? "Switch to light mode (⇧⌘L)" : "Switch to dark mode (⇧⌘L)" },
+                { id: "command:theme-system", label: "Appearance: System, which follows macOS", disabled: themeChoice() === "system" },
                 { id: "command:inspector", label: inspectorOpen() ? "Hide inspector" : "Show inspector" },
                 {
                   id: "command:message",
@@ -963,6 +1004,8 @@ export function App(props: { store: AppStore }) {
               setMenuBarEnabled(enabled);
               saveMenuBarEnabled(enabled);
             }
+            else if (id === "command:theme-switch") switchTheme();
+            else if (id === "command:theme-system") chooseTheme("system");
             else if (id.startsWith("command:install-")) void startInstall(id.slice("command:install-".length) as InstallKind);
           }}
         />

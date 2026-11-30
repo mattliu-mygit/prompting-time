@@ -308,6 +308,30 @@ describe("the page host", () => {
     expect(page.posted).toHaveLength(3);
   });
 
+  it("sends the theme once the page is ready, before the route, again when it changes, and again when the page loads again", async () => {
+    const page = setup();
+    page.host.theme("dark");
+    page.host.open("/runs/run-74c91b1d");
+    expect(page.posted).toEqual([]);
+    await page.send({ version: 2, type: "ready" });
+    expect(page.posted).toEqual([
+      { version: 2, type: "theme", mode: "dark" },
+      { version: 2, type: "open", route: "/runs/run-74c91b1d" },
+    ]);
+
+    page.host.theme("light");
+    expect(page.posted.at(-1)).toEqual({ version: 2, type: "theme", mode: "light" });
+    await page.send({ version: 2, type: "ready" });
+    expect(page.posted.slice(-2)).toEqual([
+      { version: 2, type: "theme", mode: "light" },
+      { version: 2, type: "open", route: "/runs/run-74c91b1d" },
+    ]);
+
+    page.host.dispose();
+    page.host.theme("dark");
+    expect(page.posted).toHaveLength(5);
+  });
+
   it("forwards the plugin's changed files once the page is ready, and nothing after it goes", async () => {
     const page = setup();
     page.host.filesChanged(["runs/run-1/run.json"]);
