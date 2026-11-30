@@ -103,6 +103,10 @@ pub struct Page {
     /// The page protocol the page speaks. PT speaks only protocol 2, in which the page runs the
     /// manifest's actions itself.
     pub protocol: u32,
+    /// The origins, such as `https://github.com`, whose URLs the page may ask PT to open in the
+    /// user's browser. PT opens no other URL for the page.
+    #[serde(default)]
+    pub open_urls: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -198,6 +202,17 @@ impl Manifest {
                 "page.entry names {:?}, which must be in a folder of its own inside the plugin's folder, such as page/dist/index.html",
                 self.page.entry
             ));
+        }
+        let mut origins = HashSet::new();
+        for origin in &self.page.open_urls {
+            if !is_https_origin(origin) {
+                return invalid(format!(
+                    "page.open_urls names {origin:?}, which must be an https origin with nothing after the host or port, such as https://github.com"
+                ));
+            }
+            if !origins.insert(origin.as_str()) {
+                return invalid(format!("page.open_urls names {origin} twice"));
+            }
         }
         check_relative("settings", &self.settings)?;
         let mut names = HashSet::new();
@@ -333,6 +348,32 @@ fn is_id(text: &str) -> bool {
         && characters.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
+/// An origin as a browser writes it, so the page's URLs compare to it exactly: `https://`, a
+/// lowercase host of dot-separated labels, and an optional port other than 443, which a browser
+/// leaves out. No user, path, query, or trailing slash.
+fn is_https_origin(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix("https://") else {
+        return false;
+    };
+    let (host, port) = match rest.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (rest, None),
+    };
+    let label = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    };
+    let port_ok = port.is_none_or(|port| {
+        !port.is_empty()
+            && !port.starts_with('0')
+            && port.chars().all(|c| c.is_ascii_digit())
+            && port.parse::<u16>().is_ok_and(|number| number != 443)
+    });
+    host.split('.').all(label) && port_ok
+}
+
 fn is_version(text: &str) -> bool {
     let parts: Vec<&str> = text.split('.').collect();
     parts.len() == 3
@@ -431,6 +472,18 @@ mod tests {
     }
 
     #[test]
+    fn a_page_opens_only_the_origins_it_declares() {
+        assert!(parse(&whooper_like()).unwrap().page.open_urls.is_empty());
+        let mut manifest = whooper_like();
+        manifest["page"]["open_urls"] =
+            serde_json::json!(["https://github.com", "https://git.example-1.test:8443"]);
+        assert_eq!(
+            parse(&manifest).unwrap().page.open_urls,
+            vec!["https://github.com", "https://git.example-1.test:8443"]
+        );
+    }
+
+    #[test]
     fn manifests_that_break_a_rule_are_refused_with_the_rule() {
         type Change = fn(&mut serde_json::Value);
         let cases: Vec<(&str, Change)> = vec![
@@ -468,6 +521,34 @@ mod tests {
             ("page protocol 2", |m| m["page"]["protocol"] = 0.into()),
             ("page protocol 2", |m| m["page"]["protocol"] = 1.into()),
             ("page protocol 2", |m| m["page"]["protocol"] = 3.into()),
+            ("https origin", |m| {
+                m["page"]["open_urls"] = serde_json::json!(["http://github.com"])
+            }),
+            ("https origin", |m| {
+                m["page"]["open_urls"] = serde_json::json!(["https://github.com/"])
+            }),
+            ("https origin", |m| {
+                m["page"]["open_urls"] = serde_json::json!(["https://github.com/org"])
+            }),
+            ("https origin", |m| {
+                m["page"]["open_urls"] = serde_json::json!(["https://GitHub.com"])
+            }),
+            ("https origin", |m| {
+                m["page"]["open_urls"] = serde_json::json!(["https://user@github.com"])
+            }),
+            ("https origin", |m| {
+                m["page"]["open_urls"] = serde_json::json!(["https://github.com:443"])
+            }),
+            ("https origin", |m| {
+                m["page"]["open_urls"] = serde_json::json!(["https://github..com"])
+            }),
+            ("https origin", |m| {
+                m["page"]["open_urls"] = serde_json::json!(["https://"])
+            }),
+            ("twice", |m| {
+                m["page"]["open_urls"] =
+                    serde_json::json!(["https://github.com", "https://github.com"])
+            }),
             ("two actions", |m| {
                 let copy = m["actions"][0].clone();
                 m["actions"].as_array_mut().unwrap().push(copy);

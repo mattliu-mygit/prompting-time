@@ -28,7 +28,8 @@ fn manifest() -> Value {
             { "command": "devin", "purpose": "Runs jobs.",
               "only_when": { "setting": "jobs", "value": "devin" } }
         ],
-        "page": { "entry": "page/dist/index.html", "protocol": 2 },
+        "page": { "entry": "page/dist/index.html", "protocol": 2,
+                  "open_urls": ["https://github.com", "https://git.example.test:8443"] },
         "status": {
             "format": 2,
             "groups": [{ "id": "failed", "title": "Run failed", "needs_you": true, "order": 1 }],
@@ -66,6 +67,24 @@ fn the_manifest_schema_agrees_with_what_prompting_time_reads() {
             m["page"]["entry"] = "/page/index.html".into()
         }),
         ("page protocol 1", |m| m["page"]["protocol"] = 1.into()),
+        ("an http origin to open", |m| {
+            m["page"]["open_urls"] = json!(["http://github.com"])
+        }),
+        ("an origin to open with a path", |m| {
+            m["page"]["open_urls"] = json!(["https://github.com/org"])
+        }),
+        ("an origin to open with a trailing slash", |m| {
+            m["page"]["open_urls"] = json!(["https://github.com/"])
+        }),
+        ("an origin to open with port 443", |m| {
+            m["page"]["open_urls"] = json!(["https://github.com:443"])
+        }),
+        ("an uppercase origin to open", |m| {
+            m["page"]["open_urls"] = json!(["https://GitHub.com"])
+        }),
+        ("a repeated origin to open", |m| {
+            m["page"]["open_urls"] = json!(["https://github.com", "https://github.com"])
+        }),
         ("a prerequisite path", |m| {
             m["prerequisites"][0]["command"] = "bin/gh".into()
         }),

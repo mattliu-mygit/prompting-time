@@ -470,6 +470,11 @@ export type PluginSnapshot = {
 	 *  another plugin's page from loading the page in its own frame.
 	 */
 	pageUrl: string,
+	/**
+	 *  The origins whose URLs the page may ask Prompting Time to open in the user's browser, such
+	 *  as "https://github.com": the manifest's `page.open_urls`.
+	 */
+	openUrls: string[],
 	actions: PluginAction[],
 	prerequisites: PluginPrerequisite[],
 	/**

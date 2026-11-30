@@ -90,6 +90,7 @@ const plugin: PluginSnapshot = {
   stateFolder: "/synthetic/state/whooper",
   settingsSchema: JSON.stringify(schema),
   pageUrl: "/plugin-page/index.html",
+  openUrls: [],
   actions: [
     { name: "status", title: "Status", description: "Prints the status as JSON.", confirm: false },
     ...(agentsScenario === "reviews" ? [] : [{ name: "round", title: "Poll now", description: "Runs a round now. Posts nothing.", confirm: false }]),

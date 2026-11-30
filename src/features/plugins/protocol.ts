@@ -5,7 +5,9 @@
  * object with `version: 2`, `type`, and only the fields its type lists; Prompting Time drops a
  * message from the page that does not fit, and runs nothing for it.
  *
- * Page to host: `ready`, once the page listens; and `call`, which runs one of the manifest's
+ * Page to host: `ready`, once the page listens; `open_url`, which opens `url` in the user's browser
+ * when it is https and its origin is one of the manifest's `page.open_urls`, and answers with
+ * `result` (json null) or `error`, with the message's `id` as `reply_to`; and `call`, which runs one of the manifest's
  * actions with `args` after the action's own command. Prompting Time confirms first when the
  * action is marked `confirm`, and answers with `result` (what the action printed, as JSON when it
  * is JSON, else as text) or `error`, each with the call's `id` as `reply_to`. A `result` holds the
@@ -31,7 +33,8 @@ export const MAX_CALLS_IN_FLIGHT = 16;
 
 export type PageMessage =
   | { version: typeof PROTOCOL_VERSION; type: "ready" }
-  | { version: typeof PROTOCOL_VERSION; type: "call"; id: number; action: string; args: string[] };
+  | { version: typeof PROTOCOL_VERSION; type: "call"; id: number; action: string; args: string[] }
+  | { version: typeof PROTOCOL_VERSION; type: "open_url"; id: number; url: string };
 
 /**
  * How far a call that failed got: "cancelled" when the user cancelled the confirmation, "preview"
@@ -61,6 +64,7 @@ export type HostMessage = HostUpdate & { version: typeof PROTOCOL_VERSION };
 const MESSAGE_FIELDS: Record<PageMessage["type"], readonly string[]> = {
   ready: ["version", "type"],
   call: ["version", "type", "id", "action", "args"],
+  open_url: ["version", "type", "id", "url"],
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -78,5 +82,6 @@ export function readPageMessage(data: unknown): PageMessage | null {
   const fields = MESSAGE_FIELDS[data.type as PageMessage["type"]];
   if (Object.keys(data).length !== fields.length || !fields.every((field) => Object.hasOwn(data, field))) return null;
   if (data.type === "call" && !(Number.isSafeInteger(data.id) && typeof data.action === "string" && data.action !== "" && fitsArgs(data.args))) return null;
+  if (data.type === "open_url" && !(Number.isSafeInteger(data.id) && typeof data.url === "string")) return null;
   return data as unknown as PageMessage;
 }

@@ -6,8 +6,12 @@ import { createPageHost } from "./pageHost";
 import { MAX_CALL_ARGS, MAX_CALL_ARGS_LENGTH, MAX_CALLS_IN_FLIGHT, readPageMessage } from "./protocol";
 
 const call = (id: number, action: string, args: string[] = []) => ({ version: 2, type: "call", id, action, args });
+const openUrl = (id: number, url: string) => ({ version: 2, type: "open_url", id, url });
 
-function setup(confirm: (action: string, args: readonly string[]) => Promise<ConfirmOutcome> = async () => ({ stage: "run", result: actionResult({ stdout: "deleted\n" }) })) {
+function setup(
+  confirm: (action: string, args: readonly string[]) => Promise<ConfirmOutcome> = async () => ({ stage: "run", result: actionResult({ stdout: "deleted\n" }) }),
+  openUrls: string[] = [],
+) {
   const posted: Record<string, unknown>[] = [];
   let release = () => {};
   const hanging = new Promise<PluginActionResult>((resolve) => {
@@ -30,14 +34,17 @@ function setup(confirm: (action: string, args: readonly string[]) => Promise<Con
     }
   });
   const confirmSpy = vi.fn(confirm);
+  const opened = vi.fn(async (url: string) => {
+    if (url.includes("unopenable")) throw new Error("Prompting Time could not complete the request.");
+  });
   const host = createPageHost({
-    plugin: () => fixtureV2Plugin(),
-    actions: { pluginRequest, savePluginSettings: vi.fn() },
+    plugin: () => fixtureV2Plugin({ openUrls }),
+    actions: { pluginRequest, savePluginSettings: vi.fn(), openUrl: opened },
     post: (message) => posted.push(message),
     confirm: confirmSpy,
   });
   return {
-    host, posted, pluginRequest, confirm: confirmSpy,
+    host, posted, pluginRequest, confirm: confirmSpy, opened,
     /** Ends every call that hangs. */
     release: () => release(),
     /** Sends a message from the page and waits for what it starts. */
@@ -53,6 +60,7 @@ describe("page protocol 2 messages", () => {
     expect(readPageMessage({ version: 2, type: "ready" })).toEqual({ version: 2, type: "ready" });
     expect(readPageMessage(call(1, "rerun", ["--item", "run-1"]))).toEqual(call(1, "rerun", ["--item", "run-1"]));
     expect(readPageMessage(call(2, "status"))).toEqual(call(2, "status"));
+    expect(readPageMessage(openUrl(3, "https://github.com/"))).toEqual(openUrl(3, "https://github.com/"));
   });
 
   it("refuses a message that does not fit, including one with too many or too long arguments", () => {
@@ -79,6 +87,11 @@ describe("page protocol 2 messages", () => {
       { ...call(1, "rerun"), args: ["--item", 1] },
       call(1, "rerun", Array.from({ length: MAX_CALL_ARGS + 1 }, () => "x")),
       call(1, "rerun", ["x".repeat(MAX_CALL_ARGS_LENGTH), "y"]),
+      { version: 2, type: "open_url", id: 1 },
+      { version: 2, type: "open_url", url: "https://github.com/" },
+      { ...openUrl(1, "https://github.com/"), extra: true },
+      { ...openUrl(1, "https://github.com/"), id: "1" },
+      { ...openUrl(1, "https://github.com/"), url: ["https://github.com/"] },
     ]) {
       expect(readPageMessage(message), JSON.stringify(message)?.slice(0, 80)).toBeNull();
     }
@@ -207,6 +220,56 @@ describe("the page host", () => {
     answer = { stage: "preview", error: "Prompting Time could not start fixture-runs." };
     await page.send(call(4, "delete", ["--item", "run-1"]));
     expect(page.posted.at(-1)).toEqual({ version: 2, type: "error", reply_to: 4, message: "Prompting Time could not start fixture-runs.", stage: "preview" });
+  });
+
+  it("opens a URL whose origin the manifest lists, and answers with null", async () => {
+    const page = setup(undefined, ["https://github.com", "https://git.example.test:8443"]);
+    await page.send(openUrl(1, "https://github.com/synthetic-org/repo/pull/74"));
+    await page.send(openUrl(2, "https://git.example.test:8443/a?b=c#d"));
+    // A browser leaves out the default port, so it names the same origin.
+    await page.send(openUrl(3, "https://github.com:443/synthetic-org"));
+    expect(page.opened.mock.calls).toEqual([
+      ["https://github.com/synthetic-org/repo/pull/74"],
+      ["https://git.example.test:8443/a?b=c#d"],
+      ["https://github.com/synthetic-org"],
+    ]);
+    expect(page.posted).toEqual([
+      { version: 2, type: "result", reply_to: 1, json: null },
+      { version: 2, type: "result", reply_to: 2, json: null },
+      { version: 2, type: "result", reply_to: 3, json: null },
+    ]);
+    expect(page.pluginRequest).not.toHaveBeenCalled();
+  });
+
+  it("refuses a URL that is not https, not a URL, or of an origin the manifest does not list, and opens nothing", async () => {
+    const page = setup(undefined, ["https://github.com"]);
+    const refusals: [string, string][] = [
+      ["https://gist.github.com/x", "Fixture runs's manifest does not list https://gist.github.com in page.open_urls, so Prompting Time did not open it."],
+      ["https://github.com.evil.test/x", "Fixture runs's manifest does not list https://github.com.evil.test in page.open_urls, so Prompting Time did not open it."],
+      ["https://github.com@evil.test/x", "Fixture runs's manifest does not list https://evil.test in page.open_urls, so Prompting Time did not open it."],
+      ["https://github.com:8443/x", "Fixture runs's manifest does not list https://github.com:8443 in page.open_urls, so Prompting Time did not open it."],
+      ["http://github.com/x", "Prompting Time opens only https URLs, not http: ones."],
+      ["javascript:alert(1)", "Prompting Time opens only https URLs, not javascript: ones."],
+      ["file:///etc/hosts", "Prompting Time opens only https URLs, not file: ones."],
+      ["github.com/x", "Prompting Time opens only a full https URL, and \"github.com/x\" is not a URL."],
+      ["", "Prompting Time opens only a full https URL, and \"\" is not a URL."],
+    ];
+    for (const [index, [url]] of refusals.entries()) await page.send(openUrl(index + 1, url));
+    expect(page.posted).toEqual(refusals.map(([, message], index) => ({ version: 2, type: "error", reply_to: index + 1, message })));
+    expect(page.opened).not.toHaveBeenCalled();
+  });
+
+  it("opens no URL for a plugin whose manifest lists no origin, and says when opening failed", async () => {
+    const undeclared = setup();
+    await undeclared.send(openUrl(1, "https://github.com/x"));
+    expect(undeclared.posted).toEqual([
+      { version: 2, type: "error", reply_to: 1, message: "Fixture runs's manifest does not list https://github.com in page.open_urls, so Prompting Time did not open it." },
+    ]);
+    expect(undeclared.opened).not.toHaveBeenCalled();
+
+    const failing = setup(undefined, ["https://github.com"]);
+    await failing.send(openUrl(2, "https://github.com/unopenable"));
+    expect(failing.posted).toEqual([{ version: 2, type: "error", reply_to: 2, message: "Prompting Time could not complete the request." }]);
   });
 
   it("sends the opened route once the page is ready, and again when it loads again", async () => {

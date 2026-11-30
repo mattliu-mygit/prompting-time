@@ -249,6 +249,11 @@ export function savePluginSettings(request: SavePluginSettingsRequest): Promise<
   return call("save_plugin_settings", { request });
 }
 
+/** Opens the URL in the user's browser with Tauri's opener, which the app's capability allows for https. */
+export function openUrl(url: string): Promise<void> {
+  return call("plugin:opener|open_url", { url });
+}
+
 export function stopPlugin(request: PluginNameRequest): Promise<PluginSnapshot> {
   return call("stop_plugin", { request });
 }

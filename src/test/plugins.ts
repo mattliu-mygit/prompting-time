@@ -3,12 +3,13 @@ import type { AppApi } from "../app/store";
 import type { PluginActionResult, PluginSnapshot } from "../bridge/types";
 
 /** The plugin half of a fake bridge with no plugins installed, for tests about other things. */
-export function noPlugins(): Pick<AppApi, "listPlugins" | "installPlugin" | "pluginRequest" | "savePluginSettings" | "pickPluginFolder" | "pickPluginArchive" | "stopPlugin" | "startPlugin" | "readPluginLog" | "updateMenuBar" | "listenToMenuBar"> {
+export function noPlugins(): Pick<AppApi, "listPlugins" | "installPlugin" | "pluginRequest" | "savePluginSettings" | "openUrl" | "pickPluginFolder" | "pickPluginArchive" | "stopPlugin" | "startPlugin" | "readPluginLog" | "updateMenuBar" | "listenToMenuBar"> {
   return {
     listPlugins: vi.fn().mockResolvedValue([]),
     installPlugin: vi.fn(),
     pluginRequest: vi.fn(),
     savePluginSettings: vi.fn(),
+    openUrl: vi.fn(),
     pickPluginFolder: vi.fn().mockResolvedValue(null),
     pickPluginArchive: vi.fn().mockResolvedValue(null),
     stopPlugin: vi.fn(),
@@ -102,6 +103,7 @@ export function fixturePlugin(overrides: Partial<PluginSnapshot> = {}): PluginSn
     stateFolder: "/synthetic/state/whooper",
     settingsSchema: fixtureSchema,
     pageUrl: "pt-plugin://whooper/index.html",
+    openUrls: [],
     actions: [
       { name: "status", title: "Status", description: "Prints the status as JSON.", confirm: false },
       { name: "get-settings", title: "Read settings", description: "Prints the settings as JSON.", confirm: false },
@@ -132,6 +134,7 @@ export function fixtureV2Plugin(overrides: Partial<PluginSnapshot> = {}): Plugin
     folder: "/synthetic/plugins/fixture-runs",
     stateFolder: "/synthetic/state/fixture-runs",
     pageUrl: "pt-plugin://fixture-runs/index.html",
+    openUrls: [],
     actions: [
       { name: "status", title: "Status", description: "Prints status format 2.", confirm: false },
       { name: "rerun", title: "Rerun", description: "Runs the evaluation again.", confirm: false },

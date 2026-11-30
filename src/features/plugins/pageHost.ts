@@ -4,7 +4,7 @@ import type { ConfirmOutcome } from "../agents/ConfirmActionDialog";
 import { MAX_CALLS_IN_FLIGHT, PROTOCOL_VERSION, readPageMessage, type ActionFailure, type ActionStage, type HostMessage, type HostUpdate } from "./protocol";
 
 export type PageHostOptions = {
-  /** The plugin's latest snapshot: its title and declared actions, each with its confirm flag. */
+  /** The plugin's latest snapshot: its title, declared actions, each with its confirm flag, and the origins its page may open. */
   plugin(): PluginSnapshot;
   actions: PluginActions;
   /** Sends a message to the page's frame. */
@@ -59,6 +59,27 @@ export function createPageHost(options: PageHostOptions): PageHost {
     if (!disposed) options.post({ ...update, version: PROTOCOL_VERSION });
   }
 
+  /**
+   * Opens `text` in the user's browser when it is an https URL whose origin the manifest's
+   * `page.open_urls` lists exactly; `https://github.com` allows `https://github.com/org/repo/pull/7`
+   * and not `https://gist.github.com/…`. Refuses anything else with the reason.
+   */
+  async function openUrl(text: string): Promise<null> {
+    const plugin = options.plugin();
+    let url: URL;
+    try {
+      url = new URL(text);
+    } catch {
+      throw new Error(`Prompting Time opens only a full https URL, and ${JSON.stringify(text.slice(0, 200))} is not a URL.`);
+    }
+    if (url.protocol !== "https:") throw new Error(`Prompting Time opens only https URLs, not ${url.protocol} ones.`);
+    if (!plugin.openUrls.includes(url.origin)) {
+      throw new Error(`${plugin.title}'s manifest does not list ${url.origin} in page.open_urls, so Prompting Time did not open it.`);
+    }
+    await options.actions.openUrl(url.href);
+    return null;
+  }
+
   async function call(name: string, args: string[]): Promise<unknown> {
     const plugin = options.plugin();
     const action = plugin.actions.find((item) => item.name === name);
@@ -110,6 +131,13 @@ export function createPageHost(options: PageHostOptions): PageHost {
         // A page that loads again starts at its own start, so it hears the open route again.
         ready = true;
         if (route !== null) post({ type: "open", route });
+        return;
+      }
+      if (message.type === "open_url") {
+        openUrl(message.url).then(
+          (json) => post({ type: "result", reply_to: message.id, json }),
+          (reason) => post({ type: "error", reply_to: message.id, message: reason instanceof Error ? reason.message : "Prompting Time could not open the URL." }),
+        );
         return;
       }
       if (inFlight >= MAX_CALLS_IN_FLIGHT) {

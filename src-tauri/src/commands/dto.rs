@@ -920,6 +920,9 @@ pub struct PluginSnapshot {
     /// "pt-plugin://whooper/index.html?pt=<token>". The token, which only this URL carries, keeps
     /// another plugin's page from loading the page in its own frame.
     pub page_url: String,
+    /// The origins whose URLs the page may ask Prompting Time to open in the user's browser, such
+    /// as "https://github.com": the manifest's `page.open_urls`.
+    pub open_urls: Vec<String>,
     pub actions: Vec<PluginAction>,
     pub prerequisites: Vec<PluginPrerequisite>,
     /// Why the settings that decide which programs are needed could not be read; the plugin

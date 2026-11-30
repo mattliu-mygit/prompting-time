@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/mattliu-mygit/prompting-time/docs/prompting-time-plugin.schema.json",
   "title": "Prompting Time plugin manifest, version 1",
-  "description": "What Prompting Time reads from a plugin's prompting-time-plugin.json to install, check, start, configure, and show it. docs/plugin-contract.md says what Prompting Time expects of the commands it names. Paths are relative to the plugin's folder and stay inside it: no leading /, and no . or .. component. Prompting Time also checks what a schema cannot: that the start command and every action's command are executable files, that the settings file holds a JSON object, that action names are unique, that a manifest with a prerequisite's only_when has a get-settings action, and that status.item_actions name declared actions.",
+  "description": "What Prompting Time reads from a plugin's prompting-time-plugin.json to install, check, start, configure, and show it. docs/plugin-contract.md says what Prompting Time expects of the commands it names. Paths are relative to the plugin's folder and stay inside it: no leading /, and no . or .. component. Prompting Time also checks what a schema cannot: that the start command and every action's command are executable files, that the settings file holds a JSON object, that action names are unique, that a manifest with a prerequisite's only_when has a get-settings action, that status.item_actions name declared actions, and that a port in page.open_urls is at most 65535.",
   "type": "object",
   "required": ["manifest_version", "name", "title", "version", "description", "start", "prerequisites", "page", "settings", "actions"],
   "additionalProperties": false,
@@ -56,6 +56,16 @@
         "protocol": {
           "description": "The page protocol the page speaks: 2, in which the page runs the manifest's actions itself.",
           "const": 2
+        },
+        "open_urls": {
+          "description": "The origins whose URLs the page may ask Prompting Time to open in the user's browser with open_url, such as https://github.com. Prompting Time opens a URL only when it is https and its origin is one of these exactly, and no URL when the key is absent. Write each as a browser writes an origin: https://, a lowercase host, and a port only when it is not 443, with no path or trailing slash.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^https://[a-z0-9-]+(\\.[a-z0-9-]+)*(:[1-9][0-9]{0,4})?$",
+            "not": { "pattern": ":443$" }
+          }
         }
       }
     },

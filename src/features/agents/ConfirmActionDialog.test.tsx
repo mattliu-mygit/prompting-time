@@ -20,7 +20,7 @@ function renderConfirmation(...answers: PluginActionResult[]) {
       plugin={fixturePlugin()}
       action="submit"
       args={["run-1"]}
-      actions={{ pluginRequest, savePluginSettings: vi.fn() }}
+      actions={{ pluginRequest, savePluginSettings: vi.fn(), openUrl: vi.fn() }}
       onClose={onClose}
     />
   ));
@@ -97,7 +97,7 @@ describe("confirming a plugin action", () => {
   it("closes with the reason when Prompting Time could not run the preview", async () => {
     const pluginRequest = vi.fn<(request: PluginActionRequest) => Promise<PluginActionResult>>().mockRejectedValue(new Error("Whooper is not installed."));
     const onClose = vi.fn();
-    render(() => <ConfirmActionDialog plugin={fixturePlugin()} action="submit" args={["run-1"]} actions={{ pluginRequest, savePluginSettings: vi.fn() }} onClose={onClose} />);
+    render(() => <ConfirmActionDialog plugin={fixturePlugin()} action="submit" args={["run-1"]} actions={{ pluginRequest, savePluginSettings: vi.fn(), openUrl: vi.fn() }} onClose={onClose} />);
     expect(await screen.findByRole("alert")).toHaveTextContent("Whooper is not installed.");
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     await waitFor(() => expect(onClose).toHaveBeenCalledExactlyOnceWith({ stage: "preview", error: "Whooper is not installed." }));

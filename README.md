@@ -288,6 +288,11 @@ checks, starts, and stops them, and the window shows them.
   `changed {files}` when files in the plugin's state folder change, null when more changed than
   one event lists. A call holds at most 64 arguments of at most 64 KiB together, and a page runs at most 16
   calls at once; one past that gets an `error` at once.
+  The page may also send `open_url {id, url}` to open a link in the user's browser. Prompting Time
+  opens it only when it is https and its origin (scheme, host, and port) is exactly one of the
+  manifest's `page.open_urls`, such as `"open_urls": ["https://github.com"]`, and answers
+  `result {reply_to, json: null}`; anything else, including any URL from a manifest that lists no
+  origins, gets an `error {reply_to, message}` and opens nothing.
 - **Status format 2.** A plugin whose manifest has a `status` key, `{"format": 2, "groups": [{"id",
   "title", "needs_you", "order"}], "item_actions": [...]}`, prints the format in
   [`docs/plugin-status-v2.schema.json`](docs/plugin-status-v2.schema.json) from its `status` action:

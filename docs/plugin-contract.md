@@ -117,3 +117,11 @@ cannot load another plugin's page, and another of its own HTML files loads only 
 query. SVG files run no script, also when opened as a document. Build the page as one HTML file with relative asset paths (Vite's `base: "./"`). The page speaks page protocol 2, which the README's Page messages describe:
 each call holds at most 64 arguments of at most 64 KiB together, at most 16 of a page's calls run at
 once, and a call whose output passes 8 MiB gets an error instead of a cut-off part.
+
+The frame cannot open links itself. A page that links out, such as to a pull request, lists the
+origins it links to in `page.open_urls` and sends `open_url {id, url}`. Prompting Time opens the URL
+in the user's browser only when it is https and its origin is exactly one listed:
+`"open_urls": ["https://github.com"]` allows `https://github.com/org/repo/pull/7` and refuses
+`http://github.com/…`, `https://gist.github.com/…`, and `https://github.com.example/…`. Write each
+origin as a browser does: lowercase, no path or trailing slash, and no port 443. The page gets
+`result` with `json: null` once the URL is handed to the browser, or `error` with the reason.
