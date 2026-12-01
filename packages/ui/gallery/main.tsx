@@ -116,7 +116,7 @@ function Gallery() {
         <header class="gallery-header">
           <div>
             <h1>@prompting-time/ui</h1>
-            <p>Sigil's default preset with Katagami Text and Mono and a night palette; every component reads the theme's variables.</p>
+            <p>Sigil's default preset with Katagami Text and Mono and a night palette for dark mode; every component reads the theme's variables.</p>
           </div>
           <div class="gallery-toolbar">
             <IconButton label="Open on GitHub">

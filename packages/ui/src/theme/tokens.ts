@@ -6,119 +6,119 @@ export const tokens: SigilTokens = {
   "colors": {
     "background": {
       "light": "oklch(1 0 0)",
-      "dark": "oklch(0.2134 0.006 91.6295)"
+      "dark": "oklch(0.1871 0.0043 84.5917)"
     },
     "surface": {
       "light": "oklch(0.9797 0.0026 286.3507)",
-      "dark": "oklch(0.2365 0.0049 67.5895)"
+      "dark": "oklch(0.2488 0.0063 78.2094)"
     },
     "surface-elevated": {
       "light": "oklch(1 0 0)",
-      "dark": "oklch(0.285 0.0056 91.5701)"
+      "dark": "oklch(0.3048 0.0072 95.2966)"
     },
     "surface-sunken": {
       "light": "oklch(0.9563 0.0053 286.2985)",
-      "dark": "oklch(0.1871 0.0043 84.5917)"
+      "dark": "oklch(0.1582 0.0041 106.8627)"
     },
     "primary": {
       "light": "oklch(0.2103 0.0059 285.8851)",
-      "dark": "oklch(0.8206 0.0176 76.0879)"
+      "dark": "oklch(0.9502 0.0176 73.0745)"
     },
     "primary-hover": {
       "light": "oklch(0.2739 0.0055 286.0326)",
-      "dark": "oklch(0.861 0.0174 76.0961)"
+      "dark": "oklch(0.9813 0.0175 81.3328)"
     },
     "primary-muted": {
       "light": "oklch(0.2103 0.0059 285.8851 / 0.1)",
-      "dark": "oklch(0.8206 0.0176 76.0879 / 0.1)"
+      "dark": "oklch(0.9502 0.0176 73.0745 / 0.1)"
     },
     "primary-contrast": {
       "light": "oklch(1 0 0)",
-      "dark": "oklch(0.2134 0.006 91.6295)"
+      "dark": "oklch(0.1871 0.0043 84.5917)"
     },
     "secondary": {
       "light": "oklch(0.9674 0.0013 286.3748)",
-      "dark": "oklch(0.321 0.0054 91.5498)"
+      "dark": "oklch(0.3442 0.007 95.2622)"
     },
     "secondary-hover": {
       "light": "oklch(0.9197 0.004 286.3201)",
-      "dark": "oklch(0.3714 0.0052 91.528)"
+      "dark": "oklch(0.3938 0.0067 95.229)"
     },
     "secondary-muted": {
       "light": "oklch(0.9674 0.0013 286.3748 / 0.6)",
-      "dark": "oklch(0.321 0.0054 91.5498 / 0.6)"
+      "dark": "oklch(0.3442 0.007 95.2622 / 0.6)"
     },
     "accent": {
       "light": "oklch(0.9674 0.0013 286.3748)",
-      "dark": "oklch(0.321 0.0054 91.5498)"
+      "dark": "oklch(0.3442 0.007 95.2622)"
     },
     "accent-hover": {
       "light": "oklch(0.9197 0.004 286.3201)",
-      "dark": "oklch(0.3714 0.0052 91.528)"
+      "dark": "oklch(0.3938 0.0067 95.229)"
     },
     "accent-muted": {
       "light": "oklch(0.9674 0.0013 286.3748 / 0.6)",
-      "dark": "oklch(0.321 0.0054 91.5498 / 0.6)"
+      "dark": "oklch(0.3442 0.007 95.2622 / 0.6)"
     },
     "text": {
       "light": "oklch(0.1473 0.0107 285.0074)",
-      "dark": "oklch(0.8206 0.0176 76.0879)"
+      "dark": "oklch(0.9502 0.0176 73.0745)"
     },
     "text-secondary": {
       "light": "oklch(0.4132 0.0182 285.5764)",
-      "dark": "oklch(0.712 0.0122 71.8502)"
+      "dark": "oklch(0.8041 0.013 75.3456)"
     },
     "text-muted": {
       "light": "oklch(0.637 0.0163 285.9285)",
-      "dark": "oklch(0.6931 0.0101 62.5204)"
+      "dark": "oklch(0.7392 0.0108 58.1594)"
     },
     "text-subtle": {
       "light": "oklch(0.735 0.0157 286.0072)",
-      "dark": "oklch(0.6636 0.0102 62.5095)"
+      "dark": "oklch(0.683 0.0112 67.6385)"
     },
     "text-disabled": {
       "light": "oklch(0.8352 0.011 286.1583)",
-      "dark": "oklch(0.415 0.0098 73.6225)"
+      "dark": "oklch(0.4694 0.0108 78.222)"
     },
     "text-inverse": {
       "light": "oklch(0.9851 0 0)",
-      "dark": "oklch(0.2134 0.006 91.6295)"
+      "dark": "oklch(0.1871 0.0043 84.5917)"
     },
     "border": {
       "light": "oklch(0.638 0.0207 285.7973)",
-      "dark": "oklch(0.3787 0.0068 95.2381)"
+      "dark": "oklch(0.4208 0.007 84.5858)"
     },
     "border-muted": {
       "light": "oklch(0.86 0.011 286.1671)",
-      "dark": "oklch(0.3246 0.0071 95.2782)"
+      "dark": "oklch(0.367 0.0085 97.5574)"
     },
     "border-strong": {
       "light": "oklch(0.6053 0.024 285.6594)",
-      "dark": "oklch(0.4392 0.007 84.5847)"
+      "dark": "oklch(0.4857 0.0083 88.6967)"
     },
     "border-interactive": {
       "light": "oklch(0.2103 0.0059 285.8851)",
-      "dark": "oklch(0.712 0.0122 71.8502)"
+      "dark": "oklch(0.8041 0.013 75.3456)"
     },
-    "success": "light-dark(oklch(0.596 0.1274 163.2254), oklch(0.8291 0.1096 128.2509))",
+    "success": "light-dark(oklch(0.596 0.1274 163.2254), oklch(0.8207 0.1203 148.2061))",
     "success-muted": {
       "light": "oklch(0.9793 0.0207 166.113)",
-      "dark": "oklch(0.2896 0.0358 144.5826)"
+      "dark": "oklch(0.2909 0.0557 147.8464)"
     },
     "warning": "light-dark(oklch(0.6658 0.1574 58.3183), oklch(0.7893 0.1405 70.2513))",
     "warning-muted": {
       "light": "oklch(0.9869 0.0214 95.2774)",
-      "dark": "oklch(0.2838 0.0294 77.255)"
+      "dark": "oklch(0.2804 0.0445 77.9324)"
     },
     "error": "light-dark(oklch(0.5771 0.2152 27.325), oklch(0.6991 0.1447 30.8757))",
     "error-muted": {
       "light": "oklch(0.9705 0.0129 17.3795)",
-      "dark": "oklch(0.2694 0.0412 24.8727)"
+      "dark": "oklch(0.2751 0.0643 24.9929)"
     },
     "info": "light-dark(oklch(0.5461 0.2152 262.8809), oklch(0.7674 0.0347 298.9015))",
     "info-muted": {
       "light": "oklch(0.9705 0.0142 254.6042)",
-      "dark": "oklch(0.2736 0.0208 301.6276)"
+      "dark": "oklch(0.2706 0.032 300.4562)"
     },
     "gradient-start": "oklch(0.2103 0.0059 285.8851)",
     "gradient-end": "oklch(0.5517 0.0138 285.9384)",
@@ -413,11 +413,11 @@ export const tokens: SigilTokens = {
     "padding": "16px",
     "tab-size": "2",
     "selection-bg": "light-dark(rgba(59, 130, 246, 0.2), color-mix(in srgb, var(--s-info) 25%, transparent))",
-    "comment-color": "light-dark(var(--s-text-muted), #a099ad)",
-    "keyword-color": "light-dark(#a855f7, #e0a5bb)",
-    "string-color": "light-dark(#22c55e, #a5c6a4)",
-    "number-color": "light-dark(#eab308, #e8cd81)",
-    "function-color": "light-dark(#3b82f6, #f2b295)"
+    "comment-color": "light-dark(var(--s-text-muted), #aea7bc)",
+    "keyword-color": "light-dark(#a855f7, #e9aec4)",
+    "string-color": "light-dark(#22c55e, #a6c7a4)",
+    "number-color": "light-dark(#eab308, #e9ce81)",
+    "function-color": "light-dark(#3b82f6, #f9b99c)"
   },
   "inputs": {
     "height": "36px",

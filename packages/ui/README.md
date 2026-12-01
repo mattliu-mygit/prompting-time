@@ -6,7 +6,7 @@ Whooper's.
 - **Theme:** Sigil's `default` preset from `@sigil-ui/presets`, with Katagami Text for all text and
   Katagami Mono for code, a night palette for dark mode, and a card border colored with the border
   color instead of the text color. The night palette has warm near-neutral grays with body text at
-  10.1:1 on the background (secondary, muted, and subtle text at 6.9, 6.4, and 5.7:1), its own red,
+  16.0:1 on the background (secondary, muted, and subtle text at 10.1, 8.0, and 6.5:1), its own red,
   orange, and green, a gray-violet for selection and a diff's modified files, and syntax colors in
   rose, sage, gold, and peach. Light mode keeps Sigil's colors. `theme.ts` merges these with
   `mergePresets`, and `@sigil-ui/tokens` compiles the result to CSS variables (`src/theme/sigil.css`)
@@ -69,7 +69,7 @@ into the page's `dist`, so nothing loads from outside the page at run time:
 
 ```json
 "dependencies": {
-  "@prompting-time/ui": "0.2.0",
+  "@prompting-time/ui": "0.2.1",
   "@solidjs/web": "2.0.1",
   "solid-js": "2.0.1"
 }
