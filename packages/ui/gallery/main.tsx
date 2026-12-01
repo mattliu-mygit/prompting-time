@@ -7,6 +7,7 @@ import {
   Checkbox,
   ConfirmDialog,
   Diff,
+  diffLineSelector,
   IconButton,
   ListRow,
   Menu,
@@ -15,10 +16,12 @@ import {
   StatusDot,
   Tabs,
   TextField,
+  parsePatchFiles,
   type DiffLineAnnotation,
+  type DiffToken,
   type Status,
 } from "../src";
-import { drafts, newFile, oldFile, type DraftComment } from "./fixtures";
+import { drafts, helperPatch, newFile, oldFile, type DraftComment } from "./fixtures";
 import { BotIcon, ChatIcon, EllipsisIcon, ExternalIcon, FilterIcon, PanelRightIcon, PullRequestIcon, SearchIcon } from "../src";
 
 // The gallery shows every component with invented data. `?dialog` opens the dialog at load, for screenshots.
@@ -226,6 +229,8 @@ function Gallery() {
             renderAnnotation={(annotation) => <DraftThread annotation={annotation} />}
           />
         </section>
+
+        <DecoratedDiff layout={layout()} />
       </main>
 
       <ConfirmDialog
@@ -269,6 +274,41 @@ function GalleryTabs() {
           { value: "1", label: "Review 1 · a1b2c3d · Nov 24", type: "radio", checked: version() === "1" },
         ]}
         onSelect={setVersion}
+      />
+    </section>
+  );
+}
+
+/** Diff's folds, css, highlights, and token clicks: the imports fold to one line, and a click on `cacheKey` underlines it where the file names it. */
+function DecoratedDiff(props: { layout: "split" | "unified" }) {
+  const [file] = parsePatchFiles(helperPatch).flatMap((parsed) => parsed.files);
+  const [folded, setFolded] = createSignal(true);
+  const [picked, setPicked] = createSignal(false);
+  // Where the patch names cacheKey: its definition on line 6 and its calls on lines 11 and 12.
+  const names = [
+    { name: "gallery-picked", line: 6, start: 9, end: 17 },
+    { name: "gallery-picked", line: 11, start: 6, end: 14 },
+    { name: "gallery-picked", line: 12, start: 42, end: 50 },
+  ];
+  const css = () =>
+    [
+      "::highlight(gallery-picked){text-decoration:underline 2px var(--s-info);text-underline-offset:3px}",
+      ...(picked() ? [6, 7, 8].map((line) => `${diffLineSelector(line, { part: "number" })}{box-shadow:inset -3px 0 0 var(--s-info)}`) : []),
+    ].join("\n");
+  return (
+    <section class="gallery-section" aria-labelledby="decorated-heading">
+      <h2 id="decorated-heading">Diff with folds and highlights</h2>
+      <p class="gallery-note">Click the imports' first line to {folded() ? "unfold" : "fold"} them; click cacheKey to {picked() ? "clear" : "underline"} it.</p>
+      <Diff
+        file={file!}
+        layout={props.layout}
+        folds={[{ start: 1, end: 4, label: folded() ? "▸ 3 more lines · Imports" : "▾ Fold", open: !folded() }]}
+        onFoldClick={() => setFolded((now) => !now)}
+        highlights={picked() ? names : []}
+        onTokenClick={(token: DiffToken) => {
+          if (token.text.includes("cacheKey")) setPicked((now) => !now);
+        }}
+        css={css()}
       />
     </section>
   );

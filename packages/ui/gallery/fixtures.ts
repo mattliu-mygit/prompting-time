@@ -106,3 +106,28 @@ export const drafts: DraftComment[] = [
     body: "These subtests don't call t.Parallel(), so only the parent test runs in parallel. Is that intended?",
   },
 ];
+
+/** An invented TypeScript file's patch for Diff's folds and highlights: an import block above a helper and its two callers. */
+export const helperPatch = [
+  "diff --git a/src/cache.ts b/src/cache.ts",
+  "--- a/src/cache.ts",
+  "+++ b/src/cache.ts",
+  "@@ -1,14 +1,15 @@",
+  ' import { readFile } from "node:fs/promises";',
+  ' import { join } from "node:path";',
+  ' import { parse } from "./config";',
+  ' import { log } from "./log";',
+  " ",
+  " function cacheKey(scope: string, name: string): string {",
+  "   return `${scope}:${name}`;",
+  " }",
+  " ",
+  " export async function load(scope: string) {",
+  '-  return parse(await readFile(join(scope, "cache.json"), "utf8"));',
+  '+  log(cacheKey(scope, "load"));',
+  '+  return parse(await readFile(join(scope, cacheKey(scope, "cache.json")), "utf8"));',
+  " }",
+  " ",
+  " // end",
+  "",
+].join("\n");

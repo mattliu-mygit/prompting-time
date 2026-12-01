@@ -1,4 +1,4 @@
-import { FileDiff, type DiffLineAnnotation, type FileContents, type FileDiffMetadata, type FileDiffOptions } from "@pierre/diffs";
+import { FileDiff, type DiffLineAnnotation, type DiffTokenEventBaseProps, type FileContents, type FileDiffMetadata, type FileDiffOptions } from "@pierre/diffs";
 import { createEffect, createMemo, createSignal, Errored, For, onSettled, Show, untrack } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import { DIFF_THEME, registerDiffTheme } from "./diffTheme";
@@ -37,6 +37,40 @@ export interface DiffTarget extends LineRange {
   old?: boolean;
 }
 
+/**
+ * Lines of a file of a patch folded to their first line, which ends with `label`, such as
+ * "▸ 12 more lines · Imports": the other lines' rows are hidden in both columns, with the removed
+ * lines between them. With `open`, every line shows and the first line still ends with `label`,
+ * such as "▾ Fold". Lines count as in `LineRange`.
+ */
+export interface DiffFold extends LineRange {
+  label: string;
+  open?: boolean;
+}
+
+/**
+ * Characters of one line that take the CSS Custom Highlight `name`, which the `css` prop styles
+ * with `::highlight(name)`: columns `start` to `end` (exclusive) of the new file's line `line`, or,
+ * with `old`, of the old file's removed line. Highlights of the same name in several diffs on a page
+ * share one Highlight. Browsers without the Highlight API (Safari before 17.2) draw nothing.
+ */
+export interface DiffHighlight {
+  name: string;
+  line: number;
+  old?: boolean;
+  start: number;
+  end: number;
+}
+
+/** A clicked word of the code, as Pierre splits a line into tokens: its line, counted as in DiffHighlight, its columns, and its text. */
+export interface DiffToken {
+  line: number;
+  old: boolean;
+  start: number;
+  end: number;
+  text: string;
+}
+
 interface DiffOptions<T> {
   /** Side by side ("split", the default) or in one column ("unified"). */
   layout?: "split" | "unified";
@@ -59,6 +93,20 @@ interface DiffOptions<T> {
   onMark?: (id: string) => void;
   /** Lines to scroll into view and highlight. A new object scrolls again; null highlights nothing. */
   target?: DiffTarget | null;
+  /**
+   * More CSS inside the diff's Shadow DOM, after Diff's own rules, such as colors for some lines.
+   * Select lines with `diffLineSelector`; Pierre promises no other attribute.
+   */
+  css?: string;
+  /** New lines of a file of a patch that each start a section, such as a function: a thin line above each, across both columns. */
+  separators?: readonly number[];
+  /** Folded lines, in a file of a patch; a click on a fold's first line calls `onFoldClick` with its `start`. */
+  folds?: readonly DiffFold[];
+  onFoldClick?: (start: number) => void;
+  /** Characters to highlight, styled by `css`. */
+  highlights?: readonly DiffHighlight[];
+  /** Called for a click on a word of the code, unless the click ends a text selection. */
+  onTokenClick?: (token: DiffToken) => void;
 }
 
 /** The gutter cell of line `line`, in one column or split: the new file's, or the old file's for a deleted file. */
@@ -75,6 +123,15 @@ function codeRow(line: number, deleted: boolean): string {
   return deleted
     ? `:is([data-unified], [data-deletions]) ${row}[data-line-type="change-deletion"]`
     : `:is([data-unified] ${row}:not([data-line-type="change-deletion"]), [data-additions] ${row})`;
+}
+
+/**
+ * A CSS selector, for Diff's `css`, for the new file's line `line`, in one column or in the right
+ * column of a split diff, or, with `old`, the old file's removed line: its code (`part: "code"`, the
+ * default) or its line number (`part: "number"`). Diff.test checks the attributes it relies on.
+ */
+export function diffLineSelector(line: number, options: { old?: boolean; part?: "code" | "number" } = {}): string {
+  return options.part === "number" ? numberCell(line, options.old === true) : codeRow(line, options.old === true);
 }
 
 const linesOf = (range: LineRange) => Array.from({ length: Math.max(0, range.end - range.start + 1) }, (_, index) => range.start + index);
@@ -98,6 +155,99 @@ function markStyles(marks: readonly DiffMark[], target: DiffTarget | null, delet
   return rules.join("\n");
 }
 
+/**
+ * Pierre's row index of each row of a patch file, "<row in one column>,<row in a split diff>", the
+ * data-line-index both columns' cells of a row share, with the new line the row sits at: its own
+ * line, or, for a removed line, the new line after it.
+ */
+function rowsOf(file: FileDiffMetadata): { index: string; line: number; removed: boolean }[] {
+  const rows: { index: string; line: number; removed: boolean }[] = [];
+  for (const hunk of file.hunks) {
+    let line = hunk.additionStart;
+    let unified = hunk.unifiedLineStart;
+    let split = hunk.splitLineStart;
+    for (const content of hunk.hunkContent) {
+      if (content.type === "context") {
+        for (let index = 0; index < content.lines; index += 1) rows.push({ index: `${unified++},${split++}`, line: line++, removed: false });
+      } else {
+        for (let index = 0; index < content.deletions; index += 1) rows.push({ index: `${unified++},${split + index}`, line, removed: true });
+        for (let index = 0; index < content.additions; index += 1) rows.push({ index: `${unified++},${split + index}`, line: line++, removed: false });
+        split += Math.max(content.deletions, content.additions);
+      }
+    }
+  }
+  return rows;
+}
+
+/** The styles of separators and folds: a line above each separator's row and each fold's hidden rows, by Pierre's row index, and each fold's first line's label. */
+function sectionStyles(file: FileDiffMetadata | null, separators: readonly number[], folds: readonly DiffFold[], clickable: boolean): string {
+  if (!file || (folds.length === 0 && separators.length === 0)) return "";
+  const rows = rowsOf(file);
+  // A separator goes on its line's own row, below any removed lines above it.
+  const above = rows.filter((row) => !row.removed && separators.includes(row.line)).map((row) => `[data-line-index="${row.index}"]`);
+  const foldRules = folds.flatMap((fold) => {
+    const first = codeRow(fold.start, false);
+    const hidden = fold.open ? [] : rows.filter((row) => row.line > fold.start && row.line <= fold.end).map((row) => `[data-line-index="${row.index}"]`);
+    return [
+      ...(hidden.length > 0 ? [`${hidden.join(",")}{display:none}`] : []),
+      `${first}::after{content:${JSON.stringify(`  ${fold.label}`)};color:var(--s-text-muted);font:500 11px var(--s-font-body);white-space:pre}`,
+      ...(clickable ? [`${first}{cursor:pointer}`] : []),
+    ];
+  });
+  return [...(above.length > 0 ? [`${above.join(",")}{border-top:1px solid var(--s-border-muted)}`] : []), ...foldRules].join("\n");
+}
+
+/** A range over columns start to end of a code row's text, which Pierre splits into token elements; null past its end. */
+function rangeIn(row: Element, start: number, end: number): Range | null {
+  const walker = row.ownerDocument.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+  const range = row.ownerDocument.createRange();
+  let at = 0;
+  let started = false;
+  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+    const length = node.data.length;
+    if (!started && start < at + length) {
+      range.setStart(node, start - at);
+      started = true;
+    }
+    if (started && end <= at + length) {
+      range.setEnd(node, end - at);
+      return range;
+    }
+    at += length;
+  }
+  return null;
+}
+
+type HighlightRegistry = { highlights: { set(name: string, value: unknown): void; delete(name: string): void }; Highlight: new (...ranges: Range[]) => unknown };
+/** The CSS Custom Highlight API, which colors ranges without changing the page's elements, or null. */
+const highlightApi = (): HighlightRegistry | null => {
+  const highlights = (globalThis.CSS as { highlights?: HighlightRegistry["highlights"] } | undefined)?.highlights;
+  const Highlight = (globalThis as { Highlight?: HighlightRegistry["Highlight"] }).Highlight;
+  return highlights && Highlight ? { highlights, Highlight } : null;
+};
+
+/** Each highlight name's ranges, by the diff that owns them: the page has one Highlight per name, which every diff adds its ranges to. */
+const highlightOwners = new Map<string, Map<object, Range[]>>();
+
+/** Replaces owner's ranges in the page's highlights with `ranges`, by name. */
+function setHighlights(owner: object, ranges: ReadonlyMap<string, Range[]>) {
+  const api = highlightApi();
+  if (!api) return;
+  for (const name of new Set([...highlightOwners.keys(), ...ranges.keys()])) {
+    const owners = highlightOwners.get(name) ?? new Map<object, Range[]>();
+    const mine = ranges.get(name);
+    if (mine) owners.set(owner, mine);
+    else if (!owners.delete(owner)) continue;
+    if (owners.size === 0) {
+      highlightOwners.delete(name);
+      api.highlights.delete(name);
+    } else {
+      highlightOwners.set(name, owners);
+      api.highlights.set(name, new api.Highlight(...[...owners.values()].flat()));
+    }
+  }
+}
+
 /** Where Pierre placed one annotation: the element under its line that the thread is drawn into. */
 interface Placed<T> {
   annotation: DiffLineAnnotation<T>;
@@ -115,6 +265,8 @@ export function Diff<T>(props: DiffProps<T>) {
   registerDiffTheme();
   let wrapper!: HTMLDivElement;
   let instance: FileDiff<T> | undefined;
+  /** This diff, as the owner of its ranges in the page's shared highlights. */
+  const owner = {};
   const [placed, setPlaced] = createSignal<ReadonlyMap<string, Placed<T>>>(new Map());
   /** The patch file Pierre draws: the excerpt's lines when there is an excerpt, or null when none of its lines are in the patch. */
   const file = createMemo(() => (props.file && props.excerpt ? excerptFile(props.file, props.excerpt) : props.file ?? null));
@@ -122,14 +274,26 @@ export function Diff<T>(props: DiffProps<T>) {
   /** The target to scroll to once Pierre has drawn its lines, which may wait for Shiki. */
   let pending: DiffTarget | null = null;
 
-  function scrollToPending() {
+  /**
+   * Scrolls the pending target's first line into view, and with `done` forgets the target. Pierre
+   * empties the file for a moment as it draws again, which drops a scroll made before, so a target
+   * stays pending until Pierre's onPostRender has scrolled to it.
+   */
+  function scrollToPending(done: boolean) {
     const cell = pending && wrapper.querySelector("diffs-container")?.shadowRoot?.querySelector(numberCell(pending.start, untrack(deleted) || pending.old === true));
     if (!cell) return;
-    pending = null;
+    if (done) pending = null;
     cell.scrollIntoView?.({ block: "center" });
   }
 
-  const options = (layout: "split" | "unified", css: string, excerpted: boolean, clickable: boolean): FileDiffOptions<T, undefined> => ({
+  /** Whether a click ends a text selection, such as the user selecting a line to comment on, rather than clicking a line or a word. */
+  const selecting = () => {
+    const selection = wrapper.ownerDocument.getSelection();
+    return selection !== null && !selection.isCollapsed;
+  };
+
+  /** Pierre's options. setOptions replaces every option, so the callbacks go in each time. */
+  const options = (layout: "split" | "unified", css: string, excerpted: boolean, clicks: { marks: boolean; folds: boolean; tokens: boolean }): FileDiffOptions<T, undefined> => ({
     theme: DIFF_THEME,
     themeType: "dark",
     diffStyle: layout,
@@ -138,12 +302,31 @@ export function Diff<T>(props: DiffProps<T>) {
     // separator rather than Pierre's "10 unmodified lines".
     ...(excerpted ? { hunkSeparators: "simple" as const } : {}),
     // Pierre gives every line number a pointer while it has a click handler, so only a Diff with onMark gets one.
-    ...(clickable
+    ...(clicks.marks
       ? {
           onLineNumberClick: ({ lineNumber, annotationSide }: { lineNumber: number; annotationSide: "deletions" | "additions" }) => {
             if ((annotationSide === "deletions") !== untrack(deleted)) return;
             const mark = untrack(() => props.marks)?.find((item) => lineNumber >= item.start && lineNumber <= item.end);
             if (mark) untrack(() => props.onMark)?.(mark.id);
+          },
+        }
+      : {}),
+    // Pierre gives every line a pointer while it has a line click handler; sectionStyles gives the pointer back to only the folds' first lines.
+    ...(clicks.folds
+      ? {
+          onLineClick: ({ lineNumber, annotationSide }: { lineNumber: number; annotationSide: "deletions" | "additions" }) => {
+            if (annotationSide === "deletions" || selecting()) return;
+            const fold = untrack(() => props.folds)?.find((item) => item.start === lineNumber);
+            if (fold) untrack(() => props.onFoldClick)?.(fold.start);
+          },
+        }
+      : {}),
+    // A token click handler makes Pierre draw each token as its own element, with its column.
+    ...(clicks.tokens
+      ? {
+          onTokenClick: (token: DiffTokenEventBaseProps) => {
+            if (selecting()) return;
+            untrack(() => props.onTokenClick)?.({ line: token.lineNumber, old: token.side === "deletions", start: token.lineCharStart, end: token.lineCharEnd, text: token.tokenText });
           },
         }
       : {}),
@@ -159,7 +342,8 @@ export function Diff<T>(props: DiffProps<T>) {
     // threads whose element has left the page.
     onPostRender: () => {
       setPlaced((map) => new Map([...map].filter(([, entry]) => entry.element.isConnected)));
-      scrollToPending();
+      scrollToPending(true);
+      paintHighlights();
     },
   });
 
@@ -171,24 +355,41 @@ export function Diff<T>(props: DiffProps<T>) {
       source: props.file ? (file() ? { fileDiff: file()! } : null) : { oldFile: props.oldFile, newFile: props.newFile },
       layout: props.layout ?? "split",
       annotations: props.annotations ?? [],
-      css: markStyles(props.marks ?? [], props.target ?? null, deleted()),
+      css: [markStyles(props.marks ?? [], props.target ?? null, deleted()), sectionStyles(file(), props.separators ?? [], props.folds ?? [], props.onFoldClick !== undefined), props.css ?? ""].filter(Boolean).join("\n"),
       excerpted: props.excerpt !== undefined,
-      clickable: props.onMark !== undefined,
+      clicks: { marks: props.onMark !== undefined, folds: props.onFoldClick !== undefined && (props.folds?.length ?? 0) > 0, tokens: props.onTokenClick !== undefined },
     }),
-    ({ source, layout, annotations, css, excerpted, clickable }) => {
+    ({ source, layout, annotations, css, excerpted, clicks }) => {
       if (!source) return;
-      // setOptions replaces every option, so the callbacks above go in each time.
-      if (instance) instance.setOptions(options(layout, css, excerpted, clickable));
-      else instance = new FileDiff<T>(options(layout, css, excerpted, clickable));
+      if (instance) instance.setOptions(options(layout, css, excerpted, clicks));
+      else instance = new FileDiff<T>(options(layout, css, excerpted, clicks));
       instance.render({ ...source, lineAnnotations: [...annotations], containerWrapper: wrapper, forceRender: true });
     },
   );
-  // After the render above, which the same change runs first; Pierre's onPostRender tries again once Shiki draws.
+
+  /** Puts this diff's highlights on the lines Pierre drew; Pierre's onPostRender calls it again after each draw. */
+  function paintHighlights() {
+    const root = wrapper.querySelector("diffs-container")?.shadowRoot;
+    const ranges = new Map<string, Range[]>();
+    for (const highlight of (root ? untrack(() => props.highlights) : null) ?? []) {
+      const row = root!.querySelector(codeRow(highlight.line, highlight.old === true));
+      const range = row && rangeIn(row, highlight.start, highlight.end);
+      if (range) ranges.set(highlight.name, [...(ranges.get(highlight.name) ?? []), range]);
+    }
+    setHighlights(owner, ranges);
+  }
+  createEffect(() => props.highlights, paintHighlights);
+
+  // After the render above, which the same change runs first; a new target changes Diff's styles, so
+  // Pierre draws again, and its onPostRender scrolls once more, after it draws.
   createEffect(() => props.target, (target) => {
     pending = target ?? null;
-    scrollToPending();
+    scrollToPending(false);
   });
-  onSettled(() => () => instance?.cleanUp());
+  onSettled(() => () => {
+    instance?.cleanUp();
+    setHighlights(owner, new Map());
+  });
 
   return (
     <div class="pt-diff">

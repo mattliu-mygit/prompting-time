@@ -1,7 +1,8 @@
 // Prompting Time's theme: Sigil's `default` preset with these overrides: Katagami Text for all text
 // and Katagami Mono for code; a night palette for dark mode (warm near-neutral grays, body text at
 // 16.0:1 on the background instead of Sigil's 18.9:1, and syntax colors in rose, sage, gold, and
-// peach); and a card border that names its color. Light mode keeps Sigil's colors. src/theme.test.ts
+// peach); syntax colors in light mode darker than Sigil's, for contrast; and a card border that names
+// its color. Light mode keeps Sigil's other colors. src/theme.test.ts
 // checks that the committed files in src/theme/ equal what this produces; `pnpm --filter
 // @prompting-time/ui test -u` rewrites them.
 import { compileToCss, compileToTs, mergePresets, type ColorTokens, type DeepPartial } from "@sigil-ui/tokens";
@@ -76,6 +77,18 @@ const colors = Object.fromEntries(
 const sigilCode = defaultPreset.tokens.code;
 const lightDark = (name: keyof typeof sigilCode, dark: string) => `light-dark(${sigilCode[name]}, ${dark})`;
 
+// Sigil's syntax colors are Tailwind's 500 shades, 1.8:1 (yellow) to 3.7:1 (purple) on its light
+// code background. These keep each one's hue and are darker, at least 4.6:1 on the code background,
+// on added and deleted lines, and on a changed word's stronger tint within them (src/theme.test.ts).
+const lightSyntax = {
+  "comment-color": "oklch(0.463 0.0163 285.9285)", // #585862, the hue of Sigil's muted text
+  "keyword-color": "oklch(0.4928 0.2325 303.9004)", // #8022c9, purple
+  "string-color": "oklch(0.4467 0.13 149.5793)", // #006728, green
+  "number-color": "oklch(0.4632 0.0977 86.0468)", // #715400, dark gold, also types
+  "function-color": "oklch(0.4711 0.188 259.8145)", // #0352c2, blue
+};
+const syntax = (name: keyof typeof lightSyntax, dark: string) => `light-dark(${lightSyntax[name]}, ${dark})`;
+
 export const theme = mergePresets(
   defaultPreset,
   {
@@ -85,11 +98,11 @@ export const theme = mergePresets(
       // The preset sets the code font a second time here.
       "font-family": mono,
       "selection-bg": lightDark("selection-bg", "color-mix(in srgb, var(--s-info) 25%, transparent)"),
-      "comment-color": lightDark("comment-color", "#aea7bc"), // lavender-gray, 8.0:1
-      "keyword-color": lightDark("keyword-color", "#e9aec4"), // rose, 10.0:1
-      "string-color": lightDark("string-color", "#a6c7a4"), // sage, 10.0:1
-      "number-color": lightDark("number-color", "#e9ce81"), // gold, also types, 12.0:1
-      "function-color": lightDark("function-color", "#f9b99c"), // peach, 11.0:1
+      "comment-color": syntax("comment-color", "#aea7bc"), // lavender-gray, 8.0:1
+      "keyword-color": syntax("keyword-color", "#e9aec4"), // rose, 10.0:1
+      "string-color": syntax("string-color", "#a6c7a4"), // sage, 10.0:1
+      "number-color": syntax("number-color", "#e9ce81"), // gold, also types, 12.0:1
+      "function-color": syntax("function-color", "#f9b99c"), // peach, 11.0:1
     },
     // Sigil's card border names no color, so it took the text color: a bright white outline.
     borders: { "card-border": "1px solid var(--s-border)" },

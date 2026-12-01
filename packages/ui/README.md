@@ -8,7 +8,10 @@ Whooper's.
   color instead of the text color. The night palette has warm near-neutral grays with body text at
   16.0:1 on the background (secondary, muted, and subtle text at 10.1, 8.0, and 6.5:1), its own red,
   orange, and green, a gray-violet for selection and a diff's modified files, and syntax colors in
-  rose, sage, gold, and peach. Light mode keeps Sigil's colors. `theme.ts` merges these with
+  rose, sage, gold, and peach. Light mode keeps Sigil's colors, except the syntax colors: Sigil's
+  are 1.8:1 (yellow) to 3.7:1 (purple) on its code background, so light mode darkens each in its
+  own hue to at least 4.6:1 on the code background, on added and deleted lines, and on a changed
+  word within them. `theme.ts` merges these with
   `mergePresets`, and `@sigil-ui/tokens` compiles the result to CSS variables (`src/theme/sigil.css`)
   and a typed token object (`src/theme/tokens.ts`). The colors are light or dark as the root
   element's `data-theme` says, `"light"` or `"dark"`, and as the system's setting is while it has
@@ -26,8 +29,17 @@ Whooper's.
   pattern without Zag: the caller owns the selection and draws the selected panel.
   `Diff` wraps `@pierre/diffs` and draws comment threads from its own Solid tree, one keyed portal
   per thread. It draws a file from its old and new contents, or one file of a unified diff parsed
-  with the exported `parsePatchFiles`; its Shiki theme is exported as `diffTheme`. `Markdown` parses with `unified` (remark and GitHub's extensions) and highlights code
-  with the same Shiki highlighter and Sigil theme as `Diff`, so a page has one highlighter.
+  with the exported `parsePatchFiles`; its Shiki theme is exported as `diffTheme`. A page can
+  decorate a diff's lines without reaching into Pierre's Shadow DOM: `css` adds rules inside it,
+  which select lines with `diffLineSelector(line, { old, part })`; `separators` draws a thin line
+  above lines that start sections, across both columns; `folds` folds lines of a patch
+  file to their first line, which ends with the fold's label, and `onFoldClick` hears a click on
+  it; `highlights` paints columns of lines with a CSS Custom Highlight that `css` styles with
+  `::highlight(name)`; and `onTokenClick` hears a click on a word of the code, with its line and
+  columns. `Markdown` parses with `unified` (remark and GitHub's extensions) and highlights code
+  with the same Shiki highlighter and Sigil theme as `Diff`, so a page has one highlighter, which
+  `highlightCode` exports; with `{ scopes: true }` it gives the grammar's tokens with their
+  TextMate scopes, for a page that reads the code's structure.
   `Select` keeps showing its `value` when its options change, including options built again on
   each read, and shows a value given before its option exists once the option arrives.
 - **Settings form logic:** `src/settingsForm.ts`, the form Prompting Time's Settings tab draws for a
@@ -69,7 +81,7 @@ into the page's `dist`, so nothing loads from outside the page at run time:
 
 ```json
 "dependencies": {
-  "@prompting-time/ui": "0.2.1",
+  "@prompting-time/ui": "0.2.2",
   "@solidjs/web": "2.0.1",
   "solid-js": "2.0.1"
 }

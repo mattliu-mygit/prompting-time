@@ -1,6 +1,7 @@
 import { defaultPreset } from "@sigil-ui/presets";
 import { describe, expect, it } from "vitest";
 import { theme, themeCss, themeTs } from "../theme";
+import { contrast, mixLab, oklch, over } from "./test/contrast";
 
 const text = "'Katagami Text', system-ui, sans-serif";
 const mono = "'Katagami Mono', ui-monospace, monospace";
@@ -15,6 +16,9 @@ function changedPaths(before: unknown, after: unknown, path = ""): string[] {
     changedPaths((before as Record<string, unknown>)[key], (after as Record<string, unknown>)[key], path ? `${path}.${key}` : key),
   );
 }
+
+/** The code token colors that color syntax, as opposed to the code's font and selection. */
+const SYNTAX = ["comment-color", "keyword-color", "string-color", "number-color", "function-color"];
 
 describe("theme", () => {
   it("matches the committed CSS variables and TypeScript tokens", async () => {
@@ -61,7 +65,7 @@ describe("theme", () => {
     ]);
   });
 
-  it("keeps Sigil's light colors", () => {
+  it("keeps Sigil's light colors, except the syntax colors", () => {
     // A color that has one value in Sigil, such as success or a code color, becomes light-dark() of
     // Sigil's color and the night one; any other color has a light and a dark value.
     const light = (value: string | { light: string }, sigil: string) =>
@@ -74,8 +78,30 @@ describe("theme", () => {
     }
     const sigilCode = defaultPreset.tokens.code as Record<string, string>;
     for (const [name, value] of Object.entries(theme.tokens.code as Record<string, string>)) {
-      if (name === "font-family") continue;
+      if (name === "font-family" || SYNTAX.includes(name)) continue;
       expect([name, light(value, sigilCode[name])]).toEqual([name, sigilCode[name]]);
     }
+  });
+
+  it("draws every light syntax color at 4.5:1 or more on the code background, on added and deleted lines, and on a changed word in them", () => {
+    const colors = defaultPreset.tokens.colors as unknown as Record<string, string | { light: string }>;
+    const light = (name: string) => {
+      const value = colors[name];
+      return oklch(typeof value === "object" ? value.light : value);
+    };
+    // The code background is Sigil's surface. Pierre mixes an added or deleted line's background in
+    // Lab, 88% of the code background with success or error, and tints a changed word in it with
+    // success or error at 15% opacity.
+    const code = light("surface");
+    const backgrounds = { code, added: mixLab(code, light("success"), 0.88), deleted: mixLab(code, light("error"), 0.88) };
+    const all = { ...backgrounds, "added word": over(light("success"), 0.15, backgrounds.added), "deleted word": over(light("error"), 0.15, backgrounds.deleted) };
+    const tokens = theme.tokens.code as Record<string, string>;
+    const low = SYNTAX.flatMap((name) => {
+      const color = oklch(/^light-dark\((oklch\([^)]*\)), /.exec(tokens[name])![1]);
+      return Object.entries(all)
+        .map(([background, value]) => [name, background, Math.round(contrast(color, value) * 100) / 100] as const)
+        .filter(([, , ratio]) => ratio < 4.5);
+    });
+    expect(low).toEqual([]);
   });
 });

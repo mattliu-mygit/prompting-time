@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor } from "@testing-library/dom";
 import { createSignal, onCleanup } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import { DIFF_THEME, Diff, diffTheme, excerptFile, parsePatchFiles, type DiffLineAnnotation, type FileContents, type FileDiffMetadata } from "./index";
+import { DIFF_THEME, Diff, diffLineSelector, diffTheme, excerptFile, parsePatchFiles, type DiffLineAnnotation, type FileContents, type FileDiffMetadata } from "./index";
 import { axeViolations, render } from "./test/render";
 
 const oldFile: FileContents = { name: "score.go", contents: 'package score\n\n// Pass is the lowest passing score.\nconst Pass = 0.5\n\nfunc Name() string {\n\treturn "old"\n}\n' };
@@ -199,9 +199,11 @@ describe("Diff's excerpts, marks, and target", () => {
     expect(host()!.shadowRoot!.querySelector("pre")).not.toHaveAttribute("data-interactive-line-numbers");
   });
 
-  it("scrolls the target's first line into view, again for a new target object", async () => {
+  it("scrolls the target's first line into view, again for a new target object, once Pierre has drawn the lines again", async () => {
     const scrolled = vi.fn();
+    const elements: Element[] = [];
     Element.prototype.scrollIntoView = function (this: Element) {
+      elements.push(this);
       scrolled(this.getAttribute("data-column-number"));
     };
     const [target, setTarget] = createSignal({ start: 25, end: 26 });
@@ -209,6 +211,9 @@ describe("Diff's excerpts, marks, and target", () => {
     await waitFor(() => expect(scrolled).toHaveBeenCalledWith("25"), { timeout: 10_000 });
     setTarget({ start: 4, end: 4 });
     await waitFor(() => expect(scrolled).toHaveBeenLastCalledWith("4"));
+    // A new target changes the diff's styles, so Pierre draws its lines again, emptying the file for
+    // a moment, which drops a scroll to the line it drew before.
+    await waitFor(() => expect(elements.at(-1)?.isConnected).toBe(true));
     // @ts-expect-error jsdom has no scrollIntoView; the test put one in for itself.
     delete Element.prototype.scrollIntoView;
   });
@@ -227,5 +232,114 @@ describe("Diff's excerpts, marks, and target", () => {
     expect(root.querySelector('[data-line="25"][data-line-type="change-deletion"]')).toHaveTextContent("errTooMany");
     // @ts-expect-error jsdom has no scrollIntoView; the test put one in for itself.
     delete Element.prototype.scrollIntoView;
+  });
+});
+
+/** An invented Go file's patch: an import block, unchanged, above a changed call of a helper defined below it. */
+const helperPatch = [
+  "diff --git a/limits.go b/limits.go",
+  "--- a/limits.go",
+  "+++ b/limits.go",
+  "@@ -1,12 +1,12 @@",
+  " package limits",
+  " ",
+  " import (",
+  ' \t"errors"',
+  ' \t"fmt"',
+  " )",
+  " ",
+  "-var errTooMany = errors.New(\"too many\")",
+  "+var errTooMany = fmt.Errorf(\"over %d\", limit(1))",
+  " ",
+  " func limit(n int) int { return n * 10 }",
+  " ",
+  " // end",
+  "",
+].join("\n");
+const helperFile = () => parsePatchFiles(helperPatch).flatMap((parsed) => parsed.files)[0]!;
+const shadow = () => host()?.shadowRoot ?? null;
+const cssOf = (root: ShadowRoot) => [...root.querySelectorAll("style")].map((style) => style.textContent).join("\n");
+
+describe("Diff's css, folds, highlights, and token clicks", () => {
+  it("adds the page's css after its own and selects lines with diffLineSelector", async () => {
+    const css = `${diffLineSelector(8)}{outline:1px solid red}\n${diffLineSelector(8, { old: true, part: "number" })}{color:red}`;
+    render(() => <Diff file={helperFile()} layout="split" css={css} />);
+    await waitFor(() => expect(shadow()?.querySelector('[data-line="8"]')).not.toBeNull(), { timeout: 10_000 });
+    const root = shadow()!;
+    expect(cssOf(root)).toContain(css);
+    // The new line in the right column, and the removed line's number in the left.
+    expect([...root.querySelectorAll(diffLineSelector(8))].map((row) => row.textContent)).toEqual(['var errTooMany = fmt.Errorf("over %d", limit(1))']);
+    expect([...root.querySelectorAll(diffLineSelector(8, { old: true, part: "number" }))].map((cell) => cell.textContent)).toEqual(["8"]);
+  });
+
+  it("draws a separator above a line in both columns", async () => {
+    render(() => <Diff file={helperFile()} layout="split" separators={[10]} />);
+    await waitFor(() => expect(shadow()?.querySelector('[data-line="10"]')).not.toBeNull(), { timeout: 10_000 });
+    // Line 10 is row 10 in one column (after the removed line 8 and its replacement) and row 9 side by side.
+    expect(cssOf(shadow()!)).toContain('[data-line-index="10,9"]{border-top:1px solid var(--s-border-muted)}');
+    expect([...shadow()!.querySelectorAll('[data-line-index="10,9"]')].map((cell) => cell.textContent)).toEqual(["10", "func limit(n int) int { return n * 10 }", "10", "func limit(n int) int { return n * 10 }"]);
+  });
+
+  it("hides a fold's lines in both columns, labels its first line, and calls onFoldClick for a click on it", async () => {
+    const onFoldClick = vi.fn();
+    const [open, setOpen] = createSignal(false);
+    render(() => <Diff file={helperFile()} layout="split" folds={[{ start: 3, end: 6, label: open() ? "▾ Fold" : "▸ 3 more lines · Imports", open: open() }]} onFoldClick={onFoldClick} />);
+    await waitFor(() => expect(shadow()?.querySelector('[data-line="3"]')).not.toBeNull(), { timeout: 10_000 });
+    const root = shadow()!;
+    // Lines 4 to 6 are rows 3 to 5 of both columns; Pierre's cells of a row share its data-line-index.
+    expect(cssOf(root)).toContain('[data-line-index="3,3"],[data-line-index="4,4"],[data-line-index="5,5"]{display:none}');
+    expect(root.querySelectorAll('[data-line-index="3,3"]')).toHaveLength(4);
+    expect(root.querySelector('[data-line-index="3,3"][data-line="4"]')).toHaveTextContent('"errors"');
+    expect(cssOf(root)).toContain(`${diffLineSelector(3)}::after{content:"  ▸ 3 more lines · Imports"`);
+    expect(root.querySelector("pre")).toHaveAttribute("data-interactive-lines");
+
+    const first = root.querySelector<HTMLElement>(`[data-additions] [data-line="3"]`)!;
+    fireEvent.pointerDown(first, { button: 0 });
+    fireEvent.pointerUp(first, { button: 0 });
+    fireEvent.click(first);
+    expect(onFoldClick).toHaveBeenCalledExactlyOnceWith(3);
+
+    // A click that ends a text selection, as when the user selects the line to comment on it, is not a fold click.
+    const selection = document.getSelection()!;
+    selection.selectAllChildren(document.body);
+    fireEvent.click(root.querySelector<HTMLElement>(`[data-additions] [data-line="3"]`)!);
+    expect(onFoldClick).toHaveBeenCalledOnce();
+    selection.removeAllRanges();
+
+    setOpen(true);
+    await waitFor(() => expect(cssOf(shadow()!)).toContain('content:"  ▾ Fold"'));
+    expect(cssOf(shadow()!)).not.toContain("display:none");
+  });
+
+  it("highlights columns of lines in the page's shared highlights, and calls onTokenClick for a click on a word", async () => {
+    const highlights = new Map<string, Range[]>();
+    vi.stubGlobal("Highlight", class {
+      ranges: Range[];
+      constructor(...ranges: Range[]) {
+        this.ranges = ranges;
+      }
+    });
+    const registry = { set: (name: string, value: { ranges: Range[] }) => highlights.set(name, value.ranges), delete: (name: string) => highlights.delete(name) };
+    Object.defineProperty(CSS, "highlights", { value: registry, configurable: true });
+    const onTokenClick = vi.fn();
+    const [lines, setLines] = createSignal([
+      { name: "limit", line: 8, start: 39, end: 44 },
+      { name: "limit", line: 10, start: 5, end: 10 },
+    ]);
+    render(() => <Diff file={helperFile()} layout="unified" highlights={lines()} onTokenClick={onTokenClick} />);
+    await waitFor(() => expect(highlights.get("limit")?.map(String)).toEqual(["limit", "limit"]), { timeout: 10_000 });
+    expect(highlights.get("limit")!.map((range) => range.startContainer.parentElement!.closest("[data-line]")!.getAttribute("data-line"))).toEqual(["8", "10"]);
+
+    const word = [...shadow()!.querySelectorAll<HTMLElement>('[data-line="10"] [data-char]')].find((token) => token.textContent === "limit")!;
+    fireEvent.pointerDown(word, { button: 0 });
+    fireEvent.pointerUp(word, { button: 0 });
+    fireEvent.click(word);
+    expect(onTokenClick).toHaveBeenCalledExactlyOnceWith({ line: 10, old: false, start: 5, end: 10, text: "limit" });
+
+    setLines([]);
+    await waitFor(() => expect(highlights.has("limit")).toBe(false));
+    vi.unstubAllGlobals();
+    // @ts-expect-error jsdom has no CSS.highlights; the test put one in for itself.
+    delete CSS.highlights;
   });
 });

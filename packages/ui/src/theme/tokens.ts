@@ -413,11 +413,11 @@ export const tokens: SigilTokens = {
     "padding": "16px",
     "tab-size": "2",
     "selection-bg": "light-dark(rgba(59, 130, 246, 0.2), color-mix(in srgb, var(--s-info) 25%, transparent))",
-    "comment-color": "light-dark(var(--s-text-muted), #aea7bc)",
-    "keyword-color": "light-dark(#a855f7, #e9aec4)",
-    "string-color": "light-dark(#22c55e, #a6c7a4)",
-    "number-color": "light-dark(#eab308, #e9ce81)",
-    "function-color": "light-dark(#3b82f6, #f9b99c)"
+    "comment-color": "light-dark(oklch(0.463 0.0163 285.9285), #aea7bc)",
+    "keyword-color": "light-dark(oklch(0.4928 0.2325 303.9004), #e9aec4)",
+    "string-color": "light-dark(oklch(0.4467 0.13 149.5793), #a6c7a4)",
+    "number-color": "light-dark(oklch(0.4632 0.0977 86.0468), #e9ce81)",
+    "function-color": "light-dark(oklch(0.4711 0.188 259.8145), #f9b99c)"
   },
   "inputs": {
     "height": "36px",
