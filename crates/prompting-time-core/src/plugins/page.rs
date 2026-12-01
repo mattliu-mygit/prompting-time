@@ -1,12 +1,13 @@
 //! The files of a plugin's page, which PT serves to the page's sandboxed frame. A page reads only
 //! the files in the folder that holds its manifest's `page.entry`, such as `page/dist/` for
-//! `page/dist/index.html`.
+//! `page/dist/index.html`. A page may also ask PT to open an image or PDF in its plugin's state
+//! folder in the Mac's default app for it, such as Preview.
 
 use std::fs;
 use std::io::Read;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
-use super::PluginHost;
+use super::{PluginError, PluginHost};
 
 /// The largest page file PT serves, read whole into memory for each request. A page's scripts and
 /// fonts are a few MiB at most; raise this for a page that ships something larger, such as WASM.
@@ -26,7 +27,33 @@ pub enum PageFileError {
     TooLarge(String),
 }
 
+/// The kinds of file a page may open, by the extension of the file a path resolves to: images and
+/// PDFs, which open in a viewer such as Preview. Opening any other file could run it, as a .command
+/// file runs in Terminal and an .app starts. SVG is left out because its default app is often a
+/// browser, which runs an SVG's scripts.
+const OPENABLE_EXTENSIONS: [&str; 11] = [
+    "png", "jpg", "jpeg", "gif", "webp", "avif", "heic", "tif", "tiff", "bmp", "pdf",
+];
+
 impl PluginHost {
+    /// The file at `path`, resolved, when the plugin's page may open it: see `openable_file`.
+    pub fn file_to_open(&self, plugin: &str, path: &str) -> Result<PathBuf, PluginError> {
+        let (title, state_dir, folders) = {
+            let plugins = self.inner.plugins();
+            let entry = plugins
+                .get(plugin)
+                .ok_or_else(|| PluginError::UnknownPlugin(plugin.to_owned()))?;
+            let manifest = &entry.installed.manifest;
+            (
+                manifest.title.clone(),
+                entry.state_dir.clone(),
+                manifest.page.open_files.clone(),
+            )
+        };
+        openable_file(&title, &state_dir, &folders, Path::new(path))
+            .map_err(PluginError::InvalidRequest)
+    }
+
     /// The bytes of the file at `path` in the plugin's page folder. `path` is a decoded URL path,
     /// such as `/assets/index.js` for `<page folder>/assets/index.js`.
     pub fn page_file(&self, plugin: &str, path: &str) -> Result<Vec<u8>, PageFileError> {
@@ -72,5 +99,147 @@ impl PluginHost {
             return Err(PageFileError::TooLarge(path.to_owned()));
         }
         Ok(bytes)
+    }
+}
+
+/// `path` resolved, with every symlink followed, when it is an absolute path to a regular file
+/// whose extension is in OPENABLE_EXTENSIONS and which lies inside one of `folders` of the state
+/// folder, also resolved; else why not, for the page to show. Both sides are resolved because a
+/// symlink in the state folder could point anywhere, and macOS names one folder two ways, such as
+/// /var and /private/var.
+fn openable_file(
+    title: &str,
+    state_dir: &Path,
+    folders: &[String],
+    path: &Path,
+) -> Result<PathBuf, String> {
+    if folders.is_empty() {
+        return Err(format!(
+            "{title}'s manifest lists no folder in page.open_files, so Prompting Time opens no file for its page."
+        ));
+    }
+    if !path.is_absolute() {
+        return Err(format!(
+            "Prompting Time opens a file only by its absolute path, and {} is not one.",
+            path.display()
+        ));
+    }
+    let file = path
+        .canonicalize()
+        .map_err(|_| format!("There is no file at {}.", path.display()))?;
+    let inside = folders.iter().any(|folder| {
+        state_dir
+            .join(folder)
+            .canonicalize()
+            .is_ok_and(|root| file.starts_with(root))
+    });
+    if !inside {
+        return Err(format!(
+            "{} is outside the folders {title}'s manifest lists in page.open_files, so Prompting Time did not open it.",
+            path.display()
+        ));
+    }
+    let openable = file
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            OPENABLE_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str())
+        });
+    if !openable {
+        return Err(format!(
+            "Prompting Time opens only images and PDFs ({}), and {} is not one.",
+            OPENABLE_EXTENSIONS.join(", "),
+            file.display()
+        ));
+    }
+    if !fs::metadata(&file).is_ok_and(|metadata| metadata.is_file()) {
+        return Err(format!("{} is not a file.", path.display()));
+    }
+    Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    /// A state folder with runs/r1/description/1.png, a PNG outside runs, and the folders a
+    /// manifest's page.open_files names: runs.
+    fn state() -> (tempfile::TempDir, PathBuf, Vec<String>) {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        fs::create_dir_all(state.join("runs/r1/description")).unwrap();
+        fs::write(state.join("runs/r1/description/1.png"), b"png").unwrap();
+        fs::write(state.join("config.png"), b"png").unwrap();
+        (root, state, vec!["runs".to_owned()])
+    }
+
+    fn open(state: &Path, folders: &[String], path: &Path) -> Result<PathBuf, String> {
+        openable_file("Fixture", state, folders, path)
+    }
+
+    #[test]
+    fn a_page_opens_an_image_or_pdf_in_a_declared_folder_resolved() {
+        let (_root, state, folders) = state();
+        let image = state.join("runs/r1/description/1.png");
+        assert_eq!(
+            open(&state, &folders, &image).unwrap(),
+            image.canonicalize().unwrap()
+        );
+        // A path through . or .. that stays inside opens, as the file it names.
+        let roundabout = state.join("runs/r1/../r1/./description/1.png");
+        assert_eq!(
+            open(&state, &folders, &roundabout).unwrap(),
+            image.canonicalize().unwrap()
+        );
+        fs::write(state.join("runs/r1/Report.PDF"), b"pdf").unwrap();
+        assert!(open(&state, &folders, &state.join("runs/r1/Report.PDF")).is_ok());
+        // A symlink inside to a file inside opens.
+        symlink(&image, state.join("runs/r1/link.png")).unwrap();
+        assert!(open(&state, &folders, &state.join("runs/r1/link.png")).is_ok());
+    }
+
+    #[test]
+    fn a_page_opens_nothing_outside_its_folders_or_of_another_kind() {
+        let (root, state, folders) = state();
+        let refused = |path: &Path, reason: &str| {
+            let error = open(&state, &folders, path).unwrap_err();
+            assert!(error.contains(reason), "{path:?}: {error}");
+        };
+        let image = state.join("runs/r1/description/1.png");
+        // No declared folder, a relative path, and a missing file.
+        let error = open(&state, &[], &image).unwrap_err();
+        assert!(
+            error.contains("lists no folder in page.open_files"),
+            "{error}"
+        );
+        refused(Path::new("runs/r1/description/1.png"), "absolute path");
+        refused(&state.join("runs/r1/missing.png"), "There is no file");
+        // Outside the declared folders: elsewhere in the state folder, through .., and through a
+        // symlink in a declared folder that points out of it.
+        refused(&state.join("config.png"), "outside the folders");
+        refused(&state.join("runs/../config.png"), "outside the folders");
+        let elsewhere = root.path().join("elsewhere.png");
+        fs::write(&elsewhere, b"png").unwrap();
+        symlink(&elsewhere, state.join("runs/r1/out.png")).unwrap();
+        refused(&state.join("runs/r1/out.png"), "outside the folders");
+        symlink(root.path(), state.join("runs/up")).unwrap();
+        refused(&state.join("runs/up/elsewhere.png"), "outside the folders");
+        // A file that could run, a link named like an image to one, an SVG, a file without an
+        // extension, and a folder named like an image.
+        fs::write(state.join("runs/r1/x.command"), b"#!/bin/sh").unwrap();
+        refused(&state.join("runs/r1/x.command"), "only images and PDFs");
+        symlink(state.join("runs/r1/x.command"), state.join("runs/r1/x.png")).unwrap();
+        refused(&state.join("runs/r1/x.png"), "only images and PDFs");
+        fs::write(state.join("runs/r1/a.svg"), b"<svg/>").unwrap();
+        refused(&state.join("runs/r1/a.svg"), "only images and PDFs");
+        fs::write(state.join("runs/r1/png"), b"png").unwrap();
+        refused(&state.join("runs/r1/png"), "only images and PDFs");
+        fs::create_dir(state.join("runs/r1/folder.png")).unwrap();
+        refused(&state.join("runs/r1/folder.png"), "is not a file");
+        // The state folder's own declared folder, when it does not exist, holds nothing.
+        let error = open(&state, &["exports".to_owned()], &image).unwrap_err();
+        assert!(error.contains("outside the folders"), "{error}");
     }
 }

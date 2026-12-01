@@ -129,6 +129,20 @@ in the user's browser only when it is https and its origin is exactly one listed
 origin as a browser does: lowercase, no path or trailing slash, and no port 443. The page gets
 `result` with `json: null` once the URL is handed to the browser, or `error` with the reason.
 
+A page that shows images or PDFs from the plugin's state folder can let the user open one in the
+Mac's default app for it, such as Preview, to zoom or print it. The manifest lists the folders in
+`page.open_files`, relative to the state folder, and the page sends `open_file {id, path}` with the
+file's absolute path. With `"open_files": ["runs"]` and the state folder
+`~/.local/state/whooper`, Prompting Time opens `~/.local/state/whooper/runs/r1/description/1.png`
+and refuses `~/.local/state/whooper/config.toml`, `~/.local/state/whooper/runs/r1/x.command`, and a
+`runs/r1/a.png` that is a symlink to a file outside `runs`. It resolves symlinks in both the path
+and the folders before comparing them, opens only regular files, and only those ending in .png,
+.jpg, .jpeg, .gif, .webp, .avif, .heic, .tif, .tiff, .bmp, or .pdf, in any case, because opening
+another kind could run it, as a .command file runs in Terminal. SVG is left out: its default app is
+often a browser, which runs an SVG's scripts. The page gets `result` with `json: null` once macOS
+has the file, or `error` with the reason. A Prompting Time from before `open_file` drops the
+message without an answer, so a page should stop waiting after a few seconds.
+
 Prompting Time shows light or dark, as the user chose in Appearance or as macOS is. Once the page
 sends `ready`, and again each time that changes, the page gets `theme {mode}`, where `mode` is
 `"light"` or `"dark"`. A page that uses `@prompting-time/ui` passes `mode` to its `applyTheme`,

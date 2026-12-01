@@ -1029,6 +1029,15 @@ pub struct PluginActionResult {
     pub preview: Option<String>,
 }
 
+/// A file a plugin's page asks to open: its absolute path, such as an image in the plugin's state
+/// folder.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenPluginFileRequest {
+    pub plugin: String,
+    pub path: String,
+}
+
 /// Names the plugin to stop, start, or read the log of.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
 #[serde(rename_all = "camelCase")]

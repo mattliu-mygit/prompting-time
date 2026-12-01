@@ -29,7 +29,8 @@ fn manifest() -> Value {
               "only_when": { "setting": "jobs", "value": "devin" } }
         ],
         "page": { "entry": "page/dist/index.html", "protocol": 2,
-                  "open_urls": ["https://github.com", "https://git.example.test:8443"] },
+                  "open_urls": ["https://github.com", "https://git.example.test:8443"],
+                  "open_files": ["runs", "exports/pdf"] },
         "status": {
             "format": 2,
             "groups": [{ "id": "failed", "title": "Run failed", "needs_you": true, "order": 1 }],
@@ -84,6 +85,22 @@ fn the_manifest_schema_agrees_with_what_prompting_time_reads() {
         }),
         ("a repeated origin to open", |m| {
             m["page"]["open_urls"] = json!(["https://github.com", "https://github.com"])
+        }),
+        ("an absolute folder to open files in", |m| {
+            m["page"]["open_files"] = json!(["/Users"])
+        }),
+        (
+            "a folder to open files in that leaves the state folder",
+            |m| m["page"]["open_files"] = json!(["runs/../.."]),
+        ),
+        ("a folder to open files in that starts with .", |m| {
+            m["page"]["open_files"] = json!(["./runs"])
+        }),
+        ("an empty folder to open files in", |m| {
+            m["page"]["open_files"] = json!([""])
+        }),
+        ("a repeated folder to open files in", |m| {
+            m["page"]["open_files"] = json!(["runs", "runs"])
         }),
         ("a prerequisite path", |m| {
             m["prerequisites"][0]["command"] = "bin/gh".into()

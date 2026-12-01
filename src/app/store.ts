@@ -84,6 +84,8 @@ export type AppApi = {
   savePluginSettings(request: SavePluginSettingsRequest): Promise<PluginActionResult>;
   /** Opens an https URL in the user's browser, for a plugin's page that may open it. */
   openUrl(url: string): Promise<void>;
+  /** Opens an image or PDF in a plugin's state folder in the Mac's default app, for a plugin's page that may open it. */
+  openPluginFile(request: { plugin: string; path: string }): Promise<void>;
   pickPluginFolder(): Promise<string | null>;
   pickPluginArchive(): Promise<string | null>;
   stopPlugin(request: { plugin: string }): Promise<PluginSnapshot>;
@@ -110,8 +112,8 @@ export type ConversationActions = Pick<
 
 export type AppActions = ConversationActions & Pick<AppApi, "listRunAudits" | "loadRunAudit">;
 
-/** What a plugin's screens run: its actions, saving its settings, and opening a URL its page may open. */
-export type PluginActions = Pick<AppApi, "pluginRequest" | "savePluginSettings" | "openUrl">;
+/** What a plugin's screens run: its actions, saving its settings, and opening a URL or file its page may open. */
+export type PluginActions = Pick<AppApi, "pluginRequest" | "savePluginSettings" | "openUrl" | "openPluginFile">;
 
 /** What a background agent's controls run besides its actions: stop, start, its log, and reading its status again. */
 export type AgentControls = Pick<AppStore, "stopPlugin" | "startPlugin" | "readPluginLog" | "refreshPlugins">;
@@ -1077,6 +1079,7 @@ export function createAppStore(api: AppApi): AppStore {
       pluginRequest: api.pluginRequest,
       savePluginSettings: api.savePluginSettings,
       openUrl: api.openUrl,
+      openPluginFile: api.openPluginFile,
     },
   };
 }

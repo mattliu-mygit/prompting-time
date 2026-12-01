@@ -5,7 +5,7 @@ import type { ConfirmOutcome } from "../agents/ConfirmActionDialog";
 import { callArgsRefusal, MAX_CALLS_IN_FLIGHT, MAX_CALLS_QUEUED, PROTOCOL_VERSION, readPageMessage, type ActionFailure, type ActionStage, type HostMessage, type HostUpdate } from "./protocol";
 
 export type PageHostOptions = {
-  /** The plugin's latest snapshot: its title, declared actions, each with its confirm flag, and the origins its page may open. */
+  /** The plugin's latest snapshot: its name, title, declared actions, each with its confirm flag, and the origins its page may open. */
   plugin(): PluginSnapshot;
   actions: PluginActions;
   /** Sends a message to the page's frame. */
@@ -161,6 +161,14 @@ export function createPageHost(options: PageHostOptions): PageHost {
         openUrl(message.url).then(
           (json) => post({ type: "result", reply_to: message.id, json }),
           (reason) => post({ type: "error", reply_to: message.id, message: reason instanceof Error ? reason.message : "Prompting Time could not open the URL." }),
+        );
+        return;
+      }
+      if (message.type === "open_file") {
+        // The command checks the path against the manifest's page.open_files, where it can resolve symlinks.
+        options.actions.openPluginFile({ plugin: options.plugin().name, path: message.path }).then(
+          () => post({ type: "result", reply_to: message.id, json: null }),
+          (reason) => post({ type: "error", reply_to: message.id, message: reason instanceof Error ? reason.message : "Prompting Time could not open the file." }),
         );
         return;
       }

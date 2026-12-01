@@ -3,13 +3,14 @@ import type { AppApi } from "../app/store";
 import type { PluginActionResult, PluginSnapshot } from "../bridge/types";
 
 /** The plugin half of a fake bridge with no plugins installed, for tests about other things. */
-export function noPlugins(): Pick<AppApi, "listPlugins" | "installPlugin" | "pluginRequest" | "savePluginSettings" | "openUrl" | "pickPluginFolder" | "pickPluginArchive" | "stopPlugin" | "startPlugin" | "readPluginLog" | "updateMenuBar" | "listenToMenuBar"> {
+export function noPlugins(): Pick<AppApi, "listPlugins" | "installPlugin" | "pluginRequest" | "savePluginSettings" | "openUrl" | "openPluginFile" | "pickPluginFolder" | "pickPluginArchive" | "stopPlugin" | "startPlugin" | "readPluginLog" | "updateMenuBar" | "listenToMenuBar"> {
   return {
     listPlugins: vi.fn().mockResolvedValue([]),
     installPlugin: vi.fn(),
     pluginRequest: vi.fn(),
     savePluginSettings: vi.fn(),
     openUrl: vi.fn(),
+    openPluginFile: vi.fn(),
     pickPluginFolder: vi.fn().mockResolvedValue(null),
     pickPluginArchive: vi.fn().mockResolvedValue(null),
     stopPlugin: vi.fn(),

@@ -41,6 +41,7 @@ import type {
   RunAuditDetailSnapshot,
   InstallPluginRequest,
   MenuBarCommand,
+  OpenPluginFileRequest,
   PluginActionRequest,
   PluginActionResult,
   PluginLog,
@@ -252,6 +253,14 @@ export function savePluginSettings(request: SavePluginSettingsRequest): Promise<
 /** Opens the URL in the user's browser with Tauri's opener, which the app's capability allows for https. */
 export function openUrl(url: string): Promise<void> {
   return call("plugin:opener|open_url", { url });
+}
+
+/**
+ * Opens an image or PDF in a plugin's state folder in the Mac's default app for it, such as
+ * Preview; the command refuses a file outside the folders the manifest's page.open_files names.
+ */
+export function openPluginFile(request: OpenPluginFileRequest): Promise<void> {
+  return call("open_plugin_file", { request });
 }
 
 export function stopPlugin(request: PluginNameRequest): Promise<PluginSnapshot> {

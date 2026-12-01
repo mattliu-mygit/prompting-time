@@ -7,6 +7,7 @@ import { callArgsRefusal, MAX_CALL_ARGS, MAX_CALL_ARGS_LENGTH, MAX_CALLS_IN_FLIG
 
 const call = (id: number, action: string, args: string[] = []) => ({ version: 2, type: "call", id, action, args });
 const openUrl = (id: number, url: string) => ({ version: 2, type: "open_url", id, url });
+const openFile = (id: number, path: string) => ({ version: 2, type: "open_file", id, path });
 
 function setup(
   confirm: (action: string, args: readonly string[]) => Promise<ConfirmOutcome> = async () => ({ stage: "run", result: actionResult({ stdout: "deleted\n" }) }),
@@ -35,14 +36,18 @@ function setup(
   const opened = vi.fn(async (url: string) => {
     if (url.includes("unopenable")) throw new Error("Prompting Time could not complete the request.");
   });
+  const openedFile = vi.fn(async (request: { plugin: string; path: string }) => {
+    if (request.path.includes("outside")) throw new Error(`${request.path} is outside the folders Fixture runs's manifest lists in page.open_files, so Prompting Time did not open it.`);
+    if (request.path.includes("thrown-value")) throw "not an Error";
+  });
   const host = createPageHost({
     plugin: () => fixtureV2Plugin({ openUrls }),
-    actions: { pluginRequest, savePluginSettings: vi.fn(), openUrl: opened },
+    actions: { pluginRequest, savePluginSettings: vi.fn(), openUrl: opened, openPluginFile: openedFile },
     post: (message) => posted.push(message),
     confirm: confirmSpy,
   });
   return {
-    host, posted, pluginRequest, confirm: confirmSpy, opened,
+    host, posted, pluginRequest, confirm: confirmSpy, opened, openedFile,
     /** Ends every call that hangs now. */
     release: () => hanging.splice(0).forEach((end) => end()),
     /** Ends the oldest call that hangs. */
@@ -61,6 +66,7 @@ describe("page protocol 2 messages", () => {
     expect(readPageMessage(call(1, "rerun", ["--item", "run-1"]))).toEqual(call(1, "rerun", ["--item", "run-1"]));
     expect(readPageMessage(call(2, "status"))).toEqual(call(2, "status"));
     expect(readPageMessage(openUrl(3, "https://github.com/"))).toEqual(openUrl(3, "https://github.com/"));
+    expect(readPageMessage(openFile(4, "/state/runs/1.png"))).toEqual(openFile(4, "/state/runs/1.png"));
   });
 
   it("refuses a message that does not fit", () => {
@@ -90,6 +96,12 @@ describe("page protocol 2 messages", () => {
       { ...openUrl(1, "https://github.com/"), extra: true },
       { ...openUrl(1, "https://github.com/"), id: "1" },
       { ...openUrl(1, "https://github.com/"), url: ["https://github.com/"] },
+      { version: 2, type: "open_file", id: 1 },
+      { version: 2, type: "open_file", path: "/state/runs/1.png" },
+      { ...openFile(1, "/state/runs/1.png"), extra: true },
+      { ...openFile(1, "/state/runs/1.png"), id: "1" },
+      { ...openFile(1, "/state/runs/1.png"), path: ["/state/runs/1.png"] },
+      { version: 2, type: "open_file", id: 1, url: "/state/runs/1.png" },
     ]) {
       expect(readPageMessage(message), JSON.stringify(message)?.slice(0, 80)).toBeNull();
     }
@@ -336,6 +348,25 @@ describe("the page host", () => {
     const failing = setup(undefined, ["https://github.com"]);
     await failing.send(openUrl(2, "https://github.com/unopenable"));
     expect(failing.posted).toEqual([{ version: 2, type: "error", reply_to: 2, message: "Prompting Time could not complete the request." }]);
+  });
+
+  it("asks the app to open a file for the page's plugin, answers with null, and passes on the app's refusal", async () => {
+    const page = setup();
+    await page.send(openFile(1, "/state/runs/r1/description/1.png"));
+    await page.send(openFile(2, "/state/outside.png"));
+    await page.send(openFile(3, "/state/runs/thrown-value.png"));
+    expect(page.openedFile.mock.calls).toEqual([
+      [{ plugin: "fixture-runs", path: "/state/runs/r1/description/1.png" }],
+      [{ plugin: "fixture-runs", path: "/state/outside.png" }],
+      [{ plugin: "fixture-runs", path: "/state/runs/thrown-value.png" }],
+    ]);
+    expect(page.posted).toEqual([
+      { version: 2, type: "result", reply_to: 1, json: null },
+      { version: 2, type: "error", reply_to: 2, message: "/state/outside.png is outside the folders Fixture runs's manifest lists in page.open_files, so Prompting Time did not open it." },
+      { version: 2, type: "error", reply_to: 3, message: "Prompting Time could not open the file." },
+    ]);
+    expect(page.pluginRequest).not.toHaveBeenCalled();
+    expect(page.opened).not.toHaveBeenCalled();
   });
 
   it("sends the opened route once the page is ready, and again when it loads again", async () => {

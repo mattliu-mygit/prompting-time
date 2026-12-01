@@ -40,6 +40,11 @@ export const commands = {
 	 */
 	pluginRequest: (request: PluginActionRequest) => typedError<PluginActionResult, CommandError>(__TAURI_INVOKE("plugin_request", { request })),
 	/**
+	 *  Opens an image or PDF in the plugin's state folder in the Mac's default app for it, such as
+	 *  Preview, when the manifest's `page.open_files` names a folder holding it; else refuses why.
+	 */
+	openPluginFile: (request: OpenPluginFileRequest) => typedError<null, CommandError>(__TAURI_INVOKE("open_plugin_file", { request })),
+	/**
 	 *  Saves settings through the plugin, which checks them; a refusal comes back as its exit code
 	 *  and stderr.
 	 */
@@ -371,6 +376,15 @@ export type MenuBarControl = {
 };
 
 export type MessageRole = "user" | "assistant";
+
+/**
+ *  A file a plugin's page asks to open: its absolute path, such as an image in the plugin's state
+ *  folder.
+ */
+export type OpenPluginFileRequest = {
+	plugin: string,
+	path: string,
+};
 
 export type PermissionEntry = {
 	access: FileSystemAccess,

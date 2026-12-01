@@ -32,6 +32,7 @@ import {
   pluginRequest,
   savePluginSettings,
   openUrl,
+  openPluginFile,
   stopPlugin,
   startPlugin,
   readPluginLog,
@@ -182,6 +183,7 @@ describe("desktop bridge", () => {
     await pluginRequest({ plugin: "fixture", action: "submit", args: ["run-1"], confirmedFingerprint: null });
     await savePluginSettings({ plugin: "fixture", values: "{}" });
     await openUrl("https://github.com/synthetic-org/repo/pull/74");
+    await openPluginFile({ plugin: "fixture", path: "/state/fixture/runs/1.png" });
     await stopPlugin({ plugin: "fixture" });
     await startPlugin({ plugin: "fixture" });
     await readPluginLog({ plugin: "fixture" });
@@ -250,6 +252,7 @@ describe("desktop bridge", () => {
       ["plugin_request", { request: { plugin: "fixture", action: "submit", args: ["run-1"], confirmedFingerprint: null } }],
       ["save_plugin_settings", { request: { plugin: "fixture", values: "{}" } }],
       ["plugin:opener|open_url", { url: "https://github.com/synthetic-org/repo/pull/74" }],
+      ["open_plugin_file", { request: { plugin: "fixture", path: "/state/fixture/runs/1.png" } }],
       ["stop_plugin", { request: { plugin: "fixture" } }],
       ["start_plugin", { request: { plugin: "fixture" } }],
       ["read_plugin_log", { request: { plugin: "fixture" } }],

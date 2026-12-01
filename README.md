@@ -302,6 +302,11 @@ checks, starts, and stops them, and the window shows them.
   manifest's `page.open_urls`, such as `"open_urls": ["https://github.com"]`, and answers
   `result {reply_to, json: null}`; anything else, including any URL from a manifest that lists no
   origins, gets an `error {reply_to, message}` and opens nothing.
+  It may send `open_file {id, path}` to open an image or PDF in the Mac's default app for it, such
+  as Preview. Prompting Time resolves `path`, which must be absolute, with every symlink followed,
+  and opens it only when it is a regular file inside one of the manifest's `page.open_files`,
+  folders of the plugin's state folder such as `"open_files": ["runs"]`, and ends in an image or
+  PDF extension (not SVG); it answers as for `open_url`.
 - **Status format 2.** A plugin whose manifest has a `status` key, `{"format": 2, "groups": [{"id",
   "title", "needs_you", "order"}], "item_actions": [...]}`, prints the format in
   [`docs/plugin-status-v2.schema.json`](docs/plugin-status-v2.schema.json) from its `status` action:

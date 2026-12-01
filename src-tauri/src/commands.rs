@@ -451,6 +451,24 @@ pub async fn plugin_request(
     Ok(state.plugins()?.run_action(request.into()).await?.into())
 }
 
+/// Opens an image or PDF in the plugin's state folder in the Mac's default app for it, such as
+/// Preview, when the manifest's `page.open_files` names a folder holding it; else refuses why.
+#[tauri::command]
+#[specta::specta]
+pub async fn open_plugin_file(
+    state: State<'_, Arc<AppState>>,
+    request: OpenPluginFileRequest,
+) -> Result<(), CommandError> {
+    let file = state
+        .plugins()?
+        .file_to_open(&request.plugin, &request.path)?;
+    tauri_plugin_opener::open_path(&file, None::<&str>).map_err(|error| CommandError {
+        code: "open-failed",
+        message: format!("macOS could not open {}: {error}", file.display()),
+        action: None,
+    })
+}
+
 /// Saves settings through the plugin, which checks them; a refusal comes back as its exit code
 /// and stderr.
 #[tauri::command]
@@ -544,6 +562,7 @@ pub fn binding_builder() -> tauri_specta::Builder<tauri::Wry> {
             install_plugin,
             list_plugins,
             plugin_request,
+            open_plugin_file,
             save_plugin_settings,
             stop_plugin,
             start_plugin,

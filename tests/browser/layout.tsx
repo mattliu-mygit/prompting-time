@@ -153,6 +153,7 @@ const api: AppApi = {
   pluginRequest: unsupported,
   savePluginSettings: unsupported,
   openUrl: unsupported,
+  openPluginFile: unsupported,
   pickPluginFolder: async () => null,
   pickPluginArchive: async () => null,
   stopPlugin: unsupported,

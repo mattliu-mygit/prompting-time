@@ -107,6 +107,10 @@ pub struct Page {
     /// user's browser. PT opens no other URL for the page.
     #[serde(default)]
     pub open_urls: Vec<String>,
+    /// Folders in the plugin's state folder, such as `runs`, whose image and PDF files the page may
+    /// ask PT to open in the Mac's default app for them. PT opens no file for a page without them.
+    #[serde(default)]
+    pub open_files: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -212,6 +216,21 @@ impl Manifest {
             }
             if !origins.insert(origin.as_str()) {
                 return invalid(format!("page.open_urls names {origin} twice"));
+            }
+        }
+        let mut folders = HashSet::new();
+        for folder in &self.page.open_files {
+            let inside = !folder.is_empty()
+                && Path::new(folder)
+                    .components()
+                    .all(|component| matches!(component, Component::Normal(_)));
+            if !inside {
+                return invalid(format!(
+                    "page.open_files names {folder:?}, which must be a folder inside the plugin's state folder, such as runs"
+                ));
+            }
+            if !folders.insert(folder.as_str()) {
+                return invalid(format!("page.open_files names {folder} twice"));
             }
         }
         check_relative("settings", &self.settings)?;
@@ -484,6 +503,17 @@ mod tests {
     }
 
     #[test]
+    fn a_page_opens_files_only_in_the_folders_it_declares() {
+        assert!(parse(&whooper_like()).unwrap().page.open_files.is_empty());
+        let mut manifest = whooper_like();
+        manifest["page"]["open_files"] = serde_json::json!(["runs", "exports/pdf"]);
+        assert_eq!(
+            parse(&manifest).unwrap().page.open_files,
+            vec!["runs", "exports/pdf"]
+        );
+    }
+
+    #[test]
     fn manifests_that_break_a_rule_are_refused_with_the_rule() {
         type Change = fn(&mut serde_json::Value);
         let cases: Vec<(&str, Change)> = vec![
@@ -548,6 +578,24 @@ mod tests {
             ("twice", |m| {
                 m["page"]["open_urls"] =
                     serde_json::json!(["https://github.com", "https://github.com"])
+            }),
+            ("inside the plugin's state folder", |m| {
+                m["page"]["open_files"] = serde_json::json!([""])
+            }),
+            ("inside the plugin's state folder", |m| {
+                m["page"]["open_files"] = serde_json::json!(["/Users"])
+            }),
+            ("inside the plugin's state folder", |m| {
+                m["page"]["open_files"] = serde_json::json!(["runs/.."])
+            }),
+            ("inside the plugin's state folder", |m| {
+                m["page"]["open_files"] = serde_json::json!(["../monopole"])
+            }),
+            ("inside the plugin's state folder", |m| {
+                m["page"]["open_files"] = serde_json::json!(["./runs"])
+            }),
+            ("twice", |m| {
+                m["page"]["open_files"] = serde_json::json!(["runs", "runs"])
             }),
             ("two actions", |m| {
                 let copy = m["actions"][0].clone();
