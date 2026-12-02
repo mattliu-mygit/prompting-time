@@ -66,6 +66,8 @@ pub enum TaskKind {
 #[serde(rename_all = "camelCase")]
 pub enum RoutingReason {
     ManualOverride,
+    /// The user's configured default provider (`"ai"` in Prompting Time's config file).
+    ConfiguredDefault,
     RequiredCapabilities,
     Continuity,
     OnlyEligibleProvider,
@@ -213,10 +215,18 @@ pub enum RoutingError {
 
 #[derive(Default)]
 pub struct Router {
-    _private: (),
+    default_provider: Option<ProviderId>,
 }
 
 impl Router {
+    /// A router that picks `provider` for every turn without a manual override while it is
+    /// eligible, instead of keeping the current provider or balancing usage.
+    pub fn with_default_provider(provider: Option<ProviderId>) -> Self {
+        Self {
+            default_provider: provider,
+        }
+    }
+
     pub fn route(&self, request: RouteRequest) -> Result<RoutingDecision, RoutingError> {
         validate_unique_inputs(&request)?;
         let task_kind = classify_task(&request.message);
@@ -262,7 +272,12 @@ impl Router {
             return Err(RoutingError::NoEligibleProviders { evaluations });
         }
 
-        let (provider, reason) = choose_provider(&request, &evaluations, &eligible);
+        let (provider, reason) = match self.default_provider {
+            Some(provider) if eligible.contains(&provider) => {
+                (provider, RoutingReason::ConfiguredDefault)
+            }
+            _ => choose_provider(&request, &evaluations, &eligible),
+        };
         Ok(decision(
             &request,
             &evaluations,
@@ -440,6 +455,7 @@ fn rationale(
             });
         }
         RoutingReason::ManualOverride
+        | RoutingReason::ConfiguredDefault
         | RoutingReason::RequiredCapabilities
         | RoutingReason::OnlyEligibleProvider
         | RoutingReason::SafeFallback => {}
@@ -455,20 +471,19 @@ fn usage_for(request: &RouteRequest, provider: ProviderId) -> u64 {
         .unwrap_or(0)
 }
 
-fn provider_order(provider: ProviderId) -> u8 {
+pub(crate) fn provider_order(provider: ProviderId) -> u8 {
     match provider {
         ProviderId::Codex => 0,
         ProviderId::Claude => 1,
+        ProviderId::Devin => 2,
     }
 }
 
 fn explanation(provider: ProviderId, reason: RoutingReason) -> String {
-    let provider = match provider {
-        ProviderId::Codex => "Codex",
-        ProviderId::Claude => "Claude",
-    };
+    let provider = provider.display_name();
     let reason = match reason {
         RoutingReason::ManualOverride => "it was explicitly selected",
+        RoutingReason::ConfiguredDefault => "it is the configured default provider",
         RoutingReason::RequiredCapabilities => "it provides all required capabilities",
         RoutingReason::Continuity => "it preserves the current line of work",
         RoutingReason::OnlyEligibleProvider => "it is the only eligible provider",
@@ -981,6 +996,71 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_configured_default_wins_over_continuity_and_usage_but_not_an_override() {
+        let request = || {
+            RouteRequest::builder("continue")
+                .eligible([
+                    ProviderRoutingState::available(
+                        ProviderId::Codex,
+                        ProviderCapabilities::default(),
+                    ),
+                    ProviderRoutingState::available(
+                        ProviderId::Claude,
+                        ProviderCapabilities::default(),
+                    ),
+                    ProviderRoutingState::available(
+                        ProviderId::Devin,
+                        ProviderCapabilities::default(),
+                    ),
+                ])
+                .usage([(ProviderId::Devin, 9)])
+                .current_provider(ProviderId::Claude)
+        };
+        let router = Router::with_default_provider(Some(ProviderId::Devin));
+        let decision = router.route(request().build()).unwrap();
+        assert_eq!(
+            (decision.provider, decision.reason),
+            (ProviderId::Devin, RoutingReason::ConfiguredDefault)
+        );
+        assert_eq!(
+            decision.explanation,
+            "Selected Devin because it is the configured default provider."
+        );
+        let manual = router
+            .route(request().override_provider(ProviderId::Codex).build())
+            .unwrap();
+        assert_eq!(manual.provider, ProviderId::Codex);
+        assert_eq!(manual.reason, RoutingReason::ManualOverride);
+        // Without the default, the current provider stays.
+        let routed = Router::default().route(request().build()).unwrap();
+        assert_eq!(routed.reason, RoutingReason::Continuity);
+    }
+
+    #[test]
+    fn an_unavailable_configured_default_routes_as_before() {
+        let router = Router::with_default_provider(Some(ProviderId::Devin));
+        let decision = router
+            .route(
+                RouteRequest::builder("continue")
+                    .eligible([
+                        ProviderRoutingState::available(
+                            ProviderId::Codex,
+                            ProviderCapabilities::default(),
+                        ),
+                        ProviderRoutingState::unavailable(
+                            ProviderId::Devin,
+                            ProviderCapabilities::default(),
+                            ProviderUnavailability::Unauthenticated,
+                        ),
+                    ])
+                    .build(),
+            )
+            .unwrap();
+        assert_eq!(decision.provider, ProviderId::Codex);
+        assert_eq!(decision.reason, RoutingReason::OnlyEligibleProvider);
+    }
+
     proptest! {
         #[test]
         fn generated_routes_never_choose_an_ineligible_provider(
@@ -1009,6 +1089,7 @@ mod tests {
                 let eligible = match decision.provider {
                     ProviderId::Codex => codex_available && (!require_steering || codex_steers),
                     ProviderId::Claude => claude_available && (!require_steering || claude_steers),
+                    ProviderId::Devin => false,
                 };
                 prop_assert!(eligible);
             }

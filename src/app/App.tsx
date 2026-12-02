@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, Match, onSettled, Show, Switch, untrack } from "solid-js";
 import { applyTheme, CloseIcon, CommandPalette, ConfirmDialog, ContrastIcon, EllipsisIcon, FilterIcon, IconButton, Menu, PanelRightIcon, PlusIcon, SearchIcon, StatusDot, type Status, type ThemeMode } from "@prompting-time/ui";
-import type { MenuBarCommand, PluginSnapshot, PluginSource, ProviderId } from "../bridge/types";
+import type { MenuBarCommand, PluginSnapshot, PluginSource } from "../bridge/types";
 import { ACTIONS, messageOf, runPluginAction } from "../features/agents/actions";
 import { AgentScreen } from "../features/agents/AgentScreen";
 import { agentMenuItems, itemsInProgress, type AgentAction, type AgentTab } from "../features/agents/agentMenu";
@@ -24,6 +24,7 @@ import { NewConversationDialog } from "./NewConversationDialog";
 import { readSidebarWidth, SidebarResizer } from "./SidebarResizer";
 import { createSnapshot, selectVisibleConversations, type AppSnapshot, type AppStore, type StatusFilter } from "./store";
 import { readThemeChoice, saveThemeChoice, SYSTEM_DARK, type ThemeChoice } from "./theme";
+import { providerNames } from "../bridge/providerNames";
 
 const statusOptions: Array<{ value: StatusFilter; label: string }> = [
   { value: "all", label: "All statuses" },
@@ -35,7 +36,6 @@ const statusOptions: Array<{ value: StatusFilter; label: string }> = [
   { value: "interrupted", label: "Interrupted" },
   { value: "failed", label: "Failed" },
 ];
-const providerNames: Record<ProviderId, string> = { codex: "Codex", claude: "Claude" };
 const NARROW_INSPECTOR = "(max-width: 72rem)";
 const themeOptions: Array<{ value: ThemeChoice; label: string; description?: string }> = [
   { value: "system", label: "System", description: "Follows macOS" },

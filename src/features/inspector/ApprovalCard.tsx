@@ -10,9 +10,9 @@ import type {
   UserInputQuestion,
 } from "../../bridge/types";
 import type { ConversationActions } from "../../app/store";
+import { providerNames } from "../../bridge/providerNames";
 
 const QUESTION_PAGE_SIZE = 20;
-const providerNames = { codex: "Codex", claude: "Claude" } as const;
 
 type Durable = Pick<ApprovalDetailSnapshot, "status" | "responsePending">;
 

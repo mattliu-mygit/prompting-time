@@ -537,7 +537,7 @@ export type ProviderEvaluation = {
 	blockers: RoutingBlocker[],
 };
 
-export type ProviderId = "codex" | "claude";
+export type ProviderId = "codex" | "claude" | "devin";
 
 export type ProviderInstallation = {
 	id: ProviderId,
@@ -569,7 +569,7 @@ export type RoutingCriterion = { kind: "manualOverride"; provider: ProviderId } 
 
 export type RoutingProfile = "balanced" | "bestFit" | "usageBalance";
 
-export type RoutingReason = "manualOverride" | "requiredCapabilities" | "continuity" | "onlyEligibleProvider" | "leastUsed" | "deterministicTieBreak" | "safeFallback";
+export type RoutingReason = "manualOverride" | "configuredDefault" | "requiredCapabilities" | "continuity" | "onlyEligibleProvider" | "leastUsed" | "deterministicTieBreak" | "safeFallback";
 
 export type RoutingSnapshot = {
 	provider: ProviderId,

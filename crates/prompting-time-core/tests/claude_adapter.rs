@@ -3321,3 +3321,28 @@ barrier('after-withdraw')
     }
     turn.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_configured_model_is_passed_to_claude() {
+    let mut fixture = Fixture::new("result()");
+    fixture.adapter = ClaudeAdapter::with_model(
+        fixture.directory.path().join("claude-fixture"),
+        Some("invented-sonnet".into()),
+    );
+    let session = fixture.session().await;
+    let mut turn = fixture
+        .adapter
+        .start_turn(&session, TurnRequest::new("invented"))
+        .await
+        .unwrap();
+    collect(&mut turn).await;
+    let args = fixture.read("args");
+    let args: Vec<&str> = args
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|arg| arg.as_str().unwrap())
+        .collect();
+    let index = args.iter().position(|arg| *arg == "--model").unwrap();
+    assert_eq!(args[index + 1], "invented-sonnet");
+}

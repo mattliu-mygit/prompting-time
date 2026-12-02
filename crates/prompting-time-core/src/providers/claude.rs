@@ -52,6 +52,7 @@ pub struct ClaudeAdapter {
 
 struct AdapterInner {
     binary: PathBuf,
+    model: Option<String>,
     sessions: Mutex<HashMap<String, Arc<Binding>>>,
     stopped: AtomicBool,
 }
@@ -138,9 +139,16 @@ impl Drop for AdapterInner {
 
 impl ClaudeAdapter {
     pub fn new(binary: PathBuf) -> Self {
+        Self::with_model(binary, None)
+    }
+
+    /// `model` is a name `claude --model` takes, such as `sonnet`; None keeps Claude Code's
+    /// default.
+    pub fn with_model(binary: PathBuf, model: Option<String>) -> Self {
         Self {
             inner: Arc::new(AdapterInner {
                 binary,
+                model,
                 sessions: Mutex::new(HashMap::new()),
                 stopped: AtomicBool::new(false),
             }),
@@ -407,6 +415,9 @@ impl ProviderAdapter for ClaudeAdapter {
                 .current_dir(&binding.workspace)
                 .env_remove("CLAUDECODE")
                 .env("CLAUDE_CODE_ENTRYPOINT", "prompting-time");
+            if let Some(model) = &self.inner.model {
+                command.arg("--model").arg(model);
+            }
             // --effort can persist Claude launch preferences. Override only this child; a
             // subsequent Provider default turn inherits the original parent environment.
             if let Some(level) = &request.thinking.requested_effort {

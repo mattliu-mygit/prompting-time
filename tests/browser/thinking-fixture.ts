@@ -1,12 +1,12 @@
 import type { AppApi } from "../../src/app/store";
-import type { AppEvent, ConversationSummary, ThinkingConfiguration, ThinkingDecision, ThinkingPreference } from "../../src/bridge/types";
+import type { AppEvent, ConversationSummary, ProviderId, ThinkingConfiguration, ThinkingDecision, ThinkingPreference } from "../../src/bridge/types";
 
 // Invented browser-memory settings only; this fixture does not run the Rust policy.
 export const thinkingScenario = new URLSearchParams(location.search).get("thinking");
 const preferences = new Map<string, ThinkingPreference>();
 const decisions = new Map<string, ThinkingDecision>();
 const configurations = new Map<string, ThinkingConfiguration>();
-const providers = new Map<string, "codex" | "claude">();
+const providers = new Map<string, ProviderId>();
 const saves: Array<{ conversationId: string; preference: ThinkingPreference }> = [];
 const submissions: Parameters<AppApi["submitMessage"]>[0][] = [];
 const listeners = new Set<(event: AppEvent) => void>();

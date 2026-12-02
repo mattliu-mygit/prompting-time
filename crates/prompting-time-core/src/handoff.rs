@@ -282,7 +282,7 @@ fn append_if_fits(rendered: &mut String, title: &str, lines: &[String], max_char
 fn render_decision(decision: &DurableDecision) -> String {
     format!(
         "{} selected for a {} task by {}.",
-        provider_name(decision.provider),
+        ProviderId::display_name(decision.provider),
         task_kind_name(decision.task_kind),
         routing_reason_name(decision.reason)
     )
@@ -293,7 +293,7 @@ fn render_child_outcome(outcome: &ChildAgentOutcome) -> String {
         .expect("a Rust string always serializes to JSON");
     let mut rendered = format!(
         "{} child agent {identity} {}.",
-        provider_name(outcome.provider),
+        ProviderId::display_name(outcome.provider),
         child_status_name(outcome.status)
     );
     if let Some(summary) = &outcome.summary {
@@ -301,13 +301,6 @@ fn render_child_outcome(outcome: &ChildAgentOutcome) -> String {
         rendered.push_str(&format!(" Summary: {summary}."));
     }
     rendered
-}
-
-fn provider_name(provider: ProviderId) -> &'static str {
-    match provider {
-        ProviderId::Codex => "Codex",
-        ProviderId::Claude => "Claude",
-    }
 }
 
 fn task_kind_name(kind: TaskKind) -> &'static str {
@@ -322,6 +315,7 @@ fn task_kind_name(kind: TaskKind) -> &'static str {
 fn routing_reason_name(reason: RoutingReason) -> &'static str {
     match reason {
         RoutingReason::ManualOverride => "manual override",
+        RoutingReason::ConfiguredDefault => "configured default",
         RoutingReason::RequiredCapabilities => "required capabilities",
         RoutingReason::Continuity => "provider continuity",
         RoutingReason::OnlyEligibleProvider => "only eligible provider",

@@ -1,3 +1,4 @@
+pub mod ai_config;
 pub mod app;
 pub mod context_budget;
 pub mod context_compaction;

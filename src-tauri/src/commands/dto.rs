@@ -13,6 +13,7 @@ pub struct CommandError {
 pub enum ProviderId {
     Codex,
     Claude,
+    Devin,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Type)]
@@ -760,6 +761,7 @@ pub enum RoutingCriterion {
 #[serde(rename_all = "camelCase")]
 pub enum RoutingReason {
     ManualOverride,
+    ConfiguredDefault,
     RequiredCapabilities,
     Continuity,
     OnlyEligibleProvider,

@@ -3,6 +3,7 @@ import { CopyButton, Markdown } from "@prompting-time/ui";
 import type { TimelineItem } from "../../bridge/types";
 import type { ConversationActions } from "../../app/store";
 import { ToolOperation } from "./ToolOperation";
+import { providerNames } from "../../bridge/providerNames";
 
 type EntryProps = {
   item: TimelineItem;
@@ -29,7 +30,7 @@ function TextEntry(props: EntryProps) {
   const [disclosure, setDisclosure] = createSignal<Disclosure | null>(null);
   const open = () => (disclosure()?.version === version() ? disclosure() : null);
   let attempt = 0;
-  const provider = () => (props.item.provider === "codex" ? "Codex" : "Claude");
+  const provider = () => providerNames[props.item.provider];
 
   async function loadDetail() {
     const requested = version();

@@ -41,6 +41,7 @@ impl From<CoreProviderId> for ProviderId {
         match value {
             CoreProviderId::Codex => Self::Codex,
             CoreProviderId::Claude => Self::Claude,
+            CoreProviderId::Devin => Self::Devin,
         }
     }
 }
@@ -50,6 +51,7 @@ impl From<ProviderId> for CoreProviderId {
         match value {
             ProviderId::Codex => Self::Codex,
             ProviderId::Claude => Self::Claude,
+            ProviderId::Devin => Self::Devin,
         }
     }
 }
@@ -752,6 +754,7 @@ impl From<CoreRoutingReason> for RoutingReason {
     fn from(value: CoreRoutingReason) -> Self {
         match value {
             CoreRoutingReason::ManualOverride => Self::ManualOverride,
+            CoreRoutingReason::ConfiguredDefault => Self::ConfiguredDefault,
             CoreRoutingReason::RequiredCapabilities => Self::RequiredCapabilities,
             CoreRoutingReason::Continuity => Self::Continuity,
             CoreRoutingReason::OnlyEligibleProvider => Self::OnlyEligibleProvider,

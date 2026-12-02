@@ -6927,12 +6927,14 @@ fn provider_label(provider: ProviderId) -> &'static str {
     match provider {
         ProviderId::Codex => "codex",
         ProviderId::Claude => "claude",
+        ProviderId::Devin => "devin",
     }
 }
 
 fn routing_reason_label(reason: RoutingReason) -> &'static str {
     match reason {
         RoutingReason::ManualOverride => "manualOverride",
+        RoutingReason::ConfiguredDefault => "configuredDefault",
         RoutingReason::RequiredCapabilities => "requiredCapabilities",
         RoutingReason::Continuity => "continuity",
         RoutingReason::OnlyEligibleProvider => "onlyEligibleProvider",
@@ -6945,6 +6947,7 @@ fn routing_reason_label(reason: RoutingReason) -> &'static str {
 fn parse_routing_reason(value: &str) -> Result<RoutingReason, StoreError> {
     match value {
         "manualOverride" => Ok(RoutingReason::ManualOverride),
+        "configuredDefault" => Ok(RoutingReason::ConfiguredDefault),
         "requiredCapabilities" => Ok(RoutingReason::RequiredCapabilities),
         "continuity" => Ok(RoutingReason::Continuity),
         "onlyEligibleProvider" => Ok(RoutingReason::OnlyEligibleProvider),
@@ -7117,6 +7120,7 @@ fn parse_provider(value: &str) -> Result<ProviderId, StoreError> {
     match value {
         "codex" => Ok(ProviderId::Codex),
         "claude" => Ok(ProviderId::Claude),
+        "devin" => Ok(ProviderId::Devin),
         value => Err(StoreError::InvalidData {
             entity: "provider",
             detail: value.to_owned(),

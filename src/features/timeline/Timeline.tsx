@@ -1,8 +1,9 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
-import type { ApprovalDetailSnapshot, ApprovalSnapshot, CompactionActivity, ConversationSummary, ProviderId, TimelineItem } from "../../bridge/types";
+import type { ApprovalDetailSnapshot, ApprovalSnapshot, CompactionActivity, ConversationSummary, TimelineItem } from "../../bridge/types";
 import type { ConversationActions } from "../../app/store";
 import { ApprovalCard } from "../inspector/ApprovalCard";
 import { TimelineEntry } from "./TimelineEntry";
+import { providerNames } from "../../bridge/providerNames";
 
 const PAGE_SIZE = 80;
 const APPROVAL_PAGE_SIZE = 30;
@@ -35,7 +36,6 @@ type TimelineProps = {
   viewStates?: Map<string, TimelineViewState>;
 };
 
-const providerNames: Record<ProviderId, string> = { codex: "Codex", claude: "Claude" };
 
 /**
  * A conversation's activity: the newest 80 events plus up to four older pages loaded on request.

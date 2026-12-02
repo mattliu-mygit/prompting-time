@@ -2,7 +2,7 @@
 
 Prompting Time is a work-in-progress local macOS desktop app for managing coding-agent conversations across installed CLI harnesses. It owns the shared conversation, routing, execution tree, approvals, and workspace state while each provider keeps ownership of its native authentication and sessions.
 
-The current release candidate integrates Codex App Server and Claude Code. Supported, authenticated CLIs are available for automatic routing or explicit provider selection. Claude's actual adapter has passed focused authenticated streaming/resume and approval smoke tests; application orchestration and native UI evidence are reported separately.
+The current release candidate integrates Codex App Server, Claude Code, and Devin. Supported, authenticated CLIs are available for automatic routing or explicit provider selection. Claude's actual adapter has passed focused authenticated streaming/resume and approval smoke tests; application orchestration and native UI evidence are reported separately.
 
 ## What is implemented
 
@@ -46,9 +46,32 @@ Install Codex, authenticate it with `codex login`, and confirm `codex login stat
 
 Install Claude Code and run `claude auth login`; verify `claude auth status --json` before starting Prompting Time. Desktop registration uses the adapter's bounded health check and reads only the authentication boolean. Missing, unsupported, unauthenticated, or uninspectable installations remain visible with actionable diagnostics and are excluded from routing.
 
-The compatibility gate accepts major version 2 at or above 2.1.205. Live evidence is specifically for 2.1.205; newer allowed releases still undergo fail-closed protocol validation. The adapter starts one owned process per active turn and resumes its native session on subsequent turns. It supports streaming, in-app permission and single-select question responses, interruption, resume, and recursive child hierarchy; it does not support steering. The CLI selects its default model.
+The compatibility gate accepts major version 2 at or above 2.1.205. Live evidence is specifically for 2.1.205; newer allowed releases still undergo fail-closed protocol validation. The adapter starts one owned process per active turn and resumes its native session on subsequent turns. It supports streaming, in-app permission and single-select question responses, interruption, resume, and recursive child hierarchy; it does not support steering. The CLI selects its default model unless `config.json` names one (see Choosing the AI).
 
 Claude runs with default permissions through stdio, empty filesystem settings sources, and an empty strict MCP configuration. Imported hooks, skills, memories, and other private resources are outside this milestone. The relevant official interfaces are documented under [headless mode](https://code.claude.com/docs/en/headless) and [user input](https://code.claude.com/docs/en/agent-sdk/user-input).
+
+### Devin
+
+Install Devin and run `devin auth login`; verify `devin auth status` before starting Prompting Time. Desktop registration checks `devin --version` and whether `devin auth status` says it is logged in. Prompting Time runs `devin acp`, Devin's [Agent Client Protocol](https://agentclientprotocol.com) server: a short process creates each conversation's Devin session, which Devin keeps before its first prompt, and one owned process per turn loads that session and sends the prompt. It supports streaming, tool activity, in-app approval of Devin's permission requests (allow or reject once), interruption, and resume; it does not support steering, questions, or child conversations.
+
+Devin loads your own Devin config, rules, and MCP servers, unlike Claude Code above. Its model name carries its effort, so only Auto and Provider default thinking are accepted, and neither changes the model. Devin compacts its own context: the conversation's context budget is not sent to it. Devin's thoughts, plans, usage, and its own protocol extensions don't reach the timeline.
+
+### Choosing the AI
+
+`config.json` in Prompting Time's Application Support folder (`~/Library/Application Support/com.promptingtime.desktop/`) picks the AI:
+
+```json
+{
+  "ai": "devin",
+  "agents": {
+    "devin": { "model": "claude-opus-5-5-high-fast" },
+    "claude": { "model": "sonnet" },
+    "codex": { "model": "gpt-5.6-sol" }
+  }
+}
+```
+
+`ai` is `"codex"`, `"claude"`, `"devin"`, or `"auto"`. Set to a provider, automatic routing sends every turn to it while it is available, including turns in a conversation another provider started, which switch with the usual context handoff; the composer's provider menu still picks another for one turn. Left out or `"auto"`, routing keeps the current provider and balances usage as before. Each agent's `model` is passed to its CLI: `devin acp --model`, `claude --model`, and `codex app-server -c model=`; left out, the CLI's own default applies (`devin models` lists Devin's). A Devin model applies to conversations Devin starts after the change. Prompting Time reads the file when it starts, so quit and reopen it after an edit; a file it can't read stops conversations from starting and says what is wrong.
 
 ## Workspaces
 
@@ -400,6 +423,9 @@ PROMPTING_TIME_LIVE_CODEX=1 cargo test -p prompting-time-core --test codex_app \
 
 PROMPTING_TIME_LIVE_CLAUDE=1 cargo test -p prompting-time-core --test claude_adapter \
   live_adapter -- --ignored --nocapture --test-threads=1
+
+PROMPTING_TIME_LIVE_DEVIN=1 PROMPTING_TIME_LIVE_DEVIN_MODEL=claude-opus-5-5-high-fast \
+  cargo test -p prompting-time-core --test devin_adapter live_devin -- --ignored --nocapture
 
 PROMPTING_TIME_LIVE_CLAUDE=1 PROMPTING_TIME_LIVE_CODEX=1 \
   cargo test -p prompting-time-core --test claude_adapter live_app_ \

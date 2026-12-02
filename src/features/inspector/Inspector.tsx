@@ -12,6 +12,7 @@ import type {
 } from "../../bridge/types";
 import type { AppActions } from "../../app/store";
 import { Diagnostics } from "./Diagnostics";
+import { providerNames } from "../../bridge/providerNames";
 
 type InspectorProps = {
   /** One Inspector shows one conversation; the caller makes a new one for another conversation. */
@@ -21,7 +22,6 @@ type InspectorProps = {
   actions: AppActions;
 };
 
-const providerNames = { codex: "Codex", claude: "Claude" } as const;
 const RUN_AUDIT_PAGE_SIZE = 10;
 const MAX_RUN_AUDIT_ITEMS = 40;
 

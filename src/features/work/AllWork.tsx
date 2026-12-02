@@ -1,11 +1,12 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { AlertIcon, BotIcon, ChatIcon, ChevronDownIcon, ChevronRightIcon, EllipsisIcon, ListRow, Menu, type Status } from "@prompting-time/ui";
-import type { ConversationSummary, ProviderId } from "../../bridge/types";
+import type { ConversationSummary } from "../../bridge/types";
 import { effectiveConversationStatus, type ChildPageSnapshot, type EffectiveStatus, type SelectedPath } from "../../app/store";
 import { readPreference, savePreference } from "../../app/preferences";
 import { blockerKey, itemKey, type PluginBlocker, type PluginGroup, type StatusV2Blocker, type StatusV2Item, type StatusV2Work } from "../agents/statusV2";
 import { blockerVersion, inFilter, isHidden, itemVersion, narrowWork, needsYouEntries, type HiddenEntry, type NeedsYouFilter } from "./needsYou";
+import { providerNames } from "../../bridge/providerNames";
 
 type Props = {
   /** Active roots in list order, already filtered by status. */
@@ -80,7 +81,6 @@ type Section = { key: string; label: string; title?: string; count: number; part
 /** The sections the user opened or folded, by key, which this device keeps across launches; the rest start folded except Needs you. */
 const SECTIONS_PREFERENCE = "prompting-time.sidebar-sections";
 
-const providerNames: Record<ProviderId, string> = { codex: "Codex", claude: "Claude" };
 /** Hide in a Needs you row's ⋯ menu, after the row's actions; theirs are `action:<name>`. */
 const HIDE_ITEM = { value: "hide", label: "Hide" };
 const statusText: Record<EffectiveStatus, string> = {

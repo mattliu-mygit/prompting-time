@@ -256,8 +256,27 @@ impl CodexAdapter {
         binary: PathBuf,
         initialization_timeout: Duration,
     ) -> Result<Self, ProviderError> {
+        Self::connect_with_model(binary, initialization_timeout, None).await
+    }
+
+    /// As `connect_with_initialization_timeout`, with `model` overriding the model in Codex's
+    /// `~/.codex/config.toml` for every thread this server starts (`codex app-server -c model=`).
+    pub async fn connect_with_model(
+        binary: PathBuf,
+        initialization_timeout: Duration,
+        model: Option<&str>,
+    ) -> Result<Self, ProviderError> {
         let mut command = provider_command(&binary);
         command.arg("app-server");
+        if let Some(model) = model {
+            // A JSON string is a TOML basic string, which `-c` parses.
+            command.arg("-c").arg(format!(
+                "model={}",
+                serde_json::to_string(model).map_err(|_| ProviderError::Protocol {
+                    category: "codex-model-setting".into()
+                })?
+            ));
+        }
         let process = JsonLineProcess::spawn(command)?;
         let process_shutdown = process.shutdown_handle();
         let (commands, command_receiver) = mpsc::channel(COMMAND_CAPACITY);

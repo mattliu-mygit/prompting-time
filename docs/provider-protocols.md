@@ -3,6 +3,21 @@
 This document records version-specific observations that gate provider adapters. It contains no
 credentials, existing conversation content, private paths, or account identity.
 
+## Devin CLI 3000.11.234 ACP adapter (2026-12-02)
+
+Read-only and minimal probes of `devin acp` established the boundaries the adapter relies on.
+`initialize` reports `loadSession`. `session/new` with `_meta: {"cognition.ai/persistOnCreate": true}`
+returns a slug session ID and keeps the session before any prompt, so a later process's
+`session/load` finds it; without that flag a session with no prompt is not kept. `session/load`
+replays history as `session/update` notifications before its response; the adapter discards them.
+A prompt streams `agent_thought_chunk`, `agent_message_chunk`, `tool_call`, `tool_call_update`,
+`usage_update`, and `session_info_update`, then answers `session/prompt` with `stopReason`
+`end_turn`. A shell command in Devin's default mode first sends `session/request_permission`
+with `allow_once` and `reject_once` options; rejecting it produced a failed `tool_call_update`
+marked rejected, and the turn still ended with `end_turn`. `session/delete` removed the probe
+sessions. Hermetic adapter tests cover creation, loading, streaming, approval, interruption,
+and a missing session against an invented stand-in.
+
 ## Codex CLI 0.153.4 context-budget startup (2026-10-02)
 
 The initialize response contains a User-Agent, not the CLI's `--version` output.

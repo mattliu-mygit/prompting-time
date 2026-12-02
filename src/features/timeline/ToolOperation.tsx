@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, For, Show, untrack } from "soli
 import { CopyButton } from "@prompting-time/ui";
 import type { EventDetailSnapshot, TimelineItem, ToolOperationStatus } from "../../bridge/types";
 import type { ConversationActions } from "../../app/store";
+import { providerNames } from "../../bridge/providerNames";
 
 const statuses: Record<ToolOperationStatus, string> = {
   running: "Running", succeeded: "Succeeded", failed: "Failed", interrupted: "Interrupted", unknown: "Unknown",
@@ -45,7 +46,7 @@ export function ToolOperation(props: {
     };
   });
   const result = () => (loaded()?.request === request() ? loaded() : null);
-  const provider = () => (props.item.provider === "codex" ? "Codex" : "Claude");
+  const provider = () => providerNames[props.item.provider];
   const label = () => (props.item.presentation === "failure" ? "failure" : props.item.presentation === "notice" ? "notice" : "tool activity");
   const fieldName = (field: (typeof fields)[number]) => (field === "input" ? "Command / input" : field[0].toUpperCase() + field.slice(1));
   return (

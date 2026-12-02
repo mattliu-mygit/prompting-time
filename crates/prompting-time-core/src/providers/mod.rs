@@ -23,6 +23,7 @@ use crate::thinking::{ThinkingConfiguration, ThinkingDecision};
 pub mod claude;
 pub mod codex;
 mod command;
+pub mod devin;
 pub mod process;
 
 pub(crate) use command::child_path;
@@ -33,6 +34,17 @@ pub use command::provider_command;
 pub enum ProviderId {
     Codex,
     Claude,
+    Devin,
+}
+
+impl ProviderId {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex",
+            Self::Claude => "Claude",
+            Self::Devin => "Devin",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]

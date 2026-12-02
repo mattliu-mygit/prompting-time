@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, createUniqueId, For, Show, untr
 import { Button, ConfirmDialog, HelpIcon, IconButton, Markdown, Textarea } from "@prompting-time/ui";
 import type { ConversationSummary, ProviderId, ProviderInstallation, RoutingProfile, ThinkingPreference } from "../../bridge/types";
 import { createSnapshot, type AppStore, type ConversationActions } from "../../app/store";
+import { providerNames } from "../../bridge/providerNames";
 
 type ProviderChoice = "auto" | ProviderId;
 type PendingInterruption = { choice: ProviderId | "interrupt"; provider: ProviderId; runId: string };
@@ -22,7 +23,6 @@ type ComposerProps = {
   onFocusHandled?(): void;
 };
 
-const providerNames: Record<ProviderId, string> = { codex: "Codex", claude: "Claude" };
 const profileNames: Record<RoutingProfile, string> = { balanced: "Balanced", bestFit: "Best fit", usageBalance: "Usage balance" };
 const CONTEXT_BUDGETS = [200000, 300000, 400000, 500000];
 

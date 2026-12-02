@@ -1123,10 +1123,7 @@ impl PromptingTime {
 
     async fn routing_states(&self) -> Vec<ProviderRoutingState> {
         let mut providers = self.providers.values().collect::<Vec<_>>();
-        providers.sort_by_key(|provider| match provider.id() {
-            ProviderId::Codex => 0,
-            ProviderId::Claude => 1,
-        });
+        providers.sort_by_key(|provider| crate::router::provider_order(provider.id()));
         let mut states = Vec::with_capacity(providers.len());
         for provider in providers {
             let state = match provider.health().await {
@@ -1330,6 +1327,7 @@ fn submission_hash(request: &SubmitRequest) -> String {
     digest.update(match request.provider_override {
         Some(ProviderId::Codex) => b"codex".as_slice(),
         Some(ProviderId::Claude) => b"claude".as_slice(),
+        Some(ProviderId::Devin) => b"devin".as_slice(),
         None => b"auto".as_slice(),
     });
     if let Some(preference) = &request.thinking {

@@ -5,11 +5,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use prompting_time_core::ai_config::AiConfig;
 use prompting_time_core::app::{ConversationOverview, PromptingTime};
 use prompting_time_core::domain::{ConversationId, RollupStatus};
 use prompting_time_core::plugins::{PluginHost, PluginHostConfig};
 use prompting_time_core::providers::claude::ClaudeAdapter;
 use prompting_time_core::providers::codex::CodexAdapter;
+use prompting_time_core::providers::devin::DevinAdapter;
 use prompting_time_core::providers::{
     ApprovalResponse, ProviderAdapter, ProviderCapabilities, ProviderError, ProviderErrorCategory,
     ProviderHealth, ProviderId, ProviderInstallation, ProviderSession, ProviderTurn, ResumeSession,
@@ -254,13 +256,23 @@ impl AppState {
                 ),
             })?;
 
+        let config = AiConfig::load(app_data_dir).map_err(|message| StartupDiagnostic {
+            code: "config-error",
+            message,
+            action: Some(format!(
+                "Fix {} in {}, then restart Prompting Time.",
+                prompting_time_core::ai_config::CONFIG_FILE,
+                app_data_dir.display()
+            )),
+        })?;
         let codex_installation = installation("codex", ProviderId::Codex).await;
         let mut adapters: Vec<Arc<dyn ProviderAdapter>> = Vec::new();
         let codex = match &codex_installation {
             Ok(installation) => match codex_login_status().await {
-                Ok(true) => match CodexAdapter::connect_with_initialization_timeout(
+                Ok(true) => match CodexAdapter::connect_with_model(
                     PathBuf::from("codex"),
                     Duration::from_secs(10),
+                    config.model(ProviderId::Codex),
                 )
                 .await
                 {
@@ -288,8 +300,18 @@ impl AppState {
             },
             Err(diagnostic) => diagnostic.clone(),
         };
-        let (claude_adapter, claude) = claude_provider(PathBuf::from("claude")).await;
+        let (claude_adapter, claude) = claude_provider(
+            PathBuf::from("claude"),
+            config.model(ProviderId::Claude).map(str::to_owned),
+        )
+        .await;
         adapters.push(claude_adapter);
+        let (devin_adapter, devin) = devin_provider(
+            PathBuf::from("devin"),
+            config.model(ProviderId::Devin).map(str::to_owned),
+        )
+        .await;
+        adapters.push(devin_adapter);
 
         if !adapters
             .iter()
@@ -303,7 +325,7 @@ impl AppState {
 
         let app = PromptingTime::new(
             store,
-            Router::default(),
+            Router::with_default_provider(config.ai),
             WorkspaceManager::new(app_data_dir),
             adapters,
         )
@@ -328,7 +350,7 @@ impl AppState {
                 ),
             });
         }
-        Ok((app, vec![codex, claude]))
+        Ok((app, vec![codex, claude, devin]))
     }
 
     pub fn service(&self) -> Result<Arc<PromptingTime>, StateError> {
@@ -762,8 +784,11 @@ async fn installation(
         })
 }
 
-async fn claude_provider(binary: PathBuf) -> (Arc<dyn ProviderAdapter>, ProviderDiagnostic) {
-    let adapter = ClaudeAdapter::new(binary);
+async fn claude_provider(
+    binary: PathBuf,
+    model: Option<String>,
+) -> (Arc<dyn ProviderAdapter>, ProviderDiagnostic) {
+    let adapter = ClaudeAdapter::with_model(binary, model);
     let health = adapter.health().await;
     if let Ok(ProviderHealth::Healthy { version }) = &health {
         let diagnostic = available_diagnostic(
@@ -819,6 +844,61 @@ async fn claude_provider(binary: PathBuf) -> (Arc<dyn ProviderAdapter>, Provider
     )
 }
 
+async fn devin_provider(
+    binary: PathBuf,
+    model: Option<String>,
+) -> (Arc<dyn ProviderAdapter>, ProviderDiagnostic) {
+    let adapter = DevinAdapter::new(binary, model);
+    let health = adapter.health().await;
+    if let Ok(ProviderHealth::Healthy { version }) = &health {
+        let diagnostic = available_diagnostic(
+            &ProviderInstallation {
+                id: ProviderId::Devin,
+                installed: true,
+                version: Some(version.clone()),
+                diagnostic: None,
+            },
+            adapter.capabilities(),
+        );
+        return (Arc::new(adapter), diagnostic);
+    }
+    let category = match &health {
+        Ok(ProviderHealth::Unavailable { category }) => category.as_str(),
+        _ => "devin-inspection-failed",
+    };
+    let (installed, message, action) = match category {
+        "devin-login-required-run-devin-auth-login" => (
+            true,
+            "Devin is installed but is not signed in.",
+            "Run `devin auth login`, then restart Prompting Time.",
+        ),
+        "devin-auth-status-unavailable-run-devin-auth-login" => (
+            true,
+            "Devin's sign-in could not be verified.",
+            "Run `devin auth status` and `devin auth login`, then restart Prompting Time.",
+        ),
+        _ => (
+            false,
+            "Devin is not installed or could not be inspected.",
+            "Install Devin and verify `devin --version`, then restart Prompting Time.",
+        ),
+    };
+    let diagnostic = unavailable_installed_diagnostic(
+        &ProviderInstallation {
+            id: ProviderId::Devin,
+            installed,
+            version: None,
+            diagnostic: None,
+        },
+        message,
+        action.into(),
+    );
+    (
+        Arc::new(UnavailableAdapter::new(ProviderId::Devin, category)),
+        diagnostic,
+    )
+}
+
 fn available_diagnostic(
     installation: &ProviderInstallation,
     capabilities: ProviderCapabilities,
@@ -861,7 +941,7 @@ fn provider_action(error: ProviderError) -> String {
 }
 
 fn unavailable_provider_diagnostics() -> Vec<ProviderDiagnostic> {
-    [ProviderId::Codex, ProviderId::Claude]
+    [ProviderId::Codex, ProviderId::Claude, ProviderId::Devin]
         .into_iter()
         .map(|id| ProviderDiagnostic {
             id,
@@ -894,7 +974,7 @@ mod tests {
         let binary = directory.path().join("claude-fixture");
         fs::write(&binary, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.205 (Claude Code)'; else echo '{\"loggedIn\":true,\"account\":\"PRIVATE\"}'; fi\n").unwrap();
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
-        let (adapter, diagnostic) = claude_provider(binary).await;
+        let (adapter, diagnostic) = claude_provider(binary, None).await;
         assert!(diagnostic.available);
         assert!(diagnostic.installed);
         assert_eq!(diagnostic.version.as_deref(), Some("2.1.205"));
@@ -965,7 +1045,7 @@ mod tests {
                 fs::write(&binary, format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo '{version}'; else echo '{auth}'; fi\n")).unwrap();
                 fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
             }
-            let (adapter, diagnostic) = claude_provider(binary.clone()).await;
+            let (adapter, diagnostic) = claude_provider(binary.clone(), None).await;
             assert!(!diagnostic.available);
             assert_eq!(diagnostic.installed, installed);
             assert!(
@@ -1240,7 +1320,24 @@ mod tests {
             state.startup_diagnostic().map(|error| error.code),
             Some("storage-error")
         );
-        assert_eq!(state.providers().len(), 2);
+        assert_eq!(state.providers().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn an_invalid_config_file_stops_conversations_and_says_what_is_wrong() {
+        let temporary = tempdir().unwrap();
+        fs::write(temporary.path().join("config.json"), r#"{"ai":"gemini"}"#).unwrap();
+
+        let state = AppState::initialize(temporary.path().to_path_buf()).await;
+
+        assert!(state.service().is_err());
+        let diagnostic = state.startup_diagnostic().unwrap();
+        assert_eq!(diagnostic.code, "config-error");
+        assert!(
+            diagnostic.message.contains("\"gemini\""),
+            "{}",
+            diagnostic.message
+        );
     }
 
     #[tokio::test]

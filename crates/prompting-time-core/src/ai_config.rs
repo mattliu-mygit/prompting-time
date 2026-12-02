@@ -1,0 +1,164 @@
+//! Prompting Time's config file, `config.json` in its Application Support folder, which picks the
+//! AI: the provider automatic routing uses for every turn, and each provider's model.
+//!
+//! ```json
+//! {"ai": "devin", "agents": {"devin": {"model": "claude-opus-5-5-high-fast"}}}
+//! ```
+//!
+//! `ai` is `"codex"`, `"claude"`, `"devin"`, or `"auto"`; left out or `"auto"`, routing keeps the
+//! current provider and balances usage as before. A model left out keeps that CLI's own default.
+//! The file is read when Prompting Time starts.
+
+use std::path::Path;
+
+use serde::Deserialize;
+
+use crate::providers::ProviderId;
+
+pub const CONFIG_FILE: &str = "config.json";
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AiConfig {
+    /// The provider automatic routing picks while it is available; None routes as before.
+    pub ai: Option<ProviderId>,
+    codex: Option<String>,
+    claude: Option<String>,
+    devin: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    #[serde(default)]
+    ai: Option<String>,
+    #[serde(default)]
+    agents: Agents,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Agents {
+    #[serde(default)]
+    codex: Agent,
+    #[serde(default)]
+    claude: Agent,
+    #[serde(default)]
+    devin: Agent,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Agent {
+    #[serde(default)]
+    model: Option<String>,
+}
+
+impl AiConfig {
+    /// The config in `folder`, or the defaults when it has no config file. Err says what is wrong.
+    pub fn load(folder: &Path) -> Result<Self, String> {
+        let path = folder.join(CONFIG_FILE);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Self::parse(&text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(format!("{CONFIG_FILE} could not be read: {error}")),
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let file: File = serde_json::from_str(text)
+            .map_err(|error| format!("{CONFIG_FILE} is not valid: {error}"))?;
+        let ai = match file.ai.as_deref().map(str::trim) {
+            None | Some("" | "auto") => None,
+            Some("codex") => Some(ProviderId::Codex),
+            Some("claude") => Some(ProviderId::Claude),
+            Some("devin") => Some(ProviderId::Devin),
+            Some(other) => {
+                return Err(format!(
+                    "{CONFIG_FILE}: ai is \"{other}\"; use \"codex\", \"claude\", \"devin\", or \"auto\""
+                ));
+            }
+        };
+        let model = |name: &str, agent: Agent| -> Result<Option<String>, String> {
+            match agent.model.as_deref().map(str::trim) {
+                None | Some("") => Ok(None),
+                Some(model)
+                    if model.len() <= 256
+                        && model.bytes().all(|byte| {
+                            byte.is_ascii_alphanumeric()
+                                || matches!(byte, b'-' | b'_' | b'.' | b'/' | b':')
+                        }) =>
+                {
+                    Ok(Some(model.to_owned()))
+                }
+                Some(model) => Err(format!(
+                    "{CONFIG_FILE}: agents.{name}.model \"{model}\" is not a model name"
+                )),
+            }
+        };
+        Ok(Self {
+            ai,
+            codex: model("codex", file.agents.codex)?,
+            claude: model("claude", file.agents.claude)?,
+            devin: model("devin", file.agents.devin)?,
+        })
+    }
+
+    /// The model `provider` runs, or None for the CLI's default.
+    pub fn model(&self, provider: ProviderId) -> Option<&str> {
+        match provider {
+            ProviderId::Codex => self.codex.as_deref(),
+            ProviderId::Claude => self.claude.as_deref(),
+            ProviderId::Devin => self.devin.as_deref(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_file_or_empty_object_keeps_todays_routing_and_cli_defaults() {
+        let folder = tempfile::tempdir().unwrap();
+        assert_eq!(AiConfig::load(folder.path()), Ok(AiConfig::default()));
+        let empty = AiConfig::parse("{}").unwrap();
+        assert_eq!(empty.ai, None);
+        assert_eq!(empty.model(ProviderId::Claude), None);
+        assert_eq!(AiConfig::parse(r#"{"ai":"auto"}"#).unwrap().ai, None);
+    }
+
+    #[test]
+    fn ai_picks_the_provider_and_each_agent_its_model() {
+        let config = AiConfig::parse(
+            r#"{"ai":"devin","agents":{"devin":{"model":"claude-opus-5-5-high-fast"},"claude":{"model":" sonnet "},"codex":{}}}"#,
+        )
+        .unwrap();
+        assert_eq!(config.ai, Some(ProviderId::Devin));
+        assert_eq!(
+            config.model(ProviderId::Devin),
+            Some("claude-opus-5-5-high-fast")
+        );
+        assert_eq!(config.model(ProviderId::Claude), Some("sonnet"));
+        assert_eq!(config.model(ProviderId::Codex), None);
+    }
+
+    #[test]
+    fn mistakes_are_refused_with_what_is_wrong() {
+        for (text, message) in [
+            (
+                r#"{"ai":"gemini"}"#,
+                "use \"codex\", \"claude\", \"devin\", or \"auto\"",
+            ),
+            (r#"{"agents":{"cursor":{}}}"#, "unknown field `cursor`"),
+            (
+                r#"{"agents":{"devin":{"model":"two words"}}}"#,
+                "agents.devin.model",
+            ),
+            (r#"{"agent":{}}"#, "unknown field `agent`"),
+            ("{", "is not valid"),
+        ] {
+            let error = AiConfig::parse(text).unwrap_err();
+            assert!(error.contains(message), "{text}: {error}");
+        }
+    }
+}
