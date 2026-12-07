@@ -1,5 +1,6 @@
 import { createSignal, Show } from "solid-js";
 import { CopyButton, Markdown } from "@prompting-time/ui";
+import { Message } from "solid-chat-ui";
 import type { TimelineItem } from "../../bridge/types";
 import type { ConversationActions } from "../../app/store";
 import { ToolOperation } from "./ToolOperation";
@@ -75,19 +76,14 @@ function TextEntry(props: EntryProps) {
         </article>
       }
     >
-      <article
-        class={message() ? ["timeline-message", user() ? "user" : "assistant"] : ["timeline-activity", props.item.kind, props.item.presentation]}
-        aria-label={message() ? (user() ? "You message" : `${provider()} assistant message`) : `${provider()} ${label().toLowerCase()}`}
+      <Message
+        role={message() ? (user() ? "user" : "assistant") : "system"}
+        class={message() ? undefined : ["timeline-activity", props.item.kind, props.item.presentation]}
+        label={message() ? (user() ? "You message" : `${provider()} assistant message`) : `${provider()} ${label().toLowerCase()}`}
+        author={user() ? "You" : attribution()}
+        meta={message() ? undefined : label()}
+        headerActions={message() ? <CopyButton content={content()} label={truncated() ? "Copy preview" : "Copy message"} iconOnly /> : undefined}
       >
-        <header>
-          <Show when={!user()} fallback={<span>You</span>}>
-            <span>{attribution()}</span>
-            <Show when={!message()}><span>{label()}</span></Show>
-          </Show>
-          <Show when={message()}>
-            <CopyButton content={content()} label={truncated() ? "Copy preview" : "Copy message"} iconOnly />
-          </Show>
-        </header>
         <Show when={message()} fallback={<p class="literal-content">{content()}</p>}>
           <Markdown content={content()} />
         </Show>
@@ -110,7 +106,7 @@ function TextEntry(props: EntryProps) {
             <button type="button" class="disclosure-link" onClick={() => void loadDetail()}>Retry detail</button>
           </div>
         </Show>
-      </article>
+      </Message>
     </Show>
   );
 }

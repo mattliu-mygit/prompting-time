@@ -656,22 +656,13 @@ body {
   font-size: var(--s-size-xs);
 }
 
-.timeline-scroll {
-  flex: 1;
-  min-block-size: 0;
-  overflow-y: auto;
-  padding: var(--s-space-16);
-}
-
-.timeline-column {
-  display: grid;
-  gap: var(--s-space-12);
-  max-inline-size: var(--s-content-max-narrow);
-  margin-inline: auto;
+/* The conversation (solid-chat's Thread) scrolls in the region; grouped activity keeps full-strength text. */
+.timeline-region {
+  --sc-thread-padding: var(--s-space-16);
+  --sc-steps-color: var(--s-text);
 }
 
 .timeline-list,
-.activity-entries,
 .diagnostics-list,
 .run-audit-list,
 .change-list,
@@ -683,27 +674,9 @@ body {
   list-style: none;
 }
 
-.timeline-message header,
-.timeline-activity header {
-  display: flex;
-  align-items: center;
-  gap: var(--s-space-8);
-  min-block-size: var(--s-control-height-sm);
-  color: var(--s-text-subtle);
-  font-size: var(--s-size-xs);
-}
-
-.timeline-message .pt-markdown {
+.timeline-region .sc-message .pt-markdown {
   font-size: var(--s-size-lg);
   line-height: var(--s-leading-relaxed);
-}
-
-/* Your messages sit right in a filled box; replies stay unboxed, as in the agreed mock. */
-.timeline-message.user {
-  justify-self: end;
-  max-inline-size: 85%;
-  padding: var(--s-space-4) var(--s-space-12) var(--s-space-8);
-  background: var(--s-surface-elevated);
 }
 
 .timeline-activity {
@@ -766,77 +739,9 @@ body {
   cursor: pointer;
 }
 
-.activity-toggle {
-  display: flex;
-  align-items: center;
-  gap: var(--s-space-8);
-  inline-size: 100%;
-  min-block-size: var(--s-control-height-sm);
-  padding: 0 var(--s-space-8);
-  border: 0;
-  background: none;
-  color: var(--s-text-muted);
-  font-size: var(--s-size-sm);
-  text-align: start;
-  cursor: pointer;
-}
-
-/* Without a size, small is the browser's "smaller", under 12px, Sigil's smallest size. */
-.activity-toggle small {
-  color: var(--s-text-subtle);
-  font-size: var(--s-size-xs);
-}
-
-.activity-entries {
-  margin-block-start: var(--s-space-8);
-  padding-inline-start: var(--s-space-16);
-  border-inline-start: var(--s-border-thin) var(--s-border-style) var(--s-border);
-}
-
-.tool-operation-summary {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--s-space-4) var(--s-space-12);
-  min-block-size: var(--s-control-height-sm);
-  font-size: var(--s-size-sm);
-}
-
-.tool-operation-title {
-  flex: 1 1 12rem;
-  min-inline-size: 0;
-  overflow: hidden;
-  font-family: var(--s-code-font-family);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tool-operation-status,
-.tool-operation-meta,
-.tool-operation-attribution {
-  color: var(--s-text-muted);
-  font-size: var(--s-size-xs);
-}
-
-.tool-operation.failed .tool-operation-status {
-  color: var(--s-error);
-}
-
-/* Running work brightens without a color; red is for failures only. */
-.tool-operation.running .tool-operation-status {
-  color: var(--s-text-secondary);
-}
-
 .tool-operation-notice {
   margin: 0;
   color: var(--s-text-secondary);
-  font-size: var(--s-size-xs);
-}
-
-.tool-operation-detail {
-  display: grid;
-  gap: var(--s-space-8);
-  margin-block-start: var(--s-space-8);
   font-size: var(--s-size-xs);
 }
 
@@ -847,7 +752,6 @@ body {
   color: var(--s-text-muted);
 }
 
-.tool-operation-detail pre,
 .handoff-content {
   max-block-size: 20rem;
   margin: 0;
@@ -868,55 +772,6 @@ body {
   margin: 0;
   font-size: var(--s-size-sm);
   font-weight: var(--s-weight-semibold);
-}
-
-.approval-card {
-  display: grid;
-  gap: var(--s-space-8);
-  padding: var(--s-card-padding-sm);
-  border: var(--s-card-border);
-  border-radius: var(--s-card-radius);
-  background: var(--s-surface);
-}
-
-.approval-card header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--s-space-4) var(--s-space-8);
-}
-
-.approval-card h4 {
-  flex: 1;
-  min-inline-size: 0;
-  margin: 0;
-  font-size: var(--s-size-sm);
-  font-weight: var(--s-weight-semibold);
-}
-
-.approval-provider,
-.approval-scope,
-.approval-meta dt {
-  color: var(--s-text-muted);
-  font-size: var(--s-size-xs);
-}
-
-.approval-meta {
-  display: grid;
-  gap: var(--s-space-4);
-  margin: 0;
-}
-
-.approval-meta div {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--s-space-8);
-}
-
-.approval-meta dd {
-  margin: 0;
-  font-size: var(--s-size-sm);
-  overflow-wrap: anywhere;
 }
 
 .operation-detail {
@@ -959,7 +814,6 @@ body {
   gap: var(--s-space-4);
 }
 
-.approval-actions,
 .dialog-actions {
   display: flex;
   flex-wrap: wrap;
@@ -967,14 +821,9 @@ body {
   gap: var(--s-space-8);
 }
 
-.approval-card [role="status"] {
-  margin: 0;
-  color: var(--s-text-muted);
-  font-size: var(--s-size-xs);
-}
-
 /* Composer */
 .composer {
+  --sc-composer-font-size: var(--s-size-lg);
   display: grid;
   gap: var(--s-space-8);
   inline-size: 100%;
@@ -983,11 +832,6 @@ body {
   padding: var(--s-space-8) var(--s-space-12) var(--s-space-12);
 }
 
-.message-field[hidden] {
-  display: none;
-}
-
-.message-field .pt-textarea,
 .composer-preview {
   font-size: var(--s-size-lg);
 }
@@ -1000,14 +844,7 @@ body {
   border-radius: var(--s-radius-input);
 }
 
-.composer-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--s-space-8);
-}
-
-.composer-actions label {
+.composer .sc-composer-toolbar label {
   display: inline-flex;
   align-items: center;
   gap: var(--s-space-4);
@@ -1015,7 +852,7 @@ body {
   font-size: var(--s-size-xs);
 }
 
-.composer-actions select {
+.composer .sc-composer-toolbar select {
   block-size: var(--s-control-height-sm);
   padding: 0 var(--s-space-4);
   border: var(--s-input-border-width) var(--s-border-style) var(--s-border-strong);
@@ -1026,10 +863,6 @@ body {
   font-size: var(--s-size-sm);
 }
 
-.composer-actions .pt-button[data-variant="primary"] {
-  margin-inline-start: auto;
-}
-
 .thinking-decision,
 .composer-explanation,
 .route-note,
@@ -1037,10 +870,6 @@ body {
   margin: 0;
   color: var(--s-text-muted);
   font-size: var(--s-size-xs);
-}
-
-.thinking-decision {
-  flex-basis: 100%;
 }
 
 .composer-help-content {
@@ -1101,13 +930,6 @@ body {
 
 .load-older {
   justify-self: center;
-}
-
-.jump-to-latest {
-  position: absolute;
-  inset-block-end: var(--s-space-16);
-  inset-inline-start: 50%;
-  translate: -50% 0;
 }
 
 .inline-error {

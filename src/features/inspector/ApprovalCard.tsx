@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch, untrack } from "solid-js";
 import { Button } from "@prompting-time/ui";
+import { ApprovalCard as ApprovalFrame } from "solid-chat-ui";
 import type {
   ApprovalDetailSnapshot,
   ApprovalQuestionPreview,
@@ -179,19 +180,39 @@ export function ApprovalCard(props: ApprovalCardProps) {
     const current = detail();
     return current?.agentPath?.length ? `${current.agentPathTruncated ? "…/" : ""}${current.agentPath.join("/")}` : summaryAgentPath();
   };
-  const headingId = () => `approval-${props.approval.id}`;
-
   return (
-    <article class="approval-card" data-approval-id={props.approval.id} aria-labelledby={headingId()}>
-      <header>
-        <span class="approval-provider">{providerNames[props.approval.provider]}</span>
-        <h4 id={headingId()}>{props.approval.operation}</h4>
-        <span class="approval-scope">{props.approval.scope}</span>
-      </header>
-      <dl class="approval-meta">
-        <div><dt>Requesting conversation</dt><dd>{requestingAgentPath()}</dd></div>
-        <div><dt>Scope</dt><dd>{props.approval.scope}</dd></div>
-      </dl>
+    <ApprovalFrame
+      class="approval-card"
+      data-approval-id={props.approval.id}
+      title={props.approval.operation}
+      source={providerNames[props.approval.provider]}
+      scope={props.approval.scope}
+      details={[
+        { term: "Requesting conversation", value: requestingAgentPath() },
+        { term: "Scope", value: props.approval.scope },
+      ]}
+      actions={detail() ? (
+        <Show
+          when={isQuestion()}
+          fallback={
+            <>
+              <Button disabled={owned()} onClick={() => void respond({ kind: "denied" })}>Deny {props.approval.operation}</Button>
+              <Button variant="primary" disabled={owned()} onClick={() => void respond({ kind: "approved" })}>Allow {props.approval.operation}</Button>
+            </>
+          }
+        >
+          <Button
+            variant="primary"
+            disabled={owned() || !allAnswered()}
+            onClick={() => void respond({ kind: "answers", value: Object.fromEntries(Object.entries(answers()).map(([id, value]) => [id, [value]])) })}
+          >
+            Answer {props.approval.operation}
+          </Button>
+        </Show>
+      ) : undefined}
+      status={status() ?? undefined}
+      statusRef={(element) => (statusElement = element)}
+    >
       <Show when={!disclosed()}>
         <Button onClick={() => void loadRequestDetails()}>Review {props.approval.operation}</Button>
       </Show>
@@ -220,31 +241,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
           <Button ref={retryButton} onClick={() => void loadRequestDetails()}>Retry request details</Button>
         </div>
       </Show>
-      <Show when={detail()}>
-        <div class="approval-actions">
-          <Show
-            when={isQuestion()}
-            fallback={
-              <>
-                <Button disabled={owned()} onClick={() => void respond({ kind: "denied" })}>Deny {props.approval.operation}</Button>
-                <Button variant="primary" disabled={owned()} onClick={() => void respond({ kind: "approved" })}>Allow {props.approval.operation}</Button>
-              </>
-            }
-          >
-            <Button
-              variant="primary"
-              disabled={owned() || !allAnswered()}
-              onClick={() => void respond({ kind: "answers", value: Object.fromEntries(Object.entries(answers()).map(([id, value]) => [id, [value]])) })}
-            >
-              Answer {props.approval.operation}
-            </Button>
-          </Show>
-        </div>
-      </Show>
-      <Show when={status()}>
-        <p ref={statusElement} role="status" tabindex={-1}>{status()}</p>
-      </Show>
-    </article>
+    </ApprovalFrame>
   );
 }
 

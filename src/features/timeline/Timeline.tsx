@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
+import { EmptyState, Steps, Thread, type ThreadHandle } from "solid-chat-ui";
 import type { ApprovalDetailSnapshot, ApprovalSnapshot, CompactionActivity, ConversationSummary, TimelineItem } from "../../bridge/types";
 import type { ConversationActions } from "../../app/store";
 import { ApprovalCard } from "../inspector/ApprovalCard";
@@ -59,7 +60,6 @@ export function Timeline(props: TimelineProps) {
   const [loadingOlder, setLoadingOlder] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [compaction, setCompaction] = createSignal<CompactionActivity | null>(null);
-  const [showJump, setShowJump] = createSignal(saved ? !saved.following : false);
   const [expandedGroups, setExpandedGroups] = createSignal<ReadonlySet<string>>(saved?.expandedGroups ?? new Set());
   const [expandedOperations, setExpandedOperations] = createSignal<ReadonlySet<string>>(saved?.expandedOperations ?? new Set());
   // Plain variables for what drives requests and scrolling but never shows on its own.
@@ -73,12 +73,14 @@ export function Timeline(props: TimelineProps) {
   let olderRetained = saved?.olderPages ?? [];
   let olderCursors = saved?.olderPageCursors ?? [];
   let newestCursor = saved?.newestCursor ?? null;
-  let following = saved?.following ?? true;
-  let lastScrollTop = 0;
   let prependAnchor: ScrollAnchor | null = saved && !saved.following ? saved.anchor : null;
   let scrollToEnd = saved?.following ?? false;
   let operationFocus: { id: string; control: HTMLElement } | null = null;
-  let scrollBox: HTMLDivElement | undefined;
+  // The conversation's scroller: Thread follows the end until the reader scrolls up and shows Jump to
+  // latest; this component places the reading position itself when pages load (autoFollow off).
+  let thread: ThreadHandle | undefined;
+  const scrollBox = () => thread?.element;
+  const following = () => thread?.following() ?? saved?.following ?? true;
   let heading: HTMLHeadingElement | undefined;
   // Pending requests: up to four pages of 30, each read from its cursor. A refresh re-reads the
   // pages shown by following the refreshed cursor chain; paging has its own busy token, so an
@@ -97,9 +99,9 @@ export function Timeline(props: TimelineProps) {
 
   function rememberOperationFocus() {
     const control = document.activeElement;
-    if (!(control instanceof HTMLElement) || !control.matches("[data-operation-disclosure]")) return;
+    if (!(control instanceof HTMLElement) || !control.matches(".sc-step-toggle")) return;
     const id = control.closest<HTMLElement>("[data-timeline-id]")?.dataset.timelineId;
-    if (id && scrollBox?.contains(control)) operationFocus = { id, control };
+    if (id && scrollBox()?.contains(control)) operationFocus = { id, control };
   }
 
   // Reads run one at a time, so a page never lands before the one asked for earlier.
@@ -140,8 +142,8 @@ export function Timeline(props: TimelineProps) {
           const page = await loadPage(null);
           if (disposed) return;
           setCompaction(page.activeCompaction);
-          const box = scrollBox ?? null;
-          scrollToEnd = replacing || box === null || (following && box.scrollHeight - box.scrollTop - box.clientHeight < 32);
+          const box = scrollBox() ?? null;
+          scrollToEnd = replacing || box === null || (following() && box.scrollHeight - box.scrollTop - box.clientHeight < 32);
           if (!scrollToEnd && !prependAnchor) prependAnchor = captureScrollAnchor(box);
           loaded = true;
           const bounded = boundTimelinePage(page.items);
@@ -165,7 +167,7 @@ export function Timeline(props: TimelineProps) {
             if (!retained || disposed || generation !== historyGeneration) break;
             const index = olderCursors.indexOf(retainedCursor);
             if (index === -1) continue;
-            if (!following && !prependAnchor) prependAnchor = captureScrollAnchor(scrollBox ?? null);
+            if (!following() && !prependAnchor) prependAnchor = captureScrollAnchor(scrollBox() ?? null);
             olderRetained = olderRetained.map((pageItems, pageIndex) => (pageIndex === index ? boundTimelinePage(retained.items) : pageItems));
             rememberOperationFocus();
             setOlderPages(olderRetained);
@@ -232,22 +234,20 @@ export function Timeline(props: TimelineProps) {
 
   // After rows change: keep focus on a disclosure that was redrawn, then hold the reading position.
   createEffect(items, () => {
-    const box = scrollBox;
+    const box = scrollBox();
     if (!box) return;
     const focused = operationFocus;
     operationFocus = null;
     if (focused && !focused.control.isConnected && document.activeElement === document.body) {
-      const replacement = [...box.querySelectorAll<HTMLButtonElement>("[data-operation-disclosure]")]
+      const replacement = [...box.querySelectorAll<HTMLButtonElement>(".sc-step-toggle")]
         .find((button) => button.closest<HTMLElement>("[data-timeline-id]")?.dataset.timelineId === focused.id);
       replacement?.focus({ preventScroll: true });
     }
     if (prependAnchor !== null) {
-      restoreScrollAnchor(box, prependAnchor);
-      lastScrollTop = box.scrollTop;
+      thread?.scrollTo(anchoredTop(box, prependAnchor));
       prependAnchor = null;
     } else if (scrollToEnd) {
-      box.scrollTop = box.scrollHeight;
-      lastScrollTop = box.scrollTop;
+      thread?.scrollToEnd();
       scrollToEnd = false;
     }
   });
@@ -266,32 +266,11 @@ export function Timeline(props: TimelineProps) {
       historyEvicted: historyEvicted(),
       expandedGroups: new Set([...expandedGroups()].filter((id) => retainedIds.has(id))),
       expandedOperations: new Set([...expandedOperations()].filter((id) => retainedIds.has(id))),
-      following,
-      anchor: captureScrollAnchor(scrollBox ?? null),
+      following: following(),
+      anchor: captureScrollAnchor(scrollBox() ?? null),
     });
     while (props.viewStates.size > MAX_RETAINED_VIEWS) props.viewStates.delete(props.viewStates.keys().next().value!);
   });
-
-  function onScroll() {
-    const box = scrollBox;
-    if (!box) return;
-    const movedUp = box.scrollTop < lastScrollTop;
-    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight <= 2;
-    // A larger viewport can clamp scrollTop downward while already at the end.
-    if (atBottom) following = true;
-    else if (movedUp) following = false;
-    lastScrollTop = box.scrollTop;
-    setShowJump(!following);
-  }
-
-  function jumpToLatest() {
-    following = true;
-    setShowJump(false);
-    if (scrollBox) {
-      scrollBox.scrollTop = scrollBox.scrollHeight;
-      lastScrollTop = scrollBox.scrollTop;
-    }
-  }
 
   function toggleGroup(group: TimelineItem[]) {
     const expanded = group.some(({ id }) => expandedGroups().has(id) || expandedOperations().has(id));
@@ -327,7 +306,7 @@ export function Timeline(props: TimelineProps) {
     try {
       const page = await loadPage(requested);
       if (disposed || generation !== historyGeneration) return;
-      prependAnchor = captureScrollAnchor(scrollBox ?? null);
+      prependAnchor = captureScrollAnchor(scrollBox() ?? null);
       olderCursors = [...olderCursors, requested].slice(-MAX_OLDER_PAGES);
       const next = [...olderRetained, boundTimelinePage(page.items)];
       olderRetained = next.slice(-MAX_OLDER_PAGES);
@@ -417,8 +396,7 @@ export function Timeline(props: TimelineProps) {
     setCursor(newestCursor);
     setHistoryEvicted(false);
     scrollToEnd = true;
-    following = true;
-    setShowJump(false);
+    thread?.follow();
   }
 
   return (
@@ -427,8 +405,12 @@ export function Timeline(props: TimelineProps) {
       <Show when={loading()}><span role="status" class="timeline-status">Loading activity…</span></Show>
       <Show when={compacting()}><span role="status" class="timeline-status compaction-status">Compacting…</span></Show>
       <Show when={error()}><p role="alert" class="inline-error">{error()}</p></Show>
-      <div ref={scrollBox} class="timeline-scroll" role="region" tabindex={0} aria-label="Conversation activity" onScroll={onScroll}>
-        <div class="timeline-column">
+      <Thread
+        ref={(handle) => (thread = handle)}
+        label="Conversation activity"
+        autoFollow={false}
+        initialFollowing={saved?.following ?? true}
+      >
           <Show when={historyEvicted()}>
             <div class="history-window-note" role="note">
               <span>Some history is outside this bounded view.</span>
@@ -441,7 +423,7 @@ export function Timeline(props: TimelineProps) {
             </button>
           </Show>
           <Show when={!loading() && items().length === 0}>
-            <p class="empty-note">{props.conversation.capabilities.canSend ? "No activity yet." : "No recorded activity is available."}</p>
+            <EmptyState>{props.conversation.capabilities.canSend ? "No activity yet." : "No recorded activity is available."}</EmptyState>
           </Show>
           <ol class="timeline-list">
             <For each={groups()} keyed={(group) => (isGroupActivity(group[0]!) ? `group:${group.find(({ id }) => expandedGroups().has(id) || expandedOperations().has(id))?.id ?? group[0]!.id}` : group[0]!.id)}>
@@ -490,11 +472,7 @@ export function Timeline(props: TimelineProps) {
               </Show>
             </section>
           </Show>
-        </div>
-      </div>
-      <Show when={showJump()}>
-        <button type="button" class="pt-button jump-to-latest" onClick={jumpToLatest}>Jump to latest</button>
-      </Show>
+      </Thread>
     </section>
   );
 }
@@ -515,24 +493,25 @@ function ActivityGroup(props: {
     : props.group.some(({ kind }) => kind === "tool") ? "tool activity" : "progress");
   const attribution = () => `${providerNames[first().provider]} · ${props.conversationTitle}`;
   return (
-    <li class="activity-group">
-      <button type="button" class="activity-toggle" data-timeline-id={props.expanded ? undefined : first().id} aria-expanded={props.expanded ? "true" : "false"} aria-label={`${props.expanded ? "Hide" : "Show"} ${label()} · ${attribution()}`} onClick={() => props.onToggle()}>
-        <span aria-hidden="true">{props.expanded ? "▾" : "▸"}</span>
-        <span>{completed() ? label() : label() === "tool activity" ? "Tool activity" : "Progress"}</span>
-        <small>{attribution()}</small>
-      </button>
-      <Show when={props.expanded}>
-        <p class="activity-fragment-note">Activity in the loaded history.</p>
-        <ol class="activity-entries">
-          <For each={props.group} keyed={(item) => item.id}>
-            {(item) => (
-              <li data-timeline-id={item().id}>
-                <TimelineEntry item={item()} actions={props.actions} grouped expanded={props.expandedOperations.has(item().id)} onToggle={() => props.onToggleOperation(item().id)} agentPath={props.conversationTitle} />
-              </li>
-            )}
-          </For>
-        </ol>
-      </Show>
+    // While folded, the group's row stands for its first item when the reading position is kept.
+    <li class="activity-group" data-timeline-id={props.expanded ? undefined : first().id}>
+      <Steps
+        label={completed() ? label() : label() === "tool activity" ? "Tool activity" : "Progress"}
+        summary={completed() ? label() : label() === "tool activity" ? "Tool activity" : "Progress"}
+        note={attribution()}
+        toggleLabel={`${props.expanded ? "Hide" : "Show"} ${label()} · ${attribution()}`}
+        open={props.expanded}
+        onToggle={() => props.onToggle()}
+        intro="Activity in the loaded history."
+      >
+        <For each={props.group} keyed={(item) => item.id}>
+          {(item) => (
+            <li data-timeline-id={item().id}>
+              <TimelineEntry item={item()} actions={props.actions} grouped expanded={props.expandedOperations.has(item().id)} onToggle={() => props.onToggleOperation(item().id)} agentPath={props.conversationTitle} />
+            </li>
+          )}
+        </For>
+      </Steps>
     </li>
   );
 }
@@ -584,10 +563,10 @@ function captureScrollAnchor(box: HTMLDivElement | null): ScrollAnchor | null {
   return { id: first?.dataset.timelineId ?? null, viewportOffset: (first ? rowTop(box, first) : 0) - box.scrollTop, scrollHeight: box.scrollHeight };
 }
 
-function restoreScrollAnchor(box: HTMLDivElement, anchor: ScrollAnchor) {
+/** Where the scroller's top goes so the anchored row sits where it was, or the content kept its offset from the end. */
+function anchoredTop(box: HTMLDivElement, anchor: ScrollAnchor) {
   const matched = anchor.id ? [...box.querySelectorAll<HTMLElement>("[data-timeline-id]")].find(({ dataset }) => dataset.timelineId === anchor.id) : null;
-  if (matched) box.scrollTop = rowTop(box, matched) - anchor.viewportOffset;
-  else box.scrollTop += box.scrollHeight - anchor.scrollHeight;
+  return matched ? rowTop(box, matched) - anchor.viewportOffset : box.scrollTop + box.scrollHeight - anchor.scrollHeight;
 }
 
 function rowTop(box: HTMLDivElement, row: HTMLElement) {

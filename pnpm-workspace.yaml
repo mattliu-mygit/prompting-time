@@ -1,6 +1,11 @@
 packages:
   - packages/*
 
+# solid-chat-ui is first-party (github.com/mattliu-mygit/solid-chat-ui); its exact reviewed
+# version may skip the release-age wait. Drop the entry once that version is a week old.
+minimumReleaseAgeExclude:
+  - solid-chat-ui@0.1.0
+
 # Solid 2.0 publishes almost daily. solid-js and @solidjs/vite-plugin take their Solid
 # dependencies by range, so pin those to releases at least 7 days old as well.
 overrides:

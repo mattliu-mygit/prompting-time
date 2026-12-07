@@ -1,11 +1,15 @@
 import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { CopyButton } from "@prompting-time/ui";
+import { Step, type StepTone } from "solid-chat-ui";
 import type { EventDetailSnapshot, TimelineItem, ToolOperationStatus } from "../../bridge/types";
 import type { ConversationActions } from "../../app/store";
 import { providerNames } from "../../bridge/providerNames";
 
 const statuses: Record<ToolOperationStatus, string> = {
   running: "Running", succeeded: "Succeeded", failed: "Failed", interrupted: "Interrupted", unknown: "Unknown",
+};
+const tones: Record<ToolOperationStatus, StepTone> = {
+  running: "running", succeeded: "done", failed: "failed", interrupted: "neutral", unknown: "neutral",
 };
 const fields = ["input", "context", "error", "output"] as const;
 
@@ -48,32 +52,40 @@ export function ToolOperation(props: {
   const result = () => (loaded()?.request === request() ? loaded() : null);
   const provider = () => providerNames[props.item.provider];
   const label = () => (props.item.presentation === "failure" ? "failure" : props.item.presentation === "notice" ? "notice" : "tool activity");
+  // Its facts after the status: how long it took, its exit code, and, outside a group, who ran it.
+  const meta = () => (
+    <>
+      <Show when={operation()?.durationMs != null}><span>{Number(operation()!.durationMs) / 1000} s</span></Show>
+      <Show when={operation()?.exitCode != null}><span>Exit {operation()!.exitCode}</span></Show>
+      <Show when={!props.grouped}><span class="tool-operation-attribution">{provider()}{props.agentPath ? ` · ${props.agentPath}` : ""}</span></Show>
+    </>
+  );
+  const conflicted = () => operation()?.conflicted === true;
+  const previewTruncated = () => (operation()?.truncated || props.item.truncated) && !expanded();
+  const notes = () => (conflicted() || previewTruncated() ? (
+    <>
+      <Show when={conflicted()}><p class="tool-operation-notice">Conflicting outcomes were reported.</p></Show>
+      <Show when={previewTruncated()}><p class="truncation-note">Preview truncated.</p></Show>
+    </>
+  ) : undefined);
   const fieldName = (field: (typeof fields)[number]) => (field === "input" ? "Command / input" : field[0].toUpperCase() + field.slice(1));
   return (
-    <article class={["tool-operation", props.item.presentation, operation()?.status ?? "legacy"]} aria-label={`${provider()} ${label()}`}>
-      <div class="tool-operation-summary">
-        <span class="tool-operation-title" title={props.item.content}>{props.item.content}</span>
-        <Show when={operation()}>{(current) => <span class="tool-operation-status">{statuses[current().status]}</span>}</Show>
-        <Show when={operation()?.durationMs != null}><span class="tool-operation-meta">{Number(operation()!.durationMs) / 1000} s</span></Show>
-        <Show when={operation()?.exitCode != null}><span class="tool-operation-meta">Exit {operation()!.exitCode}</span></Show>
-        <Show when={!props.grouped}><span class="tool-operation-attribution">{provider()}{props.agentPath ? ` · ${props.agentPath}` : ""}</span></Show>
-        <Show when={hasDetails()} fallback={<span class="tool-operation-meta">Details weren't captured</span>}>
-          <button
-            type="button"
-            class="disclosure-link"
-            data-operation-disclosure
-            aria-expanded={expanded() ? "true" : "false"}
-            onClick={() => (props.onToggle ? props.onToggle() : setLocalExpanded((value) => !value))}
-          >
-            {expanded() ? "Hide details" : "Show details"}
-          </button>
-        </Show>
-      </div>
-      <Show when={operation()?.conflicted}><p class="tool-operation-notice">Conflicting outcomes were reported.</p></Show>
-      <Show when={(operation()?.truncated || props.item.truncated) && !expanded()}><p class="truncation-note">Preview truncated.</p></Show>
-      <Show when={expanded() && hasDetails()}>
-        <div class="tool-operation-detail">
-          <Show when={!result()?.error} fallback={<><p role="alert">{result()?.error}</p><button type="button" class="disclosure-link" onClick={() => setRetry((value) => value + 1)}>Retry detail</button></>}>
+    <Step
+      as="article"
+      class={["tool-operation", props.item.presentation, operation()?.status ?? "legacy"]}
+      aria-label={`${provider()} ${label()}`}
+      title={props.item.content}
+      fullTitle={props.item.content}
+      mono
+      status={operation() ? statuses[operation()!.status] : undefined}
+      tone={operation() ? tones[operation()!.status] : "neutral"}
+      meta={meta()}
+      open={expanded()}
+      onToggle={hasDetails() ? () => (props.onToggle ? props.onToggle() : setLocalExpanded((value) => !value)) : undefined}
+      noDetail="Details weren't captured"
+      note={notes()}
+    >
+      <Show when={!result()?.error} fallback={<><p role="alert">{result()?.error}</p><button type="button" class="disclosure-link" onClick={() => setRetry((value) => value + 1)}>Retry detail</button></>}>
             <Show when={result()?.detail} fallback={<p>Loading bounded detail…</p>}>
               {(detail) => (
                 <Show
@@ -108,9 +120,7 @@ export function ToolOperation(props: {
                 </Show>
               )}
             </Show>
-          </Show>
-        </div>
       </Show>
-    </article>
+    </Step>
   );
 }

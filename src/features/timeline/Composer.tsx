@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show, untrack } from "solid-js";
-import { Button, ConfirmDialog, HelpIcon, IconButton, Markdown, Textarea } from "@prompting-time/ui";
+import { Button, ConfirmDialog, HelpIcon, IconButton, Markdown } from "@prompting-time/ui";
+import { Composer as ChatComposer } from "solid-chat-ui";
 import type { ConversationSummary, ProviderId, ProviderInstallation, RoutingProfile, ThinkingPreference } from "../../bridge/types";
 import { createSnapshot, type AppStore, type ConversationActions } from "../../app/store";
 import { providerNames } from "../../bridge/providerNames";
@@ -223,12 +224,6 @@ export function Composer(props: ComposerProps) {
     }
   }
 
-  function onMessageKeyDown(event: KeyboardEvent) {
-    if (event.key !== "Enter" || event.shiftKey || event.altKey || event.isComposing || event.keyCode === 229) return;
-    event.preventDefault();
-    if (!event.repeat) void submitDraft();
-  }
-
   const interruptionTitle = (pending: PendingInterruption) =>
     pending.choice === "interrupt" ? `Interrupt ${providerNames[pending.provider]}` : `Interrupt ${providerNames[pending.provider]} to switch provider`;
   const interruptionText = (pending: PendingInterruption) =>
@@ -254,166 +249,166 @@ export function Composer(props: ComposerProps) {
         </section>
       }
     >
-      <section class="composer" aria-label="Message composer" aria-busy={submitting() ? "true" : "false"} inert={dialogOpen()}>
-        <div class="message-field" hidden={preview()}>
-          <Textarea
-            ref={(element: HTMLTextAreaElement) => {
-              messageField = element;
-              props.messageRef?.(element);
-            }}
-            label="Message"
-            grow
-            rows={2}
-            value={text()}
-            disabled={submitting()}
-            placeholder={active() ? `Add direction for ${activeName()}` : "Ask Prompting Time…"}
-            onInput={(event) => store.setDraft(conversationId, event.currentTarget.value)}
-            onKeyDown={onMessageKeyDown}
-          />
-        </div>
-        <Show when={preview()}>
+      {/* Enter sends, Shift+Enter is a newline, ⌘/Ctrl+Enter also sends; never while an IME composes. */}
+      <ChatComposer
+        class="composer"
+        label="Message composer"
+        fieldLabel="Message"
+        sendKey="enter"
+        rows={2}
+        value={text()}
+        onInput={(value) => store.setDraft(conversationId, value)}
+        onSubmit={() => void submitDraft()}
+        textareaRef={(element) => {
+          messageField = element;
+          props.messageRef?.(element);
+        }}
+        disabled={submitting()}
+        busy={submitting()}
+        inert={dialogOpen()}
+        placeholder={active() ? `Add direction for ${activeName()}` : "Ask Prompting Time…"}
+        fieldHidden={preview()}
+        top={preview() ? (
           <section class="composer-preview" aria-label="Message preview">
             <Show when={text()} fallback={<p class="empty-note">Nothing to preview.</p>}>
               <Markdown content={text()} />
             </Show>
           </section>
-        </Show>
-        <Show when={error() && !pendingInterruption()}>
-          <p role="alert" class="inline-error">{error()}</p>
-        </Show>
-        <Show when={active() && !canSteer() && !retrying()}>
-          <p class="composer-explanation">
-            {interruptionPending()
-              ? `Waiting for ${activeName()} to stop before another turn.`
-              : descendantOnlyActive()
-                ? "Active child conversations must finish before another turn or provider switch."
-                : `${activeName()} cannot be steered in this state. Interrupt it or wait for the turn to finish.`}
-          </p>
-        </Show>
-        <div class="composer-actions">
-          <Show when={props.conversation.capabilities.canRoute}>
-            <label class="composer-provider">
-              <span class="pt-visually-hidden">Provider</span>
+        ) : undefined}
+        notice={error() && !pendingInterruption() ? <p role="alert" class="inline-error">{error()}</p> : undefined}
+        disabledReason={active() && !canSteer() && !retrying()
+          ? interruptionPending()
+            ? `Waiting for ${activeName()} to stop before another turn.`
+            : descendantOnlyActive()
+              ? "Active child conversations must finish before another turn or provider switch."
+              : `${activeName()} cannot be steered in this state. Interrupt it or wait for the turn to finish.`
+          : undefined}
+        submitLabel={submitting() ? "Working…" : canSteer() ? `Steer ${activeName()}` : retrying() ? "Retry send" : "Send"}
+        submitDisabled={!canSubmit()}
+        onStop={props.conversation.capabilities.canInterrupt && rootTurnActive() && !interruptionPending()
+          ? () => {
+            const { currentRunId, provider } = props.conversation;
+            if (canInterrupt() && currentRunId && provider) setPendingInterruption({ choice: "interrupt", provider, runId: currentRunId });
+          }
+          : undefined}
+        stopLabel={`Interrupt ${activeName()}`}
+        stopDisabled={!canInterrupt()}
+        toolbar={
+          <>
+            <Show when={props.conversation.capabilities.canRoute}>
+              <label class="composer-provider">
+                <span class="pt-visually-hidden">Provider</span>
+                <select
+                  ref={providerSelect}
+                  value={choice()}
+                  disabled={submitting() || descendantOnlyActive() || interruptionPending()}
+                  onChange={(event) => selectProvider(event.currentTarget.value as ProviderChoice)}
+                >
+                  <option value="auto">Auto · {profileNames[props.routingProfile]}</option>
+                  <For each={props.providers}>
+                    {(provider) => (
+                      <option value={provider.id} disabled={!provider.available}>
+                        {providerNames[provider.id]}{provider.available ? "" : ` — ${provider.diagnostic ?? "Unavailable"}`}
+                      </option>
+                    )}
+                  </For>
+                </select>
+              </label>
+            </Show>
+            <label class="composer-thinking">
+              <span>{active() ? "Thinking · Next turn" : "Thinking"}</span>
               <select
-                ref={providerSelect}
-                value={choice()}
-                disabled={submitting() || descendantOnlyActive() || interruptionPending()}
-                onChange={(event) => selectProvider(event.currentTarget.value as ProviderChoice)}
+                aria-label="Thinking"
+                aria-describedby={helpId}
+                value={thinkingValue()}
+                disabled={submitting() || thinkingSave()?.pending}
+                onChange={(event) => {
+                  setError(null);
+                  const value = event.currentTarget.value;
+                  const preference: ThinkingPreference = value.startsWith("manual:")
+                    ? { kind: "manual", level: value.slice(7) }
+                    : { kind: value as "auto" | "providerDefault" };
+                  void store.setThinkingPreference(conversationId, preference);
+                }}
               >
-                <option value="auto">Auto · {profileNames[props.routingProfile]}</option>
-                <For each={props.providers}>
-                  {(provider) => (
-                    <option value={provider.id} disabled={!provider.available}>
-                      {providerNames[provider.id]}{provider.available ? "" : ` — ${provider.diagnostic ?? "Unavailable"}`}
-                    </option>
-                  )}
-                </For>
+                <option value="auto">Auto</option>
+                <option value="providerDefault">Provider default</option>
+                <For each={effortChoices()}>{(level) => <option value={`manual:${level}`}>{effortName(level)}</option>}</For>
+                <Show when={savedLevel() && !effortChoices().includes(savedLevel()!)}>
+                  <option value={`manual:${savedLevel()}`}>{effortName(savedLevel()!)} (saved)</option>
+                </Show>
               </select>
             </label>
-          </Show>
-          <label class="composer-thinking">
-            <span>{active() ? "Thinking · Next turn" : "Thinking"}</span>
-            <select
-              aria-label="Thinking"
-              aria-describedby={helpId}
-              value={thinkingValue()}
-              disabled={submitting() || thinkingSave()?.pending}
-              onChange={(event) => {
-                setError(null);
-                const value = event.currentTarget.value;
-                const preference: ThinkingPreference = value.startsWith("manual:")
-                  ? { kind: "manual", level: value.slice(7) }
-                  : { kind: value as "auto" | "providerDefault" };
-                void store.setThinkingPreference(conversationId, preference);
-              }}
-            >
-              <option value="auto">Auto</option>
-              <option value="providerDefault">Provider default</option>
-              <For each={effortChoices()}>{(level) => <option value={`manual:${level}`}>{effortName(level)}</option>}</For>
-              <Show when={savedLevel() && !effortChoices().includes(savedLevel()!)}>
-                <option value={`manual:${savedLevel()}`}>{effortName(savedLevel()!)} (saved)</option>
-              </Show>
-            </select>
-          </label>
-          <label class="composer-context-budget">
-            <span>{active() ? "Context budget · Next turn" : "Context budget"}</span>
-            <select
-              aria-label="Context budget"
-              aria-describedby={helpId}
-              value={contextBudget().kind === "tokens" ? String((contextBudget() as { tokens: number }).tokens) : "providerDefault"}
-              disabled={submitting() || contextBudgetSave()?.pending}
-              onChange={(event) => {
-                setError(null);
-                const value = event.currentTarget.value;
-                void store.setContextBudget(conversationId, value === "providerDefault" ? { kind: "providerDefault" } : { kind: "tokens", tokens: Number(value) });
-              }}
-            >
-              <For each={CONTEXT_BUDGETS}>{(tokens) => <option value={String(tokens)}>{tokens / 1000}k</option>}</For>
-              <option value="providerDefault">Provider default</option>
-            </select>
-          </label>
-          <IconButton class="composer-help" label="Composer help" aria-expanded={helpOpen() ? "true" : "false"} aria-controls={helpId} onClick={() => setHelpOpen((open) => !open)}>
-            <HelpIcon />
-          </IconButton>
-          <Button
-            aria-label={preview() ? "Edit Markdown" : "Preview Markdown"}
-            title={preview() ? "Edit Markdown" : "Preview Markdown"}
-            disabled={submitting()}
-            onClick={() => {
-              if (preview()) restoreDraftFocus = true;
-              setPreview(!preview());
-            }}
-          >
-            {preview() ? "Edit" : "Preview"}
-          </Button>
-          <Show when={props.conversation.capabilities.canInterrupt && rootTurnActive() && !interruptionPending()}>
+            <label class="composer-context-budget">
+              <span>{active() ? "Context budget · Next turn" : "Context budget"}</span>
+              <select
+                aria-label="Context budget"
+                aria-describedby={helpId}
+                value={contextBudget().kind === "tokens" ? String((contextBudget() as { tokens: number }).tokens) : "providerDefault"}
+                disabled={submitting() || contextBudgetSave()?.pending}
+                onChange={(event) => {
+                  setError(null);
+                  const value = event.currentTarget.value;
+                  void store.setContextBudget(conversationId, value === "providerDefault" ? { kind: "providerDefault" } : { kind: "tokens", tokens: Number(value) });
+                }}
+              >
+                <For each={CONTEXT_BUDGETS}>{(tokens) => <option value={String(tokens)}>{tokens / 1000}k</option>}</For>
+                <option value="providerDefault">Provider default</option>
+              </select>
+            </label>
+            <IconButton class="composer-help" label="Composer help" aria-expanded={helpOpen() ? "true" : "false"} aria-controls={helpId} onClick={() => setHelpOpen((open) => !open)}>
+              <HelpIcon />
+            </IconButton>
             <Button
-              disabled={!canInterrupt()}
+              aria-label={preview() ? "Edit Markdown" : "Preview Markdown"}
+              title={preview() ? "Edit Markdown" : "Preview Markdown"}
+              disabled={submitting()}
               onClick={() => {
-                const { currentRunId, provider } = props.conversation;
-                if (canInterrupt() && currentRunId && provider) setPendingInterruption({ choice: "interrupt", provider, runId: currentRunId });
+                if (preview()) restoreDraftFocus = true;
+                setPreview(!preview());
               }}
             >
-              Interrupt {activeName()}
+              {preview() ? "Edit" : "Preview"}
             </Button>
-          </Show>
-          <Button variant="primary" disabled={!canSubmit()} onClick={() => void submitDraft()}>
-            {submitting() ? "Working…" : canSteer() ? `Steer ${activeName()}` : retrying() ? "Retry send" : "Send"}
-          </Button>
-          <Show when={props.conversation.thinkingDecision}>
-            {(decision) => (
-              <span class="thinking-decision" title={decision().reason}>
-                {decision().preference.kind === "auto" ? "Auto → " : "Requested "}
-                {decision().requestedEffort ? effortName(decision().requestedEffort!) : "Provider default"}
-                {props.conversation.thinkingConfiguration
-                  ? props.conversation.thinkingConfiguration.configuredEffort !== null
-                    ? ` · configured ${effortName(props.conversation.thinkingConfiguration.configuredEffort)}`
-                    : " · configured effort not set"
-                  : " · configuration unreported"}
-              </span>
-            )}
-          </Show>
-        </div>
-        <Show when={unreportedChoice()}>
-          <p class="composer-explanation">{effortName(savedLevel()!)} is not reported as supported for this provider/model. The saved choice is retained and dispatch will validate it.</p>
-        </Show>
-        <div id={helpId} class="composer-help-content" hidden={!helpOpen()}>
-          <p class="route-note">{choice() === "auto" ? "Prompting Time will explain the selected route." : `Pinned to ${providerNames[choice() as ProviderId]}.`}</p>
-          <p class="route-note">Auto chooses effort locally for each new turn. Provider default uses the native CLI configuration without an app override. Manual levels depend on the provider and model; dispatch validates support.</p>
-          <p class="route-note">Context budget requests native automatic compaction for the next new turn; 1k is 1,000 tokens. Providers may compact earlier for model capacity or response headroom. Provider default removes the app override.</p>
-          <Show when={choice() === "auto" && configuration()}>
-            <p class="route-note">Choices use the latest {props.conversation.provider ? providerNames[props.conversation.provider] : "provider"} model report ({configuration()!.model}); automatic routing revalidates them at dispatch.</p>
-          </Show>
-          <Show when={active()}><p class="route-note">Thinking changes apply to the next turn. Steering keeps the active turn's frozen decision.</p></Show>
-          <Show when={props.conversation.thinkingDecision}>
-            <p class="route-note">Latest run: {props.conversation.thinkingDecision!.reason} Configured effort reports a provider setting, not a thinking-token count.</p>
-          </Show>
-          <Show when={retrying()}><p class="route-note">Retry sends the original command with its frozen Thinking and context budget choices. Edit the message or provider to start a new request.</p></Show>
-          <Show when={!active() || canSteer() || retrying()}>
-            <p class="composer-shortcut">Enter to {canSteer() ? "steer" : "send"} · Shift + Enter for newline · ⌘ / Ctrl + Enter also {canSteer() ? "steers" : "sends"}</p>
-          </Show>
-        </div>
-      </section>
+          </>
+        }
+        footer={
+          <>
+            <Show when={props.conversation.thinkingDecision}>
+              {(decision) => (
+                <span class="thinking-decision" title={decision().reason}>
+                  {decision().preference.kind === "auto" ? "Auto → " : "Requested "}
+                  {decision().requestedEffort ? effortName(decision().requestedEffort!) : "Provider default"}
+                  {props.conversation.thinkingConfiguration
+                    ? props.conversation.thinkingConfiguration.configuredEffort !== null
+                      ? ` · configured ${effortName(props.conversation.thinkingConfiguration.configuredEffort)}`
+                      : " · configured effort not set"
+                    : " · configuration unreported"}
+                </span>
+              )}
+            </Show>
+            <Show when={unreportedChoice()}>
+              <p class="composer-explanation">{effortName(savedLevel()!)} is not reported as supported for this provider/model. The saved choice is retained and dispatch will validate it.</p>
+            </Show>
+            <div id={helpId} class="composer-help-content" hidden={!helpOpen()}>
+              <p class="route-note">{choice() === "auto" ? "Prompting Time will explain the selected route." : `Pinned to ${providerNames[choice() as ProviderId]}.`}</p>
+              <p class="route-note">Auto chooses effort locally for each new turn. Provider default uses the native CLI configuration without an app override. Manual levels depend on the provider and model; dispatch validates support.</p>
+              <p class="route-note">Context budget requests native automatic compaction for the next new turn; 1k is 1,000 tokens. Providers may compact earlier for model capacity or response headroom. Provider default removes the app override.</p>
+              <Show when={choice() === "auto" && configuration()}>
+                <p class="route-note">Choices use the latest {props.conversation.provider ? providerNames[props.conversation.provider] : "provider"} model report ({configuration()!.model}); automatic routing revalidates them at dispatch.</p>
+              </Show>
+              <Show when={active()}><p class="route-note">Thinking changes apply to the next turn. Steering keeps the active turn's frozen decision.</p></Show>
+              <Show when={props.conversation.thinkingDecision}>
+                <p class="route-note">Latest run: {props.conversation.thinkingDecision!.reason} Configured effort reports a provider setting, not a thinking-token count.</p>
+              </Show>
+              <Show when={retrying()}><p class="route-note">Retry sends the original command with its frozen Thinking and context budget choices. Edit the message or provider to start a new request.</p></Show>
+              <Show when={!active() || canSteer() || retrying()}>
+                <p class="composer-shortcut">Enter to {canSteer() ? "steer" : "send"} · Shift + Enter for newline · ⌘ / Ctrl + Enter also {canSteer() ? "steers" : "sends"}</p>
+              </Show>
+            </div>
+          </>
+        }
+      />
       <ConfirmDialog
         open={dialogOpen()}
         busy={submitting()}

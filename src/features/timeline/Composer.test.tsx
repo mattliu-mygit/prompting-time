@@ -315,14 +315,14 @@ describe("Composer", () => {
     const field = screen.getByLabelText("Message");
     const provider = screen.getByRole("combobox", { name: "Provider" });
     expect(field.compareDocumentPosition(provider) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(provider.closest(".composer-actions")).toContainElement(screen.getByRole("button", { name: "Send" }));
+    expect(provider.closest(".sc-composer-actions")).toContainElement(screen.getByRole("button", { name: "Send" }));
     expect(screen.getByText("Prompting Time will explain the selected route.")).not.toBeVisible();
     fire.click(screen.getByRole("button", { name: "Composer help" }));
     expect(screen.getByText("Prompting Time will explain the selected route.")).toBeVisible();
     const content = screen.getByText("Prompting Time will explain the selected route.").parentElement!;
-    const footer = provider.closest(".composer-actions")!;
-    expect(footer).not.toContainElement(content);
-    expect(footer.nextElementSibling).toBe(content);
+    const row = provider.closest(".sc-composer-actions")!;
+    expect(row).not.toContainElement(content);
+    expect(row.nextElementSibling).toContainElement(content);
     expect(screen.getByRole("button", { name: "Composer help" })).toHaveAttribute("aria-controls", content.id);
     fire.click(screen.getByRole("button", { name: "Composer help" }));
     expect(content).not.toBeVisible();

@@ -613,6 +613,9 @@ describe("Timeline", () => {
     click(screen.getByRole("button", { name: "Jump to latest" }));
     expect(box.scrollTop).toBe(200);
     expect(screen.queryByRole("button", { name: "Jump to latest" })).not.toBeInTheDocument();
+    // The button goes away under the focus; the focus moves to the conversation, not the page.
+    expect(document.activeElement).toBe(box);
+    expect(box).toHaveAttribute("role", "log");
   });
 
   it("hides Jump to latest when viewport resizing clamps the reader to the bottom", async () => {
