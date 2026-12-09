@@ -132,11 +132,6 @@ export function blockerKey(plugin: string, id: string): string {
   return `blocker:${plugin}:${id}`;
 }
 
-/** The key of a plugin's declared group, which names its part or section. */
-export function groupKey(plugin: string, id: string): string {
-  return `group:${plugin}:${id}`;
-}
-
 const newestFirst = (left: StatusV2Item, right: StatusV2Item) => Date.parse(right.updated_at) - Date.parse(left.updated_at);
 
 /**

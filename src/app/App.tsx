@@ -57,8 +57,10 @@ type PluginView =
   | { kind: "page"; plugin: string; entry: string | null; target: { route: string } };
 /** A row action of a format-2 plugin that waits for the user's confirmation. */
 type EntryConfirmation = { plugin: string; action: string; args: string[] };
-/** A bulk row action marked confirm, while its one confirmation for all the checked items is open; `done` hears how it ended. */
-/** A bulk confirmation, with the plugin as it was when it opened, so a refresh does not remount it. */
+/**
+ * A bulk row action marked confirm, while its one confirmation for all the checked items is open,
+ * with the plugin as it was when it opened, so a refresh does not remount it; `done` hears how it ended.
+ */
 type BulkConfirmation = { plugin: PluginSnapshot; action: string; items: { title: string; args: string[] }[]; done: (outcome: BulkOutcome) => void };
 
 /**
