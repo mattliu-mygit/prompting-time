@@ -25,8 +25,8 @@ importers:
         specifier: ^2
         version: 2.7.3
       solid-chat-ui:
-        specifier: 0.1.0
-        version: 0.1.0(@solidjs/web@2.0.1(solid-js@2.0.1))(solid-js@2.0.1)
+        specifier: 0.3.0
+        version: 0.3.0(@solidjs/web@2.0.1(solid-js@2.0.1))(solid-js@2.0.1)
       solid-js:
         specifier: 2.0.1
         version: 2.0.1
@@ -1624,8 +1624,8 @@ packages:
   siginfo@2.0.0:
     resolution: {integrity: sha512-ybx0WO1/8bSBLEWXZvEd7gMW3Sn3JFlW3TvX1nREbDLRNQNaeNN8WK0meBwPdAaOI7TtRRRJn/Es1zhrrCHu7g==}
 
-  solid-chat-ui@0.1.0:
-    resolution: {integrity: sha512-wqu8ur6MIkWIIDevHqEsb3LXKwemYV6y6DJAZgW76wn/5Netvdht6SUKHj8RDG1xl8BqCfsu7h8B1m5aBbWhQg==}
+  solid-chat-ui@0.3.0:
+    resolution: {integrity: sha512-yoy2jdretiSe+S8pLtFV0EEgW1/ACFfYwlrxuOlmiISXRDDUVNsIWTpg+iHdC7Ccz/h4jGxT/DPhtSWrJ5ANGg==}
     peerDependencies:
       '@solidjs/web': ^2.0.1
       solid-js: ^2.0.1
@@ -3533,7 +3533,7 @@ snapshots:
 
   siginfo@2.0.0: {}
 
-  solid-chat-ui@0.1.0(@solidjs/web@2.0.1(solid-js@2.0.1))(solid-js@2.0.1):
+  solid-chat-ui@0.3.0(@solidjs/web@2.0.1(solid-js@2.0.1))(solid-js@2.0.1):
     dependencies:
       '@solidjs/web': 2.0.1(solid-js@2.0.1)
       solid-js: 2.0.1

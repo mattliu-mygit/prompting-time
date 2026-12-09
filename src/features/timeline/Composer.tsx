@@ -31,7 +31,8 @@ const CONTEXT_BUDGETS = [200000, 300000, 400000, 500000];
  * The message editor under a conversation's timeline. The draft, provider choice, and preview live
  * in the store under the conversation, so they survive switching away. Send starts a turn, Steer
  * adds direction to a running one where the provider supports it, and Interrupt stops a run after a
- * confirmation; switching provider during a run asks to interrupt it first.
+ * confirmation; Esc in the message stops it at once. Switching provider during a run asks to
+ * interrupt it first.
  */
 export function Composer(props: ComposerProps) {
   const conversationId = untrack(() => props.conversation.id);
@@ -74,6 +75,8 @@ export function Composer(props: ComposerProps) {
   const canSteer = () => props.conversation.capabilities.canSend && runStatus() === "running" && !retrying() && !interruptionPending()
     && currentProvider()?.capabilities.includes("steering") === true;
   const canInterrupt = () => props.conversation.capabilities.canInterrupt && currentProvider()?.capabilities.includes("interruption") === true;
+  // Interrupt shows for a root turn the conversation can interrupt; it is off while the provider can't.
+  const showsInterrupt = () => props.conversation.capabilities.canInterrupt && rootTurnActive() && !interruptionPending();
   const dialogOpen = () => pendingInterruption() !== null;
   const canSubmit = () => props.conversation.capabilities.canSend && !submitting() && !thinkingSave()?.pending && !contextBudgetSave()?.pending
     && !!text().trim() && (!active() || canSteer() || retrying()) && !dialogOpen();
@@ -191,14 +194,21 @@ export function Composer(props: ComposerProps) {
         return;
       }
     }
-    setSubmitting(true);
-    setError(null);
-    try {
-      await props.actions.interruptRun({ conversationId, runId: pending.runId });
-      setInterruptRequestedFor(pending.runId);
+    await interrupt(pending.runId, () => {
       if (nextChoice) setChoice(nextChoice);
       restoreFocus = true;
       setPendingInterruption(null);
+    });
+  }
+
+  /** Asks the provider to stop the run; accepted() runs once it agreed, before the conversation reloads. */
+  async function interrupt(runId: string, accepted?: () => void) {
+    setSubmitting(true);
+    setError(null);
+    try {
+      await props.actions.interruptRun({ conversationId, runId });
+      setInterruptRequestedFor(runId);
+      accepted?.();
       await props.onMutation();
     } catch (reason) {
       setError(messageFor(reason));
@@ -249,7 +259,10 @@ export function Composer(props: ComposerProps) {
         </section>
       }
     >
-      {/* Enter sends, Shift+Enter is a newline, ⌘/Ctrl+Enter also sends; never while an IME composes. */}
+      {/* Enter sends, Shift+Enter is a newline, ⌘/Ctrl+Enter also sends; never while an IME composes.
+          Esc interrupts at once, as in Claude Code, Codex, Gemini CLI, and Zed, where the Interrupt button
+          asks first, so the composer's own Esc, which presses Interrupt, is off. An open dialog or menu
+          has the focus, so it takes Esc first. */}
       <ChatComposer
         class="composer"
         label="Message composer"
@@ -262,6 +275,17 @@ export function Composer(props: ComposerProps) {
         textareaRef={(element) => {
           messageField = element;
           props.messageRef?.(element);
+        }}
+        escapeStops={false}
+        onKeyDown={(event) => {
+          const runId = props.conversation.currentRunId;
+          if (event.key !== "Escape" || event.isComposing || event.keyCode === 229 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+          if (!showsInterrupt() || !canInterrupt() || !runId) return;
+          event.preventDefault();
+          if (event.repeat) return;
+          // The message is disabled while the request runs; the focus comes back to it after.
+          restoreDraftFocus = true;
+          void interrupt(runId);
         }}
         disabled={submitting()}
         busy={submitting()}
@@ -285,7 +309,7 @@ export function Composer(props: ComposerProps) {
           : undefined}
         submitLabel={submitting() ? "Working…" : canSteer() ? `Steer ${activeName()}` : retrying() ? "Retry send" : "Send"}
         submitDisabled={!canSubmit()}
-        onStop={props.conversation.capabilities.canInterrupt && rootTurnActive() && !interruptionPending()
+        onStop={showsInterrupt()
           ? () => {
             const { currentRunId, provider } = props.conversation;
             if (canInterrupt() && currentRunId && provider) setPendingInterruption({ choice: "interrupt", provider, runId: currentRunId });
@@ -404,6 +428,9 @@ export function Composer(props: ComposerProps) {
               <Show when={retrying()}><p class="route-note">Retry sends the original command with its frozen Thinking and context budget choices. Edit the message or provider to start a new request.</p></Show>
               <Show when={!active() || canSteer() || retrying()}>
                 <p class="composer-shortcut">Enter to {canSteer() ? "steer" : "send"} · Shift + Enter for newline · ⌘ / Ctrl + Enter also {canSteer() ? "steers" : "sends"}</p>
+              </Show>
+              <Show when={showsInterrupt() && canInterrupt()}>
+                <p class="composer-shortcut">Esc in the message interrupts {activeName()} at once</p>
               </Show>
             </div>
           </>

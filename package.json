@@ -16,7 +16,7 @@
     "@solidjs/web": "2.0.1",
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "^2",
-    "solid-chat-ui": "0.1.0",
+    "solid-chat-ui": "0.3.0",
     "solid-js": "2.0.1"
   },
   "devDependencies": {

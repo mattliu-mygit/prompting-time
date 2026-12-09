@@ -1557,6 +1557,26 @@ describe("composer and drafts", () => {
     expect(api.submitMessage).not.toHaveBeenCalled();
   });
 
+  it("lets the ⌘K palette take Esc before Esc in the message interrupts the run", async () => {
+    const api = createApi({ getBootstrap: vi.fn().mockResolvedValue({ providers: [
+      { id: "codex", installed: true, available: true, version: "1", diagnostic: null, capabilities: ["interruption"] },
+      { id: "claude", installed: true, available: true, version: "2", diagnostic: null, capabilities: ["interruption"] },
+    ] }) });
+    renderApp(api);
+    const message = await screen.findByRole("textbox", { name: "Message" });
+    message.focus();
+    press("k");
+    const search = await screen.findByRole("combobox", { name: "Search conversations, work, and commands" });
+    await waitFor(() => expect(search).toHaveFocus());
+    fireEvent.keyDown(search, { key: "Escape" });
+    await waitFor(() => expect(message).toHaveFocus());
+    expect(api.interruptRun).not.toHaveBeenCalled();
+    fireEvent.keyDown(message, { key: "Escape" });
+    flush();
+    await waitFor(() => expect(api.interruptRun).toHaveBeenCalledExactlyOnceWith({ conversationId: "c1", runId: "run-1" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
   it.each([false, true])("gives back app interaction after canceling an interruption (preview: %s)", async (preview) => {
     renderApp(createApi({ getBootstrap: vi.fn().mockResolvedValue({ providers: [
       { id: "codex", installed: true, available: true, version: "1", diagnostic: null, capabilities: ["interruption"] },

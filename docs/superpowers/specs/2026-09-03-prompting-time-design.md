@@ -249,8 +249,10 @@ pauses following; Jump to latest restores it. Older-page loading and activity di
 preserve a stable reading position. The composer remains visible and explains its
 existing Send/Steer/Interrupt behavior. Enter submits the current Send or Steer action;
 Shift+Enter inserts a newline. Cmd/Ctrl+Enter also submits, but Shift takes precedence.
-Composition confirmation and held-key repeats do not submit. An unavailable action
-does not silently queue or interrupt an active run.
+Composition confirmation and held-key repeats do not submit. Esc in the message interrupts
+the active run at once, with no confirmation, as Claude Code, Codex, Gemini CLI, and Zed do;
+the Interrupt button still confirms, and an open dialog or menu takes Esc first. An
+unavailable action does not silently queue or interrupt an active run.
 
 The composer edits raw Markdown by default, with an explicit Preview/Edit toggle
 using the same safe rendering as the transcript. Returning to edit preserves the
@@ -546,7 +548,7 @@ it is the authoritative specification for this feature.
 
 Switching providers occurs only at a turn boundary. Steering an active turn stays with its current provider. To switch during active work, the user first interrupts the run.
 
-Interrupt and provider-switch confirmation is a portaled modal surface, `@prompting-time/ui`'s ConfirmDialog, which starts on the button that keeps the run going. While it is open, the complete application background is inert to pointer, keyboard, and assistive-technology navigation; interruption failures remain inside the active dialog, and closing it restores normal interaction and focus.
+Interrupt-button and provider-switch confirmation is a portaled modal surface, `@prompting-time/ui`'s ConfirmDialog, which starts on the button that keeps the run going. While it is open, the complete application background is inert to pointer, keyboard, and assistive-technology navigation; interruption failures remain inside the active dialog, and closing it restores normal interaction and focus.
 
 The canonical conversation remains continuous, but each provider has its own native session. On a provider's first turn in a conversation, Prompting Time creates a native session and supplies a handoff capsule. When returning to an existing provider session, Prompting Time resumes it and supplies only canonical activity that session has not seen.
 

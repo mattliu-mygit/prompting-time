@@ -552,6 +552,61 @@ describe("Composer", () => {
     await waitFor(() => expect(api.interruptRun).toHaveBeenCalledExactlyOnceWith({ conversationId: "conversation-1", runId: "run-1" }));
   });
 
+  it("interrupts the active run at once on Esc in the message, with no dialog, and keeps the draft and the focus there", async () => {
+    let finishInterrupt!: () => void;
+    const interruptRun = vi.fn(() => new Promise<void>((resolve) => { finishInterrupt = resolve; }));
+    const api = actions({ interruptRun });
+    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    const message = screen.getByRole("textbox", { name: "Message" });
+    fire.input(message, { target: { value: "half a thought" } });
+    message.focus();
+    expect(fire.keyDown(message, { key: "Escape" })).toBe(false);
+    expect(interruptRun).toHaveBeenCalledExactlyOnceWith({ conversationId: "conversation-1", runId: "run-1" });
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    // The message is off while the request runs, so a held Esc can't ask twice.
+    expect(message).toBeDisabled();
+    await act(async () => finishInterrupt());
+    expect(interruptRun).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(message).toHaveFocus());
+    expect(message).toHaveValue("half a thought");
+  });
+
+  it.each([
+    { name: "the provider doesn't report interruption", canInterrupt: true, codex: ["steering"] as ProviderInstallation["capabilities"] },
+    { name: "the conversation can't be interrupted", canInterrupt: false, codex: providers[0]!.capabilities },
+  ])("leaves Esc alone when $name", ({ canInterrupt, codex }) => {
+    const api = actions();
+    const capabilities = { ...conversation().capabilities, canInterrupt };
+    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running", capabilities }), providers: [{ ...providers[0]!, capabilities: codex }, providers[1]!], routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    expect(fire.keyDown(screen.getByRole("textbox", { name: "Message" }), { key: "Escape" })).toBe(true);
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(api.interruptRun).not.toHaveBeenCalled();
+  });
+
+  it("leaves Esc alone with a modifier, while an IME composes, and with no active run; a held Esc's repeats don't interrupt", () => {
+    const api = actions();
+    const view = renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    const message = () => screen.getByRole("textbox", { name: "Message" });
+    for (const init of [{ shiftKey: true }, { metaKey: true }, { ctrlKey: true }, { altKey: true }, { isComposing: true }, { keyCode: 229 }])
+      expect(fire.keyDown(message(), { key: "Escape", ...init })).toBe(true);
+    expect(fire.keyDown(message(), { key: "Escape", repeat: true })).toBe(false);
+    view.rerender({ conversation: conversation({ provider: "codex" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    expect(fire.keyDown(message(), { key: "Escape" })).toBe(true);
+    expect(api.interruptRun).not.toHaveBeenCalled();
+  });
+
+  it("lets an open dialog take Esc first: Esc cancels it, and only the next Esc in the message interrupts", async () => {
+    const api = actions();
+    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    fire.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "claude" } });
+    const dialog = await screen.findByRole("alertdialog", { name: "Interrupt Codex to switch provider" });
+    fire.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(api.interruptRun).not.toHaveBeenCalled();
+    fire.keyDown(screen.getByRole("textbox", { name: "Message" }), { key: "Escape" });
+    expect(api.interruptRun).toHaveBeenCalledExactlyOnceWith({ conversationId: "conversation-1", runId: "run-1" });
+  });
+
   it.each([
     { currentRunId: "run-2" },
     { provider: "claude" as const },
