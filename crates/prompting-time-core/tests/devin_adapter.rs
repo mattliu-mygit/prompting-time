@@ -75,13 +75,16 @@ def permission(rid='permission-1', tool='tool-1'):
 if '--version' in sys.argv:
     print('devin 3000.11.234 (invented)')
     sys.exit(0)
+# Like Devin started from Devin Desktop's terminals, which set ACP_BACKEND: no login.
 if 'auth' in sys.argv:
-    print((root / 'auth').read_text() if (root / 'auth').exists() else 'Logged in (via Devin).')
+    signed_in = 'Not logged in' if 'ACP_BACKEND' in os.environ else 'Logged in (via Devin).'
+    print((root / 'auth').read_text() if (root / 'auth').exists() else signed_in)
     sys.exit(0)
+if 'ACP_BACKEND' in os.environ:
+    sys.exit(1)
 calls = json.loads((root / 'calls').read_text()) if (root / 'calls').exists() else []
 calls.append(sys.argv[1:])
 record('calls', calls)
-record('env-acp-backend', os.environ.get('ACP_BACKEND'))
 initialize = receive()
 assert initialize['method'] == 'initialize'
 emit({'jsonrpc':'2.0','method':'_cognition.ai/output','params':{'message':'MUST-NOT-RETAIN'}})
@@ -139,6 +142,43 @@ async fn health_reads_the_version_and_the_sign_in() {
             category: "devin-login-required-run-devin-auth-login".into()
         }
     );
+}
+
+/// Devin Desktop's terminals set ACP_BACKEND, with which the CLI reports no login, so the adapter
+/// removes it. A test can't safely set a variable in its own process while other tests run, so this
+/// one runs itself again with ACP_BACKEND set.
+#[tokio::test]
+async fn devin_runs_without_the_acp_backend_variable_of_devin_desktops_terminals() {
+    if std::env::var_os("ACP_BACKEND").is_none() {
+        let run = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "devin_runs_without_the_acp_backend_variable_of_devin_desktops_terminals",
+            ])
+            .env("ACP_BACKEND", "windsurf")
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "the run with ACP_BACKEND set failed:\n{}",
+            String::from_utf8_lossy(&run.stdout)
+        );
+        return;
+    }
+    let fixture = Fixture::new("stop()", None);
+    assert!(matches!(
+        fixture.adapter.health().await.unwrap(),
+        ProviderHealth::Healthy { .. }
+    ));
+    let session = fixture.session().await;
+    let mut turn = fixture
+        .adapter
+        .start_turn(&session, TurnRequest::new("Say hello"))
+        .await
+        .unwrap();
+    let events = collect(&mut turn).await;
+    assert_eq!(events.last(), Some(&Ok(ProviderEvent::TurnCompleted)));
 }
 
 #[tokio::test]
