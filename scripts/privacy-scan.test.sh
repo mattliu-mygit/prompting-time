@@ -169,5 +169,29 @@ fi
 if (( claude_failures != 0 )); then
   exit 1
 fi
+git -C "$repo" rm -qf archive/session/.claude.json.backup
+
+devin_state="Devin state fixture"
+devin_folder="archive/.local/share/""devin"
+mkdir -p "$repo/$devin_folder"
+printf '%s\n' "$devin_state" > "$repo/$devin_folder/credentials.toml"
+git -C "$repo" add -f "$devin_folder/credentials.toml"
+if output="$(bash "$repo/scripts/privacy-scan.sh" 2>&1)"; then
+  echo "privacy scanner accepted a tracked Devin credentials file" >&2
+  exit 1
+elif printf '%s' "$output" | grep -Fq "$devin_state"; then
+  echo "privacy scanner printed Devin state content" >&2
+  exit 1
+fi
+git -C "$repo" rm -qf "$devin_folder/credentials.toml"
+
+printf '%s\n' "copied from ~/.local/share/""devin/cli/sessions.db" > "$repo/notes.txt"
+git -C "$repo" add notes.txt
+if output="$(bash "$repo/scripts/privacy-scan.sh" 2>&1)"; then
+  echo "privacy scanner accepted a reference to Devin's session state" >&2
+  exit 1
+fi
+git -C "$repo" rm -qf notes.txt
+bash "$repo/scripts/privacy-scan.sh"
 
 echo "privacy scanner tests passed"

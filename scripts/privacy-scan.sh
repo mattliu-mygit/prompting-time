@@ -35,6 +35,7 @@ scan_regex "Anthropic credential" 'sk-ant-[A-Za-z0-9_-]{20,}'
 scan_regex "private key material" '-----BEGIN ([A-Z0-9 ]+ )?PRIVATE KEY-----'
 scan_regex "provider authentication state" '(^|/)[.]codex/(auth[.]json|sessions?/|state/)'
 scan_regex "provider authentication state" '(^|/)[.]claude/(credentials|projects?/|sessions?/|state/)'
+scan_regex "provider authentication state" '(^|/)[.]local/share/devin/(credentials[.]toml|cli/)'
 
 while IFS= read -r -d '' tracked_path; do
   case "$tracked_path" in
@@ -48,7 +49,7 @@ while IFS= read -r -d '' tracked_path; do
       ;;
   esac
   case "/$tracked_path" in
-    */.codex/*|*/.claude/*)
+    */.codex/*|*/.claude/*|*/.local/share/devin/*)
       fail_category "provider runtime directory"
       ;;
   esac
