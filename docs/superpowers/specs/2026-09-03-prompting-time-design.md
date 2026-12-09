@@ -2,7 +2,7 @@
 
 ## Product intent
 
-Prompting Time is a local macOS desktop application for managing coding-agent conversations across multiple installed CLI harnesses. The current release candidate integrates Codex App Server and Claude Code when their installed CLIs pass compatibility and authentication checks. It gives the user one place to create, monitor, steer where supported, interrupt, resume, and switch providers across concurrent conversations while each harness retains its native authentication and session persistence.
+Prompting Time is a local macOS desktop application for managing coding-agent conversations across multiple installed CLI harnesses. The current release candidate integrates Codex App Server, Claude Code, and Devin (through `devin acp`) when their installed CLIs pass compatibility and authentication checks. It gives the user one place to create, monitor, steer where supported, interrupt, resume, and switch providers across concurrent conversations while each harness retains its native authentication and session persistence.
 
 The application owns the user-facing conversation and execution hierarchy. Each provider continues to own its native session. This separation lets Prompting Time present consistent behavior without reducing Codex and Claude to a lowest-common-denominator API.
 
@@ -13,7 +13,7 @@ The application owns the user-facing conversation and execution hierarchy. Each 
 Milestone 1 targets:
 
 - A locally installable macOS application named Prompting Time.
-- Codex and Claude Code integration through supported, authenticated local CLIs, with actionable diagnostics for unavailable providers.
+- Codex and Claude Code integration through supported, authenticated local CLIs, with actionable diagnostics for unavailable providers. Devin was added later as a third provider through the same adapter contract.
 - Project-backed and projectless conversations.
 - Multiple conversations executing concurrently.
 - A recursive execution tree in which any agent may create child agents and any child may itself orchestrate descendants.
@@ -31,7 +31,7 @@ Milestone 2 is a separate specification and implementation plan. Milestone 1 est
 
 ### Later work
 
-Additional providers, remote execution, learned routing, scheduled tasks, mobile control, cross-device synchronization, existing-session import, and signed/notarized public releases are outside Milestone 1. Public signing and notarization require Apple Developer credentials and a separate release decision.
+Providers beyond Codex, Claude Code, and Devin, remote execution, learned routing, scheduled tasks, mobile control, cross-device synchronization, existing-session import, and signed/notarized public releases are outside Milestone 1. Public signing and notarization require Apple Developer credentials and a separate release decision.
 
 ## User experience
 
@@ -299,7 +299,7 @@ conversation from active navigation, and selects another active conversation or 
 the workspace. The same reconciliation occurs when an external change reports that the
 selected conversation was archived.
 
-Before the first message, the user may choose automatic routing or pin Codex or Claude. Automatic routing remains the default. The selected provider and reason are visible on every provider run.
+Before the first message, the user may choose automatic routing or pin Codex, Claude, or Devin. Automatic routing remains the default. The selected provider and reason are visible on every provider run.
 
 Startup diagnostics remain visible with their recovery instruction and Retry even when
 conversation loading fails. Bootstrap and ordinary conversation reads remain concurrent; stale
@@ -388,7 +388,7 @@ Tauri commands expose typed application operations. Tauri events publish typed s
 
 ### Provider adapter boundary
 
-The provider boundary defines one capability-aware adapter contract covering discovery and health, session start and resume, message submission, active-turn steering when supported, interruption, approval or user-input responses, normalized event streaming, and capability reporting. Both Codex and Claude implement that contract. Desktop registration reuses each adapter's eligibility checks so displayed availability agrees with routing eligibility.
+The provider boundary defines one capability-aware adapter contract covering discovery and health, session start and resume, message submission, active-turn steering when supported, interruption, approval or user-input responses, normalized event streaming, and capability reporting. Codex, Claude, and Devin implement that contract. Desktop registration reuses each adapter's eligibility checks so displayed availability agrees with routing eligibility.
 
 Capabilities are explicit rather than assumed. The UI disables or explains unsupported operations. Provider-specific options and native payloads remain isolated within the corresponding adapter.
 
@@ -490,9 +490,10 @@ Automatic routing is deterministic and explainable in Milestone 1. Selection use
 
 1. An explicit per-message or conversation provider override.
 2. Provider eligibility: installed, supported, authenticated, healthy, and not known to be quota-blocked.
-3. Continuity with the provider already handling the current line of work.
-4. Task signals available from the message and conversation type.
-5. Usage balancing among otherwise suitable providers.
+3. The provider `config.json` names in `ai`, while it is eligible.
+4. Continuity with the provider already handling the current line of work.
+5. Task signals available from the message and conversation type.
+6. Usage balancing among otherwise suitable providers.
 
 New conversations default to Best fit. Advanced options also expose Balanced and Usage balance.
 Existing conversations retain their saved profile. Profiles adjust the relative weight of task
