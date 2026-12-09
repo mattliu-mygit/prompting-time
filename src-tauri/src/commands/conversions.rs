@@ -1078,6 +1078,11 @@ impl From<PluginError> for CommandError {
                 "Prompting Time is quitting.".to_owned(),
                 None,
             ),
+            PluginError::TimedOut { action, seconds } => (
+                "plugin-timed-out",
+                format!("{action} took longer than {seconds} s and was stopped."),
+                None,
+            ),
             PluginError::Io { context, source } => (
                 "plugin-io-error",
                 format!("Prompting Time {context}: {source}"),

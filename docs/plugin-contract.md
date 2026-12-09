@@ -52,8 +52,15 @@ after a burst of more than 100 files, it says instead that anything may have cha
 
 - Prompting Time runs an action's `command`, then the arguments the caller adds, at most 256 KiB of
   them together. It returns the exit code, the first 8 MiB of stdout, saying whether there was more,
-  and the last 1 MiB of stderr. An action runs until it exits; nothing times it out, except
-  `get-settings` when it decides which prerequisites are needed (120 seconds).
+  and the last 1 MiB of stderr.
+- An action may run for its manifest's `timeout_seconds`, from 1 to 86400. Without it, `status`,
+  `pause`, `resume`, `get-settings`, and `save-settings` may run 2 minutes, and every other action
+  6 hours, a guard against a hang rather than a bound on real work. Prompting Time kills the
+  action's process group with SIGKILL once its time is up, and the caller gets "<action> took
+  longer than N s and was stopped". A child the action starts in a process group or session of its
+  own keeps running. Declare `timeout_seconds` for an action whose bound you know, such as 120 for a
+  read of the state folder, so a hang releases the plugin sooner: an install waits for the actions
+  that run.
 - A refusal is a nonzero exit with the reason on stderr, which the user sees.
 
 ### Action names

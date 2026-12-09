@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path};
+use std::time::Duration;
 
 use serde::Deserialize;
 
@@ -27,6 +28,26 @@ const SPECIAL_ACTIONS: [&str; 6] = [
     GET_SETTINGS_ACTION,
     SAVE_SETTINGS_ACTION,
 ];
+
+/// The actions PT runs on its own or from a menu, which the window waits on, and which only read or
+/// change a file: without `timeout_seconds`, each gets `QUICK_ACTION_LIMIT`.
+const QUICK_ACTIONS: [&str; 5] = [
+    "status",
+    "pause",
+    "resume",
+    GET_SETTINGS_ACTION,
+    SAVE_SETTINGS_ACTION,
+];
+/// How long a quick action may run. The first run of Whooper's scripts has uv download Python and
+/// packages, which can take a minute.
+const QUICK_ACTION_LIMIT: Duration = Duration::from_secs(2 * 60);
+/// How long any other action without `timeout_seconds` may run: a guard against a hang, not a bound
+/// on real work. Whooper's round waits for every review it starts, each allowed 45 minutes, and
+/// Monopole's backfill runs as long as its date range needs, so a shorter default would stop real
+/// work; a plugin that knows how long an action takes declares it.
+const OTHER_ACTION_LIMIT: Duration = Duration::from_secs(6 * 60 * 60);
+/// The most `timeout_seconds` may say: a day.
+const MAX_TIMEOUT_SECONDS: u32 = 24 * 60 * 60;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -123,6 +144,22 @@ pub struct Action {
     pub command: Vec<String>,
     /// PT runs the action only after the user confirms what it will do.
     pub confirm: bool,
+    /// How long PT lets the action run before it stops its process group; None takes PT's default
+    /// (`Action::time_limit`).
+    #[serde(default)]
+    pub timeout_seconds: Option<u32>,
+}
+
+impl Action {
+    /// How long PT lets the action run: its `timeout_seconds`, else two minutes for an action PT
+    /// runs on its own, such as status, and six hours for any other.
+    pub fn time_limit(&self) -> Duration {
+        match self.timeout_seconds {
+            Some(seconds) => Duration::from_secs(seconds.into()),
+            None if QUICK_ACTIONS.contains(&self.name.as_str()) => QUICK_ACTION_LIMIT,
+            None => OTHER_ACTION_LIMIT,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
@@ -246,6 +283,14 @@ impl Manifest {
                 return invalid(format!("two actions are named {}", action.name));
             }
             check_command(&format!("the action {}", action.name), &action.command)?;
+            if let Some(seconds) = action.timeout_seconds
+                && !(1..=MAX_TIMEOUT_SECONDS).contains(&seconds)
+            {
+                return invalid(format!(
+                    "the action {} has timeout_seconds {seconds}, which must be from 1 to {MAX_TIMEOUT_SECONDS}",
+                    action.name
+                ));
+            }
             if action.confirm && SPECIAL_ACTIONS.contains(&action.name.as_str()) {
                 return invalid(format!(
                     "the action {} has a meaning of its own, which Prompting Time runs without a confirmation, so it may not be marked confirm",
@@ -483,6 +528,35 @@ mod tests {
         assert_eq!(manifest.page.file_name(), "index.html");
         assert!(manifest.action("submit").unwrap().confirm);
         assert!(manifest.action("missing").is_none());
+    }
+
+    #[test]
+    fn an_action_runs_for_its_declared_time_or_pt_s_default() {
+        let mut manifest = whooper_like();
+        manifest["actions"][1]["timeout_seconds"] = 900.into();
+        manifest["actions"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({ "name": "status", "title": "Status",
+                "description": "Prints status.", "command": ["bin/status"], "confirm": false }));
+        manifest["actions"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({ "name": "trends", "title": "Trends",
+                "description": "Reads for minutes.", "command": ["bin/trends"], "confirm": false }));
+        let manifest = parse(&manifest).unwrap();
+        let limit = |name| manifest.action(name).unwrap().time_limit().as_secs();
+        assert_eq!(limit("submit"), 900, "declared");
+        assert_eq!(limit("status"), 120, "an action PT runs on its own");
+        assert_eq!(limit("get-settings"), 120, "an action PT runs on its own");
+        assert_eq!(limit("trends"), 6 * 60 * 60, "any other action");
+
+        for seconds in [0, MAX_TIMEOUT_SECONDS + 1] {
+            let mut manifest = whooper_like();
+            manifest["actions"][1]["timeout_seconds"] = seconds.into();
+            let error = parse(&manifest).unwrap_err();
+            assert!(error.0.contains("timeout_seconds"), "{error}");
+        }
     }
 
     #[test]

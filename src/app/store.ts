@@ -209,7 +209,7 @@ export type AppStore = {
   startPlugin(name: string): Promise<void>;
   /** The end of what a plugin's start command printed since Prompting Time last started it. */
   readPluginLog(name: string): Promise<PluginLog>;
-  /** Reads the plugins and their statuses again, as after a change in their state folders. */
+  /** Reads the plugins again, as after a change in their state folders, and then each status, which shows once its own read ends. */
   refreshPlugins(): Promise<void>;
   /** Shows the request in the menu bar extra once a listener hears its choices (`onMenuBarCommand`); until then the latest request waits. An unchanged request sends nothing, and a failure leaves the extra as it was. */
   updateMenuBar(request: UpdateMenuBarRequest): void;
@@ -270,6 +270,11 @@ export function createAppStore(api: AppApi): AppStore {
   let pluginRefreshPromise: Promise<void> | null = null;
   const pluginFilesListeners = new Set<(change: PluginFilesChange) => void>();
   let pluginRefreshRequested = false;
+  // Each plugin's status read in progress, and whether a refresh asked for another once it ends, so
+  // a status that hangs until Prompting Time stops it holds up neither the list nor another plugin.
+  const pluginStatusReads = new Map<string, { again: boolean }>();
+  // The plugins whose status the last list said to read.
+  let pluginStatusesWanted = new Set<string>();
   // The menu bar request last sent, as JSON: the window recomputes it on every change of the store.
   let menuBarSent: string | null = null;
   // The menu bar extra shows only once the window listens for its choices, so no click goes unheard;
@@ -412,7 +417,7 @@ export function createAppStore(api: AppApi): AppStore {
     }
   }
 
-  /** Reads the plugins and their status again; requests during a read wait for the next one. */
+  /** Reads the plugins again and asks for each status; requests during a read wait for the next one. */
   function requestPluginRefresh(): Promise<void> {
     pluginRefreshRequested = true;
     if (pluginRefreshPromise) return pluginRefreshPromise;
@@ -445,8 +450,31 @@ export function createAppStore(api: AppApi): AppStore {
     // that cannot start may lack a program its status command needs, so it is not asked.
     const readable = items.filter((plugin) => plugin.actions.some((action) => action.name === STATUS_ACTION && !action.confirm)
       && (plugin.process.kind !== "notRunning" || (!plugin.settingsError && !plugin.prerequisites.some((program) => program.needed && program.path === null))));
-    const statuses = Object.fromEntries(await Promise.all(readable.map(async (plugin) => [plugin.name, await readPluginStatus(plugin.name)] as const)));
-    if (!disposed) update({ plugins: { loaded: true, error: null, items, statuses } });
+    if (disposed) return;
+    pluginStatusesWanted = new Set(readable.map(({ name }) => name));
+    const statuses = Object.fromEntries(Object.entries(snapshot.plugins.statuses).filter(([name]) => pluginStatusesWanted.has(name)));
+    update({ plugins: { loaded: true, error: null, items, statuses } });
+    for (const name of pluginStatusesWanted) requestPluginStatus(name);
+  }
+
+  /** Reads a plugin's status and shows it; a request while a read runs gets one more read after it. */
+  function requestPluginStatus(plugin: string) {
+    const running = pluginStatusReads.get(plugin);
+    if (running) {
+      running.again = true;
+      return;
+    }
+    const read = { again: true };
+    pluginStatusReads.set(plugin, read);
+    void (async () => {
+      while (read.again && !disposed && pluginStatusesWanted.has(plugin)) {
+        read.again = false;
+        const status = await readPluginStatus(plugin);
+        if (!disposed && pluginStatusesWanted.has(plugin)) {
+          update({ plugins: { ...snapshot.plugins, statuses: { ...snapshot.plugins.statuses, [plugin]: status } } });
+        }
+      }
+    })().finally(() => pluginStatusReads.delete(plugin));
   }
 
   async function readPluginStatus(plugin: string): Promise<PluginStatusRead> {

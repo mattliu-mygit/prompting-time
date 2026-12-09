@@ -41,7 +41,7 @@ fn manifest() -> Value {
             { "name": "get-settings", "title": "Read settings", "description": "Prints them.",
               "command": ["bin/settings", "get"], "confirm": false },
             { "name": "rerun", "title": "Rerun", "description": "Runs it again.",
-              "command": ["bin/rerun"], "confirm": false }
+              "command": ["bin/rerun"], "confirm": false, "timeout_seconds": 600 }
         ]
     })
 }
@@ -124,6 +124,15 @@ fn the_manifest_schema_agrees_with_what_prompting_time_reads() {
         }),
         ("a special action marked confirm", |m| {
             m["actions"][0]["confirm"] = true.into()
+        }),
+        ("a time limit of 0 seconds", |m| {
+            m["actions"][1]["timeout_seconds"] = 0.into()
+        }),
+        ("a time limit over a day", |m| {
+            m["actions"][1]["timeout_seconds"] = 86401.into()
+        }),
+        ("a fractional time limit", |m| {
+            m["actions"][1]["timeout_seconds"] = 1.5.into()
         }),
     ];
     for (what, change) in refused {

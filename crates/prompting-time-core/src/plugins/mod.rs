@@ -35,6 +35,7 @@ use tokio::task::JoinHandle;
 use crate::owned_process::OwnedProcess;
 use crate::providers::child_path;
 use install::{Installed, STAGING_DIR};
+use manifest::Action;
 pub use manifest::{GET_SETTINGS_ACTION, Manifest, ManifestError, SAVE_SETTINGS_ACTION};
 pub use page::{PAGE_FILE_LIMIT, PageFileError};
 pub use prerequisites::PrerequisiteStatus;
@@ -42,9 +43,6 @@ pub use run::ACTION_OUTPUT_LIMIT;
 use watcher::StateWatcher;
 
 const CHANGE_CHANNEL_CAPACITY: usize = 64;
-/// How long PT waits for get-settings when it checks prerequisites. The first run of Whooper's
-/// scripts has uv download Python and packages, which can take a minute.
-const SETTINGS_TIMEOUT: Duration = Duration::from_secs(120);
 /// The largest request file PT reads for a confirmation. Whooper's review requests are a few
 /// kilobytes; a request past this cannot be confirmed.
 const PREVIEW_LIMIT: u64 = 1024 * 1024;
@@ -218,6 +216,9 @@ pub enum PluginError {
     StartedElsewhere { plugin: String, pid: u32 },
     #[error("Prompting Time is quitting")]
     Quitting,
+    /// The action ran past its time limit (`Action::time_limit`), so PT killed its process group.
+    #[error("{action} took longer than {seconds} s and was stopped")]
+    TimedOut { action: String, seconds: u64 },
     #[error("{context}: {source}")]
     Io {
         context: String,
@@ -321,7 +322,8 @@ impl PluginHost {
     /// opens. Nothing changes when the download, checksum, archive, or manifest fails. The
     /// replacement waits until the actions running from the copy it replaces end, and actions
     /// called meanwhile, such as the window's status reads, wait for the new copy; an action that
-    /// runs for minutes, such as a question to a coding agent, holds the install up that long.
+    /// runs for minutes, such as a question to a coding agent, holds the install up that long, but
+    /// no longer than its time limit.
     pub async fn install(&self, source: PluginSource) -> Result<PluginSnapshot, PluginError> {
         let _run = self.inner.begin_run()?;
         let prepared =
@@ -359,7 +361,9 @@ impl PluginHost {
     }
 
     /// Runs one of a plugin's actions to its end and returns its output and exit code, which say
-    /// how it went: Whooper's submit exits 10 to 13 for its refusals, for example.
+    /// how it went: Whooper's submit exits 10 to 13 for its refusals, for example. An action that
+    /// runs past its time limit (`Action::time_limit`) is killed with its process group and returns
+    /// `TimedOut`.
     pub async fn run_action(&self, request: ActionRequest) -> Result<ActionOutput, PluginError> {
         let _running = self.inner.lock_actions(&request.plugin).await?;
         self.run_action_locked(request).await
@@ -425,7 +429,7 @@ impl PluginHost {
         };
         let finished = self
             .inner
-            .run_command(&installed.folder, &action.command, args)
+            .run_command(&installed.folder, &action, args)
             .await?;
         let output = ActionOutput {
             exit_code: finished.status.code(),
@@ -818,18 +822,10 @@ impl Inner {
             .manifest
             .action(GET_SETTINGS_ACTION)
             .expect("a manifest whose prerequisites depend on settings has get-settings");
-        let finished = tokio::time::timeout(
-            SETTINGS_TIMEOUT,
-            self.run_command(&installed.folder, &action.command, Vec::new()),
-        )
-        .await
-        .map_err(|_| {
-            format!(
-                "{GET_SETTINGS_ACTION} did not finish within {} seconds",
-                SETTINGS_TIMEOUT.as_secs()
-            )
-        })?
-        .map_err(|error| error.to_string())?;
+        let finished = self
+            .run_command(&installed.folder, action, Vec::new())
+            .await
+            .map_err(|error| error.to_string())?;
         if !finished.status.success() {
             let stderr = String::from_utf8_lossy(&finished.stderr).trim().to_owned();
             return Err(if stderr.is_empty() {
@@ -844,23 +840,35 @@ impl Inner {
             .ok_or_else(|| format!("{GET_SETTINGS_ACTION} did not print the settings as JSON"))
     }
 
-    /// Runs a plugin command: `command` (a path in `folder` and its fixed arguments), then `extra`.
+    /// Runs `action`'s command (a path in `folder` and its fixed arguments), then `extra`, and kills
+    /// its process group once it runs past the action's time limit.
     async fn run_command(
         &self,
         folder: &Path,
-        command: &[String],
+        action: &Action,
         extra: Vec<String>,
     ) -> Result<run::Finished, PluginError> {
         let _run = self.begin_run()?;
-        let mut args = command[1..].to_vec();
+        let mut args = action.command[1..].to_vec();
         args.extend(extra);
         let command = run::plugin_command(
-            &folder.join(&command[0]),
+            &folder.join(&action.command[0]),
             &args,
             folder,
             &self.config.state_home,
         );
-        run::run_to_end(command, &self.staging(), self.quitting.subscribe()).await
+        let limit = action.time_limit();
+        // Dropping the run at the deadline drops its OwnedProcess, which sends SIGKILL to the whole
+        // process group; the caller then drops the plugin's action lock as it returns the error.
+        tokio::time::timeout(
+            limit,
+            run::run_to_end(command, &self.staging(), self.quitting.subscribe()),
+        )
+        .await
+        .map_err(|_| PluginError::TimedOut {
+            action: action.name.clone(),
+            seconds: limit.as_secs(),
+        })?
     }
 
     async fn snapshot(&self, name: &str) -> Option<PluginSnapshot> {

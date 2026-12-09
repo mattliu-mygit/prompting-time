@@ -125,6 +125,12 @@
           "confirm": {
             "description": "Prompting Time runs the action only after the user confirms what it will do, as docs/plugin-contract.md describes; for an action that acts outside this Mac, such as posting to GitHub. An action name with a meaning of its own may not be marked confirm.",
             "type": "boolean"
+          },
+          "timeout_seconds": {
+            "description": "How long the action may run before Prompting Time kills its process group and reports that it took too long. Without it, status, pause, resume, get-settings, and save-settings may run 120 seconds and every other action 6 hours.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 86400
           }
         },
         "if": { "properties": { "name": { "enum": ["status", "round", "pause", "resume", "get-settings", "save-settings"] } } },

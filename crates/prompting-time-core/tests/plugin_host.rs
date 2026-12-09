@@ -123,6 +123,15 @@ while [ ! -f "$XDG_STATE_HOME/slow-go" ]; do sleep 0.05; done
 cat bin/fake-slow > /dev/null && echo "read its own files"
 "#;
 
+const HANG: &str = r#"#!/bin/sh
+# Hangs, as a status action stuck on the network would, with a child in its process group; writes
+# both process IDs so the test can check that they end.
+sleep 600 &
+echo $! > "$XDG_STATE_HOME/hang-child.pid"
+echo $$ > "$XDG_STATE_HOME/hang.pid"
+wait
+"#;
+
 const DUMP: &str = r#"#!/bin/sh
 # Prints as many bytes as its argument says.
 head -c "$1" /dev/zero | tr '\0' x
@@ -193,7 +202,9 @@ impl Fixture {
                 { "name": "dump", "title": "Dump", "description": "Prints many bytes.",
                   "command": ["bin/fake-dump"], "confirm": false },
                 { "name": "slow", "title": "Slow", "description": "Waits, then reads its files.",
-                  "command": ["bin/fake-slow"], "confirm": false }
+                  "command": ["bin/fake-slow"], "confirm": false },
+                { "name": "hang", "title": "Hang", "description": "Never ends.",
+                  "command": ["bin/fake-hang"], "confirm": false, "timeout_seconds": 2 }
             ],
             "status": {
                 "format": 2,
@@ -223,6 +234,7 @@ impl Fixture {
             ("fake-rerun", RERUN),
             ("fake-dump", DUMP),
             ("fake-slow", SLOW),
+            ("fake-hang", HANG),
         ] {
             executable(&folder.join("bin").join(name), body);
         }
@@ -1250,5 +1262,64 @@ async fn a_preview_whose_output_is_cut_off_says_so() {
         matches!(error, PluginError::PreviewTooLarge(ref action) if action == "submit"),
         "{error:?}"
     );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_action_past_its_time_limit_is_killed_with_its_process_group_and_lets_an_install_go_on()
+{
+    let fixture = Fixture::new();
+    let (archive, sha256) = fixture.archive(&fixture.plugin(json!([])));
+    let source = PluginSource::Archive {
+        path: archive,
+        sha256,
+    };
+    let host = fixture.host();
+    host.install(source.clone()).await.unwrap();
+
+    let hang = tokio::spawn({
+        let host = host.clone();
+        async move { host.run_action(action("hang", &[], None)).await }
+    });
+    eventually("the action runs", || {
+        fixture.path("state/hang-child.pid").exists()
+    })
+    .await;
+    let pid = |name: &str| -> u32 {
+        fs::read_to_string(fixture.path("state").join(name))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    let (leader, child) = (pid("hang.pid"), pid("hang-child.pid"));
+    // The install waits for the action's shared lock, as it does for any action.
+    let install = tokio::spawn({
+        let host = host.clone();
+        async move { host.install(source).await }
+    });
+
+    let error = tokio::time::timeout(Duration::from_secs(10), hang)
+        .await
+        .expect("the action is stopped at its limit")
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        matches!(&error, PluginError::TimedOut { action, seconds: 2 } if action == "hang"),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "hang took longer than 2 s and was stopped"
+    );
+    eventually("the action and its child end", || {
+        !alive(leader) && !alive(child)
+    })
+    .await;
+    tokio::time::timeout(Duration::from_secs(10), install)
+        .await
+        .expect("the install goes on once the stopped action lets go of the lock")
+        .unwrap()
+        .unwrap();
     host.shutdown().await;
 }
