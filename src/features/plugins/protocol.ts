@@ -19,6 +19,7 @@
  * `error` naming that limit at once, and nothing runs. A call past MAX_CALLS_IN_FLIGHT waits in a
  * queue and runs, oldest first, when a running call ends; one past MAX_CALLS_QUEUED more gets an
  * `error` naming both limits, and queued calls never run once the page goes away or loads again.
+ * A page that loads again hears no answer to a call, `open_url`, or `open_file` its last load sent.
  * An `error` always has a `message` to show; one for a call that
  * reached the plugin or the confirmation also says how far it got (`stage`) and, when the
  * plugin's command refused, its `exit_code` and `stderr` (see ActionFailure).

@@ -118,7 +118,8 @@ query. SVG files run no script, also when opened as a document. Build the page a
 each call holds at most 64 arguments of at most 64 KiB together (a call past either gets an error
 naming the limit, and nothing runs), at most 16 of a page's calls run at once while up to 64 more
 wait and run oldest first as running calls end (a call past those gets an error naming both limits,
-and the queued calls never run once the page goes away or loads again), and a call whose output
+and the queued calls never run once the page goes away or loads again, and a page that loads again
+hears no answer to what its last load asked), and a call whose output
 passes 8 MiB gets an error instead of a cut-off part.
 
 The frame cannot open links itself. A page that links out, such as to a pull request, lists the

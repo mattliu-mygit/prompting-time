@@ -246,6 +246,23 @@ describe("the page host", () => {
     }
   });
 
+  it("sends a page that loads again no answer to a call, link, or file its last load asked for", async () => {
+    let endFile: () => void = () => {};
+    const page = setup();
+    page.openedFile.mockImplementationOnce(() => new Promise<void>((resolve) => (endFile = resolve)));
+    await page.send({ version: 2, type: "ready" });
+    await page.send(call(1, "rerun", ["hang"]));
+    await page.send(openFile(2, "/state/runs/1.png"));
+    await page.send({ version: 2, type: "ready" });
+    page.release();
+    endFile();
+    for (let round = 0; round < 10; round += 1) await Promise.resolve();
+    expect(page.posted.filter((message) => "reply_to" in message)).toEqual([]);
+    // The new load's own call with a reused id gets its own answer.
+    await page.send(call(1, "rerun"));
+    expect(page.posted).toEqual([{ version: 2, type: "result", reply_to: 1, json: "queued again\n" }]);
+  });
+
   it("refuses an action the manifest does not declare, with an error and nothing run", async () => {
     const page = setup();
     for (const [id, name] of [[1, "rm-everything"], [2, "Status"], [3, "constructor"]] as const) await page.send(call(id, name));

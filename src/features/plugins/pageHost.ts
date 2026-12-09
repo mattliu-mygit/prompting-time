@@ -58,11 +58,18 @@ export function createPageHost(options: PageHostOptions): PageHost {
   let route: string | null = null;
   let mode: ThemeMode | null = null;
   let inFlight = 0;
+  /** Counts the page's loads. An answer goes only to the load that asked, since a new load reuses ids. */
+  let load = 0;
   /** The calls past MAX_CALLS_IN_FLIGHT that wait to run, oldest first. */
   let queued: { id: number; action: string; args: string[] }[] = [];
 
   function post(update: HostUpdate) {
     if (!disposed) options.post({ ...update, version: PROTOCOL_VERSION });
+  }
+
+  /** Posts an answer to the load that asked for it, and nothing once the page has loaded again. */
+  function answer(asked: number, update: HostUpdate) {
+    if (asked === load) post(update);
   }
 
   /**
@@ -131,11 +138,12 @@ export function createPageHost(options: PageHostOptions): PageHost {
 
   /** Runs the call and answers the page; when it ends, the oldest queued call runs in its place. */
   function start(message: { id: number; action: string; args: string[] }) {
+    const asked = load;
     inFlight += 1;
     call(message.action, message.args)
       .then(
-        (json) => post({ type: "result", reply_to: message.id, json }),
-        (reason) => post({ type: "error", reply_to: message.id, message: messageFor(reason), ...(reason instanceof CallError ? reason.failure : {}) }),
+        (json) => answer(asked, { type: "result", reply_to: message.id, json }),
+        (reason) => answer(asked, { type: "error", reply_to: message.id, message: messageFor(reason), ...(reason instanceof CallError ? reason.failure : {}) }),
       )
       .finally(() => {
         inFlight -= 1;
@@ -151,24 +159,27 @@ export function createPageHost(options: PageHostOptions): PageHost {
       if (message.type === "ready") {
         // A page that loads again starts at its own start, so it hears the open route again. The calls
         // its last load queued never run: nothing waits for them, and their ids are the old load's.
+        // The ones still running finish, but their answers go nowhere.
+        if (ready) load += 1;
         ready = true;
         queued = [];
         if (mode !== null) post({ type: "theme", mode });
         if (route !== null) post({ type: "open", route });
         return;
       }
+      const asked = load;
       if (message.type === "open_url") {
         openUrl(message.url).then(
-          (json) => post({ type: "result", reply_to: message.id, json }),
-          (reason) => post({ type: "error", reply_to: message.id, message: reason instanceof Error ? reason.message : "Prompting Time could not open the URL." }),
+          (json) => answer(asked, { type: "result", reply_to: message.id, json }),
+          (reason) => answer(asked, { type: "error", reply_to: message.id, message: reason instanceof Error ? reason.message : "Prompting Time could not open the URL." }),
         );
         return;
       }
       if (message.type === "open_file") {
         // The command checks the path against the manifest's page.open_files, where it can resolve symlinks.
         options.actions.openPluginFile({ plugin: options.plugin().name, path: message.path }).then(
-          () => post({ type: "result", reply_to: message.id, json: null }),
-          (reason) => post({ type: "error", reply_to: message.id, message: reason instanceof Error ? reason.message : "Prompting Time could not open the file." }),
+          () => answer(asked, { type: "result", reply_to: message.id, json: null }),
+          (reason) => answer(asked, { type: "error", reply_to: message.id, message: reason instanceof Error ? reason.message : "Prompting Time could not open the file." }),
         );
         return;
       }
