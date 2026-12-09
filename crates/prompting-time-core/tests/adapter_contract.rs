@@ -2936,7 +2936,8 @@ printf '{{"id":%s,"result":{{"turn":{{"id":"turn-capacity-interrupt","items":[],
 i=0
 while [ "$i" -lt 128 ]; do
   IFS= read -r line
-  printf '%s' "$line" | grep -q '"method":"thread/start"'
+  # A case, not grep: 128 grep processes took most of the test's 3-second wait on a loaded Mac.
+  case "$line" in *'"method":"thread/start"'*) ;; *) exit 1 ;; esac
   i=$((i + 1))
 done
 : > '{full_text}'
