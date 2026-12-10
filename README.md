@@ -1,10 +1,117 @@
-# Prompting Time
+<h1 align="center">Prompting Time</h1>
+
+<p align="center">
+  <b>One Mac app for every coding agent you run.</b><br>
+  Codex, Claude Code, and Devin conversations side by side, with routing, approvals, worktrees,<br>
+  and an inbox of what needs you, plus plugins for the agents that work in the background.
+</p>
+
+<p align="center">
+  <a href="https://github.com/mattliu-mygit/prompting-time/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/mattliu-mygit/prompting-time/actions/workflows/ci.yml/badge.svg"></a>
+  <img alt="macOS" src="https://img.shields.io/badge/macOS-Apple%20silicon-111?logo=apple&logoColor=white">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-111?logo=rust&logoColor=DEA584">
+  <img alt="Tauri" src="https://img.shields.io/badge/Tauri-111?logo=tauri&logoColor=FFC131">
+  <img alt="Solid 2" src="https://img.shields.io/badge/Solid%202-111?logo=solid&logoColor=7FA4D8">
+  <img alt="SQLite" src="https://img.shields.io/badge/SQLite-111?logo=sqlite&logoColor=74C0E3">
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/prompting-time-chat-tools-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/prompting-time-chat-tools-light.png">
+    <img src="docs/images/prompting-time-chat-tools-light.png" alt="Prompting Time's window: the All work sidebar with Needs you items from chats, Whooper, and Golem; a Codex conversation with its tool steps, one running and one failed; and the composer with routing, thinking, and context budget.">
+  </picture>
+</p>
+
+Prompting Time runs the agent CLIs you already have signed in and keeps one shared record of
+every conversation: who it went to and why, what each tool did, what waits for your approval, and
+which checkout it works in. Each provider keeps its own login and sessions; Prompting Time never
+copies credentials. It is a work in progress, built with Tauri, Rust, and Solid 2.
+
+## What it does
+
+- 🔀 **Routes each turn.** Auto picks a provider with a visible reason, or you pick one per turn.
+  A conversation can switch providers between turns with a bounded context handoff, and
+  `config.json` can send every turn to one AI.
+- 🌳 **Nests conversations.** Any conversation can start children, and any child can orchestrate
+  its own. The sidebar indents each generation, and a child opens with only its own activity.
+- 🌿 **Keeps checkouts apart.** A chat in a Git project gets its own worktree by default, so
+  concurrent agents never share files. Archiving removes only worktrees proven clean and unused.
+- 📥 **Shows what needs you.** Approvals, questions, and waiting chats sit in **Needs you** with
+  plugins' items beside them. ⌘J steps through them, ⌘K searches work and runs commands.
+- 🧰 **Shows the work, not the noise.** Each tool call is one row with its action and target;
+  successful runs fold into a summary while failures and approval requests stay in view. Replies
+  render Markdown, tables, and copyable code.
+- 🎛️ **Steers and interrupts.** Steer a running turn where the provider supports it, interrupt it
+  with Esc, and set thinking and context budget per turn.
+- 🧩 **Hosts plugins.** Background agents such as [Whooper](https://github.com/mattliu-mygit/whooper)
+  and [Golem](https://github.com/mattliu-mygit/Golem) install from a checked release archive and
+  get a status row, a menu-bar clock, Needs you entries, a settings form, logs, and a sandboxed
+  page. Paid or destructive plugin actions run only after you confirm the exact request.
+- 💾 **Survives restarts.** Conversations live in SQLite with startup recovery; a turn that was
+  running is interrupted rather than replayed.
+
+<table>
+  <tr>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/prompting-time-chat-reading-dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/prompting-time-chat-reading-light.png">
+        <img src="docs/images/prompting-time-chat-reading-light.png" alt="A formatted answer: headings, a list, a Rust code block with Copy code, and a table.">
+      </picture>
+    </td>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/prompting-time-whooper-page-dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/prompting-time-whooper-page-light.png">
+        <img src="docs/images/prompting-time-whooper-page-light.png" alt="Whooper's plugin page inside Prompting Time: a pull request's diff with Whooper's draft comment, with the sidebar folded to a rail and Golem and Whooper in the Plugins section.">
+      </picture>
+    </td>
+  </tr>
+  <tr>
+    <td><b>Reading.</b> Markdown, tables, and code blocks in the conversation.</td>
+    <td><b>Plugin pages.</b> Whooper's review page, opened from Needs you.</td>
+  </tr>
+  <tr>
+    <td>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/prompting-time-plugin-settings-dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/prompting-time-plugin-settings-light.png">
+        <img src="docs/images/prompting-time-plugin-settings-light.png" alt="A plugin's Settings tab: where it came from, its process, the programs it needs, and its settings form.">
+      </picture>
+    </td>
+    <td valign="top">
+      <b>Plugin settings.</b> Where a plugin came from, its process, the programs it needs, and a
+      form drawn from its settings schema.<br><br>
+      The screenshots are the real frontend drawn by the browser layout fixture with invented data.
+    </td>
+  </tr>
+</table>
+
+## Quick start
+
+You need Xcode Command Line Tools, Node.js 24 with pnpm, Rust through rustup, and at least one of
+`codex`, `claude`, or `devin` installed and signed in
+([Development prerequisites](#development-prerequisites) has the exact versions and each
+provider's sign-in).
+
+```sh
+git clone https://github.com/mattliu-mygit/prompting-time.git && cd prompting-time
+pnpm install --frozen-lockfile
+pnpm tauri dev                       # or: pnpm tauri build --bundles app
+```
+
+`pnpm tauri build --bundles app` produces an unsigned
+`target/release/bundle/macos/Prompting Time.app`; see [Develop and verify](#develop-and-verify).
+The app keeps its state in `~/Library/Application Support/com.promptingtime.desktop/`.
+
+## Status
 
 Prompting Time is a work-in-progress local macOS desktop app for managing coding-agent conversations across installed CLI harnesses. It owns the shared conversation, routing, execution tree, approvals, and workspace state while each provider keeps ownership of its native authentication and sessions.
 
 The current release candidate integrates Codex App Server, Claude Code, and Devin. Supported, authenticated CLIs are available for automatic routing or explicit provider selection. Claude's actual adapter has passed focused authenticated streaming/resume and approval smoke tests; application orchestration and native UI evidence are reported separately.
 
-## What is implemented
+### What is implemented
 
 - Multiple concurrent projectless and project-backed conversations.
 - Nested conversations: any child may act as an orchestrator and create descendants.
