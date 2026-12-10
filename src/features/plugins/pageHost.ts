@@ -1,4 +1,4 @@
-import type { ThemeMode } from "@prompting-time/ui";
+import type { ThemeMode } from "solid-ditto";
 import type { PluginActions } from "../../app/store";
 import { PLUGIN_ACTION_OUTPUT_LIMIT, type PluginActionResult, type PluginSnapshot } from "../../bridge/types";
 import type { ConfirmOutcome } from "../agents/ConfirmActionDialog";

@@ -1,5 +1,5 @@
 import { createSignal, onSettled, Show, untrack } from "solid-js";
-import { CopyButton, TextField } from "@prompting-time/ui";
+import { CopyButton, TextField } from "solid-ditto";
 import type { PluginFilesChange } from "../../app/store";
 import type { PluginLog, PluginSnapshot } from "../../bridge/types";
 import { messageOf } from "./actions";

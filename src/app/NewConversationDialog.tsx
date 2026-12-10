@@ -1,5 +1,5 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
-import { Button, ChatIcon, ChevronDownIcon, ChevronRightIcon, FolderIcon, FolderOpenIcon, Select } from "@prompting-time/ui";
+import { Button, ChatIcon, ChevronDownIcon, ChevronRightIcon, FolderIcon, FolderOpenIcon, Select } from "solid-ditto";
 import type { CreateConversationRequest } from "../bridge/types";
 
 type Props = {

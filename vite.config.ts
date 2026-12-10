@@ -13,7 +13,6 @@ export default defineConfig({
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],
     globals: true,
-    // The app's tests, then the UI library's.
-    projects: [{ extends: true, test: { name: "app", include: ["src/**/*.test.{ts,tsx}"] } }, "packages/ui"]
+    include: ["src/**/*.test.{ts,tsx}"]
   }
 });

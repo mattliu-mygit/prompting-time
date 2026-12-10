@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
-import { CopyButton } from "@prompting-time/ui";
-import { Step, type StepTone } from "solid-chat-ui";
+import { CopyButton } from "solid-ditto";
+import { Step, type StepTone } from "solid-ditto/chat";
 import type { EventDetailSnapshot, TimelineItem, ToolOperationStatus } from "../../bridge/types";
 import type { ConversationActions } from "../../app/store";
 import { providerNames } from "../../bridge/providerNames";

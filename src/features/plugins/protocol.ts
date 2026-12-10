@@ -28,10 +28,10 @@
  * page is ready; `changed`, the files that changed in the plugin's state folder (null when
  * more changed than one event lists), after which the page reads again with `call`; and `theme`,
  * whether Prompting Time shows light or dark (`mode`), sent once the page is ready and again when
- * it changes, which a page using @prompting-time/ui passes to its applyTheme. A page ignores a
+ * it changes, which a page using solid-ditto passes to its applyTheme. A page ignores a
  * type it does not know, so a later Prompting Time can send more types within protocol 2.
  */
-import type { ThemeMode } from "@prompting-time/ui";
+import type { ThemeMode } from "solid-ditto";
 
 export const PROTOCOL_VERSION = 2;
 

@@ -14,7 +14,7 @@ The current release candidate integrates Codex App Server, Claude Code, and Devi
 - SQLite-backed conversation state with bounded queries, stable pagination, and startup recovery.
 - A narrow Tauri macOS notification integration for background completion, failure, and needs-attention transitions, with hermetic policy and deduplication tests. Native delivery has not been exercised by an automated Tauri E2E or visual smoke test.
 
-The interface is Solid 2.0 and TypeScript, built from the shared components in `packages/ui` (`@prompting-time/ui`), and talks to a typed Tauri command boundary. Rust owns provider processes, routing, lifecycle supervision, SQLite persistence, and Git worktree safety. Provider-specific protocol data is normalized at adapter boundaries before it reaches the shared application model.
+The interface is Solid 2.0 and TypeScript, built from the components in [Ditto](https://github.com/mattliu-mygit/solid-ditto) (`solid-ditto` on npm), and talks to a typed Tauri command boundary. Rust owns provider processes, routing, lifecycle supervision, SQLite persistence, and Git worktree safety. Provider-specific protocol data is normalized at adapter boundaries before it reaches the shared application model.
 
 ## Runtime compatibility
 
@@ -315,7 +315,7 @@ checks, starts, and stops them, and the window shows them.
   whoever passes them: a page, or an item ID a row action passes. Unasked, the page gets `open {route}` for the item or blocker the user opened,
   `changed {files}` when files in the plugin's state folder change, null when more changed than
   one event lists, and `theme {mode}`, `"light"` or `"dark"`, once it is ready and whenever the
-  window switches, which a page passes to `@prompting-time/ui`'s `applyTheme`. A page ignores a
+  window switches, which a page passes to `solid-ditto`'s `applyTheme`. A page ignores a
   type it does not know. A call holds at most 64 arguments of at most 64 KiB together; a call past
   either limit gets an `error` at once that names the limit, and nothing runs. A page runs at most 16
   calls at once, and up to 64 more wait their turn and run oldest first; a call past those gets an
@@ -389,10 +389,9 @@ development URL. The optional [browser layout regression](tests/browser/README.m
 real frontend with synthetic data to check pane scrolling and composer visibility. It does not
 connect to native providers or establish native WebView acceptance.
 
-The shared UI library in [`packages/ui`](packages/ui/README.md) holds the theme and the Solid 2.0
-components that the Solid rewrite and plugin pages will use. `pnpm test` and `pnpm build` cover it;
-`pnpm --filter @prompting-time/ui gallery` serves its component gallery, and `bash scripts/pack-ui.sh`
-packs the tarball plugin pages pin (see its README).
+The theme and the Solid 2.0 components come from [Ditto](https://github.com/mattliu-mygit/solid-ditto)
+(`solid-ditto` on npm), which plugin pages use too. Its repository holds the component gallery and
+releases.
 
 Run the release checks with:
 

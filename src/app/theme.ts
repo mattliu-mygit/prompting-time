@@ -1,4 +1,4 @@
-import type { ThemeMode } from "@prompting-time/ui";
+import type { ThemeMode } from "solid-ditto";
 import { readPreference, savePreference } from "./preferences";
 
 /** Light or dark as the user chose it in Appearance, or "system" to follow macOS. */

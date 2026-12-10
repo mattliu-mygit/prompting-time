@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show, untrack } from "solid-js";
-import { Button, ConfirmDialog, HelpIcon, IconButton, Markdown } from "@prompting-time/ui";
-import { Composer as ChatComposer } from "solid-chat-ui";
+import { Button, ConfirmDialog, HelpIcon, IconButton, Markdown } from "solid-ditto";
+import { Composer as ChatComposer } from "solid-ditto/chat";
 import type { ConversationSummary, ProviderId, ProviderInstallation, RoutingProfile, ThinkingPreference } from "../../bridge/types";
 import { createSnapshot, type AppStore, type ConversationActions } from "../../app/store";
 import { providerNames } from "../../bridge/providerNames";

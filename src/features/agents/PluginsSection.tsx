@@ -1,5 +1,5 @@
 import { createUniqueId, For, Show } from "solid-js";
-import { BotIcon, EllipsisIcon, Menu, StatusDot, type MenuItem } from "@prompting-time/ui";
+import { BotIcon, EllipsisIcon, Menu, StatusDot, type MenuItem } from "solid-ditto";
 import type { PluginsSnapshot, PluginStatusRead } from "../../app/store";
 import type { PluginSnapshot } from "../../bridge/types";
 import { agentMenuItems, type AgentAction } from "./agentMenu";

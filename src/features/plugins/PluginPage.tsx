@@ -1,5 +1,5 @@
 import { createEffect, createSignal, onSettled, Show, untrack } from "solid-js";
-import type { ThemeMode } from "@prompting-time/ui";
+import type { ThemeMode } from "solid-ditto";
 import type { PluginActions, PluginFilesChange } from "../../app/store";
 import type { PluginSnapshot } from "../../bridge/types";
 import { ConfirmActionDialog, type ConfirmOutcome } from "../agents/ConfirmActionDialog";

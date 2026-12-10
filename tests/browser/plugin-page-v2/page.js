@@ -2,7 +2,7 @@
 // (src/features/plugins/protocol.ts): it says ready, shows the route Prompting Time opens, reads
 // the status with `call`, reads again when files change, and offers Rerun, Delete (which asks to
 // confirm first), and a call to an action the manifest does not declare, which Prompting Time
-// refuses. It shows light or dark as each `theme` message says, as @prompting-time/ui's
+// refuses. It shows light or dark as each `theme` message says, as solid-ditto's
 // applyTheme does, and as the system is until one arrives. A failed call's log line adds how far it got and the plugin's exit code. It is plain
 // script, so the fixture needs no build.
 "use strict";

@@ -1,5 +1,5 @@
 import { Match, Show, Switch } from "solid-js";
-import { Tabs } from "@prompting-time/ui";
+import { Tabs } from "solid-ditto";
 import type { AgentControls, PluginActions, PluginFilesChange, PluginStatusRead } from "../../app/store";
 import type { PluginSnapshot } from "../../bridge/types";
 import { AgentLog } from "./AgentLog";

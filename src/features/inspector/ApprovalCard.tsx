@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch, untrack } from "solid-js";
-import { Button } from "@prompting-time/ui";
-import { ApprovalCard as ApprovalFrame } from "solid-chat-ui";
+import { Button } from "solid-ditto";
+import { ApprovalCard as ApprovalFrame } from "solid-ditto/chat";
 import type {
   ApprovalDetailSnapshot,
   ApprovalQuestionPreview,

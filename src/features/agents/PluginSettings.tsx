@@ -1,5 +1,5 @@
 import { createMemo, createSignal, createUniqueId, For, onSettled, Show, untrack } from "solid-js";
-import { Button, changedSettings, Checkbox, fieldKey, formValue, leafFields, NumberField, rangeError, Select, settingFields, StatusDot, Textarea, TextField, valueAt, type FormValue, type LeafField, type SettingField } from "@prompting-time/ui";
+import { Button, changedSettings, Checkbox, fieldKey, formValue, leafFields, NumberField, rangeError, Select, settingFields, StatusDot, Textarea, TextField, valueAt, type FormValue, type LeafField, type SettingField } from "solid-ditto";
 import type { PluginSnapshot, PluginSource } from "../../bridge/types";
 import type { PluginActions, PluginStatusRead } from "../../app/store";
 import { describeAgent, missingPrograms } from "./status";

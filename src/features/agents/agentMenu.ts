@@ -1,4 +1,4 @@
-import type { MenuItem } from "@prompting-time/ui";
+import type { MenuItem } from "solid-ditto";
 import type { PluginStatusRead } from "../../app/store";
 import type { PluginSnapshot } from "../../bridge/types";
 import { ACTIONS, hasAction } from "./actions";

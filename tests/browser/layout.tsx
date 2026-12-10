@@ -1,5 +1,5 @@
 import { render } from "@solidjs/web";
-import "@prompting-time/ui/styles.css";
+import "solid-ditto/styles.css";
 import { App } from "../../src/app/App";
 import { createAppStore, type AppApi } from "../../src/app/store";
 import type { ConversationSummary } from "../../src/bridge/types";

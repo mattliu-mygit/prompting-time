@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
-import { EmptyState, Steps, Thread, type ThreadHandle } from "solid-chat-ui";
+import { EmptyState, Steps, Thread, type ThreadHandle } from "solid-ditto/chat";
 import type { ApprovalDetailSnapshot, ApprovalSnapshot, CompactionActivity, ConversationSummary, TimelineItem } from "../../bridge/types";
 import type { ConversationActions } from "../../app/store";
 import { ApprovalCard } from "../inspector/ApprovalCard";

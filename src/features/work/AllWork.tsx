@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { AlertIcon, BotIcon, ChatIcon, ChevronDownIcon, ChevronRightIcon, EllipsisIcon, ListRow, Menu, type Status } from "@prompting-time/ui";
+import { AlertIcon, BotIcon, ChatIcon, ChevronDownIcon, ChevronRightIcon, EllipsisIcon, ListRow, Menu, type Status } from "solid-ditto";
 import type { ConversationSummary } from "../../bridge/types";
 import { effectiveConversationStatus, type ChildPageSnapshot, type EffectiveStatus, type SelectedPath } from "../../app/store";
 import { readPreference, savePreference } from "../../app/preferences";

@@ -1,6 +1,6 @@
 import { createSignal, Show } from "solid-js";
-import { CopyButton, Markdown } from "@prompting-time/ui";
-import { Message } from "solid-chat-ui";
+import { CopyButton, Markdown } from "solid-ditto";
+import { Message } from "solid-ditto/chat";
 import type { TimelineItem } from "../../bridge/types";
 import type { ConversationActions } from "../../app/store";
 import { ToolOperation } from "./ToolOperation";

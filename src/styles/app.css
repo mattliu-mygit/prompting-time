@@ -1,4 +1,4 @@
-/* Prompting Time's screens. Like @prompting-time/ui, every color, size, font, and timing is a Sigil
+/* Prompting Time's screens. Like solid-ditto, every color, size, font, and timing is a Sigil
    variable, so the screens follow the theme. Layout follows the agreed mock: one header row, the
    All work list, the conversation, and an inspector that opens on demand. */
 html,

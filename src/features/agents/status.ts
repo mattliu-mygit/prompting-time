@@ -1,4 +1,4 @@
-import type { Status } from "@prompting-time/ui";
+import type { Status } from "solid-ditto";
 import type { PluginSnapshot } from "../../bridge/types";
 import type { PluginStatusRead } from "../../app/store";
 import { readStatusV2 } from "./statusV2";

@@ -1,5 +1,5 @@
 import { For } from "solid-js";
-import { Button, CloseIcon, IconButton } from "@prompting-time/ui";
+import { Button, CloseIcon, IconButton } from "solid-ditto";
 
 type Props = {
   /** How many Needs you entries are checked. */

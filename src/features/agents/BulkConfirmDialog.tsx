@@ -1,5 +1,5 @@
 import { createSignal, For, onSettled, Show, untrack } from "solid-js";
-import { ConfirmDialog } from "@prompting-time/ui";
+import { ConfirmDialog } from "solid-ditto";
 import type { PluginSnapshot } from "../../bridge/types";
 import type { PluginActions } from "../../app/store";
 

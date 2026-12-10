@@ -1,9 +1,8 @@
 /// <reference types="vite/client" />
 import { render } from "@solidjs/web";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import "@prompting-time/ui/styles.css";
-import "solid-chat-ui/styles.css";
-import "solid-chat-ui/themes/prompting-time.css";
+import "solid-ditto/styles.css";
+import "solid-ditto/themes/prompting-time.css";
 import { App } from "./app/App";
 import { createAppStore } from "./app/store";
 import { installAppZoom } from "./app/zoom";
