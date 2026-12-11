@@ -228,7 +228,7 @@ remembered on this device across launches. These shortcuts also work while typin
 
 The window is light or dark as macOS is, until you choose otherwise in **Appearance**, the
 half-filled circle in the header: System, Light, or Dark, remembered on this device. Plugin pages
-switch with it. **⇧⌘L** (or **Shift+Ctrl+L**), also in the ⌘K palette, switches between light and
+switch with it. **⇧⌘L**, also in the ⌘K palette, switches between light and
 dark, and the palette can go back to System.
 
 The center pane prioritizes the conversation: assistant replies and your messages
@@ -276,7 +276,7 @@ expanded activity, including loaded older history. A view following latest keeps
 following new output. Reading context stays in memory for up to ten recent views;
 it is not saved across app restarts.
 
-Press **⌘K** (or **Ctrl+K**) or use **Search** to find active conversations by title
+Press **⌘K** or use **Search** to find active conversations by title
 or project and run common commands. The same palette can create a conversation,
 fold or unfold All work, toggle the inspector, or focus the message input. Arrow keys select, Enter opens
 or runs the selection, and Escape returns to where you were. Search covers

@@ -463,11 +463,11 @@ export function App(props: { store: AppStore }) {
     const darkQuery = typeof window.matchMedia === "function" ? window.matchMedia(SYSTEM_DARK) : null;
     const updateSystemDark = () => setSystemDark(darkQuery?.matches ?? false);
     darkQuery?.addEventListener("change", updateSystemDark);
-    // ⌘K (or Ctrl+K) toggles the palette, ⌘J (or Ctrl+J) jumps to the next item waiting on you, and
-    // ⇧⌘L (or Shift+Ctrl+L) switches light and dark, also while typing. Composition input and held
-    // keys do nothing.
+    // ⌘K toggles the palette, ⌘J jumps to the next item waiting on you, and ⇧⌘L switches light and
+    // dark, also while typing. Ctrl is left to the text field, where macOS's Ctrl+K deletes to the
+    // end of the line, as zoom.ts does. Composition input and held keys do nothing.
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.isComposing || event.keyCode === 229 || event.repeat) return;
+      if (!event.metaKey || event.ctrlKey || event.altKey || event.isComposing || event.keyCode === 229 || event.repeat) return;
       const key = event.key.toLowerCase();
       if (key === "k" && (paletteOpen() || paletteAvailable())) {
         event.preventDefault();

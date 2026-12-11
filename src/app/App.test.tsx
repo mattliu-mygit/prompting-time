@@ -157,13 +157,18 @@ describe("All work and ⌘J", () => {
       .toEqual(["Needs you", "Chats · synthetic-project"]);
   });
 
-  it("jumps to the next root waiting on you with ⌘J or Ctrl+J, wrapping around", async () => {
+  it("jumps to the next root waiting on you with ⌘J, not Ctrl+J, wrapping around", async () => {
     const { store } = renderApp(waitingApi());
     await screen.findByRole("tree", { name: "Needs you" });
     expect(store.getSnapshot().selectedConversationId).toBe("working");
     press("j");
     await waitFor(() => expect(store.getSnapshot().selectedConversationId).toBe("first"));
-    press("j", { metaKey: false, ctrlKey: true });
+    for (const init of [{ metaKey: false, ctrlKey: true }, { ctrlKey: true }]) {
+      press("j", init);
+      await settle();
+      expect(store.getSnapshot().selectedConversationId).toBe("first");
+    }
+    press("j");
     await waitFor(() => expect(store.getSnapshot().selectedConversationId).toBe("second"));
     press("j");
     await waitFor(() => expect(store.getSnapshot().selectedConversationId).toBe("first"));
@@ -1294,16 +1299,31 @@ describe("command palette", () => {
     expect(screen.queryByRole("combobox", { name: "Search conversations, work, and commands" })).not.toBeInTheDocument();
   });
 
-  it("toggles closed with Ctrl+K and ignores composition and held keys", async () => {
+  it("toggles closed with ⌘K and ignores composition and held keys", async () => {
     await openWorkspace();
     press("k", { isComposing: true });
     press("k", { repeat: true });
     await settle();
     expect(screen.queryByRole("combobox", { name: "Search conversations, work, and commands" })).not.toBeInTheDocument();
-    press("k", { metaKey: false, ctrlKey: true });
+    press("k");
     await combobox();
-    press("k", { metaKey: false, ctrlKey: true });
+    press("k");
     await waitFor(() => expect(screen.queryByRole("combobox", { name: "Search conversations, work, and commands" })).not.toBeInTheDocument());
+  });
+
+  it("leaves Ctrl+K and Shift+Ctrl+L to the text field, where macOS's Ctrl+K deletes to the end of the line", async () => {
+    await openWorkspace();
+    const theme = () => document.documentElement.getAttribute("data-theme");
+    const before = theme();
+    const message = await screen.findByRole("textbox", { name: "Message" });
+    for (const init of [{ ctrlKey: true }, { ctrlKey: true, metaKey: true }]) {
+      expect(fireEvent.keyDown(message, { key: "k", ...init })).toBe(true);
+      expect(fireEvent.keyDown(message, { key: "L", shiftKey: true, ...init })).toBe(true);
+    }
+    flush();
+    await settle();
+    expect(screen.queryByRole("combobox", { name: "Search conversations, work, and commands" })).not.toBeInTheDocument();
+    expect(theme()).toBe(before);
   });
 
   it("runs layout commands after closing and names disabled ones", async () => {
