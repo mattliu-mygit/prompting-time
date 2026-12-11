@@ -635,12 +635,24 @@ pub struct RestoreConversationRequest {
     pub conversation_id: String,
 }
 
-/// What restoring an archived chat found.
+/// What restoring an archived chat did.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RestoredConversation {
-    /// Whether Prompting Time removed the chat's worktree while it was archived.
-    pub worktree_removed: bool,
+    pub worktree: RestoredWorktree,
+}
+
+/// What happened to a restored chat's worktree.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum RestoredWorktree {
+    /// Its worktree, if it has one, was still there.
+    Kept,
+    /// Prompting Time removed it while the chat was archived and rebuilt it at its base commit.
+    Rebuilt,
+    /// Prompting Time removed it while the chat was archived and could not rebuild it, so the chat
+    /// is read-only.
+    NotRebuilt { reason: String },
 }
 
 /// An archived chat as the sidebar's Archived list shows it.

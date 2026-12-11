@@ -270,50 +270,28 @@ impl Store {
         Ok(Page { items, next_cursor })
     }
 
-    /// Puts an archived root conversation back in the sidebar, at its top, and returns whether
-    /// Prompting Time already removed its worktree. Restoring one that is not archived changes
-    /// nothing. The worktree sweep skips it from then on, since it takes only archived chats.
+    /// Puts an archived root conversation back in the sidebar, at its top. Restoring one that is
+    /// not archived changes nothing. The worktree sweep skips it from then on, since it takes only
+    /// archived chats.
     pub async fn restore_conversation(
         &self,
         conversation_id: ConversationId,
-    ) -> Result<RestoredConversation, StoreError> {
-        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let id = conversation_id.to_string();
+    ) -> Result<(), StoreError> {
         let restored = sqlx::query(
             "UPDATE conversations SET status = 'active', archived_at = NULL, updated_at = ?1 \
              WHERE id = ?2 AND status = 'archived' AND parent_id IS NULL",
         )
         .bind(now_millis())
-        .bind(&id)
-        .execute(&mut *transaction)
+        .bind(conversation_id.to_string())
+        .execute(&self.pool)
         .await?
         .rows_affected()
             == 1;
-        let worktree_removed: Option<bool> = sqlx::query_scalar(
-            "SELECT workspaces.worktree_removed_at IS NOT NULL FROM conversations \
-             LEFT JOIN workspaces ON workspaces.conversation_id = conversations.id \
-             WHERE conversations.id = ?",
-        )
-        .bind(&id)
-        .fetch_optional(&mut *transaction)
-        .await?;
-        let worktree_removed = worktree_removed.ok_or_else(|| StoreError::NotFound {
-            entity: "conversation",
-            id: id.clone(),
-        })?;
-        transaction.commit().await?;
         if restored {
             self.notify_conversation_change(conversation_id);
         }
-        Ok(RestoredConversation { worktree_removed })
+        Ok(())
     }
-}
-
-/// What restoring an archived conversation found.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RestoredConversation {
-    /// Whether Prompting Time removed its worktree while it was archived; its history is intact.
-    pub worktree_removed: bool,
 }
 
 async fn require_visible_ancestry(

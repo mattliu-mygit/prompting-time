@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
-use tokio::sync::{RwLock, oneshot};
+use tokio::sync::{OwnedRwLockWriteGuard, RwLock, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::domain::{ConversationId, Workspace, WorkspaceId};
@@ -272,6 +272,17 @@ pub enum WorkspaceBlocker {
     ActiveProcess,
 }
 
+/// Why Prompting Time cannot recreate a removed worktree.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Error)]
+pub enum RebuildBlocker {
+    #[error("its project folder no longer exists")]
+    ProjectMissing,
+    #[error("its base commit no longer exists in the repository")]
+    BaseCommitMissing,
+    #[error("something else now uses its worktree folder, branch, or base reference")]
+    InUse,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CleanupEligibility {
     Eligible,
@@ -302,6 +313,8 @@ pub enum WorkspaceError {
     GitCommandTimedOut { operation: &'static str },
     #[error("owned worktree removal blocked: {blocker:?}")]
     RemovalBlocked { blocker: WorkspaceBlocker },
+    #[error("{blocker}")]
+    RebuildBlocked { blocker: RebuildBlocker },
     #[error("owned worktree removal task failed")]
     RemovalTaskFailed,
     #[error("workspace preparation task failed")]
@@ -669,53 +682,20 @@ impl WorkspaceManager {
                     (current_head, true)
                 };
 
-                let (result_sender, result_receiver) = oneshot::channel();
-                let (acknowledgment_sender, acknowledgment_receiver) = oneshot::channel();
-                let task_app_data_dir = app_data_dir.clone();
-                let delivery = tokio::spawn(async move {
-                    let _lifecycle_reservation = lifecycle_reservation;
-                    let result = create_owned_worktree(
-                        task_app_data_dir.clone(),
+                self.spawn_owned_worktree(
+                    lifecycle_reservation,
+                    conversation_id,
+                    app_data_dir,
+                    OwnedWorktree {
                         project_root,
                         path,
                         base_commit,
                         base_revision,
                         branch,
-                        create_base_reference,
-                    )
-                    .await;
-                    match result {
-                        Ok(ownership) => {
-                            deliver_prepared_worktree(
-                                task_app_data_dir,
-                                ownership,
-                                result_sender,
-                                acknowledgment_receiver,
-                            )
-                            .await
-                        }
-                        Err(error) => {
-                            let _ = result_sender.send(Err(error));
-                            Ok(())
-                        }
-                    }
-                });
-                let ownership = result_receiver
-                    .await
-                    .map_err(|_| WorkspaceError::PreparationTaskFailed)??;
-                Ok(PreparedWorkspace {
-                    manager: self.clone(),
-                    lease: Some(owned_lease(
-                        conversation_id,
-                        ownership.project_root,
-                        ownership.path,
-                        ownership.base_commit,
-                        ownership.base_revision,
-                        ownership.branch,
-                    )),
-                    acknowledgment: Some(acknowledgment_sender),
-                    delivery: Some(delivery),
-                })
+                    },
+                    create_base_reference,
+                )
+                .await
             }
             WorkspaceRequest::Direct {
                 conversation_id,
@@ -741,6 +721,143 @@ impl WorkspaceManager {
                 })
             }
         }
+    }
+
+    /// Recreates an app-owned worktree that [`Self::remove_owned`] removed, at the folder, branch,
+    /// and base reference it had, checked out at its recorded base commit, so a restored chat works
+    /// where it did before. Refuses, without touching anything, when the project folder or the base
+    /// commit is gone or something else now uses the folder, branch, or base reference.
+    pub(crate) async fn prepare_rebuild(
+        &self,
+        workspace: &Workspace,
+    ) -> Result<PreparedWorkspace, WorkspaceError> {
+        let lifecycle_reservation = Arc::clone(&self.owned_processes.state.removal_gate)
+            .write_owned()
+            .await;
+        let (Some(project_root), true, Some(base_commit)) = (
+            &workspace.project_root,
+            workspace.owned_worktree,
+            &workspace.worktree_base_commit,
+        ) else {
+            return Err(WorkspaceError::OwnershipConflict {
+                operation: "rebuild removed worktree",
+            });
+        };
+        if !project_root.is_dir() {
+            return Err(WorkspaceError::RebuildBlocked {
+                blocker: RebuildBlocker::ProjectMissing,
+            });
+        }
+        let conversation_id = workspace.conversation_id;
+        let app_data_dir = canonicalize(&self.app_data_dir, "resolve application data directory")?;
+        let repository_id = repository_id(project_root);
+        let path = app_data_dir
+            .join("worktrees")
+            .join(&repository_id)
+            .join(conversation_id.to_string());
+        if path != workspace.execution_path {
+            return Err(WorkspaceError::OwnershipConflict {
+                operation: "rebuild removed worktree",
+            });
+        }
+        if git_reference_value(project_root, &format!("{base_commit}^{{commit}}"))
+            .await?
+            .is_none()
+        {
+            return Err(WorkspaceError::RebuildBlocked {
+                blocker: RebuildBlocker::BaseCommitMissing,
+            });
+        }
+        let branch = worktree_branch(conversation_id);
+        let base_revision = base_reference(conversation_id);
+        let worktrees = git_text(
+            project_root,
+            &["worktree", "list", "--porcelain"],
+            "inventory Git worktrees",
+        )
+        .await?;
+        let recorded_base = git_reference_value(project_root, &base_revision).await?;
+        let in_use = worktree_path_is_listed(&worktrees, &path)
+            || !matches!(
+                std::fs::symlink_metadata(&path),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            )
+            || git_reference_value(project_root, &format!("refs/heads/{branch}"))
+                .await?
+                .is_some()
+            || recorded_base
+                .as_ref()
+                .is_some_and(|recorded| recorded != base_commit);
+        if in_use {
+            return Err(WorkspaceError::RebuildBlocked {
+                blocker: RebuildBlocker::InUse,
+            });
+        }
+        create_worktree_parent_nofollow(&app_data_dir, &repository_id)?;
+        self.spawn_owned_worktree(
+            lifecycle_reservation,
+            conversation_id,
+            app_data_dir,
+            OwnedWorktree {
+                project_root: project_root.clone(),
+                path,
+                base_commit: base_commit.clone(),
+                base_revision,
+                branch,
+            },
+            recorded_base.is_none(),
+        )
+        .await
+    }
+
+    /// Creates `ownership`'s worktree in a task that keeps `lifecycle_reservation` and rolls the
+    /// worktree back unless the returned workspace is committed.
+    async fn spawn_owned_worktree(
+        &self,
+        lifecycle_reservation: OwnedRwLockWriteGuard<()>,
+        conversation_id: ConversationId,
+        app_data_dir: PathBuf,
+        ownership: OwnedWorktree,
+        create_base_reference: bool,
+    ) -> Result<PreparedWorkspace, WorkspaceError> {
+        let (result_sender, result_receiver) = oneshot::channel();
+        let (acknowledgment_sender, acknowledgment_receiver) = oneshot::channel();
+        let delivery = tokio::spawn(async move {
+            let _lifecycle_reservation = lifecycle_reservation;
+            let result =
+                create_owned_worktree(&app_data_dir, ownership, create_base_reference).await;
+            match result {
+                Ok(ownership) => {
+                    deliver_prepared_worktree(
+                        app_data_dir,
+                        ownership,
+                        result_sender,
+                        acknowledgment_receiver,
+                    )
+                    .await
+                }
+                Err(error) => {
+                    let _ = result_sender.send(Err(error));
+                    Ok(())
+                }
+            }
+        });
+        let ownership = result_receiver
+            .await
+            .map_err(|_| WorkspaceError::PreparationTaskFailed)??;
+        Ok(PreparedWorkspace {
+            manager: self.clone(),
+            lease: Some(owned_lease(
+                conversation_id,
+                ownership.project_root,
+                ownership.path,
+                ownership.base_commit,
+                ownership.base_revision,
+                ownership.branch,
+            )),
+            acknowledgment: Some(acknowledgment_sender),
+            delivery: Some(delivery),
+        })
     }
 
     pub async fn cleanup_eligibility(
@@ -1253,29 +1370,23 @@ fn index_flags_hide_worktree_changes(index_flags: &str) -> bool {
 }
 
 async fn create_owned_worktree(
-    app_data_dir: PathBuf,
-    project_root: PathBuf,
-    path: PathBuf,
-    base_commit: String,
-    base_revision: String,
-    branch: String,
+    app_data_dir: &Path,
+    ownership: OwnedWorktree,
     create_base_reference: bool,
 ) -> Result<OwnedWorktree, WorkspaceError> {
     if create_base_reference {
         run_git(
-            &project_root,
-            &["update-ref", &base_revision, &base_commit, ""],
+            &ownership.project_root,
+            &[
+                "update-ref",
+                &ownership.base_revision,
+                &ownership.base_commit,
+                "",
+            ],
             "record worktree base",
         )
         .await?;
     }
-    let ownership = OwnedWorktree {
-        project_root,
-        path,
-        base_commit,
-        base_revision,
-        branch,
-    };
     let path_argument = ownership.path.to_string_lossy().into_owned();
     if let Err(error) = run_git(
         &ownership.project_root,
@@ -1291,17 +1402,17 @@ async fn create_owned_worktree(
     )
     .await
     {
-        rollback_cancelled_worktree(&app_data_dir, &ownership).await?;
+        rollback_cancelled_worktree(app_data_dir, &ownership).await?;
         return Err(error);
     }
     let path = match owned_path_for_lease(
-        &app_data_dir,
+        app_data_dir,
         &ownership.path,
         "validate created isolated worktree",
     ) {
         Ok(path) => path,
         Err(error) => {
-            rollback_cancelled_worktree(&app_data_dir, &ownership).await?;
+            rollback_cancelled_worktree(app_data_dir, &ownership).await?;
             return Err(error);
         }
     };
@@ -4610,12 +4721,14 @@ mod tests {
             .join(conversation_id.to_string());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let ownership = create_owned_worktree(
-            app_data_dir.clone(),
-            project_root,
-            path.clone(),
-            base_commit,
-            base_revision.clone(),
-            branch.clone(),
+            &app_data_dir,
+            OwnedWorktree {
+                project_root,
+                path: path.clone(),
+                base_commit,
+                base_revision: base_revision.clone(),
+                branch: branch.clone(),
+            },
             true,
         )
         .await

@@ -5,8 +5,8 @@ use std::sync::Arc;
 use prompting_time_core::app::{
     AppError, ApprovalDetail as CoreApprovalDetail, ConversationOverview,
     ConversationRequest as CoreConversationRequest, ConversationWorkspace,
-    InspectorSnapshot as CoreInspectorSnapshot, SubmitRequest as CoreSubmitRequest,
-    TimelineSnapshot as CoreTimelineSnapshot,
+    InspectorSnapshot as CoreInspectorSnapshot, RestoredWorktree as CoreRestoredWorktree,
+    SubmitRequest as CoreSubmitRequest, TimelineSnapshot as CoreTimelineSnapshot,
 };
 use prompting_time_core::domain::{
     ApprovalId, ApprovalRequestDetails as CoreApprovalRequestDetails,
@@ -366,19 +366,20 @@ pub async fn list_archived_conversations(
         .into())
 }
 
-/// Puts an archived chat back in the sidebar, and says whether its worktree was removed meanwhile.
+/// Puts an archived chat back in the sidebar, rebuilding its worktree if it was removed meanwhile,
+/// and says what happened to the worktree.
 #[tauri::command]
 #[specta::specta]
 pub async fn restore_conversation(
     state: State<'_, Arc<AppState>>,
     request: RestoreConversationRequest,
 ) -> Result<RestoredConversation, CommandError> {
-    let restored = state
+    let worktree = state
         .service()?
         .restore(parse_conversation_id(&request.conversation_id)?)
         .await?;
     Ok(RestoredConversation {
-        worktree_removed: restored.worktree_removed,
+        worktree: worktree.into(),
     })
 }
 

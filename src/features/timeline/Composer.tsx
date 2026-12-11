@@ -254,7 +254,7 @@ export function Composer(props: ComposerProps) {
         <section class="composer composer-read-only" aria-label="Message composer">
           <p class="composer-explanation">
             {props.conversation.capabilities.unavailableReason ?? "This conversation is read-only."}
-            <span> Captured activity may be incomplete.</span>
+            <Show when={props.conversation.parentId !== null}><span> Captured activity may be incomplete.</span></Show>
           </p>
         </section>
       }

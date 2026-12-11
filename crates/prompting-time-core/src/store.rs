@@ -2,9 +2,7 @@ use crate::tool_operation::{ToolOperation, ToolOperationDetail, ToolOperationSum
 mod context_compaction;
 mod conversations;
 mod operations;
-pub use conversations::{
-    ArchivedConversation, ConversationBinding, ConversationPath, RestoredConversation,
-};
+pub use conversations::{ArchivedConversation, ConversationBinding, ConversationPath};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -755,6 +753,9 @@ pub struct SidebarDetails {
     pub newest_pending_approval_id: Option<ApprovalId>,
     pub active_descendant_count: usize,
     pub summary: Option<String>,
+    /// Whether the archived-worktree sweep removed the conversation's worktree and nothing has
+    /// rebuilt it since.
+    pub worktree_removed: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1466,6 +1467,40 @@ impl Store {
         .bind(workspace_id.to_string())
         .execute(&self.pool)
         .await?;
+        Ok(())
+    }
+
+    /// The conversation's app-owned workspace when the archived-worktree sweep removed its worktree
+    /// and nothing has rebuilt it since.
+    pub async fn load_removed_worktree(
+        &self,
+        conversation_id: ConversationId,
+    ) -> Result<Option<Workspace>, StoreError> {
+        let removed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM workspaces WHERE conversation_id = ? \
+             AND owned_worktree = 1 AND worktree_removed_at IS NOT NULL)",
+        )
+        .bind(conversation_id.to_string())
+        .fetch_one(&self.pool)
+        .await?;
+        if removed {
+            self.load_workspace(conversation_id).await.map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Records that the workspace's removed worktree exists again.
+    pub async fn record_worktree_rebuilt(&self, workspace: &Workspace) -> Result<(), StoreError> {
+        sqlx::query(
+            "UPDATE workspaces SET worktree_removed_at = NULL, worktree_kept_reason = NULL, \
+             updated_at = ? WHERE id = ?",
+        )
+        .bind(now_millis())
+        .bind(workspace.id.to_string())
+        .execute(&self.pool)
+        .await?;
+        self.notify_conversation_change(workspace.conversation_id);
         Ok(())
     }
 
@@ -4440,6 +4475,7 @@ impl Store {
                     CASE WHEN conversations.observed_agent_id IS NULL THEN latest_runs.thinking_decision_json END AS thinking_decision_json, \
                     CASE WHEN conversations.observed_agent_id IS NULL THEN latest_runs.thinking_configuration_json END AS thinking_configuration_json, \
                     workspaces.project_root, \
+                    workspaces.worktree_removed_at IS NOT NULL AS worktree_removed, \
                     latest_runs.id AS run_id, latest_runs.provider, \
                     latest_runs.fallback_from_run_id, latest_runs.native_session_id, \
                     CASE WHEN conversations.observed_agent_id IS NOT NULL THEN sidebar_agents.status ELSE latest_runs.status END AS run_status, latest_runs.mutation_state, \
@@ -4520,6 +4556,7 @@ impl Store {
                     newest_pending_approval_id: None,
                     active_descendant_count: 0,
                     summary: None,
+                    worktree_removed: false,
                 },
             );
         }
@@ -4534,6 +4571,7 @@ impl Store {
                         detail: "query returned an unrequested conversation".to_owned(),
                     })?;
             details.project_root = row.project_root.clone().map(PathBuf::from);
+            details.worktree_removed = row.worktree_removed;
             details.binding = row.binding()?;
             details.has_children = row.has_children;
             details.routing_profile = parse_routing_profile(&row.routing_profile)?;
@@ -8008,6 +8046,7 @@ struct SidebarDetailRow {
     has_children: bool,
     routing_profile: String,
     project_root: Option<String>,
+    worktree_removed: bool,
     run_id: Option<String>,
     provider: Option<String>,
     fallback_from_run_id: Option<String>,

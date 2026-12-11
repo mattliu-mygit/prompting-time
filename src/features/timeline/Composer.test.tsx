@@ -270,6 +270,16 @@ describe("Composer", () => {
     expect(screen.getByRole("button", { name: "Send" })).toBeVisible();
   });
 
+  it("explains a read-only root chat without the recorded-child caveat", () => {
+    const reason = "This chat's worktree was removed while it was archived, and Prompting Time could not rebuild it.";
+    renderComposer({ conversation: conversation({ capabilities: { canSend: false, canInterrupt: false, canArchive: true, canRoute: false, unavailableReason: reason } }),
+      providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    const composer = within(screen.getByRole("region", { name: "Message composer" }));
+    expect(composer.getByText(reason)).toBeVisible();
+    expect(screen.queryByText("Captured activity may be incomplete.")).not.toBeInTheDocument();
+    expect(composer.queryByRole("textbox")).not.toBeInTheDocument();
+  });
+
   it("restores provider choice, preview and draft across a recorded child visit", () => {
     const api = actions();
     const view = renderComposer({ key: "parent", conversation: conversation(), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });

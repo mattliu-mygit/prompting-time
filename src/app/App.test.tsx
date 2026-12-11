@@ -348,8 +348,8 @@ describe("archived chats", () => {
     });
   }
 
-  it("lists archived chats after a click and restores one to the top of All work, saying its worktree was removed", async () => {
-    const restoreConversation = vi.fn().mockResolvedValue({ worktreeRemoved: true });
+  it("lists archived chats after a click and restores one to the top of All work, saying its removed worktree was rebuilt", async () => {
+    const restoreConversation = vi.fn().mockResolvedValue({ worktree: { kind: "rebuilt" } });
     renderApp(archivedApi({ restoreConversation }));
     const toggle = await screen.findByRole("button", { name: "Archived · 2" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
@@ -361,7 +361,7 @@ describe("archived chats", () => {
     expect(await axeViolations()).toEqual([]);
 
     click(within(list).getByRole("button", { name: "Restore Gone worktree" }));
-    await waitFor(() => expect(document.querySelector(".app-notice")).toHaveTextContent("Restored Gone worktree. Its worktree was removed while it was archived; its history is intact."));
+    await waitFor(() => expect(document.querySelector(".app-notice")).toHaveTextContent("Restored Gone worktree. Its worktree was removed while it was archived, so Prompting Time rebuilt it at the commit it started from."));
     expect(restoreConversation).toHaveBeenCalledWith({ conversationId: "old-2" });
     expect(selectedRow()).toMatch(/^Gone worktree/);
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Gone worktree");
@@ -370,10 +370,27 @@ describe("archived chats", () => {
   });
 
   it("says only Restored when the worktree is still there", async () => {
-    renderApp(archivedApi({ restoreConversation: vi.fn().mockResolvedValue({ worktreeRemoved: false }) }));
+    renderApp(archivedApi({ restoreConversation: vi.fn().mockResolvedValue({ worktree: { kind: "kept" } }) }));
     click(await screen.findByRole("button", { name: "Archived · 2" }));
     click(screen.getByRole("button", { name: "Restore Old refactor" }));
     await waitFor(() => expect(document.querySelector(".app-notice")).toHaveTextContent(/^Restored Old refactor$/));
+  });
+
+  it("opens a restored chat whose worktree could not be rebuilt as read-only, saying why", async () => {
+    const reason = "This chat's worktree was removed while it was archived, and Prompting Time could not rebuild it.";
+    const readOnly = { canSend: false, canInterrupt: false, canArchive: true, canRoute: false, unavailableReason: reason };
+    renderApp(archivedApi({
+      restoreConversation: vi.fn().mockResolvedValue({ worktree: { kind: "notRebuilt", reason: "its base commit no longer exists in the repository" } }),
+      loadConversation: vi.fn().mockResolvedValue(createdConversation({ id: "old-2", title: "Gone worktree", projectRoot: "/projects/renderer", capabilities: readOnly })),
+    }));
+    click(await screen.findByRole("button", { name: "Archived · 2" }));
+    click(screen.getByRole("button", { name: "Restore Gone worktree" }));
+    await waitFor(() => expect(document.querySelector(".app-notice")).toHaveTextContent(
+      "Restored Gone worktree as read-only. Its worktree was removed while it was archived and could not be rebuilt: its base commit no longer exists in the repository."));
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Gone worktree");
+    const composer = within(screen.getByRole("region", { name: "Message composer" }));
+    expect(composer.getByText(reason)).toBeVisible();
+    expect(composer.queryByRole("textbox")).not.toBeInTheDocument();
   });
 
   it("shows no Archived fold while nothing is archived, and reads the list again after archiving", async () => {

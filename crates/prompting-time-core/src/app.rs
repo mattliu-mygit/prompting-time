@@ -33,8 +33,8 @@ use crate::runtime::{
 use crate::store::{
     ApprovalPage, ArchivedConversation, ConversationBinding, ConversationPath,
     ConversationSettings, EventDetail, MAX_CANONICAL_MESSAGE_BYTES, NewSubmission, Page,
-    ProviderEventRecord, RestoredConversation, SidebarDetails, Store, StoreChange, StoreError,
-    TimelineRecord, validate_conversation_settings,
+    ProviderEventRecord, SidebarDetails, Store, StoreChange, StoreError, TimelineRecord,
+    validate_conversation_settings,
 };
 use crate::thinking::{ThinkingConfiguration, ThinkingDecision, ThinkingError, ThinkingPreference};
 use crate::workspace::{
@@ -44,6 +44,18 @@ use crate::workspace::{
 const HANDOFF_BUDGET_CHARS: usize = 32_000;
 const OBSERVED_CONTROL_UNAVAILABLE: &str =
     "This provider exposes recorded child activity, not an independently controllable chat.";
+const WORKTREE_NOT_REBUILT: &str = "This chat's worktree was removed while it was archived, and Prompting Time could not rebuild it";
+
+/// What happened to a chat's worktree when it was restored.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RestoredWorktree {
+    /// Its worktree, if it has one, was still there.
+    Kept,
+    /// The archived-worktree sweep had removed it, and Prompting Time rebuilt it at its base commit.
+    Rebuilt,
+    /// The sweep had removed it and rebuilding failed, so the chat is read-only.
+    NotRebuilt { reason: String },
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConversationWorkspace {
@@ -366,6 +378,20 @@ impl PromptingTime {
         if conversation.archived {
             return Err(StoreError::ConversationArchived(conversation.id).into());
         }
+        // Restore rebuilds a removed worktree, and a chat whose rebuild failed is read-only. A send
+        // that still arrives tries again, so it gets a clear error rather than an agent that
+        // cannot find its folder. The sweep removes only archived chats' worktrees, so the check
+        // needs no lock and an ordinary send never waits for a removal.
+        if self
+            .store
+            .load_removed_worktree(request.conversation_id)
+            .await?
+            .is_some()
+        {
+            let _cleanup = self.worktree_cleanup.lock().await;
+            self.rebuild_removed_worktree(request.conversation_id)
+                .await?;
+        }
         let settings = self
             .store
             .load_conversation_settings(request.conversation_id)
@@ -677,18 +703,48 @@ impl PromptingTime {
             .map_err(Into::into)
     }
 
-    /// Puts an archived chat back in the sidebar with its history and, unless the archived-worktree
-    /// sweep already removed it, its worktree; the sweep skips it from then on.
+    /// Puts an archived chat back in the sidebar with its history and its worktree, rebuilding the
+    /// worktree if the archived-worktree sweep removed it; the sweep skips the chat from then on.
+    /// The chat is restored even when rebuilding fails; it is then read-only.
     pub async fn restore(
         &self,
         conversation_id: ConversationId,
-    ) -> Result<RestoredConversation, AppError> {
+    ) -> Result<RestoredWorktree, AppError> {
         self.require_managed_conversation(conversation_id).await?;
         let _cleanup = self.worktree_cleanup.lock().await;
-        self.store
-            .restore_conversation(conversation_id)
+        let worktree = match self.rebuild_removed_worktree(conversation_id).await {
+            Ok(false) => RestoredWorktree::Kept,
+            Ok(true) => RestoredWorktree::Rebuilt,
+            Err(AppError::WorktreeNotRebuilt(error)) => RestoredWorktree::NotRebuilt {
+                reason: error.to_string(),
+            },
+            Err(error) => return Err(error),
+        };
+        self.store.restore_conversation(conversation_id).await?;
+        Ok(worktree)
+    }
+
+    /// Recreates the conversation's worktree at its recorded folder, branch, and base commit if the
+    /// archived-worktree sweep removed it, and returns whether it did. The caller holds
+    /// `worktree_cleanup`.
+    async fn rebuild_removed_worktree(
+        &self,
+        conversation_id: ConversationId,
+    ) -> Result<bool, AppError> {
+        let Some(workspace) = self.store.load_removed_worktree(conversation_id).await? else {
+            return Ok(false);
+        };
+        let prepared = self
+            .workspace_manager
+            .prepare_rebuild(&workspace)
             .await
-            .map_err(Into::into)
+            .map_err(AppError::WorktreeNotRebuilt)?;
+        if let Err(error) = self.store.record_worktree_rebuilt(&workspace).await {
+            prepared.rollback().await?;
+            return Err(error.into());
+        }
+        prepared.commit();
+        Ok(true)
     }
 
     pub async fn list_conversations(
@@ -1293,7 +1349,17 @@ fn overview(conversation: Conversation, details: SidebarDetails) -> Conversation
         conversation,
         has_children: details.has_children,
         summary: details.summary,
-        capabilities: details.binding.into(),
+        capabilities: if details.worktree_removed {
+            ConversationCapabilities {
+                can_send: false,
+                can_interrupt: false,
+                can_route: false,
+                unavailable_reason: Some(format!("{WORKTREE_NOT_REBUILT}.")),
+                ..details.binding.into()
+            }
+        } else {
+            details.binding.into()
+        },
         routing_profile: details.routing_profile,
         project_root: details.project_root,
         run: details.run.map(Into::into),
@@ -1341,6 +1407,8 @@ pub enum AppError {
     StaleApproval { run_id: RunId, request_id: String },
     #[error("approval response contains an unknown question identifier")]
     InvalidApprovalQuestion,
+    #[error("{WORKTREE_NOT_REBUILT}: {0}.")]
+    WorktreeNotRebuilt(#[source] WorkspaceError),
 }
 
 fn remap_approval_response(

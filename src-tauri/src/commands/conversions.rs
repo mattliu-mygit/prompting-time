@@ -134,6 +134,16 @@ impl From<Page<ConversationOverview>> for ConversationPage {
     }
 }
 
+impl From<CoreRestoredWorktree> for RestoredWorktree {
+    fn from(value: CoreRestoredWorktree) -> Self {
+        match value {
+            CoreRestoredWorktree::Kept => Self::Kept,
+            CoreRestoredWorktree::Rebuilt => Self::Rebuilt,
+            CoreRestoredWorktree::NotRebuilt { reason } => Self::NotRebuilt { reason },
+        }
+    }
+}
+
 impl From<Page<CoreArchivedConversation>> for ArchivedConversationPage {
     fn from(value: Page<CoreArchivedConversation>) -> Self {
         Self {
@@ -1157,6 +1167,11 @@ impl From<AppError> for CommandError {
             AppError::Runtime(error) => runtime_error(error),
             AppError::Workspace(error) => workspace_error(error),
             AppError::Handoff(error) => handoff_error(error),
+            AppError::WorktreeNotRebuilt(_) => Self {
+                code: "worktree-not-rebuilt",
+                message: error.to_string(),
+                action: None,
+            },
             AppError::ConversationPersistence { .. } => Self {
                 code: "storage-error",
                 message: "The conversation could not be saved; its prepared workspace was retained or safely rolled back.".to_owned(),

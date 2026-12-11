@@ -444,11 +444,15 @@ export function App(props: { store: AppStore }) {
     }
   }
 
-  /** Restore in the Archived fold: the chat goes back to the top of the list and opens, and a notice says whether its worktree survived. */
+  /** Restore in the Archived fold: the chat goes back to the top of the list and opens, and a notice says whether its removed worktree was rebuilt. */
   async function restoreArchived(chat: ArchivedConversation) {
-    const { worktreeRemoved } = await store.restoreConversation(chat.id);
+    const { worktree } = await store.restoreConversation(chat.id);
     selectConversation(chat.id);
-    notify({ text: worktreeRemoved ? `Restored ${chat.title}. Its worktree was removed while it was archived; its history is intact.` : `Restored ${chat.title}` });
+    switch (worktree.kind) {
+      case "kept": notify({ text: `Restored ${chat.title}` }); break;
+      case "rebuilt": notify({ text: `Restored ${chat.title}. Its worktree was removed while it was archived, so Prompting Time rebuilt it at the commit it started from.` }); break;
+      case "notRebuilt": notify({ text: `Restored ${chat.title} as read-only. Its worktree was removed while it was archived and could not be rebuilt: ${worktree.reason}.`, alert: true }); break;
+    }
   }
 
   function closeInspector() {

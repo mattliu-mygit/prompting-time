@@ -1374,7 +1374,7 @@ async fn restoring_an_archived_chat_returns_it_with_its_worktree_and_stops_the_s
 
     let mut changes = store.subscribe_changes();
     let restored = app.restore(ids[1]).await.unwrap();
-    assert!(!restored.worktree_removed);
+    assert_eq!(restored, crate::app::RestoredWorktree::Kept);
     assert!(
         changes.try_recv().is_ok(),
         "the sidebar hears of the restore"
@@ -1409,31 +1409,190 @@ async fn restoring_an_archived_chat_returns_it_with_its_worktree_and_stops_the_s
     assert!(workspace.execution_path.exists());
 }
 
-#[tokio::test]
-async fn restoring_a_chat_whose_worktree_was_removed_says_so_and_keeps_its_history() {
+/// An isolated chat in a fresh repository, archived past the TTL so the sweep removed its
+/// worktree, and the workspace it had.
+async fn chat_with_removed_worktree(
+    temp: &Path,
+) -> (
+    PathBuf,
+    Store,
+    crate::app::PromptingTime,
+    ConversationId,
+    Workspace,
+) {
     use crate::app::{ConversationRequest, ConversationWorkspace};
-    let temp = tempfile::tempdir().unwrap();
-    let (repository, store, app) = repository_and_app(temp.path()).await;
+    let (repository, store, app) = repository_and_app(temp).await;
     let mut request = ConversationRequest::projectless("removed");
-    request.workspace = ConversationWorkspace::Isolated(repository);
+    request.workspace = ConversationWorkspace::Isolated(repository.clone());
     let id = app.create_conversation(request).await.unwrap().id;
     let workspace = store.load_workspace(id).await.unwrap();
     app.archive(id).await.unwrap();
     age_archived_chats(&store).await;
     assert_eq!(app.remove_expired_worktrees().await.unwrap(), 1);
     assert!(!workspace.execution_path.exists());
+    (repository, store, app, id, workspace)
+}
+
+#[tokio::test]
+async fn restoring_a_chat_whose_worktree_was_removed_rebuilds_it_at_its_base_commit() {
+    let temp = tempfile::tempdir().unwrap();
+    let (repository, store, app, id, workspace) = chat_with_removed_worktree(temp.path()).await;
+    // The project moves on while the chat sits archived; the rebuilt worktree still starts where
+    // the chat's did.
+    std::fs::write(repository.join("tracked.txt"), "later\n").unwrap();
+    git(&repository, &["commit", "-am", "later"]);
 
     let archived = app.list_archived_conversations(None, 10).await.unwrap();
     assert!(archived.items[0].worktree_removed);
-    assert!(app.restore(id).await.unwrap().worktree_removed);
-    let conversation = store.load_conversation(id).await.unwrap();
-    assert!(!conversation.archived);
-    assert_eq!(conversation.title, "removed");
     assert_eq!(
-        app.remove_expired_worktrees().await.unwrap(),
-        0,
-        "nothing left to remove"
+        app.restore(id).await.unwrap(),
+        crate::app::RestoredWorktree::Rebuilt
     );
+
+    assert_eq!(store.load_workspace(id).await.unwrap(), workspace);
+    let base = workspace.worktree_base_commit.as_deref().unwrap();
+    assert_eq!(
+        git(&workspace.execution_path, &["rev-parse", "HEAD"]).trim(),
+        base
+    );
+    assert_eq!(
+        git(&workspace.execution_path, &["symbolic-ref", "HEAD"]).trim(),
+        format!("refs/heads/prompting-time/{id}")
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.execution_path.join("tracked.txt")).unwrap(),
+        "initial\n"
+    );
+    assert_eq!(
+        git(
+            &repository,
+            &["rev-parse", &format!("refs/prompting-time/bases/{id}")]
+        )
+        .trim(),
+        base
+    );
+    let overview = app.load_conversation_overview(id).await.unwrap();
+    assert!(!overview.conversation.archived);
+    assert_eq!(overview.conversation.title, "removed");
+    assert!(overview.capabilities.can_send);
+    assert_eq!(overview.capabilities.unavailable_reason, None);
+    assert!(
+        !app.list_archived_conversations(None, 10)
+            .await
+            .unwrap()
+            .items
+            .iter()
+            .any(|chat| chat.id == id)
+    );
+
+    // The rebuilt worktree is the chat's own again: archiving and sweeping removes it as before.
+    app.archive(id).await.unwrap();
+    age_archived_chats(&store).await;
+    assert_eq!(app.remove_expired_worktrees().await.unwrap(), 1);
+    assert!(!workspace.execution_path.exists());
+}
+
+#[tokio::test]
+async fn a_restored_chat_whose_worktree_cannot_be_rebuilt_is_read_only_with_the_reason() {
+    use crate::app::{AppError, RestoredWorktree, SubmitRequest};
+    use crate::workspace::{RebuildBlocker, WorkspaceError};
+    let temp = tempfile::tempdir().unwrap();
+    let (_repository, _store, app, id, workspace) = chat_with_removed_worktree(temp.path()).await;
+    std::fs::create_dir(&workspace.execution_path).unwrap();
+    std::fs::write(workspace.execution_path.join("someone-else.txt"), "mine\n").unwrap();
+
+    let RestoredWorktree::NotRebuilt { reason } = app.restore(id).await.unwrap() else {
+        panic!("rebuilt over a folder in use");
+    };
+    assert_eq!(reason, RebuildBlocker::InUse.to_string());
+    let overview = app.load_conversation_overview(id).await.unwrap();
+    assert!(!overview.conversation.archived, "restored all the same");
+    assert!(!overview.capabilities.can_send && !overview.capabilities.can_route);
+    assert!(overview.capabilities.can_archive);
+    assert!(
+        overview
+            .capabilities
+            .unavailable_reason
+            .unwrap()
+            .contains("could not rebuild")
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.execution_path.join("someone-else.txt")).unwrap(),
+        "mine\n",
+        "the folder in the way is untouched"
+    );
+
+    let send = |command: &str| SubmitRequest {
+        context_budget: None,
+        thinking: None,
+        command_id: command.to_owned(),
+        conversation_id: id,
+        content: "carry on".to_owned(),
+        provider_override: None,
+    };
+    let error = app.submit(send("blocked")).await.err().unwrap();
+    assert!(
+        matches!(
+            &error,
+            AppError::WorktreeNotRebuilt(WorkspaceError::RebuildBlocked {
+                blocker: RebuildBlocker::InUse
+            })
+        ),
+        "{error:?}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("could not rebuild it: something else now uses")
+    );
+
+    // Once the folder is free, the next send rebuilds the worktree before it runs.
+    std::fs::remove_dir_all(&workspace.execution_path).unwrap();
+    let error = app.submit(send("free")).await.err().unwrap();
+    assert!(
+        !matches!(error, AppError::WorktreeNotRebuilt(_)),
+        "{error:?}"
+    );
+    assert!(workspace.execution_path.join("tracked.txt").exists());
+    assert!(
+        app.load_conversation_overview(id)
+            .await
+            .unwrap()
+            .capabilities
+            .can_send
+    );
+}
+
+#[tokio::test]
+async fn restore_does_not_rebuild_from_a_base_commit_the_repository_lost() {
+    use crate::app::RestoredWorktree;
+    use crate::workspace::RebuildBlocker;
+    let temp = tempfile::tempdir().unwrap();
+    let (repository, store, app, id, workspace) = chat_with_removed_worktree(temp.path()).await;
+    sqlx::query("UPDATE workspaces SET worktree_base_commit = ? WHERE id = ?")
+        .bind("0123456789abcdef0123456789abcdef01234567")
+        .bind(workspace.id.to_string())
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        app.restore(id).await.unwrap(),
+        RestoredWorktree::NotRebuilt {
+            reason: RebuildBlocker::BaseCommitMissing.to_string()
+        }
+    );
+    assert!(!workspace.execution_path.exists());
+    let references = git(
+        &repository,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/heads/prompting-time",
+            "refs/prompting-time",
+        ],
+    );
+    assert!(!references.contains(&id.to_string()), "{references}");
 }
 
 #[tokio::test]

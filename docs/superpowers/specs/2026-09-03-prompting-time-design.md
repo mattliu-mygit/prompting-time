@@ -301,8 +301,10 @@ conversation from active navigation, and selects another active conversation or 
 the workspace. The same reconciliation occurs when an external change reports that the
 selected conversation was archived.
 Restoring an archived root returns it to the top of active navigation and selects it. It
-waits for an archived-worktree removal already in progress, so it reports truthfully whether
-the worktree survived, and the sweep never removes the worktree of a restored root.
+waits for an archived-worktree removal already in progress, and the sweep never removes the
+worktree of a restored root. When the sweep already removed the worktree, restore rebuilds it at
+its recorded folder, branch, base reference, and base commit and says so; when that fails, the
+root is restored read-only with the reason, and a later send retries the rebuild before it runs.
 
 Before the first message, the user may choose automatic routing or pin Codex, Claude, or Devin. Automatic routing remains the default. The selected provider and reason are visible on every provider run.
 

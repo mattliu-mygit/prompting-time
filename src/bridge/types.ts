@@ -26,7 +26,10 @@ export const commands = {
 	archiveConversation: (request: ArchiveConversationRequest) => typedError<null, CommandError>(__TAURI_INVOKE("archive_conversation", { request })),
 	/**  Archived chats, most recently archived first, for the sidebar's Archived list. */
 	listArchivedConversations: (request: ListConversationsRequest) => typedError<ArchivedConversationPage, CommandError>(__TAURI_INVOKE("list_archived_conversations", { request })),
-	/**  Puts an archived chat back in the sidebar, and says whether its worktree was removed meanwhile. */
+	/**
+	 *  Puts an archived chat back in the sidebar, rebuilding its worktree if it was removed meanwhile,
+	 *  and says what happened to the worktree.
+	 */
 	restoreConversation: (request: RestoreConversationRequest) => typedError<RestoredConversation, CommandError>(__TAURI_INVOKE("restore_conversation", { request })),
 	inspectWorkspace: (request: InspectWorkspaceRequest) => typedError<InspectorSnapshot, CommandError>(__TAURI_INVOKE("inspect_workspace", { request })),
 	inspectProject: (request: InspectProjectRequest) => typedError<ProjectPathSnapshot, CommandError>(__TAURI_INVOKE("inspect_project", { request })),
@@ -588,11 +591,22 @@ export type RestoreConversationRequest = {
 	conversationId: string,
 };
 
-/**  What restoring an archived chat found. */
+/**  What restoring an archived chat did. */
 export type RestoredConversation = {
-	/**  Whether Prompting Time removed the chat's worktree while it was archived. */
-	worktreeRemoved: boolean,
+	worktree: RestoredWorktree,
 };
+
+/**  What happened to a restored chat's worktree. */
+export type RestoredWorktree = 
+/**  Its worktree, if it has one, was still there. */
+{ kind: "kept" } | 
+/**  Prompting Time removed it while the chat was archived and rebuilt it at its base commit. */
+{ kind: "rebuilt" } | 
+/**
+ *  Prompting Time removed it while the chat was archived and could not rebuild it, so the chat
+ *  is read-only.
+ */
+{ kind: "notRebuilt"; reason: string };
 
 export type RollupStatus = "needsAttention" | "active" | "failed" | "interrupted" | "completed";
 

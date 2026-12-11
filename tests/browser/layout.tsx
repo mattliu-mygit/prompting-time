@@ -160,7 +160,7 @@ const api: AppApi = {
     if (index === -1) return unsupported();
     const [chat] = archivedChats.splice(index, 1);
     conversations.unshift({ ...conversations[0]!, id: chat!.id, title: chat!.title, projectRoot: chat!.projectRoot, hasChildren: false, currentRunId: null, provider: null, runStatus: null, rollupStatus: null });
-    return { worktreeRemoved: chat!.worktreeRemoved };
+    return { worktree: chat!.worktreeRemoved ? { kind: "rebuilt" } : { kind: "kept" } };
   },
   loadRunAudit: unsupported,
   listPlugins: async () => [],
