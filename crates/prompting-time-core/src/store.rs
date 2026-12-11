@@ -27,6 +27,7 @@ use crate::domain::{
     ApprovalResolution, ApprovalResponseIntent, ApprovalResponseIntentStatus, ApprovalStatus,
     Conversation, ConversationId, DomainError, Message, MessageId, MessageRole, MutationState,
     ProviderRun, RunId, RunStatus, TimelineEvent, TimelineEventId, TimelineEventKind, Workspace,
+    WorkspaceId,
 };
 use crate::providers::{
     DispatchCertainty, NativeAgentStatus, NativeChildStatus, NativeChildTurn,
@@ -1404,6 +1405,71 @@ impl Store {
         })
     }
 
+    /// The app-owned worktrees, not removed yet, of conversations archived for at least
+    /// `archived_for`, after the workspace `after`, in ID order.
+    pub async fn load_expired_worktrees(
+        &self,
+        archived_for: Duration,
+        after: Option<WorkspaceId>,
+        limit: u32,
+    ) -> Result<Vec<Workspace>, StoreError> {
+        let conversation_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT workspaces.conversation_id \
+             FROM workspaces JOIN conversations ON conversations.id = workspaces.conversation_id \
+             WHERE workspaces.owned_worktree = 1 AND workspaces.worktree_removed_at IS NULL \
+               AND conversations.status = 'archived' AND conversations.archived_at <= ? \
+               AND workspaces.id > ? \
+             ORDER BY workspaces.id LIMIT ?",
+        )
+        .bind(now_millis().saturating_sub(duration_millis(archived_for)))
+        .bind(after.map(|id| id.to_string()).unwrap_or_default())
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await?;
+        let mut workspaces = Vec::with_capacity(conversation_ids.len());
+        for id in conversation_ids {
+            workspaces.push(
+                self.load_workspace(parse_uuid("conversation", &id)?.into())
+                    .await?,
+            );
+        }
+        Ok(workspaces)
+    }
+
+    /// Whether a conversation that is not archived works in `path` or a folder inside it.
+    pub async fn path_used_by_active_conversation(&self, path: &Path) -> Result<bool, StoreError> {
+        let path = path.to_string_lossy();
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM workspaces \
+             JOIN conversations ON conversations.id = workspaces.conversation_id \
+             WHERE conversations.status = 'active' AND ( \
+                 workspaces.execution_path = ?1 OR substr(workspaces.execution_path, 1, length(?1) + 1) = ?1 || '/' \
+                 OR workspaces.project_root = ?1 OR substr(workspaces.project_root, 1, length(?1) + 1) = ?1 || '/'))",
+        )
+        .bind(path.as_ref())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(Into::into)
+    }
+
+    /// Records that the workspace's worktree was removed, or why it was kept when `kept` is set.
+    pub async fn record_worktree_cleanup(
+        &self,
+        workspace_id: WorkspaceId,
+        kept: Option<&str>,
+    ) -> Result<(), StoreError> {
+        sqlx::query(
+            "UPDATE workspaces SET worktree_removed_at = CASE WHEN ?1 IS NULL THEN ?2 END, \
+             worktree_kept_reason = ?1, updated_at = ?2 WHERE id = ?3",
+        )
+        .bind(kept)
+        .bind(now_millis())
+        .bind(workspace_id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(crate) async fn prepare_submission(
         &self,
@@ -2378,7 +2444,8 @@ impl Store {
             return Err(StoreError::ConversationBusy(conversation_id));
         }
         let changed = sqlx::query(
-            "UPDATE conversations SET status = 'archived', updated_at = ? WHERE id = ?",
+            "UPDATE conversations SET status = 'archived', archived_at = ?1, updated_at = ?1 \
+             WHERE id = ?2",
         )
         .bind(now_millis())
         .bind(conversation_id.to_string())

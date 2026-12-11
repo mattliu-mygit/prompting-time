@@ -960,7 +960,8 @@ impl WorkspaceManager {
                 }
             }
             quarantined.remove(&target.metadata.worktree_git_file)?;
-            remove_worktree_metadata_nofollow(&target.metadata)
+            remove_worktree_metadata_nofollow(&target.metadata)?;
+            delete_owned_references(ownership, Some(&target.metadata)).await
         })
         .await
         .map_err(|_| WorkspaceError::RemovalTaskFailed)?
@@ -1418,8 +1419,18 @@ async fn rollback_cancelled_worktree(
     };
     #[cfg(test)]
     coordinate_post_rollback_removal(&ownership.path).await;
+    delete_owned_references(ownership, retained_metadata.as_ref()).await
+}
+
+/// Deletes an owned worktree's branch and base reference once its worktree is gone, through the
+/// removed worktree's common Git directory when `metadata` names it. A branch that moved off its
+/// base commit keeps both references, so no commit loses its name.
+async fn delete_owned_references(
+    ownership: &OwnedWorktree,
+    retained_metadata: Option<&WorktreeMetadataTarget>,
+) -> Result<(), WorkspaceError> {
     let branch_reference = format!("refs/heads/{}", ownership.branch);
-    let branch_value = if let Some(metadata) = &retained_metadata {
+    let branch_value = if let Some(metadata) = retained_metadata {
         git_common_reference_value(metadata, &branch_reference).await
     } else {
         git_reference_value(&ownership.project_root, &branch_reference).await
@@ -1429,7 +1440,7 @@ async fn rollback_cancelled_worktree(
         Ok(None) => false,
         _ => return Ok(()),
     };
-    if let Some(metadata) = &retained_metadata {
+    if let Some(metadata) = retained_metadata {
         delete_cancelled_references_in_common(
             metadata,
             &branch_reference,
@@ -3721,6 +3732,17 @@ mod tests {
         );
         manager.remove_owned(&lease).await.unwrap();
         assert!(!lease.path.exists());
+        let ownership = lease.ownership.as_ref().unwrap();
+        for reference in [
+            format!("refs/heads/{}", ownership.branch),
+            ownership.base_revision.clone(),
+        ] {
+            assert_eq!(
+                git_reference_value(repo.path(), &reference).await.unwrap(),
+                None,
+                "{reference} survived removal"
+            );
+        }
     }
 
     #[tokio::test]

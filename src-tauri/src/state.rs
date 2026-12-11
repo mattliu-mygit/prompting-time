@@ -32,6 +32,9 @@ const PLUGINS_DIR: &str = "plugins";
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const STARTUP_RECOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 const STALE_RECOVERY_INTERVAL: Duration = Duration::from_secs(120);
+/// How often Prompting Time removes the worktrees of chats archived longer than config.json's
+/// archivedWorktreeDays, besides once as it opens.
+const ARCHIVED_WORKTREE_SWEEP_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const NOTIFICATION_RESYNC_PAGE_SIZE: u32 = 200;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -333,7 +336,8 @@ impl AppState {
             code: "runtime-error",
             message: "Prompting Time could not start its local run supervisor.".to_owned(),
             action: Some("Restart Prompting Time and inspect provider diagnostics.".to_owned()),
-        })?;
+        })?
+        .with_archived_worktree_ttl(config.archived_worktree_ttl());
         if !recover_or_shutdown(
             app.reconcile_startup(),
             STARTUP_RECOVERY_TIMEOUT,
@@ -404,6 +408,10 @@ impl AppState {
                 tokio::time::interval_at(first_recovery, STALE_RECOVERY_INTERVAL);
             recovery_ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut recoveries = JoinSet::new();
+            // The first tick is immediate, so the first sweep runs as Prompting Time opens.
+            let mut sweep_ticks = tokio::time::interval(ARCHIVED_WORKTREE_SWEEP_INTERVAL);
+            sweep_ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut sweeps = JoinSet::new();
             if let Some(service) = &service {
                 state.resync_notifications(service, false).await;
             }
@@ -427,6 +435,16 @@ impl AppState {
                         });
                     }
                     _ = recoveries.join_next(), if !recoveries.is_empty() => {}
+                    _ = sweep_ticks.tick(), if sweeps.is_empty() => {
+                        let Some(sweep_service) = service.clone() else {
+                            continue;
+                        };
+                        // Each worktree it keeps records why; a failed sweep runs again next tick.
+                        sweeps.spawn(async move {
+                            let _ = sweep_service.remove_expired_worktrees().await;
+                        });
+                    }
+                    _ = sweeps.join_next(), if !sweeps.is_empty() => {}
                     _ = async {
                         match &mut plugin_start {
                             Some(start) => start.await,

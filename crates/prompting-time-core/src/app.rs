@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
+use crate::ai_config::AiConfig;
 use crate::context_budget::{ContextBudget, ContextBudgetError};
 use crate::domain::{
     AgentStatus, Approval, ApprovalId, ApprovalStatus, Conversation, ConversationId, MessageRole,
@@ -211,6 +213,8 @@ pub struct PromptingTime {
     providers: HashMap<ProviderId, Arc<dyn ProviderAdapter>>,
     supervisor: RunSupervisor,
     submissions: Mutex<()>,
+    /// How long an archived chat keeps its app-owned worktree.
+    archived_worktree_ttl: Duration,
 }
 
 impl PromptingTime {
@@ -232,7 +236,14 @@ impl PromptingTime {
             providers,
             supervisor,
             submissions: Mutex::new(()),
+            archived_worktree_ttl: AiConfig::default().archived_worktree_ttl(),
         })
+    }
+
+    /// Sets how long an archived chat keeps its app-owned worktree, as config.json says.
+    pub fn with_archived_worktree_ttl(mut self, ttl: Duration) -> Self {
+        self.archived_worktree_ttl = ttl;
+        self
     }
 
     pub async fn create_conversation(
@@ -604,6 +615,48 @@ impl PromptingTime {
             .archive_conversation(conversation_id)
             .await
             .map_err(Into::into)
+    }
+
+    /// Removes the app-owned worktrees of chats archived longer than the archived-worktree TTL,
+    /// with their branches and base references, and returns how many it removed. It keeps a
+    /// worktree with changes, commits of its own, or a running process, or one a chat that is not
+    /// archived works in, and records why on its workspace. Each run checks the kept ones again,
+    /// running `git status` in each; if many kept worktrees make that slow, skip recently checked
+    /// ones.
+    pub async fn remove_expired_worktrees(&self) -> Result<usize, AppError> {
+        let mut after = None;
+        let mut removed = 0;
+        loop {
+            let workspaces = self
+                .store
+                .load_expired_worktrees(self.archived_worktree_ttl, after, 100)
+                .await?;
+            let Some(last) = workspaces.last() else {
+                return Ok(removed);
+            };
+            after = Some(last.id);
+            for workspace in workspaces {
+                let kept = if self
+                    .store
+                    .path_used_by_active_conversation(&workspace.execution_path)
+                    .await?
+                {
+                    Some("a chat that is not archived works in it".to_owned())
+                } else {
+                    let removal = async {
+                        let lease = self.workspace_manager.lease(&workspace).await?;
+                        self.workspace_manager.remove_owned(&lease).await
+                    };
+                    removal.await.err().map(|error| error.to_string())
+                };
+                if kept.is_none() {
+                    removed += 1;
+                }
+                self.store
+                    .record_worktree_cleanup(workspace.id, kept.as_deref())
+                    .await?;
+            }
+        }
     }
 
     pub async fn list_conversations(

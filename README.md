@@ -36,7 +36,7 @@ copies credentials. It is a work in progress, built with Tauri, Rust, and Solid 
 - 🌳 **Nests conversations.** Any conversation can start children, and any child can orchestrate
   its own. The sidebar indents each generation, and a child opens with only its own activity.
 - 🌿 **Keeps checkouts apart.** A chat in a Git project gets its own worktree by default, so
-  concurrent agents never share files. Archiving keeps the worktree.
+  concurrent agents never share files. An archived chat keeps its worktree for 30 days.
 - 📥 **Shows what needs you.** Approvals, questions, and waiting chats sit in **Needs you** with
   plugins' items beside them. ⌘J steps through them, ⌘K searches work and runs commands.
 - 🧰 **Shows the work, not the noise.** Each tool call is one row with its action and target;
@@ -174,11 +174,12 @@ Devin loads your own Devin config, rules, and MCP servers, unlike Claude Code ab
     "devin": { "model": "claude-opus-5-5-high-fast" },
     "claude": { "model": "sonnet" },
     "codex": { "model": "gpt-5.6-sol" }
-  }
+  },
+  "archivedWorktreeDays": 30
 }
 ```
 
-`ai` is `"codex"`, `"claude"`, `"devin"`, or `"auto"`. Set to a provider, automatic routing sends every turn to it while it is available, including turns in a conversation another provider started, which switch with the usual context handoff; the composer's provider menu still picks another for one turn. Left out or `"auto"`, routing keeps the current provider and balances usage as before. Each agent's `model` is passed to its CLI: `devin acp --model`, `claude --model`, and `codex app-server -c model=`; left out, the CLI's own default applies (`devin models` lists Devin's). A Devin model applies to conversations Devin starts after the change. Prompting Time reads the file when it starts, so quit and reopen it after an edit; a file it can't read stops conversations from starting and says what is wrong.
+`ai` is `"codex"`, `"claude"`, `"devin"`, or `"auto"`. Set to a provider, automatic routing sends every turn to it while it is available, including turns in a conversation another provider started, which switch with the usual context handoff; the composer's provider menu still picks another for one turn. Left out or `"auto"`, routing keeps the current provider and balances usage as before. Each agent's `model` is passed to its CLI: `devin acp --model`, `claude --model`, and `codex app-server -c model=`; left out, the CLI's own default applies (`devin models` lists Devin's). A Devin model applies to conversations Devin starts after the change. `archivedWorktreeDays` is how many days an archived chat keeps its worktree (see [Workspaces](#workspaces)); left out, it is 30. Prompting Time reads the file when it starts, so quit and reopen it after an edit; a file it can't read stops conversations from starting and says what is wrong.
 
 ## Workspaces
 
@@ -196,7 +197,16 @@ change routing or choose the current Git checkout before choosing a folder. Isol
 worktrees do not copy uncommitted checkout edits, and failed isolation never silently
 falls back to the current checkout. Existing conversations keep their saved settings.
 
-Archiving removes a conversation from active navigation but keeps its durable history and its worktree. Prompting Time does not remove worktrees yet. The inspector's Cleanup line says whether a worktree is app-owned, clean, nondivergent, unused, and still bound to its recorded Git metadata, or names the blocker.
+Archiving removes a conversation from active navigation but keeps its durable history. An
+app-owned worktree stays for 30 days after archiving (`archivedWorktreeDays` in `config.json`), so
+its files are still there if the chat is restored in that time; Prompting Time has no restore yet.
+After that, Prompting Time
+removes the worktree, its `prompting-time/<conversation-id>` branch, and its
+`refs/prompting-time/bases/<conversation-id>` reference, but only when the worktree has no
+changes, untracked or ignored files, commits of its own, or running process, and no chat that is
+not archived works in it. It never removes a worktree with changes; it keeps it and records why
+in its database. It checks as it opens and every 6 hours, and checks a kept worktree again each
+time. The inspector's Cleanup line says whether a worktree is app-owned, clean, nondivergent, unused, and still bound to its recorded Git metadata, or names the blocker.
 
 ## Conversation continuity
 

@@ -1,38 +1,61 @@
 //! Prompting Time's config file, `config.json` in its Application Support folder, which picks the
-//! AI: the provider automatic routing uses for every turn, and each provider's model.
+//! AI: the provider automatic routing uses for every turn, and each provider's model. It also says
+//! how many days an archived chat keeps its app-owned worktree.
 //!
 //! ```json
-//! {"ai": "devin", "agents": {"devin": {"model": "claude-opus-5-5-high-fast"}}}
+//! {"ai": "devin", "agents": {"devin": {"model": "claude-opus-5-5-high-fast"}}, "archivedWorktreeDays": 30}
 //! ```
 //!
 //! `ai` is `"codex"`, `"claude"`, `"devin"`, or `"auto"`; left out or `"auto"`, routing keeps the
 //! current provider and balances usage as before. A model left out keeps that CLI's own default.
-//! The file is read when Prompting Time starts.
+//! `archivedWorktreeDays` left out is 30. The file is read when Prompting Time starts.
 
 use std::path::Path;
+use std::time::Duration;
 
 use serde::Deserialize;
 
 use crate::providers::ProviderId;
 
 pub const CONFIG_FILE: &str = "config.json";
+/// How many days an archived chat keeps its worktree when config.json doesn't say.
+pub const DEFAULT_ARCHIVED_WORKTREE_DAYS: u32 = 30;
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AiConfig {
     /// The provider automatic routing picks while it is available; None routes as before.
     pub ai: Option<ProviderId>,
     codex: Option<String>,
     claude: Option<String>,
     devin: Option<String>,
+    archived_worktree_days: u32,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            ai: None,
+            codex: None,
+            claude: None,
+            devin: None,
+            archived_worktree_days: DEFAULT_ARCHIVED_WORKTREE_DAYS,
+        }
+    }
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct File {
     #[serde(default)]
     ai: Option<String>,
     #[serde(default)]
     agents: Agents,
+    #[serde(default = "default_archived_worktree_days")]
+    archived_worktree_days: u32,
+}
+
+fn default_archived_worktree_days() -> u32 {
+    DEFAULT_ARCHIVED_WORKTREE_DAYS
 }
 
 #[derive(Default, Deserialize)]
@@ -100,7 +123,13 @@ impl AiConfig {
             codex: model("codex", file.agents.codex)?,
             claude: model("claude", file.agents.claude)?,
             devin: model("devin", file.agents.devin)?,
+            archived_worktree_days: file.archived_worktree_days,
         })
+    }
+
+    /// How long an archived chat keeps its app-owned worktree before Prompting Time removes it.
+    pub fn archived_worktree_ttl(&self) -> Duration {
+        Duration::from_secs(u64::from(self.archived_worktree_days) * 24 * 60 * 60)
     }
 
     /// The model `provider` runs, or None for the CLI's default.
@@ -125,6 +154,31 @@ mod tests {
         assert_eq!(empty.ai, None);
         assert_eq!(empty.model(ProviderId::Claude), None);
         assert_eq!(AiConfig::parse(r#"{"ai":"auto"}"#).unwrap().ai, None);
+        assert_eq!(
+            empty.archived_worktree_ttl(),
+            Duration::from_secs(30 * 86_400)
+        );
+    }
+
+    #[test]
+    fn archived_worktree_days_sets_how_long_an_archived_chat_keeps_its_worktree() {
+        let config = AiConfig::parse(r#"{"archivedWorktreeDays":7}"#).unwrap();
+        assert_eq!(
+            config.archived_worktree_ttl(),
+            Duration::from_secs(7 * 86_400)
+        );
+        assert_eq!(
+            AiConfig::parse(r#"{"archivedWorktreeDays":0}"#)
+                .unwrap()
+                .archived_worktree_ttl(),
+            Duration::ZERO
+        );
+        for text in [
+            r#"{"archivedWorktreeDays":-1}"#,
+            r#"{"archivedWorktreeDays":"30"}"#,
+        ] {
+            assert!(AiConfig::parse(text).is_err(), "accepted {text}");
+        }
     }
 
     #[test]

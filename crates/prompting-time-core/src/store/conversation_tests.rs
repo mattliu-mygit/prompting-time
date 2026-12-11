@@ -1191,3 +1191,131 @@ async fn overview_names_the_newest_pending_request_in_its_own_branch() {
     assert_eq!(newest(root).await, Some(older));
     assert_eq!(newest(sibling).await, None);
 }
+
+#[tokio::test]
+async fn archived_worktrees_stay_for_their_ttl_then_go_unless_changed_or_in_use() {
+    use crate::app::{ConversationRequest, ConversationWorkspace};
+    let git = |directory: &std::path::Path, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(directory)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?} failed");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let repository = temp.path().join("repository");
+    std::fs::create_dir(&repository).unwrap();
+    git(&repository, &["init", "--initial-branch=main"]);
+    git(&repository, &["config", "user.name", "Prompting Time Test"]);
+    git(
+        &repository,
+        &["config", "user.email", "prompting-time@example.test"],
+    );
+    std::fs::write(repository.join("tracked.txt"), "initial\n").unwrap();
+    git(&repository, &["add", "tracked.txt"]);
+    git(&repository, &["commit", "-m", "initial"]);
+    let store = Store::open_in_memory().await.unwrap();
+    let app = crate::app::PromptingTime::new(
+        store.clone(),
+        crate::router::Router::default(),
+        crate::workspace::WorkspaceManager::new(temp.path().join("app-data")),
+        vec![],
+    )
+    .unwrap()
+    .with_archived_worktree_ttl(Duration::from_secs(30 * 86_400));
+    let create = |title: &str, workspace: ConversationWorkspace| {
+        let app = &app;
+        let mut request = ConversationRequest::projectless(title);
+        request.workspace = workspace;
+        async move { app.create_conversation(request).await.unwrap().id }
+    };
+    let mut chats = Vec::new();
+    for title in ["clean", "changed", "shared", "active"] {
+        let id = create(title, ConversationWorkspace::Isolated(repository.clone())).await;
+        chats.push((id, store.load_workspace(id).await.unwrap()));
+    }
+    let [clean, changed, shared, active] = chats.as_slice() else {
+        unreachable!()
+    };
+    std::fs::write(changed.1.execution_path.join("notes.txt"), "keep me\n").unwrap();
+    create(
+        "works in the shared worktree",
+        ConversationWorkspace::Direct(shared.1.execution_path.clone()),
+    )
+    .await;
+    for (id, _) in [clean, changed, shared] {
+        app.archive(*id).await.unwrap();
+    }
+    let kept_reason = |workspace: &Workspace| {
+        let store = store.clone();
+        let id = workspace.id.to_string();
+        async move {
+            sqlx::query_as::<_, (Option<i64>, Option<String>)>(
+                "SELECT worktree_removed_at, worktree_kept_reason FROM workspaces WHERE id = ?",
+            )
+            .bind(id)
+            .fetch_one(&store.pool)
+            .await
+            .unwrap()
+        }
+    };
+
+    assert_eq!(
+        app.remove_expired_worktrees().await.unwrap(),
+        0,
+        "before the TTL"
+    );
+    assert!(
+        chats
+            .iter()
+            .all(|(_, workspace)| workspace.execution_path.exists())
+    );
+    assert_eq!(kept_reason(&clean.1).await, (None, None));
+
+    sqlx::query("UPDATE conversations SET archived_at = archived_at - ? WHERE status = 'archived'")
+        .bind(31 * 86_400_000_i64)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(app.remove_expired_worktrees().await.unwrap(), 1);
+
+    assert!(!clean.1.execution_path.exists());
+    let (removed_at, reason) = kept_reason(&clean.1).await;
+    assert!(removed_at.is_some() && reason.is_none());
+    let references = git(
+        &repository,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/heads/prompting-time",
+            "refs/prompting-time",
+        ],
+    );
+    assert!(!references.contains(&clean.0.to_string()), "{references}");
+    assert!(references.contains(&changed.0.to_string()), "{references}");
+
+    assert_eq!(
+        std::fs::read_to_string(changed.1.execution_path.join("notes.txt")).unwrap(),
+        "keep me\n"
+    );
+    let (removed_at, reason) = kept_reason(&changed.1).await;
+    assert!(removed_at.is_none());
+    assert!(reason.unwrap().contains("UntrackedFiles"));
+
+    assert!(shared.1.execution_path.exists());
+    assert_eq!(
+        kept_reason(&shared.1).await.1.as_deref(),
+        Some("a chat that is not archived works in it")
+    );
+    assert!(active.1.execution_path.exists());
+    assert_eq!(kept_reason(&active.1).await, (None, None));
+
+    assert_eq!(
+        app.remove_expired_worktrees().await.unwrap(),
+        0,
+        "removed once"
+    );
+}
