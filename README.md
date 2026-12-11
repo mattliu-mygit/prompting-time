@@ -505,7 +505,7 @@ Run the release checks with:
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace --all-features -- --test-threads=1
+cargo test --workspace --all-features --no-fail-fast -- --test-threads=1
 pnpm lint
 pnpm test
 pnpm exec tsc --project tests/browser/tsconfig.json
