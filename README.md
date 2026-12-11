@@ -199,8 +199,11 @@ falls back to the current checkout. Existing conversations keep their saved sett
 
 Archiving removes a conversation from active navigation but keeps its durable history. An
 app-owned worktree stays for 30 days after archiving (`archivedWorktreeDays` in `config.json`), so
-its files are still there if the chat is restored in that time; Prompting Time has no restore yet.
-After that, Prompting Time
+its files are still there if the chat is restored in that time. **Archived · N**, at the bottom
+of All work, opens the archived chats with a click; **Restore** puts one back at the top of the
+list with its history and opens it, and the sweep below leaves it alone from then on. A chat whose
+worktree is already gone restores too, and its row and the notice say the worktree was removed.
+After 30 days archived, Prompting Time
 removes the worktree, its `prompting-time/<conversation-id>` branch, and its
 `refs/prompting-time/bases/<conversation-id>` reference, but only when the worktree has no
 changes, untracked or ignored files, commits of its own, or running process, and no chat that is

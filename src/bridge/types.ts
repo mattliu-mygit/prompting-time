@@ -24,6 +24,10 @@ export const commands = {
 	respondToApproval: (request: RespondToApprovalRequest) => typedError<null, CommandError>(__TAURI_INVOKE("respond_to_approval", { request })),
 	interruptRun: (request: InterruptRunRequest) => typedError<null, CommandError>(__TAURI_INVOKE("interrupt_run", { request })),
 	archiveConversation: (request: ArchiveConversationRequest) => typedError<null, CommandError>(__TAURI_INVOKE("archive_conversation", { request })),
+	/**  Archived chats, most recently archived first, for the sidebar's Archived list. */
+	listArchivedConversations: (request: ListConversationsRequest) => typedError<ArchivedConversationPage, CommandError>(__TAURI_INVOKE("list_archived_conversations", { request })),
+	/**  Puts an archived chat back in the sidebar, and says whether its worktree was removed meanwhile. */
+	restoreConversation: (request: RestoreConversationRequest) => typedError<RestoredConversation, CommandError>(__TAURI_INVOKE("restore_conversation", { request })),
 	inspectWorkspace: (request: InspectWorkspaceRequest) => typedError<InspectorSnapshot, CommandError>(__TAURI_INVOKE("inspect_workspace", { request })),
 	inspectProject: (request: InspectProjectRequest) => typedError<ProjectPathSnapshot, CommandError>(__TAURI_INVOKE("inspect_project", { request })),
 	listRunAudits: (request: ListRunAuditsRequest) => typedError<RunAuditPage, CommandError>(__TAURI_INVOKE("list_run_audits", { request })),
@@ -140,6 +144,20 @@ export type ApprovalStatus = "pending" | "approved" | "denied" | "answered" | "c
 
 export type ArchiveConversationRequest = {
 	conversationId: string,
+};
+
+/**  An archived chat as the sidebar's Archived list shows it. */
+export type ArchivedConversation = {
+	id: string,
+	title: string,
+	projectRoot: string | null,
+	/**  Whether Prompting Time removed its worktree after it sat archived past the TTL. */
+	worktreeRemoved: boolean,
+};
+
+export type ArchivedConversationPage = {
+	items: ArchivedConversation[],
+	nextCursor: string | null,
 };
 
 export type BootstrapSnapshot = BootstrapSnapshot_Serialize | BootstrapSnapshot_Deserialize;
@@ -564,6 +582,16 @@ export type ProviderUnavailability = "notInstalled" | "unsupportedVersion" | "un
 export type RespondToApprovalRequest = {
 	approvalId: string,
 	response: ApprovalResponse,
+};
+
+export type RestoreConversationRequest = {
+	conversationId: string,
+};
+
+/**  What restoring an archived chat found. */
+export type RestoredConversation = {
+	/**  Whether Prompting Time removed the chat's worktree while it was archived. */
+	worktreeRemoved: boolean,
 };
 
 export type RollupStatus = "needsAttention" | "active" | "failed" | "interrupted" | "completed";

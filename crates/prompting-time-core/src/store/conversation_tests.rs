@@ -1192,21 +1192,20 @@ async fn overview_names_the_newest_pending_request_in_its_own_branch() {
     assert_eq!(newest(sibling).await, None);
 }
 
-#[tokio::test]
-async fn archived_worktrees_stay_for_their_ttl_then_go_unless_changed_or_in_use() {
-    use crate::app::{ConversationRequest, ConversationWorkspace};
-    let git = |directory: &std::path::Path, args: &[&str]| {
-        let output = std::process::Command::new("git")
-            .arg("-C")
-            .arg(directory)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "git {args:?} failed");
-        String::from_utf8(output.stdout).unwrap()
-    };
-    let temp = tempfile::tempdir().unwrap();
-    let repository = temp.path().join("repository");
+fn git(directory: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(directory)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?} failed");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// A Git repository with one commit in `temp`, and an app that keeps archived worktrees 30 days.
+async fn repository_and_app(temp: &Path) -> (PathBuf, Store, crate::app::PromptingTime) {
+    let repository = temp.join("repository");
     std::fs::create_dir(&repository).unwrap();
     git(&repository, &["init", "--initial-branch=main"]);
     git(&repository, &["config", "user.name", "Prompting Time Test"]);
@@ -1221,11 +1220,28 @@ async fn archived_worktrees_stay_for_their_ttl_then_go_unless_changed_or_in_use(
     let app = crate::app::PromptingTime::new(
         store.clone(),
         crate::router::Router::default(),
-        crate::workspace::WorkspaceManager::new(temp.path().join("app-data")),
+        crate::workspace::WorkspaceManager::new(temp.join("app-data")),
         vec![],
     )
     .unwrap()
     .with_archived_worktree_ttl(Duration::from_secs(30 * 86_400));
+    (repository, store, app)
+}
+
+/// Moves every archived chat's archive time 31 days back, past the 30-day TTL.
+async fn age_archived_chats(store: &Store) {
+    sqlx::query("UPDATE conversations SET archived_at = archived_at - ? WHERE status = 'archived'")
+        .bind(31 * 86_400_000_i64)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn archived_worktrees_stay_for_their_ttl_then_go_unless_changed_or_in_use() {
+    use crate::app::{ConversationRequest, ConversationWorkspace};
+    let temp = tempfile::tempdir().unwrap();
+    let (repository, store, app) = repository_and_app(temp.path()).await;
     let create = |title: &str, workspace: ConversationWorkspace| {
         let app = &app;
         let mut request = ConversationRequest::projectless(title);
@@ -1275,11 +1291,7 @@ async fn archived_worktrees_stay_for_their_ttl_then_go_unless_changed_or_in_use(
     );
     assert_eq!(kept_reason(&clean.1).await, (None, None));
 
-    sqlx::query("UPDATE conversations SET archived_at = archived_at - ? WHERE status = 'archived'")
-        .bind(31 * 86_400_000_i64)
-        .execute(&store.pool)
-        .await
-        .unwrap();
+    age_archived_chats(&store).await;
     assert_eq!(app.remove_expired_worktrees().await.unwrap(), 1);
 
     assert!(!clean.1.execution_path.exists());
@@ -1318,4 +1330,125 @@ async fn archived_worktrees_stay_for_their_ttl_then_go_unless_changed_or_in_use(
         0,
         "removed once"
     );
+}
+
+#[tokio::test]
+async fn restoring_an_archived_chat_returns_it_with_its_worktree_and_stops_the_sweep() {
+    use crate::app::{ConversationRequest, ConversationWorkspace};
+    let temp = tempfile::tempdir().unwrap();
+    let (repository, store, app) = repository_and_app(temp.path()).await;
+    let mut ids = Vec::new();
+    for title in ["first", "second", "third"] {
+        let mut request = ConversationRequest::projectless(title);
+        request.workspace = ConversationWorkspace::Isolated(repository.clone());
+        ids.push(app.create_conversation(request).await.unwrap().id);
+    }
+    for id in &ids {
+        app.archive(*id).await.unwrap();
+    }
+    let workspace = store.load_workspace(ids[1]).await.unwrap();
+
+    let page = app.list_archived_conversations(None, 2).await.unwrap();
+    let titles = |page: &Page<ArchivedConversation>| {
+        page.items
+            .iter()
+            .map(|chat| chat.title.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        titles(&page),
+        ["third", "second"],
+        "most recently archived first"
+    );
+    assert_eq!(
+        page.items[1].project_root.as_deref(),
+        workspace.project_root.as_deref()
+    );
+    assert!(!page.items[1].worktree_removed);
+    let rest = app
+        .list_archived_conversations(page.next_cursor, 2)
+        .await
+        .unwrap();
+    assert_eq!(titles(&rest), ["first"]);
+    assert_eq!(rest.next_cursor, None);
+
+    let mut changes = store.subscribe_changes();
+    let restored = app.restore(ids[1]).await.unwrap();
+    assert!(!restored.worktree_removed);
+    assert!(
+        changes.try_recv().is_ok(),
+        "the sidebar hears of the restore"
+    );
+    let active = store.list_active_conversations(None, 10).await.unwrap();
+    assert_eq!(active.items.len(), 1);
+    assert_eq!(active.items[0].id, ids[1]);
+    assert_eq!(
+        titles(&app.list_archived_conversations(None, 10).await.unwrap()),
+        ["third", "first"]
+    );
+    assert!(
+        app.restore(ids[1]).await.unwrap() == restored,
+        "restoring again changes nothing"
+    );
+
+    // A sweep after the TTL removes the archived chats' worktrees but not the restored one's.
+    age_archived_chats(&store).await;
+    assert_eq!(app.remove_expired_worktrees().await.unwrap(), 2);
+    assert!(workspace.execution_path.join("tracked.txt").exists());
+    let (removed_at, reason): (Option<i64>, Option<String>) = sqlx::query_as(
+        "SELECT worktree_removed_at, worktree_kept_reason FROM workspaces WHERE id = ?",
+    )
+    .bind(workspace.id.to_string())
+    .fetch_one(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!((removed_at, reason), (None, None));
+    // Archiving it again starts its 30 days over.
+    app.archive(ids[1]).await.unwrap();
+    assert_eq!(app.remove_expired_worktrees().await.unwrap(), 0);
+    assert!(workspace.execution_path.exists());
+}
+
+#[tokio::test]
+async fn restoring_a_chat_whose_worktree_was_removed_says_so_and_keeps_its_history() {
+    use crate::app::{ConversationRequest, ConversationWorkspace};
+    let temp = tempfile::tempdir().unwrap();
+    let (repository, store, app) = repository_and_app(temp.path()).await;
+    let mut request = ConversationRequest::projectless("removed");
+    request.workspace = ConversationWorkspace::Isolated(repository);
+    let id = app.create_conversation(request).await.unwrap().id;
+    let workspace = store.load_workspace(id).await.unwrap();
+    app.archive(id).await.unwrap();
+    age_archived_chats(&store).await;
+    assert_eq!(app.remove_expired_worktrees().await.unwrap(), 1);
+    assert!(!workspace.execution_path.exists());
+
+    let archived = app.list_archived_conversations(None, 10).await.unwrap();
+    assert!(archived.items[0].worktree_removed);
+    assert!(app.restore(id).await.unwrap().worktree_removed);
+    let conversation = store.load_conversation(id).await.unwrap();
+    assert!(!conversation.archived);
+    assert_eq!(conversation.title, "removed");
+    assert_eq!(
+        app.remove_expired_worktrees().await.unwrap(),
+        0,
+        "nothing left to remove"
+    );
+}
+
+#[tokio::test]
+async fn restore_refuses_a_child_conversation() {
+    let store = Store::open_in_memory().await.unwrap();
+    let (_conversation, _run, owners) = logical_tree(&store).await;
+    let app = crate::app::PromptingTime::new(
+        store.clone(),
+        crate::router::Router::default(),
+        crate::workspace::WorkspaceManager::new(tempfile::tempdir().unwrap().path()),
+        vec![],
+    )
+    .unwrap();
+    assert!(matches!(
+        app.restore(owners[1].0).await,
+        Err(crate::app::AppError::UnsupportedConversationControl { .. })
+    ));
 }

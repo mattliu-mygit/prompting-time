@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, Match, onSettled, Show, Switch, untrack } from "solid-js";
 import { applyTheme, CloseIcon, CommandPalette, ConfirmDialog, ContrastIcon, EllipsisIcon, FilterIcon, IconButton, Menu, PanelRightIcon, PlusIcon, SearchIcon, StatusDot, type Status, type ThemeMode } from "solid-ditto";
-import type { MenuBarCommand, PluginSnapshot, PluginSource } from "../bridge/types";
+import type { ArchivedConversation, MenuBarCommand, PluginSnapshot, PluginSource } from "../bridge/types";
 import { ACTIONS, messageOf, runPluginAction } from "../features/agents/actions";
 import { AgentScreen } from "../features/agents/AgentScreen";
 import { agentMenuItems, itemsInProgress, type AgentAction, type AgentTab } from "../features/agents/agentMenu";
@@ -12,6 +12,7 @@ import { describeAgent } from "../features/agents/status";
 import { blockerKey, itemKey, NO_STATUS_V2_WORK, readStatusV2, statusV2Work, type StatusV2Work } from "../features/agents/statusV2";
 import { ConfirmActionDialog } from "../features/agents/ConfirmActionDialog";
 import { BulkConfirmDialog, type BulkOutcome } from "../features/agents/BulkConfirmDialog";
+import { ArchivedChats } from "../features/conversations/ArchivedChats";
 import { ConversationNavigation } from "../features/conversations/ConversationNavigation";
 import { PluginPage } from "../features/plugins/PluginPage";
 import { Inspector } from "../features/inspector/Inspector";
@@ -87,6 +88,8 @@ export function App(props: { store: AppStore }) {
   const [creating, setCreating] = createSignal(false);
   const [archiveTarget, setArchiveTarget] = createSignal<string | null>(null);
   const [archiving, setArchiving] = createSignal(false);
+  /** Goes up with each archive, so the Archived fold reads its list again. */
+  const [archivedVersion, setArchivedVersion] = createSignal(0);
   const [lifecycleError, setLifecycleError] = createSignal<string | null>(null);
   const [composerModalOpen, setComposerModalOpen] = createSignal(false);
   const [messageFocusRequested, setMessageFocusRequested] = createSignal(false);
@@ -432,12 +435,20 @@ export function App(props: { store: AppStore }) {
     try {
       await store.archiveConversation(target);
       setArchiveTarget(null);
+      setArchivedVersion((version) => version + 1);
       queueMicrotask(() => newConversationTrigger?.focus());
     } catch (reason) {
       setLifecycleError(reason instanceof Error ? reason.message : "Prompting Time could not archive the conversation.");
     } finally {
       setArchiving(false);
     }
+  }
+
+  /** Restore in the Archived fold: the chat goes back to the top of the list and opens, and a notice says whether its worktree survived. */
+  async function restoreArchived(chat: ArchivedConversation) {
+    const { worktreeRemoved } = await store.restoreConversation(chat.id);
+    selectConversation(chat.id);
+    notify({ text: worktreeRemoved ? `Restored ${chat.title}. Its worktree was removed while it was archived; its history is intact.` : `Restored ${chat.title}` });
   }
 
   function closeInspector() {
@@ -733,6 +744,7 @@ export function App(props: { store: AppStore }) {
               onToggle={(id) => store.toggleConversation(id)}
               onLoadChildPage={(id, restart) => void store.loadChildPage(id, restart)}
             />
+            <ArchivedChats version={archivedVersion()} load={store.listArchivedConversations} onRestore={restoreArchived} />
             <PluginsSection
               plugins={snapshot().plugins}
               selected={currentKey() === null ? selectedPlugin()?.name ?? null : null}

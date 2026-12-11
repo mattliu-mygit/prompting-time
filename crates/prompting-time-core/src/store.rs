@@ -2,7 +2,9 @@ use crate::tool_operation::{ToolOperation, ToolOperationDetail, ToolOperationSum
 mod context_compaction;
 mod conversations;
 mod operations;
-pub use conversations::{ConversationBinding, ConversationPath};
+pub use conversations::{
+    ArchivedConversation, ConversationBinding, ConversationPath, RestoredConversation,
+};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -1405,35 +1407,32 @@ impl Store {
         })
     }
 
-    /// The app-owned worktrees, not removed yet, of conversations archived for at least
-    /// `archived_for`, after the workspace `after`, in ID order.
-    pub async fn load_expired_worktrees(
+    /// The first app-owned worktree after the workspace `after`, in ID order, that is not removed
+    /// yet and whose conversation has been archived for at least `archived_for`.
+    pub async fn next_expired_worktree(
         &self,
         archived_for: Duration,
         after: Option<WorkspaceId>,
-        limit: u32,
-    ) -> Result<Vec<Workspace>, StoreError> {
-        let conversation_ids: Vec<String> = sqlx::query_scalar(
+    ) -> Result<Option<Workspace>, StoreError> {
+        let conversation_id: Option<String> = sqlx::query_scalar(
             "SELECT workspaces.conversation_id \
              FROM workspaces JOIN conversations ON conversations.id = workspaces.conversation_id \
              WHERE workspaces.owned_worktree = 1 AND workspaces.worktree_removed_at IS NULL \
                AND conversations.status = 'archived' AND conversations.archived_at <= ? \
                AND workspaces.id > ? \
-             ORDER BY workspaces.id LIMIT ?",
+             ORDER BY workspaces.id LIMIT 1",
         )
         .bind(now_millis().saturating_sub(duration_millis(archived_for)))
         .bind(after.map(|id| id.to_string()).unwrap_or_default())
-        .bind(i64::from(limit))
-        .fetch_all(&self.pool)
+        .fetch_optional(&self.pool)
         .await?;
-        let mut workspaces = Vec::with_capacity(conversation_ids.len());
-        for id in conversation_ids {
-            workspaces.push(
+        match conversation_id {
+            Some(id) => Ok(Some(
                 self.load_workspace(parse_uuid("conversation", &id)?.into())
                     .await?,
-            );
+            )),
+            None => Ok(None),
         }
-        Ok(workspaces)
     }
 
     /// Whether a conversation that is not archived works in `path` or a folder inside it.

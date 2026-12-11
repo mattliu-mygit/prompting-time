@@ -45,6 +45,10 @@ layout check on the original synthetic conversations.
 
 ## All work
 
+Use `?archived=1` for two invented archived chats, one whose worktree was removed. "Archived · 2"
+sits between All work's sections and Plugins; a click opens the list, and Restore moves a chat to
+the top of the list, opens it, and shows a notice.
+
 Use `?work=1` for invented root conversations across three projects and in every
 status. All work shows the roots waiting on you first, under "Needs you", then one
 folded "Chats · <project>" section per project and "Chats · no folder"; open a section

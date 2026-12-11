@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BridgeError,
   archiveConversation,
+  listArchivedConversations,
+  restoreConversation,
   createConversation,
   getBootstrap,
   inspectWorkspace,
@@ -174,6 +176,8 @@ describe("desktop bridge", () => {
     });
     await interruptRun({ conversationId: "c-1", runId: "run-1" });
     await archiveConversation({ conversationId: "c-1" });
+    await listArchivedConversations({ cursor: null, limit: 50 });
+    await restoreConversation({ conversationId: "c-1" });
     await inspectWorkspace({ conversationId: "c-1" });
     await inspectProject({ path: "/repo" });
     await listRunAudits({ conversationId: "c-1", cursor: null, limit: 10 });
@@ -243,6 +247,8 @@ describe("desktop bridge", () => {
       ],
       ["interrupt_run", { request: { conversationId: "c-1", runId: "run-1" } }],
       ["archive_conversation", { request: { conversationId: "c-1" } }],
+      ["list_archived_conversations", { request: { cursor: null, limit: 50 } }],
+      ["restore_conversation", { request: { conversationId: "c-1" } }],
       ["inspect_workspace", { request: { conversationId: "c-1" } }],
       ["inspect_project", { request: { path: "/repo" } }],
       ["list_run_audits", { request: { conversationId: "c-1", cursor: null, limit: 10 } }],

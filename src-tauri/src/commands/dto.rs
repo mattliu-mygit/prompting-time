@@ -631,6 +631,38 @@ pub struct ArchiveConversationRequest {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct RestoreConversationRequest {
+    pub conversation_id: String,
+}
+
+/// What restoring an archived chat found.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoredConversation {
+    /// Whether Prompting Time removed the chat's worktree while it was archived.
+    pub worktree_removed: bool,
+}
+
+/// An archived chat as the sidebar's Archived list shows it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchivedConversation {
+    pub id: String,
+    pub title: String,
+    pub project_root: Option<String>,
+    /// Whether Prompting Time removed its worktree after it sat archived past the TTL.
+    pub worktree_removed: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchivedConversationPage {
+    pub items: Vec<ArchivedConversation>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct InspectWorkspaceRequest {
     pub conversation_id: String,
 }

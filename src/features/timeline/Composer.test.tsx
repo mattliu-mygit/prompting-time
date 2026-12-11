@@ -35,6 +35,7 @@ beforeEach(async () => {
     loadConversation: vi.fn(async ({ conversationId }) => savedConversations.find(item => item.id === conversationId)!), listChildConversations: vi.fn(), loadConversationPath: vi.fn(),
     listenToAppEvents: vi.fn().mockResolvedValue(() => {}), listRunAudits: vi.fn(),
     loadRunAudit: vi.fn(), createConversation: vi.fn(), archiveConversation: vi.fn(),
+    listArchivedConversations: vi.fn().mockResolvedValue({ items: [], nextCursor: null }), restoreConversation: vi.fn(),
     inspectProject: vi.fn(), pickProjectDirectory: vi.fn(),
   });
   await testStore.initialize();

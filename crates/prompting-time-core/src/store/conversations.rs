@@ -21,6 +21,25 @@ pub struct ConversationPath<T> {
 
 const MAX_CONVERSATION_PATH_ITEMS: i64 = 64;
 
+/// An archived root conversation as the Archived list shows it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArchivedConversation {
+    pub id: ConversationId,
+    pub title: String,
+    pub project_root: Option<PathBuf>,
+    /// Whether Prompting Time removed its worktree after it sat archived past the TTL.
+    pub worktree_removed: bool,
+}
+
+#[derive(FromRow)]
+struct ArchivedConversationRow {
+    id: String,
+    title: String,
+    updated_at: i64,
+    project_root: Option<String>,
+    worktree_removed: bool,
+}
+
 #[derive(Deserialize, Serialize)]
 struct ChildCursor {
     parent_id: ConversationId,
@@ -190,6 +209,111 @@ impl Store {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Page { items, next_cursor })
     }
+}
+
+impl Store {
+    /// A page of archived root conversations, most recently archived first. Archiving sets
+    /// `updated_at`, and an archived conversation runs nothing that would change it, so the page
+    /// follows the index on `(status, updated_at)`.
+    pub async fn list_archived_conversations(
+        &self,
+        cursor: Option<String>,
+        limit: u32,
+    ) -> Result<Page<ArchivedConversation>, StoreError> {
+        validate_page_limit(limit)?;
+        let cursor = cursor.map(|value| decode_cursor(&value)).transpose()?;
+        let mut query = QueryBuilder::<Sqlite>::new(
+            "SELECT conversations.id, substr(conversations.title, 1, 256) AS title, \
+             conversations.updated_at, workspaces.project_root, \
+             workspaces.worktree_removed_at IS NOT NULL AS worktree_removed \
+             FROM conversations LEFT JOIN workspaces ON workspaces.conversation_id = conversations.id \
+             WHERE conversations.status = 'archived' AND conversations.parent_id IS NULL",
+        );
+        if let Some(cursor) = cursor {
+            query
+                .push(" AND (conversations.updated_at, conversations.id) < (")
+                .push_bind(cursor_sequence_i64(&cursor)?)
+                .push(", ")
+                .push_bind(cursor.id.to_string())
+                .push(")");
+        }
+        query
+            .push(" ORDER BY conversations.updated_at DESC, conversations.id DESC LIMIT ")
+            .push_bind(i64::from(limit) + 1);
+        let mut rows = query
+            .build_query_as::<ArchivedConversationRow>()
+            .fetch_all(&self.pool)
+            .await?;
+        let has_more = rows.len() > limit as usize;
+        rows.truncate(limit as usize);
+        let next_cursor = match rows.last().filter(|_| has_more) {
+            Some(last) => Some(encode_cursor(Cursor {
+                sequence: u64::try_from(last.updated_at).map_err(|_| StoreError::InvalidData {
+                    entity: "conversation",
+                    detail: "negative updated_at".to_owned(),
+                })?,
+                id: parse_uuid("conversation", &last.id)?,
+            })?),
+            None => None,
+        };
+        let items = rows
+            .into_iter()
+            .map(|row| {
+                Ok(ArchivedConversation {
+                    id: parse_uuid("conversation", &row.id)?.into(),
+                    title: row.title,
+                    project_root: row.project_root.map(PathBuf::from),
+                    worktree_removed: row.worktree_removed,
+                })
+            })
+            .collect::<Result<Vec<_>, StoreError>>()?;
+        Ok(Page { items, next_cursor })
+    }
+
+    /// Puts an archived root conversation back in the sidebar, at its top, and returns whether
+    /// Prompting Time already removed its worktree. Restoring one that is not archived changes
+    /// nothing. The worktree sweep skips it from then on, since it takes only archived chats.
+    pub async fn restore_conversation(
+        &self,
+        conversation_id: ConversationId,
+    ) -> Result<RestoredConversation, StoreError> {
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let id = conversation_id.to_string();
+        let restored = sqlx::query(
+            "UPDATE conversations SET status = 'active', archived_at = NULL, updated_at = ?1 \
+             WHERE id = ?2 AND status = 'archived' AND parent_id IS NULL",
+        )
+        .bind(now_millis())
+        .bind(&id)
+        .execute(&mut *transaction)
+        .await?
+        .rows_affected()
+            == 1;
+        let worktree_removed: Option<bool> = sqlx::query_scalar(
+            "SELECT workspaces.worktree_removed_at IS NOT NULL FROM conversations \
+             LEFT JOIN workspaces ON workspaces.conversation_id = conversations.id \
+             WHERE conversations.id = ?",
+        )
+        .bind(&id)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let worktree_removed = worktree_removed.ok_or_else(|| StoreError::NotFound {
+            entity: "conversation",
+            id: id.clone(),
+        })?;
+        transaction.commit().await?;
+        if restored {
+            self.notify_conversation_change(conversation_id);
+        }
+        Ok(RestoredConversation { worktree_removed })
+    }
+}
+
+/// What restoring an archived conversation found.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RestoredConversation {
+    /// Whether Prompting Time removed its worktree while it was archived; its history is intact.
+    pub worktree_removed: bool,
 }
 
 async fn require_visible_ancestry(

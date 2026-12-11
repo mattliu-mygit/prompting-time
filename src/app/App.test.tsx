@@ -330,6 +330,87 @@ describe("Whooper's reviews as status format 2 items", () => {
   });
 });
 
+describe("archived chats", () => {
+  const archived = [
+    { id: "old-1", title: "Old refactor", projectRoot: "/projects/compiler", worktreeRemoved: false },
+    { id: "old-2", title: "Gone worktree", projectRoot: "/projects/renderer", worktreeRemoved: true },
+  ];
+  /** An API whose archived list is `items`, whose loadConversation also finds the restored chats. */
+  function archivedApi(overrides: Partial<AppApi> = {}) {
+    const base = createApi();
+    return createApi({
+      listArchivedConversations: vi.fn().mockResolvedValue({ items: archived, nextCursor: null }),
+      loadConversation: vi.fn(async (request: LoadConversationRequest) => {
+        const chat = archived.find(({ id }) => id === request.conversationId);
+        return chat ? createdConversation({ id: chat.id, title: chat.title, projectRoot: chat.projectRoot }) : base.loadConversation(request);
+      }),
+      ...overrides,
+    });
+  }
+
+  it("lists archived chats after a click and restores one to the top of All work, saying its worktree was removed", async () => {
+    const restoreConversation = vi.fn().mockResolvedValue({ worktreeRemoved: true });
+    renderApp(archivedApi({ restoreConversation }));
+    const toggle = await screen.findByRole("button", { name: "Archived · 2" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("list", { name: "Archived" })).not.toBeInTheDocument();
+    click(toggle);
+    const list = screen.getByRole("list", { name: "Archived" });
+    expect(within(list).getByText("compiler")).toBeVisible();
+    expect(within(list).getByText("renderer · worktree removed")).toBeVisible();
+    expect(await axeViolations()).toEqual([]);
+
+    click(within(list).getByRole("button", { name: "Restore Gone worktree" }));
+    await waitFor(() => expect(document.querySelector(".app-notice")).toHaveTextContent("Restored Gone worktree. Its worktree was removed while it was archived; its history is intact."));
+    expect(restoreConversation).toHaveBeenCalledWith({ conversationId: "old-2" });
+    expect(selectedRow()).toMatch(/^Gone worktree/);
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Gone worktree");
+    expect(screen.getByRole("button", { name: "Archived · 1" })).toBeInTheDocument();
+    expect(within(screen.getByRole("list", { name: "Archived" })).queryByText("Gone worktree")).not.toBeInTheDocument();
+  });
+
+  it("says only Restored when the worktree is still there", async () => {
+    renderApp(archivedApi({ restoreConversation: vi.fn().mockResolvedValue({ worktreeRemoved: false }) }));
+    click(await screen.findByRole("button", { name: "Archived · 2" }));
+    click(screen.getByRole("button", { name: "Restore Old refactor" }));
+    await waitFor(() => expect(document.querySelector(".app-notice")).toHaveTextContent(/^Restored Old refactor$/));
+  });
+
+  it("shows no Archived fold while nothing is archived, and reads the list again after archiving", async () => {
+    const listArchivedConversations = vi.fn().mockResolvedValue({ items: [], nextCursor: null });
+    renderApp(createApi({ listArchivedConversations, archiveConversation: vi.fn().mockResolvedValue(undefined) }));
+    await waitFor(() => expect(listArchivedConversations).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("button", { name: /^Archived/ })).not.toBeInTheDocument();
+
+    listArchivedConversations.mockResolvedValue({ items: [{ id: "c1", title: "Auth refactor", projectRoot: null, worktreeRemoved: false }], nextCursor: null });
+    click(await screen.findByRole("button", { name: "More" }));
+    click(await screen.findByRole("menuitem", { name: "Archive conversation" }));
+    click(within(await screen.findByRole("alertdialog", { name: "Archive Auth refactor" })).getByRole("button", { name: "Confirm archive" }));
+    click(await screen.findByRole("button", { name: "Archived · 1" }));
+    expect(within(screen.getByRole("list", { name: "Archived" })).getByText("no folder")).toBeVisible();
+  });
+
+  it("keeps a chat in the list and says why when restoring it fails", async () => {
+    renderApp(archivedApi({ restoreConversation: vi.fn().mockRejectedValue(new Error("The conversation was not found.")) }));
+    click(await screen.findByRole("button", { name: "Archived · 2" }));
+    click(screen.getByRole("button", { name: "Restore Old refactor" }));
+    expect(await within(screen.getByRole("region", { name: "Archived chats" })).findByRole("alert")).toHaveTextContent("The conversation was not found.");
+    expect(screen.getByRole("button", { name: "Restore Old refactor" })).toBeEnabled();
+  });
+
+  it("counts a list that has more pages with a plus and loads the next page on request", async () => {
+    const listArchivedConversations = vi.fn(async ({ cursor }: { cursor: string | null }) => (cursor === null
+      ? { items: [archived[0]!], nextCursor: "next" }
+      : { items: [archived[1]!], nextCursor: null }));
+    renderApp(createApi({ listArchivedConversations }));
+    click(await screen.findByRole("button", { name: "Archived · 1+" }));
+    click(screen.getByRole("button", { name: "Load more archived chats" }));
+    expect(await screen.findByRole("button", { name: "Archived · 2" })).toBeInTheDocument();
+    expect(listArchivedConversations).toHaveBeenLastCalledWith({ cursor: "next", limit: 50 });
+    expect(screen.queryByRole("button", { name: "Load more archived chats" })).not.toBeInTheDocument();
+  });
+});
+
 describe("the Plugins section", () => {
   const nextPoll = () => {
     const next = new Date();
@@ -2140,6 +2221,8 @@ function createApi(overrides: Partial<AppApi> = {}): AppApi {
     loadRunAudit: vi.fn(),
     createConversation: vi.fn().mockResolvedValue(createdConversation()),
     archiveConversation: vi.fn(),
+    listArchivedConversations: vi.fn().mockResolvedValue({ items: [], nextCursor: null }),
+    restoreConversation: vi.fn(),
     listenToAppEvents: vi.fn().mockResolvedValue(() => {}),
     ...overrides,
   };

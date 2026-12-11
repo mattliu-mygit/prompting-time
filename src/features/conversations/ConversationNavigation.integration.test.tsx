@@ -41,7 +41,8 @@ it("navigates a known descendant from the palette to its parent and root without
     loadEventDetail: vi.fn(), loadApprovalDetail: vi.fn(), loadApprovalQuestions: vi.fn(),
     submitMessage: vi.fn(), steerRun: vi.fn(), interruptRun: vi.fn(), respondToApproval: vi.fn(),
     inspectWorkspace: vi.fn(), inspectProject: vi.fn(), pickProjectDirectory: vi.fn(),
-    createConversation: vi.fn(), archiveConversation: vi.fn(), listRunAudits: vi.fn(), loadRunAudit: vi.fn(),
+    createConversation: vi.fn(), archiveConversation: vi.fn(),
+    listArchivedConversations: vi.fn().mockResolvedValue({ items: [], nextCursor: null }), restoreConversation: vi.fn(), listRunAudits: vi.fn(), loadRunAudit: vi.fn(),
   };
   const store = createAppStore(api);
   render(() => <App store={store} />);

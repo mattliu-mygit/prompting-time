@@ -7,6 +7,7 @@ import type {
   ApprovalPage,
   ApprovalQuestionPage,
   ArchiveConversationRequest,
+  ArchivedConversationPage,
   BootstrapSnapshot,
   CommandError,
   ConversationPage,
@@ -30,6 +31,8 @@ import type {
   LoadRunAuditRequest,
   EventDetailSnapshot,
   RespondToApprovalRequest,
+  RestoreConversationRequest,
+  RestoredConversation,
   SteerRunRequest,
   SubmissionSnapshot,
   SubmitMessageRequest,
@@ -216,6 +219,14 @@ export function interruptRun(request: InterruptRunRequest): Promise<void> {
 
 export function archiveConversation(request: ArchiveConversationRequest): Promise<void> {
   return call("archive_conversation", { request });
+}
+
+export function listArchivedConversations(request: ListConversationsRequest): Promise<ArchivedConversationPage> {
+  return call("list_archived_conversations", { request });
+}
+
+export function restoreConversation(request: RestoreConversationRequest): Promise<RestoredConversation> {
+  return call("restore_conversation", { request });
 }
 
 export function inspectWorkspace(request: InspectWorkspaceRequest): Promise<InspectorSnapshot> {

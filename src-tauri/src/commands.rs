@@ -34,8 +34,8 @@ use prompting_time_core::router::{
 };
 use prompting_time_core::runtime::RuntimeError;
 use prompting_time_core::store::{
-    EventDetail as CoreEventDetail, Page, StoreError,
-    TimelinePresentation as CoreTimelinePresentation, TimelineRecord,
+    ArchivedConversation as CoreArchivedConversation, EventDetail as CoreEventDetail, Page,
+    StoreError, TimelinePresentation as CoreTimelinePresentation, TimelineRecord,
 };
 use prompting_time_core::workspace::{
     CleanupEligibility as CoreCleanupEligibility, WorkspaceBlocker as CoreWorkspaceBlocker,
@@ -352,6 +352,36 @@ pub async fn archive_conversation(
     Ok(())
 }
 
+/// Archived chats, most recently archived first, for the sidebar's Archived list.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_archived_conversations(
+    state: State<'_, Arc<AppState>>,
+    request: ListConversationsRequest,
+) -> Result<ArchivedConversationPage, CommandError> {
+    Ok(state
+        .service()?
+        .list_archived_conversations(request.cursor, request.limit)
+        .await?
+        .into())
+}
+
+/// Puts an archived chat back in the sidebar, and says whether its worktree was removed meanwhile.
+#[tauri::command]
+#[specta::specta]
+pub async fn restore_conversation(
+    state: State<'_, Arc<AppState>>,
+    request: RestoreConversationRequest,
+) -> Result<RestoredConversation, CommandError> {
+    let restored = state
+        .service()?
+        .restore(parse_conversation_id(&request.conversation_id)?)
+        .await?;
+    Ok(RestoredConversation {
+        worktree_removed: restored.worktree_removed,
+    })
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn inspect_workspace(
@@ -555,6 +585,8 @@ pub fn binding_builder() -> tauri_specta::Builder<tauri::Wry> {
             respond_to_approval,
             interrupt_run,
             archive_conversation,
+            list_archived_conversations,
+            restore_conversation,
             inspect_workspace,
             inspect_project,
             list_run_audits,

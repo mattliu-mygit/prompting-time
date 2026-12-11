@@ -61,6 +61,11 @@ async function unsupported(): Promise<never> {
 }
 
 const folderScenario = new URLSearchParams(location.search).get("folder");
+// With ?archived=1, two invented archived chats, one whose worktree was removed; Restore moves one back.
+const archivedChats = new URLSearchParams(location.search).has("archived") ? [
+  { id: "archived-0", title: "Synthetic archived chat", projectRoot: "/synthetic/project", worktreeRemoved: false },
+  { id: "archived-1", title: "Synthetic chat whose worktree was removed", projectRoot: "/synthetic/project", worktreeRemoved: true },
+] : [];
 
 const api: AppApi = {
   getBootstrap: async () => ({
@@ -149,6 +154,14 @@ const api: AppApi = {
     return conversation;
   },
   archiveConversation: unsupported,
+  listArchivedConversations: async () => ({ items: archivedChats, nextCursor: null }),
+  restoreConversation: async ({ conversationId }) => {
+    const index = archivedChats.findIndex(({ id }) => id === conversationId);
+    if (index === -1) return unsupported();
+    const [chat] = archivedChats.splice(index, 1);
+    conversations.unshift({ ...conversations[0]!, id: chat!.id, title: chat!.title, projectRoot: chat!.projectRoot, hasChildren: false, currentRunId: null, provider: null, runStatus: null, rollupStatus: null });
+    return { worktreeRemoved: chat!.worktreeRemoved };
+  },
   loadRunAudit: unsupported,
   listPlugins: async () => [],
   installPlugin: unsupported,

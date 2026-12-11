@@ -134,6 +134,26 @@ impl From<Page<ConversationOverview>> for ConversationPage {
     }
 }
 
+impl From<Page<CoreArchivedConversation>> for ArchivedConversationPage {
+    fn from(value: Page<CoreArchivedConversation>) -> Self {
+        Self {
+            items: value
+                .items
+                .into_iter()
+                .map(|conversation| ArchivedConversation {
+                    id: conversation.id.to_string(),
+                    title: conversation.title,
+                    project_root: conversation
+                        .project_root
+                        .map(|path| path.to_string_lossy().into_owned()),
+                    worktree_removed: conversation.worktree_removed,
+                })
+                .collect(),
+            next_cursor: value.next_cursor,
+        }
+    }
+}
+
 impl From<prompting_time_core::store::ConversationPath<ConversationOverview>> for ConversationPath {
     fn from(value: prompting_time_core::store::ConversationPath<ConversationOverview>) -> Self {
         Self {

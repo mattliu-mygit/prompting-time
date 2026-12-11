@@ -31,9 +31,10 @@ use crate::runtime::{
     RuntimeError,
 };
 use crate::store::{
-    ApprovalPage, ConversationBinding, ConversationPath, ConversationSettings, EventDetail,
-    MAX_CANONICAL_MESSAGE_BYTES, NewSubmission, Page, ProviderEventRecord, SidebarDetails, Store,
-    StoreChange, StoreError, TimelineRecord, validate_conversation_settings,
+    ApprovalPage, ArchivedConversation, ConversationBinding, ConversationPath,
+    ConversationSettings, EventDetail, MAX_CANONICAL_MESSAGE_BYTES, NewSubmission, Page,
+    ProviderEventRecord, RestoredConversation, SidebarDetails, Store, StoreChange, StoreError,
+    TimelineRecord, validate_conversation_settings,
 };
 use crate::thinking::{ThinkingConfiguration, ThinkingDecision, ThinkingError, ThinkingPreference};
 use crate::workspace::{
@@ -215,6 +216,9 @@ pub struct PromptingTime {
     submissions: Mutex<()>,
     /// How long an archived chat keeps its app-owned worktree.
     archived_worktree_ttl: Duration,
+    /// Taken by the archived-worktree sweep for each worktree it removes and by restore, so
+    /// restoring a chat never races the removal of its worktree.
+    worktree_cleanup: Mutex<()>,
 }
 
 impl PromptingTime {
@@ -237,6 +241,7 @@ impl PromptingTime {
             supervisor,
             submissions: Mutex::new(()),
             archived_worktree_ttl: AiConfig::default().archived_worktree_ttl(),
+            worktree_cleanup: Mutex::new(()),
         })
     }
 
@@ -627,36 +632,63 @@ impl PromptingTime {
         let mut after = None;
         let mut removed = 0;
         loop {
-            let workspaces = self
+            // Held while one worktree is checked and removed, so a chat restored meanwhile either
+            // waits for the removal to finish or is no longer archived when this reads it.
+            let _cleanup = self.worktree_cleanup.lock().await;
+            let Some(workspace) = self
                 .store
-                .load_expired_worktrees(self.archived_worktree_ttl, after, 100)
-                .await?;
-            let Some(last) = workspaces.last() else {
+                .next_expired_worktree(self.archived_worktree_ttl, after)
+                .await?
+            else {
                 return Ok(removed);
             };
-            after = Some(last.id);
-            for workspace in workspaces {
-                let kept = if self
-                    .store
-                    .path_used_by_active_conversation(&workspace.execution_path)
-                    .await?
-                {
-                    Some("a chat that is not archived works in it".to_owned())
-                } else {
-                    let removal = async {
-                        let lease = self.workspace_manager.lease(&workspace).await?;
-                        self.workspace_manager.remove_owned(&lease).await
-                    };
-                    removal.await.err().map(|error| error.to_string())
+            after = Some(workspace.id);
+            let kept = if self
+                .store
+                .path_used_by_active_conversation(&workspace.execution_path)
+                .await?
+            {
+                Some("a chat that is not archived works in it".to_owned())
+            } else {
+                let removal = async {
+                    let lease = self.workspace_manager.lease(&workspace).await?;
+                    self.workspace_manager.remove_owned(&lease).await
                 };
-                if kept.is_none() {
-                    removed += 1;
-                }
-                self.store
-                    .record_worktree_cleanup(workspace.id, kept.as_deref())
-                    .await?;
+                removal.await.err().map(|error| error.to_string())
+            };
+            if kept.is_none() {
+                removed += 1;
             }
+            self.store
+                .record_worktree_cleanup(workspace.id, kept.as_deref())
+                .await?;
         }
+    }
+
+    /// Archived root conversations, most recently archived first.
+    pub async fn list_archived_conversations(
+        &self,
+        cursor: Option<String>,
+        limit: u32,
+    ) -> Result<Page<ArchivedConversation>, AppError> {
+        self.store
+            .list_archived_conversations(cursor, limit)
+            .await
+            .map_err(Into::into)
+    }
+
+    /// Puts an archived chat back in the sidebar with its history and, unless the archived-worktree
+    /// sweep already removed it, its worktree; the sweep skips it from then on.
+    pub async fn restore(
+        &self,
+        conversation_id: ConversationId,
+    ) -> Result<RestoredConversation, AppError> {
+        self.require_managed_conversation(conversation_id).await?;
+        let _cleanup = self.worktree_cleanup.lock().await;
+        self.store
+            .restore_conversation(conversation_id)
+            .await
+            .map_err(Into::into)
     }
 
     pub async fn list_conversations(
@@ -1440,6 +1472,51 @@ mod tests {
         assert_eq!(
             ConversationRequest::projectless("Scratch").routing_profile,
             RoutingProfile::BestFit
+        );
+    }
+
+    #[tokio::test]
+    async fn restore_waits_for_a_worktree_removal_in_progress() {
+        let temporary = tempdir().unwrap();
+        let store = Store::open_in_memory().await.unwrap();
+        let app = PromptingTime::new(
+            store.clone(),
+            Router::default(),
+            WorkspaceManager::new(temporary.path()),
+            vec![],
+        )
+        .unwrap();
+        let conversation = app
+            .create_conversation(ConversationRequest::projectless("archived"))
+            .await
+            .unwrap();
+        app.archive(conversation.id).await.unwrap();
+
+        // What the sweep holds while it removes one worktree.
+        let removal = app.worktree_cleanup.lock().await;
+        let restore = app.restore(conversation.id);
+        tokio::pin!(restore);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut restore)
+                .await
+                .is_err(),
+            "restore ran during a removal"
+        );
+        assert!(
+            store
+                .load_conversation(conversation.id)
+                .await
+                .unwrap()
+                .archived
+        );
+        drop(removal);
+        restore.await.unwrap();
+        assert!(
+            !store
+                .load_conversation(conversation.id)
+                .await
+                .unwrap()
+                .archived
         );
     }
 

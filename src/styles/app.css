@@ -261,6 +261,16 @@ body {
   border-block-start: var(--s-border-thin) var(--s-border-style) var(--s-border);
 }
 
+/* "Archived · N", between All work and Plugins; open, it scrolls on its own. */
+.sidebar-archived {
+  display: grid;
+  flex: none;
+  gap: var(--s-space-4);
+  max-block-size: 30%;
+  padding: var(--s-space-4) var(--s-space-8);
+  overflow-y: auto;
+}
+
 .sidebar-plugins-heading {
   padding-inline: var(--s-space-4);
 }
@@ -492,12 +502,13 @@ body {
   color: var(--s-text-subtle);
 }
 
-/* "Hidden · N", folded at the end of Needs you, and the hidden entries it opens. */
-.work-hidden {
+/* A fold of entries set aside, each with a button that brings it back: "Hidden · N" at the end of
+   Needs you, and "Archived · N" at the bottom of All work. */
+.work-fold {
   padding: var(--s-space-8) var(--s-space-4) var(--s-space-4);
 }
 
-.work-hidden-toggle {
+.work-fold-toggle {
   display: flex;
   align-items: center;
   gap: var(--s-space-4);
@@ -510,12 +521,12 @@ body {
   cursor: pointer;
 }
 
-.work-hidden-toggle svg {
+.work-fold-toggle svg {
   inline-size: var(--s-space-12);
   block-size: var(--s-space-12);
 }
 
-.work-hidden-list {
+.work-fold-list {
   display: grid;
   gap: var(--s-space-4);
   margin: var(--s-space-4) 0 0;
@@ -523,31 +534,31 @@ body {
   list-style: none;
 }
 
-.work-hidden-row {
+.work-fold-row {
   display: flex;
   align-items: center;
   gap: var(--s-space-8);
   padding: var(--s-space-4) var(--s-space-4) var(--s-space-4) var(--s-space-20);
 }
 
-.work-hidden-text {
+.work-fold-text {
   display: grid;
   flex: 1;
   min-inline-size: 0;
 }
 
-.work-hidden-title,
-.work-hidden-meta {
+.work-fold-title,
+.work-fold-meta {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.work-hidden-title {
+.work-fold-title {
   font-size: var(--s-size-sm);
 }
 
-.work-hidden-meta {
+.work-fold-meta {
   color: var(--s-text-muted);
   font-size: var(--s-size-xs);
 }

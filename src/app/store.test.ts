@@ -352,6 +352,8 @@ function conversationActions(): Pick<
   | "loadRunAudit"
   | "createConversation"
   | "archiveConversation"
+  | "listArchivedConversations"
+  | "restoreConversation"
   | "inspectProject"
   | "pickProjectDirectory"
   | keyof ReturnType<typeof noPlugins>
@@ -374,6 +376,8 @@ function conversationActions(): Pick<
     loadRunAudit: vi.fn(),
     createConversation: vi.fn(),
     archiveConversation: vi.fn(),
+    listArchivedConversations: vi.fn().mockResolvedValue({ items: [], nextCursor: null }),
+    restoreConversation: vi.fn(),
     inspectProject: vi.fn().mockResolvedValue({ isGit: true }),
     pickProjectDirectory: vi.fn().mockResolvedValue(null),
   };
@@ -471,6 +475,8 @@ function createFakeApi() {
     loadRunAudit: vi.fn(),
     createConversation: vi.fn(),
     archiveConversation: vi.fn(),
+    listArchivedConversations: vi.fn().mockResolvedValue({ items: [], nextCursor: null }),
+    restoreConversation: vi.fn(),
     inspectProject: vi.fn().mockResolvedValue({ isGit: true }),
     pickProjectDirectory: vi.fn().mockResolvedValue(null),
     listenToAppEvents: vi.fn(async (handler) => {

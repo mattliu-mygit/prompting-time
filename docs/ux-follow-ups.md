@@ -8,8 +8,8 @@ and validate its behavior before adding the next.
 1. **Unread and attention indicators.** Distinguish new responses from approvals
    needing action, and navigate to the next conversation needing attention.
    Extend the existing background notifications rather than duplicating them.
-2. **Conversation organization.** Rename folder-derived titles, pin frequent
-   conversations, and expose archived conversations with a restore action.
+2. **Conversation organization.** Rename folder-derived titles and pin frequent
+   conversations. Archived conversations and Restore are implemented.
 3. **Find within conversation.** Search message contents with explicit coverage
    of older history, not just the currently mounted page.
 4. **Optional durable drafts.** In-session preservation is implemented. Disk

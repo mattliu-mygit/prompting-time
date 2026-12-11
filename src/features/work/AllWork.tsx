@@ -601,19 +601,19 @@ export function AllWork(props: Props) {
   function hiddenFold(rows: () => HiddenRow[]) {
     const listId = createUniqueId();
     return (
-      <div class="work-hidden">
-        <button type="button" class="work-hidden-toggle" aria-expanded={hiddenOpen() ? "true" : "false"} aria-controls={listId} onClick={() => setHiddenOpen((open) => !open)}>
+      <div class="work-fold">
+        <button type="button" class="work-fold-toggle" aria-expanded={hiddenOpen() ? "true" : "false"} aria-controls={listId} onClick={() => setHiddenOpen((open) => !open)}>
           {hiddenOpen() ? <ChevronDownIcon /> : <ChevronRightIcon />}
           Hidden · {rows().length}
         </button>
         <Show when={hiddenOpen()}>
-          <ul id={listId} class="work-hidden-list" aria-label="Hidden">
+          <ul id={listId} class="work-fold-list" aria-label="Hidden">
             <For each={rows()} keyed={(row) => row.key}>
               {(row) => (
-                <li class="work-hidden-row">
-                  <span class="work-hidden-text">
-                    <span class="work-hidden-title">{row().title}</span>
-                    <span class="work-hidden-meta">{row().meta}</span>
+                <li class="work-fold-row">
+                  <span class="work-fold-text">
+                    <span class="work-fold-title">{row().title}</span>
+                    <span class="work-fold-meta">{row().meta}</span>
                   </span>
                   <button type="button" class="pt-button" aria-label={`Show ${row().title} again`} onClick={() => props.onShowAgain(row().key)}>Show again</button>
                 </li>

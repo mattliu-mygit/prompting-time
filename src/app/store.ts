@@ -1,6 +1,7 @@
 import { createSignal, onSettled, type Accessor } from "solid-js";
 import { PLUGIN_ACTION_OUTPUT_LIMIT } from "../bridge/types";
 import type {
+  ArchivedConversationPage,
   ConversationPath,
   RunStatus,
   AppEvent,
@@ -18,6 +19,7 @@ import type {
   RunAuditPage,
   ProjectPathSnapshot,
   RespondToApprovalRequest,
+  RestoredConversation,
   SubmissionSnapshot,
   TimelinePage,
   DiagnosticsPage,
@@ -37,6 +39,7 @@ import type {
 const PAGE_SIZE = 200;
 const REFRESH_BATCH_SIZE = 8;
 const CHILD_PAGE_SIZE = 20;
+const ARCHIVED_PAGE_SIZE = 50;
 const MAX_RETAINED_CHILDREN = 80;
 const MAX_PAGES = 10_000;
 const MAX_SEQUENCE = (1n << 64n) - 1n;
@@ -76,6 +79,8 @@ export type AppApi = {
   pickProjectDirectory(): Promise<string | null>;
   createConversation(request: CreateConversationRequest): Promise<ConversationSummary>;
   archiveConversation(request: { conversationId: string }): Promise<void>;
+  listArchivedConversations(request: { cursor: string | null; limit: number }): Promise<ArchivedConversationPage>;
+  restoreConversation(request: { conversationId: string }): Promise<RestoredConversation>;
   listRunAudits(request: { conversationId: string; cursor: string | null; limit: number }): Promise<RunAuditPage>;
   loadRunAudit(request: { conversationId: string; runId: string }): Promise<RunAuditDetailSnapshot>;
   listPlugins(): Promise<PluginSnapshot[]>;
@@ -186,6 +191,10 @@ export type AppStore = {
   toggleConversation(conversationId: string): void;
   createConversation(request: CreateConversationRequest): Promise<void>;
   archiveConversation(conversationId: string): Promise<void>;
+  /** A page of archived chats, most recently archived first. */
+  listArchivedConversations(cursor: string | null): Promise<ArchivedConversationPage>;
+  /** Puts an archived chat back in the list, at its top, and says whether its worktree was removed while it was archived. */
+  restoreConversation(conversationId: string): Promise<RestoredConversation>;
   inspectProject(path: string): Promise<ProjectPathSnapshot>;
   pickProjectDirectory(): Promise<string | null>;
   selectConversation(conversationId: string): Promise<void>;
@@ -746,6 +755,12 @@ export function createAppStore(api: AppApi): AppStore {
     if (!disposed) removeConversation(conversationId);
   }
 
+  async function restoreConversation(conversationId: string) {
+    const restored = await api.restoreConversation({ conversationId });
+    if (!disposed) mergeConversation(await api.loadConversation({ conversationId }));
+    return restored;
+  }
+
   function receiveEvent(event: AppEvent) {
     if (disposed) return;
     const nextSequence = parseSequence(event.sequence);
@@ -1047,6 +1062,8 @@ export function createAppStore(api: AppApi): AppStore {
     setComposerView,
     createConversation,
     archiveConversation,
+    listArchivedConversations: (cursor) => api.listArchivedConversations({ cursor, limit: ARCHIVED_PAGE_SIZE }),
+    restoreConversation,
     inspectProject: (path) => api.inspectProject({ path }),
     pickProjectDirectory: () => api.pickProjectDirectory(),
     installPlugin,
