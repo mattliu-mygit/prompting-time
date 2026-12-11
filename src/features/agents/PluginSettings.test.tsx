@@ -102,6 +102,17 @@ describe("a background agent's settings", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
+  it("says a save worked when reading the settings back after it fails", async () => {
+    const { pluginRequest, savePluginSettings } = renderSettings();
+    input(await screen.findByRole("spinbutton", { name: "Poll every" }), "30");
+    savePluginSettings.mockResolvedValueOnce(actionResult());
+    pluginRequest.mockResolvedValueOnce(actionResult({ exitCode: 1, stderr: "whooper-settings: settings file busy\n" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Saved, but Prompting Time could not read the settings back: whooper-settings: settings file busy");
+    expect(savePluginSettings).toHaveBeenCalledOnce();
+  });
+
   it("says beside a number outside its schema's range what it must be, and keeps Save off until every field is in range", async () => {
     const { savePluginSettings } = renderSettings();
     const answer = await screen.findByRole("spinbutton", { name: "Stop an answer after" });

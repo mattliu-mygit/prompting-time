@@ -78,7 +78,13 @@ export function PluginSettings(props: Props) {
         return;
       }
       // Show what the plugin saved, which it may have written differently than the form sent.
-      const settings = await readSettings();
+      let settings: Record<string, unknown>;
+      try {
+        settings = await readSettings();
+      } catch (reason) {
+        if (!disposed) setSaveError(`Saved, but Prompting Time could not read the settings back: ${messageFor(reason)}`);
+        return;
+      }
       if (disposed) return;
       setSaved(settings);
       setDraft({});
