@@ -310,11 +310,15 @@ async fn acknowledged_questions_survive_provider_handoff() {
         .wait_for(prompting_time_core::domain::RunStatus::Waiting)
         .await
         .unwrap();
+    let question = fixture
+        .store
+        .load_approval(first.handle.run_id(), "question-request")
+        .await
+        .unwrap();
     fixture
         .app
-        .respond_to_approval(
-            first.handle.run_id(),
-            "question-request",
+        .respond_to_approval_id(
+            question.id,
             ApprovalResponse::Answer("QUARTZ_ENV_621 staging".into()),
         )
         .await
@@ -998,8 +1002,9 @@ async fn stale_approval_response_is_rejected_before_provider_dispatch() {
         ProviderId::Codex,
         [Plan::ApprovalThenInterrupted],
     ));
+    let store = Store::open_in_memory().await.unwrap();
     let app = PromptingTime::new(
-        Store::open_in_memory().await.unwrap(),
+        store.clone(),
         Router::default(),
         WorkspaceManager::new(directory.path()),
         vec![adapter],
@@ -1023,8 +1028,9 @@ async fn stale_approval_response_is_rejected_before_provider_dispatch() {
     let run_id = submission.handle.run_id();
     submission.handle.wait().await.unwrap();
 
+    let approval = store.load_approval(run_id, "approval-1").await.unwrap();
     let error = app
-        .respond_to_approval(run_id, "approval-1", ApprovalResponse::Approved)
+        .respond_to_approval_id(approval.id, ApprovalResponse::Approved)
         .await
         .unwrap_err();
 

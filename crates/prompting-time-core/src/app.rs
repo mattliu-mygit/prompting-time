@@ -530,28 +530,6 @@ impl PromptingTime {
         Ok(())
     }
 
-    pub async fn respond_to_approval(
-        &self,
-        run_id: RunId,
-        provider_request_id: &str,
-        response: ApprovalResponse,
-    ) -> Result<(), AppError> {
-        let approval = self
-            .store
-            .load_approval(run_id, provider_request_id)
-            .await?;
-        if approval.status != ApprovalStatus::Pending {
-            return Err(AppError::StaleApproval {
-                run_id,
-                request_id: provider_request_id.to_owned(),
-            });
-        }
-        self.supervisor
-            .respond(run_id, provider_request_id, response)
-            .await
-            .map_err(Into::into)
-    }
-
     pub async fn respond_to_approval_id(
         &self,
         approval_id: ApprovalId,
