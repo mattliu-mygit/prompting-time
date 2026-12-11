@@ -775,6 +775,30 @@ describe("status format 2", () => {
     await waitFor(() => expect(lastRequest()).toMatchObject({ needsYou: 2 }));
   });
 
+  it("keeps a hidden Needs you item hidden while the plugin's status can't be read", async () => {
+    let readable = true;
+    const { api, emit } = v2Api(() => (readable
+      ? actionResult({ stdout: JSON.stringify(fixtureV2Status()) })
+      : actionResult({ exitCode: 1, stderr: "fixture-runs: status busy\n" })));
+    renderApp(api);
+    fireEvent.click(await screen.findByRole("button", { name: `Actions for ${failedTitle}` }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Hide" }));
+    await waitFor(() => expect(document.querySelector(".app-notice")).toHaveTextContent(`Hidden ${failedTitle}`));
+    const hiddenEntries = () => JSON.parse(window.localStorage.getItem("prompting-time.needs-you-hidden")!) as unknown[];
+    expect(hiddenEntries()).toHaveLength(1);
+
+    readable = false;
+    emit({ kind: "pluginChanged", sequence: "1", plugin: "fixture-runs", files: ["runs/run-74c91b1d/run.json"] });
+    await settle();
+    await settle();
+    readable = true;
+    emit({ kind: "pluginChanged", sequence: "2", plugin: "fixture-runs", files: ["runs/run-74c91b1d/run.json"] });
+    await screen.findByRole("treeitem", { name: /^Codex is signed out/ });
+    await settle();
+    expect(hiddenEntries()).toHaveLength(1);
+    expect(screen.queryByRole("treeitem", { name: new RegExp(`^${failedTitle.replaceAll(".", "\\.")}`) })).not.toBeInTheDocument();
+  });
+
   it("filters Needs you to the chats or one plugin, remembered on this device, with Command-J and search keeping to the filter", async () => {
     const chat = createdConversation({ id: "first", title: "Evaluation rows", provider: "codex", runStatus: "waiting", rollupStatus: "needsAttention", currentRunId: "run-first" });
     const conversations = { listConversations: vi.fn().mockResolvedValue({ items: [chat], nextCursor: null }) };
