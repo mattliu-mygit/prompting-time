@@ -1130,6 +1130,31 @@ async fn a_confirm_action_refuses_the_confirmation_flags_in_its_arguments() {
 }
 
 #[tokio::test]
+async fn a_folder_install_refuses_a_folder_inside_the_plugins_folder() {
+    let fixture = Fixture::new();
+    let (archive, sha256) = fixture.archive(&fixture.plugin(json!([])));
+    let host = fixture.host();
+    host.install(PluginSource::Archive {
+        path: archive,
+        sha256,
+    })
+    .await
+    .unwrap();
+    let copy = fixture.path("plugins").join(NAME);
+    assert!(copy.join("prompting-time-plugin.json").exists());
+
+    assert!(matches!(
+        host.install(PluginSource::Folder { path: copy.clone() }).await,
+        Err(PluginError::InvalidRequest(message)) if message.contains("outside")
+    ));
+    assert!(
+        copy.join("prompting-time-plugin.json").exists(),
+        "the installed copy is kept"
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn an_install_waits_for_the_actions_running_from_the_copy_it_replaces() {
     let fixture = Fixture::new();
     let (archive, sha256) = fixture.archive(&fixture.plugin(json!([])));
