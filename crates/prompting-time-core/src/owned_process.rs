@@ -200,6 +200,17 @@ impl Drop for OwnedProcess {
 mod tests {
     use super::*;
 
+    /// Waits for the file a test's shell writes once it has installed its trap.
+    async fn wait_for(ready: &std::path::Path) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !ready.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the shell installs its trap");
+    }
+
     async fn exited_process() -> OwnedProcess {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "exit 0"]);
@@ -278,19 +289,20 @@ mod tests {
     #[tokio::test]
     async fn stop_lets_the_group_clean_up_before_its_grace_ends() {
         let directory = tempfile::tempdir().unwrap();
+        let ready = directory.path().join("ready");
         let marker = directory.path().join("cleaned");
         let mut command = Command::new("/bin/sh");
         command
             .arg("-c")
             .arg(format!(
-                "trap 'touch \"{}\"; exit 0' TERM; while :; do sleep 0.05; done",
-                marker.display()
+                "trap 'touch \"{}\"; exit 0' TERM; touch \"{}\"; while :; do sleep 0.05; done",
+                marker.display(),
+                ready.display()
             ))
             // The shell reports its killed sleep on stderr.
             .stderr(std::process::Stdio::null());
         let mut process = OwnedProcess::spawn(&mut command).unwrap();
-        // Give the shell time to install its trap.
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        wait_for(&ready).await;
         let status =
             tokio::time::timeout(Duration::from_secs(5), process.stop(Duration::from_secs(3)))
                 .await
@@ -318,13 +330,7 @@ mod tests {
             ))
             .stderr(std::process::Stdio::null());
         let mut process = OwnedProcess::spawn(&mut command).unwrap();
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while !ready.exists() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("the child installs its trap");
+        wait_for(&ready).await;
         tokio::time::timeout(Duration::from_secs(5), process.stop(Duration::from_secs(3)))
             .await
             .expect("stop must be bounded")
@@ -335,12 +341,18 @@ mod tests {
 
     #[tokio::test]
     async fn stop_kills_a_group_that_ignores_sigterm() {
+        let directory = tempfile::tempdir().unwrap();
+        let ready = directory.path().join("ready");
         let mut command = Command::new("/bin/sh");
         command
-            .args(["-c", "trap '' TERM; while :; do sleep 0.05; done"])
+            .arg("-c")
+            .arg(format!(
+                "trap '' TERM; touch \"{}\"; while :; do sleep 0.05; done",
+                ready.display()
+            ))
             .stderr(std::process::Stdio::null());
         let mut process = OwnedProcess::spawn(&mut command).unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        wait_for(&ready).await;
         let started = tokio::time::Instant::now();
         let status = tokio::time::timeout(
             Duration::from_secs(5),
