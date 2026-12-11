@@ -173,6 +173,22 @@ describe("All work and ⌘J", () => {
     expect(store.getSnapshot().selectedConversationId).toBe("first");
   });
 
+  it("keeps ⌘J from moving the selection while the archive confirmation is open, which a selection change keeps on screen", async () => {
+    const { store } = renderApp(waitingApi());
+    await screen.findByRole("tree", { name: "Needs you" });
+    click(await screen.findByRole("button", { name: "More" }));
+    click(await screen.findByRole("menuitem", { name: "Archive conversation" }));
+    await screen.findByRole("alertdialog", { name: "Archive Parser cleanup" });
+    press("j");
+    await settle();
+    expect(store.getSnapshot().selectedConversationId).toBe("working");
+    expect(screen.getByRole("alertdialog", { name: "Archive Parser cleanup" })).toBeInTheDocument();
+    // Another way of selecting, such as the menu bar's, leaves the confirmation on screen too.
+    await store.selectConversation("first");
+    await settle();
+    expect(screen.getByRole("alertdialog", { name: "Archive Parser cleanup" })).toBeInTheDocument();
+  });
+
   it("scrolls the row ⌘J selects into view when it is outside the visible part of its section", async () => {
     const { store } = renderApp(waitingApi());
     await screen.findByRole("tree", { name: "Needs you" });

@@ -472,7 +472,7 @@ export function App(props: { store: AppStore }) {
       if (key === "k" && (paletteOpen() || paletteAvailable())) {
         event.preventDefault();
         setPaletteOpen((open) => !open);
-      } else if (key === "j" && snapshot().phase === "ready" && !paletteOpen() && !overlay()) {
+      } else if (key === "j" && paletteAvailable() && !paletteOpen()) {
         event.preventDefault();
         jumpToNextWaiting();
       } else if (key === "l" && event.shiftKey) {
@@ -930,9 +930,9 @@ export function App(props: { store: AppStore }) {
           />
         </Show>
         <ConfirmDialog
-          open={archiveTarget() !== null && archiveTarget() === selectedId()}
+          open={archiveTarget() !== null}
           busy={archiving()}
-          title={`Archive ${selected()?.title ?? "conversation"}`}
+          title={`Archive ${snapshot().conversationsById[archiveTarget() ?? ""]?.title ?? "conversation"}`}
           cancelLabel="Keep conversation"
           confirmLabel="Confirm archive"
           onConfirm={() => void confirmArchive()}
