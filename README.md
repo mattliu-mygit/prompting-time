@@ -36,7 +36,7 @@ copies credentials. It is a work in progress, built with Tauri, Rust, and Solid 
 - 🌳 **Nests conversations.** Any conversation can start children, and any child can orchestrate
   its own. The sidebar indents each generation, and a child opens with only its own activity.
 - 🌿 **Keeps checkouts apart.** A chat in a Git project gets its own worktree by default, so
-  concurrent agents never share files. Archiving removes only worktrees proven clean and unused.
+  concurrent agents never share files. Archiving keeps the worktree.
 - 📥 **Shows what needs you.** Approvals, questions, and waiting chats sit in **Needs you** with
   plugins' items beside them. ⌘J steps through them, ⌘K searches work and runs commands.
 - 🧰 **Shows the work, not the noise.** Each tool call is one row with its action and target;
@@ -196,7 +196,7 @@ change routing or choose the current Git checkout before choosing a folder. Isol
 worktrees do not copy uncommitted checkout edits, and failed isolation never silently
 falls back to the current checkout. Existing conversations keep their saved settings.
 
-Archiving removes a conversation from active navigation but keeps its durable history. It does not imply worktree deletion. Prompting Time removes only app-owned worktrees proven clean, nondivergent, unused, and still bound to their recorded Git metadata; otherwise it reports the blocker and preserves the directory.
+Archiving removes a conversation from active navigation but keeps its durable history and its worktree. Prompting Time does not remove worktrees yet. The inspector's Cleanup line says whether a worktree is app-owned, clean, nondivergent, unused, and still bound to its recorded Git metadata, or names the blocker.
 
 ## Conversation continuity
 
