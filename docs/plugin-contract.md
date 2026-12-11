@@ -109,8 +109,8 @@ replace the file an earlier one saved, so the `--expect` check must compare the 
 would run now, not the saved file.
 
 Prompting Time adds `--print` and `--expect` itself and refuses a request whose arguments hold
-`--print`, `--expect`, `--print=…`, or `--expect=…`, from a page, a row's item ID, or anything
-else. The action should accept those flags only spelled out in full, not abbreviated, so no other
+`--print`, `--expect`, `--print=…`, `--expect=…`, or `--`, which would make the action read the
+flags after it as plain arguments, from a page, a row's item ID, or anything else. The action should accept those flags only spelled out in full, not abbreviated, so no other
 argument can stand for them.
 
 ## Page

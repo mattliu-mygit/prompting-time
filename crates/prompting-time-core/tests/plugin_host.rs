@@ -1106,6 +1106,7 @@ async fn a_confirm_action_refuses_the_confirmation_flags_in_its_arguments() {
         vec!["run-1", "--print"],
         vec!["run-1", "--print=yes"],
         vec!["--item", "--expect"],
+        vec!["run-1", "--"],
     ] {
         for confirmed in [None, Some(fingerprint.clone())] {
             assert!(

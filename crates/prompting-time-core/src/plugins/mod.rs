@@ -383,13 +383,15 @@ impl PluginHost {
             })?;
         let mut args = request.args;
         // PT adds these flags itself, so no caller, such as a page or a row's item ID, can run a
-        // confirm action unconfirmed or with a fingerprint the user never saw.
+        // confirm action unconfirmed or with a fingerprint the user never saw. A `--` would make
+        // the action read PT's flags as plain arguments.
         if action.confirm
             && let Some(flag) = args.iter().find(|arg| {
-                CONFIRM_FLAGS.iter().any(|flag| {
-                    arg.strip_prefix(flag)
-                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
-                })
+                *arg == "--"
+                    || CONFIRM_FLAGS.iter().any(|flag| {
+                        arg.strip_prefix(flag)
+                            .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+                    })
             })
         {
             return Err(PluginError::InvalidRequest(format!(
