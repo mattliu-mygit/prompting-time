@@ -9,8 +9,9 @@ use prompting_time_core::context_budget::ContextBudget;
 use prompting_time_core::domain::{ConversationId, MutationState};
 use prompting_time_core::providers::devin::DevinAdapter;
 use prompting_time_core::providers::{
-    ApprovalRequestDetails, ApprovalResponse, ProviderAdapter, ProviderError, ProviderEvent,
-    ProviderHealth, ProviderSession, ProviderTurn, ResumeSession, StartSession, TurnRequest,
+    ApprovalRequestDetails, ApprovalResponse, FileChangeApprovalDetail, FileChangeKind,
+    ProviderAdapter, ProviderError, ProviderEvent, ProviderHealth, ProviderSession, ProviderTurn,
+    ResumeSession, StartSession, TurnRequest,
 };
 use prompting_time_core::thinking::{ThinkingDecision, ThinkingPreference};
 use prompting_time_core::tool_operation::ToolOperationStatus;
@@ -321,6 +322,47 @@ stop()
         fixture.read("reply"),
         json!({"jsonrpc":"2.0","id":"permission-1","result":{"outcome":{"outcome":"selected","optionId":"allow_once"}}})
     );
+}
+
+#[tokio::test]
+async fn a_delete_permission_shows_a_delete_and_a_move_shows_no_file_change() {
+    let fixture = Fixture::new(
+        r#"
+update('tool_call', toolCallId='tool-1', title='Delete notes', kind='delete', locations=[{'path':'/invented/notes.md'}])
+permission('permission-1', 'tool-1')
+update('tool_call', toolCallId='tool-2', title='Move notes', kind='move', locations=[{'path':'/invented/notes.md'}])
+permission('permission-2', 'tool-2')
+time.sleep(60)
+"#,
+        None,
+    );
+    let session = fixture.session().await;
+    let mut turn = fixture
+        .adapter
+        .start_turn(&session, TurnRequest::new("Tidy up"))
+        .await
+        .unwrap();
+    let mut details = Vec::new();
+    while details.len() < 2 {
+        if let ProviderEvent::ApprovalRequested { details: shown, .. } = next(&mut turn).await {
+            details.push(shown);
+        }
+    }
+    assert_eq!(
+        details,
+        [
+            Some(ApprovalRequestDetails::FileChange {
+                changes: vec![FileChangeApprovalDetail {
+                    path: "/invented/notes.md".into(),
+                    change: FileChangeKind::Delete,
+                }],
+                grant_root: None,
+                reason: None,
+            }),
+            None,
+        ]
+    );
+    turn.shutdown().await.unwrap();
 }
 
 #[tokio::test]

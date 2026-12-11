@@ -940,11 +940,16 @@ impl Updates {
                 command: Some(command.clone()),
                 cwd: None,
             }),
-            ("edit" | "delete" | "move", _, Some(path)) => {
+            // A move's destination isn't kept, so it gets no file change rather than an update.
+            (kind @ ("edit" | "delete"), _, Some(path)) => {
                 Some(ApprovalRequestDetails::FileChange {
                     changes: vec![FileChangeApprovalDetail {
                         path: path.clone(),
-                        change: FileChangeKind::Update { move_path: None },
+                        change: if kind == "delete" {
+                            FileChangeKind::Delete
+                        } else {
+                            FileChangeKind::Update { move_path: None }
+                        },
                     }],
                     grant_root: None,
                     reason: None,
