@@ -78,14 +78,24 @@ impl OwnedProcess {
     }
 
     /// Asks the group to stop with SIGTERM, so its members can clean up after themselves, and
-    /// kills it after `grace` when the leader has not exited by then.
+    /// kills it after `grace` when any member is still running by then.
     pub(crate) async fn stop(&mut self, grace: Duration) -> io::Result<ExitStatus> {
         if let Some(group) = self.group {
             // A failed SIGTERM, such as for a group already gone, leaves the outcome to wait() and
             // terminate(), which handle and report those cases.
             let _ = kill_process_group(group, Signal::TERM);
         }
-        match tokio::time::timeout(grace, self.wait()).await {
+        let stopped = async {
+            // wait() kills the group once the leader exits, so first let the other members end.
+            #[cfg(target_os = "macos")]
+            if let Some(group) = self.group {
+                while !only_zombie_leader_remains(group) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+            self.wait().await
+        };
+        match tokio::time::timeout(grace, stopped).await {
             Ok(status) => status,
             Err(_) => self.terminate().await,
         }
@@ -288,6 +298,38 @@ mod tests {
                 .unwrap();
         assert!(status.success(), "the trap's exit 0 is the status");
         assert!(marker.exists(), "SIGTERM reached the trap");
+        assert!(process.id().is_none());
+    }
+
+    #[tokio::test]
+    async fn stop_lets_a_member_clean_up_after_the_leader_exits() {
+        let directory = tempfile::tempdir().unwrap();
+        let ready = directory.path().join("ready");
+        let cleaned = directory.path().join("cleaned");
+        // A shell wrapper without exec: the shell dies on SIGTERM while its child cleans up.
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg(format!(
+                "(trap 'sleep 0.3; touch \"{}\"; exit 0' TERM; touch \"{}\"; \
+                 while :; do sleep 0.05; done) & wait",
+                cleaned.display(),
+                ready.display()
+            ))
+            .stderr(std::process::Stdio::null());
+        let mut process = OwnedProcess::spawn(&mut command).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !ready.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the child installs its trap");
+        tokio::time::timeout(Duration::from_secs(5), process.stop(Duration::from_secs(3)))
+            .await
+            .expect("stop must be bounded")
+            .unwrap();
+        assert!(cleaned.exists(), "the child finished its cleanup");
         assert!(process.id().is_none());
     }
 
