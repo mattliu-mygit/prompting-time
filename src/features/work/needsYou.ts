@@ -6,7 +6,8 @@ import { blockerKey, itemKey, type StatusV2Blocker, type StatusV2Item, type Stat
  * One entry of Needs you: a plugin's blocker or item, or a chat waiting on you. `key` is the list's
  * key for it (blockerKey, itemKey, or the conversation's id) and `plugin` its plugin's name, null for
  * a chat. `version` changes when the entry does: an item's `updated_at`, a blocker's title and dot,
- * and nothing for a chat, which changes by no longer waiting.
+ * and a chat's newest pending request, so a new approval or question from it or a descendant brings
+ * back a chat the user hid.
  */
 export type NeedsYouEntry = {
   kind: "blocker" | "item" | "chat";
@@ -36,6 +37,7 @@ const FILTER_PREFERENCE = "prompting-time.needs-you-filter";
 
 export const itemVersion = (item: StatusV2Item) => item.updated_at;
 export const blockerVersion = (blocker: StatusV2Blocker) => `${blocker.dot} ${blocker.title}`;
+export const chatVersion = (chat: ConversationSummary) => chat.newestPendingApprovalId ?? "";
 
 /** Everything under Needs you, in Command-J's order: the blockers, the Needs you groups' items, then the chats waiting on you. */
 export function needsYouEntries(work: StatusV2Work, chats: readonly ConversationSummary[]): NeedsYouEntry[] {
@@ -46,7 +48,7 @@ export function needsYouEntries(work: StatusV2Work, chats: readonly Conversation
     ...work.needsYou.flatMap(({ plugin, pluginTitle, items }) => items.map((item): NeedsYouEntry => ({
       kind: "item", key: itemKey(plugin, item.id), plugin, pluginTitle, version: itemVersion(item), title: item.title, route: item.route, itemId: item.id, actions: item.actions,
     }))),
-    ...chats.map((chat): NeedsYouEntry => ({ kind: "chat", key: chat.id, plugin: null, pluginTitle: null, version: "", title: chat.title, route: null, itemId: null, actions: [] })),
+    ...chats.map((chat): NeedsYouEntry => ({ kind: "chat", key: chat.id, plugin: null, pluginTitle: null, version: chatVersion(chat), title: chat.title, route: null, itemId: null, actions: [] })),
   ];
 }
 

@@ -457,7 +457,8 @@ checks, starts, and stops them, and the window shows them.
   arguments.
   Every Needs you row's ⋯ menu, a waiting chat's too, ends with Hide, which takes the entry out of
   Needs you until it changes: an item until its `updated_at` does, a blocker until its title or
-  dot does, and a chat until it stops waiting. A notice says "Hidden <title>" with Undo, and
+  dot does, and a chat until it stops waiting or it or one of its children asks something new,
+  such as another approval. A notice says "Hidden <title>" with Undo, and
   "Hidden · N", folded at the end of Needs you, opens on a click to the hidden entries, each
   with Show again. Chips above Needs you, shown while it holds more than one kind of entry,
   choose what it lists: All, Chats, or one plugin's, each with its count. Command-J and search

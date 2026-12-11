@@ -36,6 +36,7 @@ const conversations: ConversationSummary[] = Array.from({ length: 60 }, (_, inde
   provider: syntheticProvider,
   runStatus: syntheticStatus,
   rollupStatus: syntheticStatus === "failed" ? "failed" : syntheticStatus === "waiting" ? "needsAttention" : syntheticStatus === "completed" ? "completed" : "active",
+  newestPendingApprovalId: null,
 }));
 if (workScenario) conversations.splice(0, conversations.length, ...workConversations(conversations[0]!));
 
@@ -142,6 +143,7 @@ const api: AppApi = {
       projectRoot: request.workspace.kind === "projectless" ? null : request.workspace.path,
       archived: false, currentRunId: null, provider: null, runStatus: null,
       rollupStatus: null,
+      newestPendingApprovalId: null,
     };
     conversations.unshift(conversation);
     return conversation;

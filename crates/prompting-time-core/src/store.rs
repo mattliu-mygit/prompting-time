@@ -747,6 +747,9 @@ pub struct SidebarDetails {
     pub project_root: Option<PathBuf>,
     pub run: Option<ProviderRun>,
     pub rollup_status: Option<crate::domain::RollupStatus>,
+    /// The newest pending approval or question of this conversation's execution or a descendant,
+    /// in the same run its rollup status reads.
+    pub newest_pending_approval_id: Option<ApprovalId>,
     pub active_descendant_count: usize,
     pub summary: Option<String>,
 }
@@ -4357,6 +4360,8 @@ impl Store {
         }
         // The subtree drives each recursive step so SQLite can look up children
         // by (run_id, parent_id), rather than scanning the owner's run each time.
+        // The newest pending approval is the one inserted last, by rowid, so two
+        // requests in one millisecond, or across a clock change, still name the later.
         query.push(
             ")) \
              SELECT selected.id AS conversation_id, \
@@ -4390,6 +4395,21 @@ impl Store {
                          WHEN latest_runs.failed_agent_count > 0 THEN 'failed' \
                          WHEN latest_runs.interrupted_agent_count > 0 THEN 'interrupted' \
                          WHEN latest_runs.id IS NOT NULL THEN 'completed' END AS rollup_status, \
+                    CASE WHEN conversations.observed_agent_id IS NOT NULL THEN ( \
+                         WITH RECURSIVE subtree(id) AS ( \
+                             SELECT observed_agent.id \
+                             UNION ALL \
+                             SELECT child.id FROM subtree CROSS JOIN agent_nodes AS child \
+                             WHERE child.parent_id = subtree.id AND child.run_id = observed_agent.run_id \
+                         ) SELECT approvals.id FROM subtree JOIN approvals ON approvals.agent_id = subtree.id \
+                           WHERE approvals.status = 'pending' \
+                           ORDER BY approvals.rowid DESC LIMIT 1 \
+                         ) \
+                         ELSE (SELECT approvals.id FROM approvals \
+                               WHERE approvals.conversation_id = selected.id AND approvals.status = 'pending' \
+                                 AND approvals.run_id = latest_runs.id \
+                               ORDER BY approvals.rowid DESC LIMIT 1) \
+                    END AS newest_pending_approval_id, \
                     latest_runs.active_descendant_count, \
                     substr(sidebar_agents.summary, 1, 2048) AS summary \
              FROM selected \
@@ -4431,6 +4451,7 @@ impl Store {
                     project_root: None,
                     run: None,
                     rollup_status: None,
+                    newest_pending_approval_id: None,
                     active_descendant_count: 0,
                     summary: None,
                 },
@@ -4480,6 +4501,11 @@ impl Store {
                 .rollup_status
                 .as_deref()
                 .map(parse_rollup_status)
+                .transpose()?;
+            details.newest_pending_approval_id = row
+                .newest_pending_approval_id
+                .as_deref()
+                .map(|id| parse_uuid("approval", id).map(Into::into))
                 .transpose()?;
             details.active_descendant_count =
                 usize::try_from(row.active_descendant_count.unwrap_or(0)).map_err(|_| {
@@ -7925,6 +7951,7 @@ struct SidebarDetailRow {
     dispatch_certainty: Option<String>,
     run_created_at: Option<i64>,
     rollup_status: Option<String>,
+    newest_pending_approval_id: Option<String>,
     active_descendant_count: Option<i64>,
     summary: Option<String>,
 }

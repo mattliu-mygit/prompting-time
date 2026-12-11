@@ -123,6 +123,9 @@ pub struct ConversationSummary {
     pub provider: Option<ProviderId>,
     pub run_status: Option<RunStatus>,
     pub rollup_status: Option<RollupStatus>,
+    /// The newest pending approval or question here or in a descendant. Needs you versions a
+    /// waiting chat on it, so a new request brings back a chat the user hid.
+    pub newest_pending_approval_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Type)]

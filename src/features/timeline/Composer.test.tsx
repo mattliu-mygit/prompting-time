@@ -115,7 +115,7 @@ function conversation(overrides: Partial<ConversationSummary> = {}): Conversatio
     parentId: null, hasChildren: false, summary: null,
     capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, unavailableReason: null },
     projectRoot: null, routingProfile: "balanced", currentRunId: null, provider: null, runStatus: null,
-    rollupStatus: null, ...overrides,
+    rollupStatus: null, newestPendingApprovalId: null, ...overrides,
   };
 }
 

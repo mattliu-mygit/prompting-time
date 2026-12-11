@@ -103,6 +103,9 @@ pub struct ConversationOverview {
     pub project_root: Option<PathBuf>,
     pub run: Option<RunOverview>,
     pub rollup_status: Option<RollupStatus>,
+    /// The newest pending approval or question here or in a descendant, which changes when another
+    /// request arrives while the conversation already waits.
+    pub newest_pending_approval_id: Option<ApprovalId>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -305,6 +308,7 @@ impl PromptingTime {
             project_root: workspace.project_root,
             run: None,
             rollup_status: None,
+            newest_pending_approval_id: None,
         })
     }
 
@@ -1209,6 +1213,7 @@ fn overview(conversation: Conversation, details: SidebarDetails) -> Conversation
         project_root: details.project_root,
         run: details.run.map(Into::into),
         rollup_status: details.rollup_status,
+        newest_pending_approval_id: details.newest_pending_approval_id,
     }
 }
 

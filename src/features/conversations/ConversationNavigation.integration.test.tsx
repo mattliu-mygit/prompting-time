@@ -20,7 +20,7 @@ it("navigates a known descendant from the palette to its parent and root without
     id: "root", parentId: null, title: "Compiler", hasChildren: true, summary: null,
     capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, unavailableReason: null },
     routingProfile: "balanced", workspaceId: null, archived: false, projectRoot: null,
-    currentRunId: "run", provider: "codex", runStatus: "running", rollupStatus: "active",
+    currentRunId: "run", provider: "codex", runStatus: "running", rollupStatus: "active", newestPendingApprovalId: null,
   };
   const child: ConversationSummary = { ...root, id: "child", parentId: "root", title: "Reviewer",
     capabilities: { canSend: false, canInterrupt: false, canArchive: false, canRoute: false, unavailableReason: "Recorded activity only." } };

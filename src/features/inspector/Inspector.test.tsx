@@ -52,7 +52,7 @@ const conversation: ConversationSummary = {
   capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, unavailableReason: null },
   id: "conversation-1", title: "Work", workspaceId: "workspace-1", archived: false,
   projectRoot: "/repo", routingProfile: "balanced", currentRunId: "run-1", provider: "codex", runStatus: "running",
-  rollupStatus: "active",
+  rollupStatus: "active", newestPendingApprovalId: null,
 };
 
 const providers: ProviderInstallation[] = [

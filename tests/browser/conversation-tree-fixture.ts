@@ -74,6 +74,7 @@ function summary(id: string, title: string, parentId: string | null, hasChildren
       : id === treeIds.old ? "run-old" : "run-0",
     provider: "codex" as const, runStatus,
     rollupStatus: runStatus === "running" ? "active" as const : "completed" as const,
+    newestPendingApprovalId: null,
   };
 }
 

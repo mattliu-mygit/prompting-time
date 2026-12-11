@@ -235,6 +235,26 @@ describe("All work and ⌘J", () => {
     expect(screen.getByRole("button", { name: "Hidden · 1" })).toBeInTheDocument();
   });
 
+  it("brings back a hidden chat when a new request arrives while it still waits", async () => {
+    const waiting = (newestPendingApprovalId: string) => createdConversation({
+      id: "first", title: "Evaluation rows", provider: "codex", runStatus: "waiting", rollupStatus: "needsAttention", currentRunId: "run-first", newestPendingApprovalId,
+    });
+    const list = vi.fn().mockResolvedValue({ items: [waiting("approval-1")], nextCursor: null });
+    const api = createApi({ listConversations: list, loadConversation: vi.fn().mockResolvedValue(waiting("approval-2")) });
+    const { store } = renderApp(api);
+    const needsYou = await screen.findByRole("tree", { name: "Needs you" });
+    fireEvent.click(within(needsYou).getByRole("button", { name: "Actions for Evaluation rows" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Hide" }));
+    await waitFor(() => expect(screen.queryByRole("tree", { name: "Needs you" })).not.toBeInTheDocument());
+    expect(JSON.parse(window.localStorage.getItem("prompting-time.needs-you-hidden")!)).toEqual([{ key: "first", plugin: null, version: "approval-1" }]);
+
+    // A child asks something new: the chat still waits, now on approval-2.
+    store.refreshConversation("first");
+    await waitFor(() => expect(within(screen.getByRole("tree", { name: "Needs you" })).getAllByRole("treeitem").map((row) => row.getAttribute("aria-label")))
+      .toEqual(["Evaluation rows, Codex, waiting for you"]));
+    await waitFor(() => expect(JSON.parse(window.localStorage.getItem("prompting-time.needs-you-hidden")!)).toEqual([]));
+  });
+
   it("forgets a hidden chat once it no longer waits, so it shows the next time it waits", async () => {
     window.localStorage.setItem("prompting-time.needs-you-hidden", JSON.stringify([{ key: "first", plugin: null, version: "" }, { key: "gone", plugin: null, version: "" }]));
     const answered = createdConversation({ id: "first", title: "Evaluation rows", provider: "codex", runStatus: "completed", rollupStatus: "completed", currentRunId: "run-first" });
@@ -2050,7 +2070,7 @@ function createdConversation(overrides: Partial<ConversationSummary> = {}): Conv
     parentId: null, hasChildren: false, summary: null,
     capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, unavailableReason: null },
     archived: false, projectRoot: "/tmp/synthetic-project", currentRunId: null, provider: null,
-    runStatus: null, rollupStatus: null,
+    runStatus: null, rollupStatus: null, newestPendingApprovalId: null,
     ...overrides,
   };
 }

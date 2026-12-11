@@ -1104,3 +1104,90 @@ async fn unified_conversation_migration_rejects_unrooted_ancestry_transactionall
         assert!(!columns.iter().any(|column| column.1 == "parent_id"));
     }
 }
+
+#[tokio::test]
+async fn overview_names_the_newest_pending_request_in_its_own_branch() {
+    let store = Store::open_in_memory().await.unwrap();
+    let (_, run, owners) = logical_tree(&store).await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = crate::app::PromptingTime::new(
+        store.clone(),
+        crate::router::Router::default(),
+        crate::workspace::WorkspaceManager::new(temp.path()),
+        vec![],
+    )
+    .unwrap();
+    let request = |agent: AgentId, request_id: &'static str| {
+        let store = store.clone();
+        async move {
+            store
+                .append_run_event(
+                    run.id,
+                    agent,
+                    ProviderEventRecord::approval_requested(
+                        ProviderId::Codex,
+                        request_id,
+                        "command execution",
+                        "workspace",
+                    ),
+                )
+                .await
+                .unwrap();
+            let id: String =
+                sqlx::query_scalar("SELECT id FROM approvals WHERE provider_request_id = ?")
+                    .bind(request_id)
+                    .fetch_one(&store.pool)
+                    .await
+                    .unwrap();
+            ApprovalId::from(parse_uuid("approval", &id).unwrap())
+        }
+    };
+    let newest = |id: ConversationId| {
+        let app = &app;
+        async move {
+            app.load_conversation_overview(id)
+                .await
+                .unwrap()
+                .newest_pending_approval_id
+        }
+    };
+    let (root, first, sibling, grandchild) = (owners[0].0, owners[1].0, owners[2].0, owners[3].0);
+    assert_eq!(newest(root).await, None);
+
+    let older = request(owners[3].1, "grandchild-request").await;
+    assert_eq!(newest(root).await, Some(older));
+    assert_eq!(newest(first).await, Some(older));
+    assert_eq!(newest(grandchild).await, Some(older));
+    assert_eq!(
+        newest(sibling).await,
+        None,
+        "a sibling's branch has no request"
+    );
+
+    // The later request is the newest even when the clock gives it an earlier time.
+    let newer = request(owners[2].1, "sibling-request").await;
+    sqlx::query("UPDATE approvals SET created_at = created_at - 60000 WHERE id = ?")
+        .bind(newer.to_string())
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(newest(root).await, Some(newer));
+    assert_eq!(newest(first).await, Some(older));
+    assert_eq!(newest(sibling).await, Some(newer));
+
+    store
+        .record_response_intent(
+            run.id,
+            owners[2].1,
+            "sibling-request",
+            ApprovalResolution::Approved,
+        )
+        .await
+        .unwrap();
+    store
+        .acknowledge_response_intent(run.id, owners[2].1, "sibling-request")
+        .await
+        .unwrap();
+    assert_eq!(newest(root).await, Some(older));
+    assert_eq!(newest(sibling).await, None);
+}

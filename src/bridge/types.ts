@@ -214,6 +214,11 @@ export type ConversationSummary = {
 	provider: ProviderId | null,
 	runStatus: RunStatus | null,
 	rollupStatus: RollupStatus | null,
+	/**
+	 *  The newest pending approval or question here or in a descendant. Needs you versions a
+	 *  waiting chat on it, so a new request brings back a chat the user hid.
+	 */
+	newestPendingApprovalId: string | null,
 };
 
 export type ConversationWorkspaceRequest = { kind: "projectless" } | { kind: "isolated"; path: string } | { kind: "direct"; path: string };

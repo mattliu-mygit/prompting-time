@@ -5,7 +5,7 @@ import type { ConversationSummary } from "../../bridge/types";
 import { effectiveConversationStatus, type ChildPageSnapshot, type EffectiveStatus, type SelectedPath } from "../../app/store";
 import { readPreference, savePreference } from "../../app/preferences";
 import { blockerKey, itemKey, type PluginBlocker, type PluginGroup, type StatusV2Blocker, type StatusV2Item, type StatusV2Work } from "../agents/statusV2";
-import { blockerVersion, inFilter, isHidden, itemVersion, narrowWork, needsYouEntries, type HiddenEntry, type NeedsYouFilter } from "./needsYou";
+import { blockerVersion, chatVersion, inFilter, isHidden, itemVersion, narrowWork, needsYouEntries, type HiddenEntry, type NeedsYouFilter } from "./needsYou";
 import { providerNames } from "../../bridge/providerNames";
 
 type Props = {
@@ -243,7 +243,7 @@ export function AllWork(props: Props) {
     };
     const filter = props.filter;
     const hidden = props.hidden;
-    const chatHidden = (chat: ConversationSummary) => isHidden(hidden, chat.id, "");
+    const chatHidden = (chat: ConversationSummary) => isHidden(hidden, chat.id, chatVersion(chat));
     // A waiting root the filter leaves out or the user hid shows with its project's chats.
     const groups = groupWork(props.conversations, (chat) => inFilter(filter, null) && !chatHidden(chat));
     const waitingChats = waitingRoots(props.conversations);
@@ -508,7 +508,7 @@ export function AllWork(props: Props) {
           <>
           <Show when={hideable}>
             <span class="work-entry-menu" onClick={(event) => event.stopPropagation()}>
-              <Menu label={`Actions for ${conversation().title}`} icon={<EllipsisIcon />} items={[HIDE_ITEM]} onSelect={() => props.onHide({ key: id, plugin: null, version: "" }, conversation().title)} />
+              <Menu label={`Actions for ${conversation().title}`} icon={<EllipsisIcon />} items={[HIDE_ITEM]} onSelect={() => props.onHide({ key: id, plugin: null, version: chatVersion(conversation()) }, conversation().title)} />
             </span>
           </Show>
           <Show when={expandable()}>

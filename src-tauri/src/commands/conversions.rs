@@ -120,6 +120,7 @@ impl From<ConversationOverview> for ConversationSummary {
             provider: value.run.as_ref().map(|run| run.provider.into()),
             run_status: value.run.as_ref().map(|run| run.status.into()),
             rollup_status: value.rollup_status.map(Into::into),
+            newest_pending_approval_id: value.newest_pending_approval_id.map(|id| id.to_string()),
         }
     }
 }
