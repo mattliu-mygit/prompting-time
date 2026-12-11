@@ -455,6 +455,17 @@ impl From<CoreApprovalRequestDetails> for ApprovalDetails {
             CoreApprovalRequestDetails::CommandExecution { command, cwd } => {
                 Self::CommandExecution { command, cwd }
             }
+            CoreApprovalRequestDetails::NetworkAccess {
+                host,
+                protocol,
+                command,
+                cwd,
+            } => Self::NetworkAccess {
+                host,
+                protocol,
+                command,
+                cwd,
+            },
             CoreApprovalRequestDetails::FileChange {
                 changes,
                 grant_root,

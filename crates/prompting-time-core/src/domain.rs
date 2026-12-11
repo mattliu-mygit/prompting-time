@@ -511,6 +511,13 @@ pub enum ApprovalRequestDetails {
         command: Option<String>,
         cwd: Option<String>,
     },
+    /// A command asks to reach `host` over `protocol`, as Codex sends it, such as `https`.
+    NetworkAccess {
+        host: String,
+        protocol: String,
+        command: Option<String>,
+        cwd: Option<String>,
+    },
     FileChange {
         changes: Vec<FileChangeApprovalDetail>,
         grant_root: Option<String>,

@@ -96,7 +96,7 @@ export type ApprovalDetailSnapshot = {
 	truncated: boolean,
 };
 
-export type ApprovalDetails = { kind: "commandExecution"; command: string | null; cwd: string | null } | { kind: "fileChange"; changes: FileChange[]; grantRoot: string | null; reason: string | null } | { kind: "permissionProfile"; cwd: string; profile: PermissionProfile };
+export type ApprovalDetails = { kind: "commandExecution"; command: string | null; cwd: string | null } | { kind: "networkAccess"; host: string; protocol: string; command: string | null; cwd: string | null } | { kind: "fileChange"; changes: FileChange[]; grantRoot: string | null; reason: string | null } | { kind: "permissionProfile"; cwd: string; profile: PermissionProfile };
 
 export type ApprovalListKind = "pending" | "history";
 

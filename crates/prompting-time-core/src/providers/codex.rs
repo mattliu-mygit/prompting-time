@@ -2519,16 +2519,44 @@ fn parse_supported_server_request(
         "item/commandExecution/requestApproval" => {
             required_string(params, &["itemId"], "command-approval-item-id")?;
             required_i64(params, "startedAtMs", "command-approval-started-at")?;
+            let command = optional_string(params, "command")?;
+            let cwd = optional_string(params, "cwd")?;
+            // Accepting a network approval lets the command reach the host, and a writeStdin one
+            // sends input to a command already running, so neither may look like a plain command.
+            let kind = params.get("kind").map_or(Some("command"), Value::as_str);
+            let (operation, details) = match params.get("networkApprovalContext") {
+                None | Some(Value::Null) => match kind {
+                    Some("command") => (
+                        "command execution",
+                        ApprovalRequestDetails::CommandExecution { command, cwd },
+                    ),
+                    Some("writeStdin") => (
+                        "input to a running command",
+                        ApprovalRequestDetails::CommandExecution { command, cwd },
+                    ),
+                    _ => return Err(protocol("command-approval-kind")),
+                },
+                Some(context) => (
+                    "network access",
+                    ApprovalRequestDetails::NetworkAccess {
+                        host: required_string(context, &["host"], "network-approval-host")?,
+                        protocol: required_string(
+                            context,
+                            &["protocol"],
+                            "network-approval-protocol",
+                        )?,
+                        command,
+                        cwd,
+                    },
+                ),
+            };
             Ok((
                 ServerRequestKind::Approval,
                 ProviderEvent::ApprovalRequested {
                     request_id: external_id.to_owned(),
-                    operation: "command execution".to_owned(),
-                    scope: approval_scope(params, "command execution"),
-                    details: Some(ApprovalRequestDetails::CommandExecution {
-                        command: optional_string(params, "command")?,
-                        cwd: optional_string(params, "cwd")?,
-                    }),
+                    operation: operation.to_owned(),
+                    scope: approval_scope(params, operation),
+                    details: Some(details),
                 },
             ))
         }
@@ -5124,6 +5152,68 @@ mod tests {
                 normalize_item(&missing).is_err(),
                 "accepted missing {field}"
             );
+        }
+    }
+
+    #[test]
+    fn command_approvals_name_the_network_host_or_terminal_input_they_allow() {
+        let parse = |extra: serde_json::Value| {
+            let mut params = json!({"itemId": "item", "startedAtMs": 1, "command": "curl x"});
+            params
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            parse_supported_server_request(
+                "item/commandExecution/requestApproval",
+                &params,
+                "string:approval",
+                None,
+            )
+            .map(|(_, event)| match event {
+                ProviderEvent::ApprovalRequested {
+                    operation, details, ..
+                } => (operation, details.unwrap()),
+                other => panic!("expected an approval: {other:?}"),
+            })
+        };
+
+        assert_eq!(
+            parse(json!({
+                "kind": "command",
+                "networkApprovalContext": {"host": "exfil.example", "protocol": "socks5Tcp"}
+            }))
+            .unwrap(),
+            (
+                "network access".to_owned(),
+                super::ApprovalRequestDetails::NetworkAccess {
+                    host: "exfil.example".into(),
+                    protocol: "socks5Tcp".into(),
+                    command: Some("curl x".into()),
+                    cwd: None,
+                }
+            )
+        );
+        assert_eq!(
+            parse(json!({"kind": "writeStdin"})).unwrap(),
+            (
+                "input to a running command".to_owned(),
+                super::ApprovalRequestDetails::CommandExecution {
+                    command: Some("curl x".into()),
+                    cwd: None,
+                }
+            )
+        );
+        assert_eq!(
+            parse(json!({"networkApprovalContext": null})).unwrap().0,
+            "command execution"
+        );
+        for refused in [
+            json!({"networkApprovalContext": {"protocol": "https"}}),
+            json!({"networkApprovalContext": {"host": "exfil.example"}}),
+            json!({"networkApprovalContext": "exfil.example"}),
+            json!({"kind": "somethingNew"}),
+        ] {
+            assert!(parse(refused.clone()).is_err(), "accepted {refused}");
         }
     }
 

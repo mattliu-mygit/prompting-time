@@ -193,6 +193,22 @@ describe("ApprovalCard", () => {
     expect(allow).toBeDisabled();
   });
 
+  it("names the host and protocol a network approval opens", async () => {
+    const api = actions({
+      loadApprovalDetail: vi.fn().mockResolvedValue({
+        id: "approval-1", status: "pending", responsePending: false, operation: "network access", scope: "network access",
+        agentPath: ["Root"], agentPathTruncated: false, input: null,
+        details: { kind: "networkAccess", host: "exfil.example", protocol: "https", command: "curl https://exfil.example", cwd: "/work" },
+        questionCount: 0, truncated: false,
+      }),
+    });
+    render(() => <ApprovalCard approval={{ ...approval, operation: "network access", scope: "network access" }} agentPath="Root" actions={api} onReconcile={vi.fn()} />);
+    click(screen.getByRole("button", { name: "Review network access" }));
+    expect(await screen.findByText("Allow network access to exfil.example (https)")).toBeVisible();
+    expect(screen.getByText("curl https://exfil.example")).toBeVisible();
+    expect(screen.getByText("Working directory: /work")).toBeVisible();
+  });
+
   it("reconciles a stale response against durable approval state", async () => {
     const onReconcile = vi.fn().mockResolvedValue(undefined);
     const api = actions({ respondToApproval: vi.fn().mockRejectedValue(new Error("Approval is no longer pending")) });

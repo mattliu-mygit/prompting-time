@@ -259,6 +259,18 @@ function ApprovalOperation(props: { detail: ApprovalDetailSnapshot }) {
           );
         }}
       </Match>
+      <Match when={props.detail.details?.kind === "networkAccess" && props.detail.details}>
+        {(operation) => {
+          const network = () => operation() as Extract<NonNullable<ApprovalDetailSnapshot["details"]>, { kind: "networkAccess" }>;
+          return (
+            <div class="operation-detail">
+              <p>Allow network access to {network().host} ({network().protocol})</p>
+              <Show when={network().command}><code>{network().command}</code></Show>
+              <Show when={network().cwd}><small>Working directory: {network().cwd}</small></Show>
+            </div>
+          );
+        }}
+      </Match>
       <Match when={props.detail.details?.kind === "fileChange" && props.detail.details}>
         {(operation) => {
           const change = () => operation() as Extract<NonNullable<ApprovalDetailSnapshot["details"]>, { kind: "fileChange" }>;

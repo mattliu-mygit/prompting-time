@@ -489,6 +489,12 @@ pub enum ApprovalDetails {
         command: Option<String>,
         cwd: Option<String>,
     },
+    NetworkAccess {
+        host: String,
+        protocol: String,
+        command: Option<String>,
+        cwd: Option<String>,
+    },
     FileChange {
         changes: Vec<FileChange>,
         grant_root: Option<String>,
