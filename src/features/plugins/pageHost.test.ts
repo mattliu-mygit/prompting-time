@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { PluginActionRequest, PluginActionResult } from "../../bridge/types";
+import type { PluginActionRequest, PluginActionResult, PluginSnapshot } from "../../bridge/types";
 import { actionResult, fixtureV2Plugin, fixtureV2Status } from "../../test/plugins";
 import type { ConfirmOutcome } from "../agents/ConfirmActionDialog";
 import { createPageHost } from "./pageHost";
@@ -8,6 +8,7 @@ import { callArgsRefusal, MAX_CALL_ARGS, MAX_CALL_ARGS_LENGTH, MAX_CALLS_IN_FLIG
 const call = (id: number, action: string, args: string[] = []) => ({ version: 2, type: "call", id, action, args });
 const openUrl = (id: number, url: string) => ({ version: 2, type: "open_url", id, url });
 const openFile = (id: number, path: string) => ({ version: 2, type: "open_file", id, path });
+const start = (id: number) => ({ version: 2, type: "start", id });
 
 function setup(
   confirm: (action: string, args: readonly string[]) => Promise<ConfirmOutcome> = async () => ({ stage: "run", result: actionResult({ stdout: "deleted\n" }) }),
@@ -40,14 +41,15 @@ function setup(
     if (request.path.includes("outside")) throw new Error(`${request.path} is outside the folders Fixture runs's manifest lists in page.open_files, so Prompting Time did not open it.`);
     if (request.path.includes("thrown-value")) throw "not an Error";
   });
+  const started = vi.fn<(request: { plugin: string }) => Promise<PluginSnapshot>>(async () => fixtureV2Plugin());
   const host = createPageHost({
     plugin: () => fixtureV2Plugin({ openUrls }),
-    actions: { pluginRequest, savePluginSettings: vi.fn(), openUrl: opened, openPluginFile: openedFile },
+    actions: { pluginRequest, savePluginSettings: vi.fn(), openUrl: opened, openPluginFile: openedFile, startPlugin: started },
     post: (message) => posted.push(message),
     confirm: confirmSpy,
   });
   return {
-    host, posted, pluginRequest, confirm: confirmSpy, opened, openedFile,
+    host, posted, pluginRequest, confirm: confirmSpy, opened, openedFile, started,
     /** Ends every call that hangs now. */
     release: () => hanging.splice(0).forEach((end) => end()),
     /** Ends the oldest call that hangs. */
@@ -67,6 +69,7 @@ describe("page protocol 2 messages", () => {
     expect(readPageMessage(call(2, "status"))).toEqual(call(2, "status"));
     expect(readPageMessage(openUrl(3, "https://github.com/"))).toEqual(openUrl(3, "https://github.com/"));
     expect(readPageMessage(openFile(4, "/state/runs/1.png"))).toEqual(openFile(4, "/state/runs/1.png"));
+    expect(readPageMessage(start(5))).toEqual(start(5));
   });
 
   it("refuses a message that does not fit", () => {
@@ -102,6 +105,11 @@ describe("page protocol 2 messages", () => {
       { ...openFile(1, "/state/runs/1.png"), id: "1" },
       { ...openFile(1, "/state/runs/1.png"), path: ["/state/runs/1.png"] },
       { version: 2, type: "open_file", id: 1, url: "/state/runs/1.png" },
+      { version: 2, type: "start" },
+      { ...start(1), id: "1" },
+      // A page starts only its own plugin's start command, so start takes no plugin or command.
+      { ...start(1), plugin: "other" },
+      { ...start(1), command: ["bin/run"] },
     ]) {
       expect(readPageMessage(message), JSON.stringify(message)?.slice(0, 80)).toBeNull();
     }
@@ -384,6 +392,38 @@ describe("the page host", () => {
     ]);
     expect(page.pluginRequest).not.toHaveBeenCalled();
     expect(page.opened).not.toHaveBeenCalled();
+  });
+
+  it("starts the page's own plugin and answers null while its start command runs, or why it did not start", async () => {
+    const page = setup();
+    page.started
+      .mockResolvedValueOnce(fixtureV2Plugin({ process: { kind: "started", pid: 77 } }))
+      .mockResolvedValueOnce(fixtureV2Plugin({ process: { kind: "runningElsewhere", pid: 9 } }))
+      .mockResolvedValueOnce(fixtureV2Plugin({ process: { kind: "notRunning", exit: null }, prerequisites: [{ command: "gh", purpose: "Reads pull requests.", needed: true, path: null }] }))
+      .mockResolvedValueOnce(fixtureV2Plugin({ process: { kind: "notRunning", exit: { code: 127, output: "bin/run: not found\n" } } }))
+      .mockRejectedValueOnce(new Error("Prompting Time is quitting."));
+    for (const id of [1, 2, 3, 4, 5]) await page.send(start(id));
+    expect(page.started.mock.calls).toEqual(Array.from({ length: 5 }, () => [{ plugin: "fixture-runs" }]));
+    expect(page.posted).toEqual([
+      { version: 2, type: "result", reply_to: 1, json: null },
+      { version: 2, type: "result", reply_to: 2, json: null },
+      { version: 2, type: "error", reply_to: 3, message: "Prompting Time did not start Fixture runs: Missing gh." },
+      { version: 2, type: "error", reply_to: 4, message: "Prompting Time did not start Fixture runs: Exited with code 127." },
+      { version: 2, type: "error", reply_to: 5, message: "Prompting Time is quitting." },
+    ]);
+    expect(page.pluginRequest).not.toHaveBeenCalled();
+  });
+
+  it("sends a page that loads again no answer to a start its last load asked for", async () => {
+    let end: () => void = () => {};
+    const page = setup();
+    page.started.mockImplementationOnce(() => new Promise((resolve) => (end = () => resolve(fixtureV2Plugin()))));
+    await page.send({ version: 2, type: "ready" });
+    await page.send(start(1));
+    await page.send({ version: 2, type: "ready" });
+    end();
+    for (let round = 0; round < 10; round += 1) await Promise.resolve();
+    expect(page.posted.filter((message) => "reply_to" in message)).toEqual([]);
   });
 
   it("sends the opened route once the page is ready, and again when it loads again", async () => {

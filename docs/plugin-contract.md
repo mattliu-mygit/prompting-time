@@ -42,8 +42,8 @@ after a burst of more than 100 files, it says instead that anything may have cha
   shows it: `/bin/sh /…/bin/whooper-run`. A lock whose process ended, or whose process ID now
   belongs to another program, is stale; the start command should apply the same rule to a lock it
   finds and take a stale one over.
-- When Prompting Time opens, installs the plugin, or the user chooses Start, it starts the start
-  command unless the lock is held, a needed prerequisite is missing, or `get-settings` fails.
+- When Prompting Time opens, installs the plugin, the user chooses Start, or the plugin's page sends
+  `start`, it starts the start command unless the lock is held, a needed prerequisite is missing, or `get-settings` fails.
   It does not stop or restart a copy it did not start, such as one started from a terminal.
 - The start command's output goes to `<Application Support>/plugins/<name>.log`, which each start
   empties. The Logs tab shows its last 256 KiB.
@@ -150,6 +150,19 @@ another kind could run it, as a .command file runs in Terminal. SVG is left out:
 often a browser, which runs an SVG's scripts. The page gets `result` with `json: null` once macOS
 has the file, or `error` with the reason. A Prompting Time from before `open_file` drops the
 message without an answer, so a page should stop waiting after a few seconds.
+
+A page can ask Prompting Time to start its plugin's start command, such as from a Start button it
+shows when an action fails because the start command is not running, so Prompting Time stays the one
+that starts and stops it. The page sends `start {id}`, which names no plugin and no command:
+Prompting Time starts only the page's own plugin's start command, under the rules of
+[Start command and run lock](#start-command-and-run-lock), as the user's Start does, and does
+nothing while it runs. The page gets `result` with `json: null` once it runs, whether Prompting Time
+started it now or before or another copy holds the lock, or `error` with why it did not start, such
+as `Prompting Time did not start Whooper: Missing gh.` A `result` says the process started, not that
+it took its run lock yet, so a page that next runs an action that needs the lock should retry that
+action for a few seconds. Send `start` only when the user asks for it, since it also starts a plugin
+the user stopped. A Prompting Time from before `start` drops the message without an answer, so a
+page should stop waiting after a few seconds.
 
 Prompting Time shows light or dark, as the user chose in Appearance or as macOS is. Once the page
 sends `ready`, and again each time that changes, the page gets `theme {mode}`, where `mode` is

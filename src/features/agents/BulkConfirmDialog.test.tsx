@@ -21,7 +21,7 @@ const idOf = (sent: PluginActionRequest) => sent.args[1]!;
 function renderBulk(answer: (sent: PluginActionRequest) => PluginActionResult = (sent) => (sent.confirmedFingerprint === null ? preview(idOf(sent)) : actionResult({ stdout: "deleted\n" }))) {
   const pluginRequest = vi.fn(async (sent: PluginActionRequest) => answer(sent));
   const onClose = vi.fn();
-  const { unmount } = render(() => <BulkConfirmDialog plugin={fixtureV2Plugin()} action="delete" items={ITEMS} actions={{ pluginRequest, savePluginSettings: vi.fn(), openUrl: vi.fn(), openPluginFile: vi.fn() }} onClose={onClose} />);
+  const { unmount } = render(() => <BulkConfirmDialog plugin={fixtureV2Plugin()} action="delete" items={ITEMS} actions={{ pluginRequest, savePluginSettings: vi.fn(), openUrl: vi.fn(), openPluginFile: vi.fn(), startPlugin: vi.fn() }} onClose={onClose} />);
   const calls = () => pluginRequest.mock.calls.map(([sent]) => [idOf(sent), sent.confirmedFingerprint]);
   return { pluginRequest, onClose, calls, unmount };
 }

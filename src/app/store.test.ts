@@ -779,6 +779,22 @@ describe("app store", () => {
     await expect(store.stopPlugin("whooper")).rejects.toThrow("did not start");
   });
 
+  it("starts a plugin for its page, showing the new snapshot in the window too", async () => {
+    const fake = createFakeApi();
+    const started = fixturePlugin({ process: { kind: "started", pid: 77 } });
+    fake.api.listPlugins = vi.fn().mockResolvedValue([fixturePlugin({ process: { kind: "notRunning", exit: null } })]);
+    fake.api.pluginRequest = vi.fn().mockResolvedValue(actionResult({ stdout: JSON.stringify(fixtureStatus()) }));
+    fake.api.startPlugin = vi.fn().mockResolvedValue(started);
+    const store = createAppStore(fake.api);
+    await store.initialize();
+    await waitFor(() => expect(store.getSnapshot().plugins.loaded).toBe(true));
+
+    fake.api.listPlugins = vi.fn().mockResolvedValue([started]);
+    await expect(store.pluginActions.startPlugin({ plugin: "whooper" })).resolves.toEqual(started);
+    expect(fake.api.startPlugin).toHaveBeenCalledExactlyOnceWith({ plugin: "whooper" });
+    expect(store.getSnapshot().plugins.items[0]!.process).toEqual({ kind: "started", pid: 77 });
+  });
+
   it("keeps a failed status and unavailable plugins from stopping the conversations", async () => {
     const fake = createFakeApi();
     fake.api.listPlugins = vi.fn().mockResolvedValue([fixturePlugin()]);

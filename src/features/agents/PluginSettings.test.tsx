@@ -14,7 +14,7 @@ function renderSettings(plugin: PluginSnapshot = fixturePlugin(), settings: unkn
     return actionResult({ stdout: JSON.stringify(printed) });
   });
   const savePluginSettings = vi.fn<(request: SavePluginSettingsRequest) => Promise<PluginActionResult>>();
-  render(() => <PluginSettings plugin={plugin} status={undefined} actions={{ pluginRequest, savePluginSettings, openUrl: vi.fn(), openPluginFile: vi.fn() }} />);
+  render(() => <PluginSettings plugin={plugin} status={undefined} actions={{ pluginRequest, savePluginSettings, openUrl: vi.fn(), openPluginFile: vi.fn(), startPlugin: vi.fn() }} />);
   return { pluginRequest, savePluginSettings, print: (next: unknown) => { printed = next; } };
 }
 

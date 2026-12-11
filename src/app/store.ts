@@ -117,8 +117,8 @@ export type ConversationActions = Pick<
 
 export type AppActions = ConversationActions & Pick<AppApi, "listRunAudits" | "loadRunAudit">;
 
-/** What a plugin's screens run: its actions, saving its settings, and opening a URL or file its page may open. */
-export type PluginActions = Pick<AppApi, "pluginRequest" | "savePluginSettings" | "openUrl" | "openPluginFile">;
+/** What a plugin's screens run: its actions, saving its settings, opening a URL or file its page may open, and starting it for its page. */
+export type PluginActions = Pick<AppApi, "pluginRequest" | "savePluginSettings" | "openUrl" | "openPluginFile" | "startPlugin">;
 
 /** What a background agent's controls run besides its actions: stop, start, its log, and reading its status again. */
 export type AgentControls = Pick<AppStore, "stopPlugin" | "startPlugin" | "readPluginLog" | "refreshPlugins">;
@@ -542,6 +542,13 @@ export function createAppStore(api: AppApi): AppStore {
       stopped = true;
       stopListening?.();
     };
+  }
+
+  /** Starts the plugin's start command unless it runs, from Start or the plugin's page, and shows the new snapshot. */
+  async function startPlugin(request: { plugin: string }): Promise<PluginSnapshot> {
+    const started = await api.startPlugin(request);
+    replacePlugin(started);
+    return started;
   }
 
   async function installPlugin(source: PluginSource): Promise<PluginSnapshot> {
@@ -1074,7 +1081,9 @@ export function createAppStore(api: AppApi): AppStore {
       return () => pluginFilesListeners.delete(listener);
     },
     stopPlugin: async (plugin) => replacePlugin(await api.stopPlugin({ plugin })),
-    startPlugin: async (plugin) => replacePlugin(await api.startPlugin({ plugin })),
+    startPlugin: async (plugin) => {
+      await startPlugin({ plugin });
+    },
     readPluginLog: (plugin) => api.readPluginLog({ plugin }),
     refreshPlugins: () => requestPluginRefresh(),
     updateMenuBar,
@@ -1125,6 +1134,7 @@ export function createAppStore(api: AppApi): AppStore {
       savePluginSettings: api.savePluginSettings,
       openUrl: api.openUrl,
       openPluginFile: api.openPluginFile,
+      startPlugin,
     },
   };
 }

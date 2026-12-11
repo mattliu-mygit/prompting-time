@@ -2,6 +2,7 @@ import type { ThemeMode } from "solid-ditto";
 import type { PluginActions } from "../../app/store";
 import { PLUGIN_ACTION_OUTPUT_LIMIT, type PluginActionResult, type PluginSnapshot } from "../../bridge/types";
 import type { ConfirmOutcome } from "../agents/ConfirmActionDialog";
+import { describeAgent } from "../agents/status";
 import { callArgsRefusal, MAX_CALLS_IN_FLIGHT, MAX_CALLS_QUEUED, PROTOCOL_VERSION, readPageMessage, type ActionFailure, type ActionStage, type HostMessage, type HostUpdate } from "./protocol";
 
 export type PageHostOptions = {
@@ -49,8 +50,8 @@ function messageFor(reason: unknown): string {
  * Prompting Time's side of a page of protocol 2. A call runs only an action the manifest
  * declares, with the page's arguments after the action's own command; an action marked confirm
  * runs only through the confirmation, which previews it with `--print` and runs it with the
- * fingerprint the user confirmed. The page hears which route the user opened, which files
- * changed, and whether Prompting Time shows light or dark.
+ * fingerprint the user confirmed. A start starts only the page's own plugin. The page hears which
+ * route the user opened, which files changed, and whether Prompting Time shows light or dark.
  */
 export function createPageHost(options: PageHostOptions): PageHost {
   let ready = false;
@@ -90,6 +91,17 @@ export function createPageHost(options: PageHostOptions): PageHost {
       throw new Error(`${plugin.title}'s manifest does not list ${url.origin} in page.open_urls, so Prompting Time did not open it.`);
     }
     await options.actions.openUrl(url.href);
+    return null;
+  }
+
+  /**
+   * Starts the page's own plugin's start command as the user's Start does, which does nothing while
+   * it runs. Answers null once it runs, started here or elsewhere, and refuses with why it did not
+   * start, in the words of the plugin's row, such as "Missing gh".
+   */
+  async function startPlugin(): Promise<null> {
+    const plugin = await options.actions.startPlugin({ plugin: options.plugin().name });
+    if (plugin.process.kind === "notRunning") throw new Error(`Prompting Time did not start ${plugin.title}: ${describeAgent(plugin, undefined).meta}.`);
     return null;
   }
 
@@ -180,6 +192,13 @@ export function createPageHost(options: PageHostOptions): PageHost {
         options.actions.openPluginFile({ plugin: options.plugin().name, path: message.path }).then(
           () => answer(asked, { type: "result", reply_to: message.id, json: null }),
           (reason) => answer(asked, { type: "error", reply_to: message.id, message: reason instanceof Error ? reason.message : "Prompting Time could not open the file." }),
+        );
+        return;
+      }
+      if (message.type === "start") {
+        startPlugin().then(
+          (json) => answer(asked, { type: "result", reply_to: message.id, json }),
+          (reason) => answer(asked, { type: "error", reply_to: message.id, message: reason instanceof Error ? reason.message : "Prompting Time could not start the plugin." }),
         );
         return;
       }

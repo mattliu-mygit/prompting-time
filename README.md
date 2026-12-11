@@ -455,6 +455,10 @@ checks, starts, and stops them, and the window shows them.
   and opens it only when it is a regular file inside one of the manifest's `page.open_files`,
   folders of the plugin's state folder such as `"open_files": ["runs"]`, and ends in an image or
   PDF extension (not SVG); it answers as for `open_url`.
+  It may send `start {id}` to start its own plugin's start command as Start does, unless it runs;
+  the message names no plugin or command. Prompting Time answers `result {reply_to, json: null}`
+  once it runs, here or elsewhere, or an `error {reply_to, message}` with why it did not start,
+  such as a missing program.
 - **Status format 2.** A plugin whose manifest has a `status` key, `{"format": 2, "groups": [{"id",
   "title", "needs_you", "order"}], "item_actions": [...]}`, prints the format in
   [`docs/plugin-status-v2.schema.json`](docs/plugin-status-v2.schema.json) from its `status` action:

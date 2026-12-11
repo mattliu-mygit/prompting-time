@@ -10,7 +10,9 @@
  * `result` (json null) or `error`, with the message's `id` as `reply_to`; `open_file`, which opens
  * the image or PDF at the absolute `path` in the Mac's default app for it, such as Preview, when it
  * lies in a folder of the plugin's state folder that the manifest's `page.open_files` names, and
- * answers as `open_url` does; and `call`, which runs one of the manifest's
+ * answers as `open_url` does; `start`, which starts the page's own plugin's start command as the
+ * user's Start does, unless it runs, and answers with `result` (json null) once it runs, here or
+ * elsewhere, or `error` with why it did not start; and `call`, which runs one of the manifest's
  * actions with `args` after the action's own command. Prompting Time confirms first when the
  * action is marked `confirm`, and answers with `result` (what the action printed, as JSON when it
  * is JSON, else as text) or `error`, each with the call's `id` as `reply_to`. A `result` holds the
@@ -50,7 +52,8 @@ export type PageMessage =
   | { version: typeof PROTOCOL_VERSION; type: "ready" }
   | { version: typeof PROTOCOL_VERSION; type: "call"; id: number; action: string; args: string[] }
   | { version: typeof PROTOCOL_VERSION; type: "open_url"; id: number; url: string }
-  | { version: typeof PROTOCOL_VERSION; type: "open_file"; id: number; path: string };
+  | { version: typeof PROTOCOL_VERSION; type: "open_file"; id: number; path: string }
+  | { version: typeof PROTOCOL_VERSION; type: "start"; id: number };
 
 /**
  * How far a call that failed got: "cancelled" when the user cancelled the confirmation, "preview"
@@ -83,6 +86,7 @@ const MESSAGE_FIELDS: Record<PageMessage["type"], readonly string[]> = {
   call: ["version", "type", "id", "action", "args"],
   open_url: ["version", "type", "id", "url"],
   open_file: ["version", "type", "id", "path"],
+  start: ["version", "type", "id"],
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -117,5 +121,6 @@ export function readPageMessage(data: unknown): PageMessage | null {
   if (data.type === "call" && !(Number.isSafeInteger(data.id) && typeof data.action === "string" && data.action !== "" && isStrings(data.args))) return null;
   if (data.type === "open_url" && !(Number.isSafeInteger(data.id) && typeof data.url === "string")) return null;
   if (data.type === "open_file" && !(Number.isSafeInteger(data.id) && typeof data.path === "string")) return null;
+  if (data.type === "start" && !Number.isSafeInteger(data.id)) return null;
   return data as unknown as PageMessage;
 }
