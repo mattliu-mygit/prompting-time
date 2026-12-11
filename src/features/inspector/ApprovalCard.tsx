@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Match, Show, Switch, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, For, Match, Show, Switch, untrack } from "solid-js";
 import { Button } from "solid-ditto";
 import { ApprovalCard as ApprovalFrame } from "solid-ditto/chat";
 import type {
@@ -302,6 +302,8 @@ function QuestionField(props: {
 }) {
   const answerable = () => props.choicesComplete && (props.question.options === null || props.question.options.length > 0 || props.question.isOther);
   const acceptsFreeText = () => answerable() && (props.question.options === null || props.question.isOther);
+  // Every card numbers its questions from question-1, so the ID alone would join another card's radios.
+  const group = createUniqueId();
   return (
     <fieldset class="approval-question" disabled={props.disabled}>
       <legend>{props.question.header}</legend>
@@ -310,7 +312,7 @@ function QuestionField(props: {
         <For each={props.question.options ?? []}>
           {(option) => (
             <label>
-              <input type="radio" name={props.question.id} value={option.label} checked={props.value === option.label} onChange={() => props.onChange(option.label)} />
+              <input type="radio" name={group} value={option.label} checked={props.value === option.label} onChange={() => props.onChange(option.label)} />
               <span><strong>{option.label}</strong> — {option.description}</span>
             </label>
           )}

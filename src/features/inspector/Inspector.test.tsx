@@ -246,6 +246,33 @@ describe("ApprovalCard", () => {
     }));
   });
 
+  it("keeps each card's choice when two cards ask a question with the same ID", async () => {
+    const question = { id: "question-1", header: "Choice", question: "Which one?", options: [{ label: "Alpha", description: "First" }, { label: "Beta", description: "Second" }], isOther: false, isSecret: false, truncated: false };
+    const api = actions({
+      loadApprovalDetail: vi.fn(async ({ approvalId }: { approvalId: string }) => ({
+        id: approvalId, status: "pending" as const, responsePending: false, operation: approvalId, scope: "This request", input: null,
+        agentPath: ["Root"], agentPathTruncated: false, details: null, questionCount: 1, truncated: false,
+      })),
+      loadApprovalQuestions: vi.fn().mockResolvedValue({ items: [question], totalCount: 1, nextCursor: null }),
+    });
+    render(() => (
+      <>
+        <ApprovalCard approval={{ ...approval, id: "first", operation: "first" }} actions={api} onReconcile={vi.fn()} />
+        <ApprovalCard approval={{ ...approval, id: "second", operation: "second" }} actions={api} onReconcile={vi.fn()} />
+      </>
+    ));
+    click(screen.getByRole("button", { name: "Review first" }));
+    click(screen.getByRole("button", { name: "Review second" }));
+    await waitFor(() => expect(screen.getAllByRole("radio", { name: /Alpha/ })).toHaveLength(2));
+    const [firstAlpha, secondAlpha] = screen.getAllByRole("radio", { name: /Alpha/ });
+    const secondBeta = screen.getAllByRole("radio", { name: /Beta/ })[1]!;
+    click(firstAlpha!);
+    click(secondBeta);
+    expect(firstAlpha).toBeChecked();
+    expect(secondAlpha).not.toBeChecked();
+    expect(secondBeta).toBeChecked();
+  });
+
   it("coalesces repeated question-page disclosure and deduplicates durable question IDs", async () => {
     let resolveNextPage!: (page: {
       items: Array<{
