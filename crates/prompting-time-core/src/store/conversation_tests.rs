@@ -1333,6 +1333,59 @@ async fn archived_worktrees_stay_for_their_ttl_then_go_unless_changed_or_in_use(
 }
 
 #[tokio::test]
+async fn the_sweep_keeps_a_changed_worktree_in_place_without_moving_it() {
+    use crate::app::{ConversationRequest, ConversationWorkspace};
+    let temp = tempfile::tempdir().unwrap();
+    let (repository, store, app) = repository_and_app(temp.path()).await;
+    let mut request = ConversationRequest::projectless("changed");
+    request.workspace = ConversationWorkspace::Isolated(repository.clone());
+    let id = app.create_conversation(request).await.unwrap().id;
+    let workspace = store.load_workspace(id).await.unwrap();
+    std::fs::write(workspace.execution_path.join("notes.txt"), "keep me\n").unwrap();
+    app.archive(id).await.unwrap();
+    age_archived_chats(&store).await;
+
+    assert_eq!(app.remove_expired_worktrees().await.unwrap(), 0);
+
+    assert_eq!(
+        std::fs::read_to_string(workspace.execution_path.join("notes.txt")).unwrap(),
+        "keep me\n"
+    );
+    // The changes never left their folder, so a quit during the sweep can't strand them.
+    assert!(!temp.path().join("app-data/worktree-quarantine").exists());
+}
+
+#[tokio::test]
+async fn a_removed_worktree_whose_branch_could_not_be_deleted_is_recorded_as_removed() {
+    use crate::app::{ConversationRequest, ConversationWorkspace};
+    let temp = tempfile::tempdir().unwrap();
+    let (repository, store, app) = repository_and_app(temp.path()).await;
+    let mut request = ConversationRequest::projectless("clean");
+    request.workspace = ConversationWorkspace::Isolated(repository.clone());
+    let id = app.create_conversation(request).await.unwrap().id;
+    let workspace = store.load_workspace(id).await.unwrap();
+    app.archive(id).await.unwrap();
+    age_archived_chats(&store).await;
+    // A lock on the chat's branch, as a concurrent git gc or fetch holds, fails the branch's delete.
+    let lock = repository.join(format!(".git/refs/heads/prompting-time/{id}.lock"));
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    std::fs::write(&lock, "").unwrap();
+
+    assert_eq!(app.remove_expired_worktrees().await.unwrap(), 1);
+
+    assert!(!workspace.execution_path.exists());
+    let (removed_at, reason): (Option<i64>, Option<String>) = sqlx::query_as(
+        "SELECT worktree_removed_at, worktree_kept_reason FROM workspaces WHERE id = ?",
+    )
+    .bind(workspace.id.to_string())
+    .fetch_one(&store.pool)
+    .await
+    .unwrap();
+    assert!(removed_at.is_some(), "{reason:?}");
+    assert_eq!(reason, None);
+}
+
+#[tokio::test]
 async fn restoring_an_archived_chat_returns_it_with_its_worktree_and_stops_the_sweep() {
     use crate::app::{ConversationRequest, ConversationWorkspace};
     let temp = tempfile::tempdir().unwrap();

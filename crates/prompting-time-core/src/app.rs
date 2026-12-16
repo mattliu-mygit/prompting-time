@@ -652,8 +652,8 @@ impl PromptingTime {
     /// with their branches and base references, and returns how many it removed. It keeps a
     /// worktree with changes, commits of its own, or a running process, or one a chat that is not
     /// archived works in, and records why on its workspace. Each run checks the kept ones again,
-    /// running `git status` in each; if many kept worktrees make that slow, skip recently checked
-    /// ones.
+    /// running `git status` in each before moving anything; if many kept worktrees make that slow,
+    /// skip recently checked ones.
     pub async fn remove_expired_worktrees(&self) -> Result<usize, AppError> {
         let mut after = None;
         let mut removed = 0;
@@ -678,9 +678,27 @@ impl PromptingTime {
             } else {
                 let removal = async {
                     let lease = self.workspace_manager.lease(&workspace).await?;
+                    // `git status` in place first, so a worktree that stays never moves: removal
+                    // checks again from quarantine, and a quit during it would strand the changes.
+                    if let CleanupEligibility::Blocked(blocker) =
+                        self.workspace_manager.cleanup_eligibility(&lease).await?
+                    {
+                        return Err(WorkspaceError::RemovalBlocked { blocker });
+                    }
                     self.workspace_manager.remove_owned(&lease).await
                 };
-                removal.await.err().map(|error| error.to_string())
+                match removal.await {
+                    Ok(()) => None,
+                    // The folder went, though a step after it failed, such as deleting the
+                    // branch, which a concurrent git gc or fetch can lock: the worktree is removed.
+                    Err(_)
+                        if std::fs::symlink_metadata(&workspace.execution_path)
+                            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+                    {
+                        None
+                    }
+                    Err(error) => Some(error.to_string()),
+                }
             };
             if kept.is_none() {
                 removed += 1;

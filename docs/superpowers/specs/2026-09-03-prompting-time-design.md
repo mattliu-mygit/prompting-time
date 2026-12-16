@@ -118,15 +118,15 @@ app shutdown discards them. Successful send or steering clears the submitted
 version, never a newer edit or another conversation's draft. Switching away and
 back during a request must not bypass in-flight or ambiguous-retry protection.
 
-A shared searchable palette opens from Search or Command-K (Control-K also works).
+A shared searchable palette opens from Search or Command-K. Control is left to the text field, where macOS's Control-K deletes to the end of the line.
 It searches active conversation titles and project paths and exposes existing
 new-conversation, pane-toggle, and focus-message actions. It is not message-content
 search. Conversation selection focuses its composer when messaging is available;
 read-only views retain an accessible reading or navigation target. Cancellation
 restores the prior focus. Existing blocking dialogs and narrow inspector overlays retain
-keyboard priority. The palette is `@prompting-time/ui`'s CommandPalette, a Zag.js
+keyboard priority. The palette is `solid-ditto`'s CommandPalette, a Zag.js
 dialog over a listbox that matches every typed word, with our store actions; no
-parallel action framework or additional state library. Command-J (Control-J) opens
+parallel action framework or additional state library. Command-J opens
 the next entry Needs you lists, in list order, skipping hidden entries and keeping to its chosen chip. Both shortcuts are one
 window key listener.
 
@@ -553,7 +553,7 @@ it is the authoritative specification for this feature.
 
 Switching providers occurs only at a turn boundary. Steering an active turn stays with its current provider. To switch during active work, the user first interrupts the run.
 
-Interrupt-button and provider-switch confirmation is a portaled modal surface, `@prompting-time/ui`'s ConfirmDialog, which starts on the button that keeps the run going. While it is open, the complete application background is inert to pointer, keyboard, and assistive-technology navigation; interruption failures remain inside the active dialog, and closing it restores normal interaction and focus.
+Interrupt-button and provider-switch confirmation is a portaled modal surface, `solid-ditto`'s ConfirmDialog, which starts on the button that keeps the run going. While it is open, the complete application background is inert to pointer, keyboard, and assistive-technology navigation; interruption failures remain inside the active dialog, and closing it restores normal interaction and focus.
 
 The canonical conversation remains continuous, but each provider has its own native session. On a provider's first turn in a conversation, Prompting Time creates a native session and supplies a handoff capsule. When returning to an existing provider session, Prompting Time resumes it and supplies only canonical activity that session has not seen.
 

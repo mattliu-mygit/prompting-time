@@ -55,8 +55,8 @@ status. All work shows the roots waiting on you first, under "Needs you", then o
 folded "Chats · <project>" section per project and "Chats · no folder"; open a section
 by its heading, and it stays open after a reload. Needs you shows only while something
 needs you: without `?work=1`, no chat waits, so the sidebar has no Needs you. Combine it with a chat scenario, such as
-`?work=1&chat=reading`, for timeline content. Command-J (Control-J) moves to the next
-root waiting on you; Command-K (Control-K) opens the palette.
+`?work=1&chat=reading`, for timeline content. Command-J moves to the next
+root waiting on you; Command-K opens the palette; Control-K stays the text field's.
 
 The sections work like VS Code's sidebar panes: the folded ones' headings stack at the
 bottom of the sidebar, and the open ones share the space above them, each scrolling on its
@@ -300,7 +300,7 @@ The palette search input must receive focus. Escape restores the editor and its
 selection. Search for another synthetic conversation, press Enter, and verify its
 editor receives focus; returning through the palette restores the original draft.
 
-Check ArrowUp/ArrowDown selection, no results, and Control-K toggling as well.
+Check ArrowUp/ArrowDown selection, no results, and that Control-K leaves the palette alone.
 From Markdown preview, the Focus message command must restore editing without
 changing raw text. New chat must close the palette before focusing its first
 place; simulated creation focuses the new editor. Opening the narrow inspector
