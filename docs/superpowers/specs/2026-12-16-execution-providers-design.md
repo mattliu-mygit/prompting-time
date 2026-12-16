@@ -26,7 +26,8 @@ provider wraps CoreWeave's own SDK at a pinned version, and the products never s
   tests.
 - Configuration on the Mac: a default provider, overridden per product and per kind of job, such as
   Whooper reviews on CoreWeave while Asks stay local.
-- Local stays the default, and behaves exactly as today.
+- Local stays the default, and behaves exactly as today. Every job kind that can run on a provider
+  can still run locally, chosen by configuration.
 - Adding another cloud means writing another provider, with no release of the three products.
 - The products' existing safety rules hold on every provider: Whooper's agent has no GitHub login;
   Golem's tool-using calls reach only their model's API hosts; secrets never travel in command
@@ -62,6 +63,11 @@ These would make the project a failure even if it worked:
   2,000 concurrent sandboxes on Forge Pro, and network egress is granted per DNS name or address
   range at creation.
 - Prompting Time's plugin settings have no secret storage today.
+- Forge injects a sandbox's secrets as environment variables when it creates the sandbox, so every
+  process in it can read them; there is no way to give one command a secret the next can't see.
+- Access, checked 2026-12-16: the Forge API key in `~/.netrc` (`api.forge.coreweave.com`) created a
+  serverless sandbox, ready in 2.8 seconds, with `cwsandbox` 1.28.0. The `api.wandb.ai` key also
+  authenticates; W&B auth can't list runners, which only matters for CKS placement.
 - Whooper's example-org/example-monorepo setup script needs Flox, Go modules downloaded with Matt's login, Bun for the
   frontend, and MySQL and ClickHouse containers started with Docker.
 
@@ -122,7 +128,7 @@ same code.
 - `create`: an environment from an environment definition, with labels, a lifetime, and an
   idempotency key, so a retried create can't make a second environment; returns the environment's
   ID. A `from_snapshot` field creates it from a snapshot instead.
-- `exec`: runs a command (argv, folder, environment variables, secret references, timeout) and
+- `exec`: runs a command (argv, folder, environment variables, timeout) and
   streams stdout and stderr as notifications, with the exit code last. Optionally keeps stdin open
   so the product can write to it, which chats need. `cancel` stops a running command.
 - `put` and `get`: files and folders in and out, as tar streams, with size limits.
@@ -159,7 +165,9 @@ Golem per tool-using runtime.
 
 ### Secrets
 
-A job names secrets; it never carries their values. The provider resolves each name:
+A job names secrets; it never carries their values. Secrets belong to an environment: the provider
+resolves each name at `create`, and every command in that environment can read it. The provider
+resolves names this way:
 
 - `coreweave` resolves names in the Forge team's Secret Manager, which injects them when it creates
   the sandbox, so the value never passes through the Mac or the provider's messages.
@@ -168,6 +176,14 @@ A job names secrets; it never carries their values. The provider resolves each n
 A name the provider can't resolve fails `create` with kind `invalid`, naming the secret. Agent
 logins reach environments only this way: Devin's login token for Golem's calls and Whooper's
 reviews, an Anthropic or OpenAI key for Claude Code or Codex.
+
+**Secrets for setup only.** A secret that setup needs and the agent must not have, such as a GitHub
+token for downloading Go modules, goes in a separate setup environment: the job creates an
+environment with that secret, runs setup there, `snapshot`s the working folder, deletes it, and
+runs the agent in a new environment created from the snapshot, without the secret. Anything setup
+must leave for the agent, such as Go's module cache, has to live inside the snapshotted folder. A
+provider that can give one command a secret no other command sees could declare that capability
+later and skip the second environment; CoreWeave can't today.
 
 The provider's own credential (the Forge API key) lives in the macOS Keychain, which the provider
 reads; Prompting Time's settings page writes it there. It never goes in the config file.
@@ -187,6 +203,8 @@ team = "matt-forge-team"        # the Forge team whose secrets and billing it us
 review = "coreweave"            # Asks and swarms stay on the default
 
 [golem]
+draft_calls = "coreweave"
+judge_calls = "local"
 tool_calls = "coreweave"
 ```
 
@@ -226,11 +244,28 @@ path another.
 - A per-job "keep for debugging" switch skips the delete, and the job's log names the environment's
   ID and the command to delete it.
 
-### Phase 1: Golem's tool-using calls
+### Phase 1: Golem's experiment calls
 
-Today a step with `"tools": true` creates a warm Smol machine per provider and skill folder, and runs
-each call in a copy-on-write branch of it (`crates/golem/src/experiments/vm.rs`, `smol/machine.rs`).
-A `ProviderMachine` implements the same `Machine` trait over the contract:
+All of an experiment's model calls can move: draft calls, judge calls, and tool-using calls, each
+kind configured on its own (`draft_calls`, `judge_calls`, `tool_calls`), and each still able to run
+locally.
+
+**Draft and judge calls.** Today these run a model CLI on the Mac, each with an isolated `HOME`, an
+empty workspace, and tools denied (`crates/eval/src/judges/cli.rs`, one `Provider` variant per CLI
+holding its command, environment, cleanup, and answer parsing). On a provider, the experiment
+creates one warm environment per CLI from an environment definition with that CLI installed, whose
+network allows only the CLI's API hosts and whose secrets hold its login, and `snapshot`s it. Each
+call then runs in a new environment created from that snapshot: `put` the prompt and the isolated
+`HOME`'s files, `exec` the same command line it runs locally, `get` the answer and the transcript
+(for draft calls, which keep ATIF transcripts), then `delete`. The answer parsing and transcript
+conversion stay on the Mac, unchanged. A judge call is short, so a provider's create time is most
+of its cost; whether judges move by default is decided after measuring (2.8 seconds to ready on
+CoreWeave in the first check).
+
+**Tool-using calls.** Today a step with `"tools": true` creates a warm Smol machine per provider and
+skill folder, and runs each call in a copy-on-write branch of it
+(`crates/golem/src/experiments/vm.rs`, `smol/machine.rs`). A `ProviderMachine` implements the same
+`Machine` trait over the contract:
 
 - the warm machine: `create` from the runtime's environment definition, with the skill folder
   `put` in read-only and the model's API hosts as the network allowlist, then `snapshot`;
@@ -239,7 +274,8 @@ A `ProviderMachine` implements the same `Machine` trait over the contract:
 - the experiment's end: `delete` the warm machine and its snapshot.
 
 Golem's checks of the runtime (`check_runtime`) call `initialize` and `check`, and require snapshots
-and network allowlists. The daemon's startup sweep includes provider leftovers.
+and network allowlists. The daemon's startup sweep includes provider leftovers. An experiment's cost
+estimate (`experiments/cost.rs`) adds sandbox time when its calls run on a provider.
 
 ### Phase 2: Whooper's reviews
 
@@ -257,8 +293,11 @@ For a review configured to a provider, Whooper:
    environment.
 
 For example-org/example-monorepo, the environment needs Flox, Go, Bun, and MySQL and ClickHouse as `services` instead
-of Docker inside the sandbox, and its Go module downloads need a credential (a secret) where today
-they use Matt's login. Asks and swarms stay local unless configured otherwise.
+of Docker inside the sandbox. Its Go module downloads need a credential where today they use Matt's
+login: a read-only GitHub token, as a setup-only secret (see Secrets), so setup runs in its own
+environment and the agent's environment, made from setup's snapshot, never holds it. Matt chose to
+start with this and see what problems it hits; a prebuilt image holding the modules is the fallback.
+Asks and swarms stay local unless configured otherwise.
 
 ### Phase 3: Prompting Time's chats
 
