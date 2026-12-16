@@ -125,7 +125,7 @@ The interface is Solid 2.0 and TypeScript, built from the components in [Ditto](
 
 ## Runtime compatibility
 
-- The current development bundle is an Apple Silicon artifact. Its application binary declares macOS 11.0 as its deployment target; that inspection is not a blanket compatibility claim for every macOS 11+ machine.
+- The current development bundle is an Apple Silicon artifact. It requires macOS 14.5 or newer (`minimumSystemVersion`), whose WebKit is the first with CSS `light-dark()`, which solid-ditto's status and code colors use.
 - Public CI builds on a macOS 15 runner. The locally inspected release artifact is Apple Silicon; Intel and universal bundles have not been locally built or tested.
 
 ## Development prerequisites

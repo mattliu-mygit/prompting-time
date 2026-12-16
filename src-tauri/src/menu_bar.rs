@@ -63,17 +63,14 @@ impl MenuBar {
                 current.tray.set_menu(Some(menu))?;
                 if alert(&current.request) != alert(&request) {
                     // set_icon alone would draw the new image as a plain one, not a template.
-                    current
-                        .tray
-                        .set_icon_with_as_template(Some(icon(&request)), true)?;
+                    current.tray.set_icon_templated(Some(icon(&request)))?;
                 }
                 current.tray.set_tooltip(Some(tooltip(&request)))?;
                 current.request = request;
             }
             None => {
                 let tray = TrayIconBuilder::with_id(TRAY_ID)
-                    .icon(icon(&request))
-                    .icon_as_template(true)
+                    .icon_templated(icon(&request))
                     .tooltip(tooltip(&request))
                     .menu(&menu)
                     .build(app)?;
