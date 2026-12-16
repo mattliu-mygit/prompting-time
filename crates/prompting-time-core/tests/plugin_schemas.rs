@@ -102,6 +102,15 @@ fn the_manifest_schema_agrees_with_what_prompting_time_reads() {
         ("a repeated folder to open files in", |m| {
             m["page"]["open_files"] = json!(["runs", "runs"])
         }),
+        ("a folder to open files in that ends with /", |m| {
+            m["page"]["open_files"] = json!(["runs/"])
+        }),
+        ("a folder to open files in that ends with /.", |m| {
+            m["page"]["open_files"] = json!(["runs/."])
+        }),
+        ("a folder to open files in with an inner .", |m| {
+            m["page"]["open_files"] = json!(["runs/./old"])
+        }),
         ("a prerequisite path", |m| {
             m["prerequisites"][0]["command"] = "bin/gh".into()
         }),

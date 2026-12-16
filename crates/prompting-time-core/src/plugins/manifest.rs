@@ -257,10 +257,11 @@ impl Manifest {
         }
         let mut folders = HashSet::new();
         for folder in &self.page.open_files {
-            let inside = !folder.is_empty()
-                && Path::new(folder)
-                    .components()
-                    .all(|component| matches!(component, Component::Normal(_)));
+            // Split on "/" as the schema does: Path::components drops a trailing "/" and an inner
+            // ".", so it would read "runs/" and "runs/." that the schema refuses.
+            let inside = folder
+                .split('/')
+                .all(|part| !part.is_empty() && part != "." && part != "..");
             if !inside {
                 return invalid(format!(
                     "page.open_files names {folder:?}, which must be a folder inside the plugin's state folder, such as runs"
