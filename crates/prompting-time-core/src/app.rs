@@ -129,6 +129,9 @@ pub struct ConversationCapabilities {
     pub can_interrupt: bool,
     pub can_archive: bool,
     pub can_route: bool,
+    /// Whether the chat is read-only only because its worktree couldn't be rebuilt, which
+    /// rebuild_worktree tries again.
+    pub can_rebuild_worktree: bool,
     pub unavailable_reason: Option<String>,
 }
 
@@ -140,6 +143,7 @@ impl From<ConversationBinding> for ConversationCapabilities {
             can_interrupt: managed,
             can_archive: managed,
             can_route: managed,
+            can_rebuild_worktree: false,
             unavailable_reason: (!managed).then(|| OBSERVED_CONTROL_UNAVAILABLE.to_owned()),
         }
     }
@@ -692,6 +696,9 @@ impl PromptingTime {
                     // The folder went, though a step after it failed, such as deleting the
                     // branch, which a concurrent git gc or fetch can lock: the worktree is removed.
                     Err(_) if crate::workspace::path_is_missing(&workspace.execution_path) => None,
+                    Err(WorkspaceError::RemovalBlocked { blocker }) => {
+                        Some(blocker.words().to_owned())
+                    }
                     Err(error) => Some(error.to_string()),
                 }
             };
@@ -735,6 +742,24 @@ impl PromptingTime {
         };
         self.store.restore_conversation(conversation_id).await?;
         Ok(worktree)
+    }
+
+    /// Tries again to rebuild the worktree of a restored chat that is read-only because its rebuild
+    /// failed, as Try again in its composer does, and says what happened.
+    pub async fn rebuild_worktree(
+        &self,
+        conversation_id: ConversationId,
+    ) -> Result<RestoredWorktree, AppError> {
+        self.require_managed_conversation(conversation_id).await?;
+        let _cleanup = self.worktree_cleanup.lock().await;
+        match self.rebuild_removed_worktree(conversation_id).await {
+            Ok(false) => Ok(RestoredWorktree::Kept),
+            Ok(true) => Ok(RestoredWorktree::Rebuilt),
+            Err(AppError::WorktreeNotRebuilt(error)) => Ok(RestoredWorktree::NotRebuilt {
+                reason: error.to_string(),
+            }),
+            Err(error) => Err(error),
+        }
     }
 
     /// Recreates the conversation's worktree at its recorded folder, branch, and base commit if the
@@ -1383,6 +1408,7 @@ fn overview(conversation: Conversation, details: SidebarDetails) -> Conversation
                 can_send: false,
                 can_interrupt: false,
                 can_route: false,
+                can_rebuild_worktree: matches!(details.binding, ConversationBinding::Managed),
                 unavailable_reason: Some(format!("{WORKTREE_NOT_REBUILT}.")),
                 ..details.binding.into()
             }

@@ -12,7 +12,7 @@ import type { HiddenEntry, NeedsYouFilter } from "./needsYou";
 function node(id: string, title: string, parentId: string | null = null, overrides: Partial<ConversationSummary> = {}): ConversationSummary {
   return { id, title, parentId, hasChildren: false, summary: null,
     contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null, thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
-    capabilities: { canSend: parentId === null, canInterrupt: parentId === null, canArchive: parentId === null, canRoute: parentId === null, unavailableReason: parentId ? "Recorded activity only." : null },
+    capabilities: { canSend: parentId === null, canInterrupt: parentId === null, canArchive: parentId === null, canRoute: parentId === null, canRebuildWorktree: false, unavailableReason: parentId ? "Recorded activity only." : null },
     routingProfile: "balanced", workspaceId: null, archived: false, projectRoot: "/work/alpha",
     currentRunId: "run-1", provider: "codex", runStatus: "running", rollupStatus: "active", newestPendingApprovalId: null, ...overrides };
 }

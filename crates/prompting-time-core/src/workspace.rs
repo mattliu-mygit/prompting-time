@@ -272,6 +272,20 @@ pub enum WorkspaceBlocker {
     ActiveProcess,
 }
 
+impl WorkspaceBlocker {
+    /// What keeps the worktree, in the words the Archived list shows after "worktree kept: ".
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::NotOwned => "Prompting Time didn't make it",
+            Self::MissingWorktree => "its folder is missing",
+            Self::ModifiedTrackedFiles => "uncommitted changes",
+            Self::UntrackedFiles => "untracked files",
+            Self::UniqueCommits => "commits no other branch has",
+            Self::ActiveProcess => "a process runs in it",
+        }
+    }
+}
+
 /// Why Prompting Time cannot recreate a removed worktree.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Error)]
 pub enum RebuildBlocker {
@@ -794,10 +808,32 @@ impl WorkspaceManager {
         let recorded_base = git_reference_value(project_root, &base_revision).await?;
         let branch_commit =
             git_reference_value(project_root, &format!("refs/heads/{branch}")).await?;
-        // The chat's own branch, left at its base commit by a removal whose branch delete failed or
-        // by a folder deleted by hand (whose entry went above), and checked out nowhere: the rebuild
-        // reuses it. A branch with commits of its own is someone's work, so it stays as it is.
-        let leftover_branch = branch_commit.as_deref() == Some(base_commit.as_str())
+        // The chat's own branch, left by a removal whose branch delete failed or by a folder deleted
+        // by hand (whose entry went above), checked out nowhere, and still descending from the chat's
+        // base: the rebuild checks it out at its tip, so commits the chat made on it come back. A
+        // branch pointed at other history isn't the chat's work, so it stays as it is.
+        let descends = match &branch_commit {
+            Some(_) => match run_git(
+                project_root,
+                &[
+                    "merge-base",
+                    "--is-ancestor",
+                    base_commit,
+                    &format!("refs/heads/{branch}"),
+                ],
+                "check the chat's branch descends from its base",
+            )
+            .await
+            {
+                Ok(()) => true,
+                Err(WorkspaceError::GitCommandFailed {
+                    status: Some(1), ..
+                }) => false,
+                Err(error) => return Err(error),
+            },
+            None => false,
+        };
+        let leftover_branch = descends
             && !worktrees
                 .lines()
                 .any(|line| line == format!("branch refs/heads/{branch}"));

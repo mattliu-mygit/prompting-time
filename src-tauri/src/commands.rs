@@ -383,6 +383,21 @@ pub async fn restore_conversation(
     })
 }
 
+/// Tries again to rebuild the worktree of a restored chat that is read-only because its rebuild
+/// failed, and says what happened.
+#[tauri::command]
+#[specta::specta]
+pub async fn rebuild_worktree(
+    state: State<'_, Arc<AppState>>,
+    request: RebuildWorktreeRequest,
+) -> Result<RestoredWorktree, CommandError> {
+    Ok(state
+        .service()?
+        .rebuild_worktree(parse_conversation_id(&request.conversation_id)?)
+        .await?
+        .into())
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn inspect_workspace(
@@ -588,6 +603,7 @@ pub fn binding_builder() -> tauri_specta::Builder<tauri::Wry> {
             archive_conversation,
             list_archived_conversations,
             restore_conversation,
+            rebuild_worktree,
             inspect_workspace,
             inspect_project,
             list_run_audits,
@@ -861,6 +877,7 @@ mod tests {
                 child["items"][0]["capabilities"],
                 serde_json::json!({
                     "canSend": false, "canInterrupt": false, "canArchive": false, "canRoute": false,
+                    "canRebuildWorktree": false,
                     "unavailableReason": "This provider exposes recorded child activity, not an independently controllable chat."
                 })
             );

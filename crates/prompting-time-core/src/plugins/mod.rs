@@ -859,18 +859,20 @@ impl Inner {
             folder,
             &self.config.state_home,
         );
-        let limit = action.time_limit();
+        let staging = self.staging();
+        let run = run::run_to_end(command, &staging, self.quitting.subscribe());
+        // An action with no limit runs until it ends, or until the app quits.
+        let Some(limit) = action.time_limit() else {
+            return run.await;
+        };
         // Dropping the run at the deadline drops its OwnedProcess, which sends SIGKILL to the whole
         // process group; the caller then drops the plugin's action lock as it returns the error.
-        tokio::time::timeout(
-            limit,
-            run::run_to_end(command, &self.staging(), self.quitting.subscribe()),
-        )
-        .await
-        .map_err(|_| PluginError::TimedOut {
-            action: action.name.clone(),
-            seconds: limit.as_secs(),
-        })?
+        tokio::time::timeout(limit, run)
+            .await
+            .map_err(|_| PluginError::TimedOut {
+                action: action.name.clone(),
+                seconds: limit.as_secs(),
+            })?
     }
 
     async fn snapshot(&self, name: &str) -> Option<PluginSnapshot> {

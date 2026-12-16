@@ -18,12 +18,12 @@ it("navigates a known descendant from the palette to its parent and root without
   const root: ConversationSummary = {
     contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null, thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
     id: "root", parentId: null, title: "Compiler", hasChildren: true, summary: null,
-    capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, unavailableReason: null },
+    capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, canRebuildWorktree: false, unavailableReason: null },
     routingProfile: "balanced", workspaceId: null, archived: false, projectRoot: null,
     currentRunId: "run", provider: "codex", runStatus: "running", rollupStatus: "active", newestPendingApprovalId: null,
   };
   const child: ConversationSummary = { ...root, id: "child", parentId: "root", title: "Reviewer",
-    capabilities: { canSend: false, canInterrupt: false, canArchive: false, canRoute: false, unavailableReason: "Recorded activity only." } };
+    capabilities: { canSend: false, canInterrupt: false, canArchive: false, canRoute: false, canRebuildWorktree: false, unavailableReason: "Recorded activity only." } };
   const grandchild: ConversationSummary = { ...child, id: "grandchild", parentId: "child", title: "Researcher", hasChildren: false };
   const nodes: Record<string, ConversationSummary> = { root, child, grandchild };
   const api: AppApi = {
@@ -42,7 +42,7 @@ it("navigates a known descendant from the palette to its parent and root without
     submitMessage: vi.fn(), steerRun: vi.fn(), interruptRun: vi.fn(), respondToApproval: vi.fn(),
     inspectWorkspace: vi.fn(), inspectProject: vi.fn(), pickProjectDirectory: vi.fn(),
     createConversation: vi.fn(), archiveConversation: vi.fn(),
-    listArchivedConversations: vi.fn().mockResolvedValue({ items: [], nextCursor: null }), restoreConversation: vi.fn(), listRunAudits: vi.fn(), loadRunAudit: vi.fn(),
+    listArchivedConversations: vi.fn().mockResolvedValue({ items: [], nextCursor: null }), restoreConversation: vi.fn(), rebuildWorktree: vi.fn(), listRunAudits: vi.fn(), loadRunAudit: vi.fn(),
   };
   const store = createAppStore(api);
   render(() => <App store={store} />);

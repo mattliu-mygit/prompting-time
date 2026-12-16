@@ -883,6 +883,13 @@ body {
   font-size: var(--s-size-xs);
 }
 
+.composer-retry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-space-8);
+}
+
 .composer-help-content {
   display: grid;
   gap: var(--s-space-4);

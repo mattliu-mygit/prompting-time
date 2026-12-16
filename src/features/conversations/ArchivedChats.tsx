@@ -65,7 +65,11 @@ export function ArchivedChats(props: Props) {
     }
   }
 
-  const meta = (chat: ArchivedConversation) => `${chat.projectRoot ? folderName(chat.projectRoot) : "no folder"}${chat.worktreeRemoved ? " · worktree removed" : ""}`;
+  const meta = (chat: ArchivedConversation) => {
+    const folder = chat.projectRoot ? folderName(chat.projectRoot) : "no folder";
+    if (chat.worktreeRemoved) return `${folder} · worktree removed`;
+    return chat.worktreeKeptReason ? `${folder} · worktree kept: ${chat.worktreeKeptReason}` : folder;
+  };
 
   return (
     <Show when={items().length > 0 || error()}>

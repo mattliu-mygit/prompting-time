@@ -63,7 +63,7 @@ function summary(id: string, title: string, parentId: string | null, hasChildren
     id, title, parentId, hasChildren, summary: managed ? null : "Recorded synthetic work",
     capabilities: {
       canSend: managed, canInterrupt: managed, canArchive: managed, canRoute: managed,
-      unavailableReason: managed ? null : "This provider exposes recorded child activity, not an independently controllable chat.",
+      canRebuildWorktree: false, unavailableReason: managed ? null : "This provider exposes recorded child activity, not an independently controllable chat.",
     },
     routingProfile: "bestFit" as const, workspaceId: null, projectRoot: null,
     thinkingPreference: { kind: "auto" as const }, thinkingDecision: null, thinkingConfiguration: null,

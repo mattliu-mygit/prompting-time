@@ -1315,7 +1315,14 @@ async fn archived_worktrees_stay_for_their_ttl_then_go_unless_changed_or_in_use(
     );
     let (removed_at, reason) = kept_reason(&changed.1).await;
     assert!(removed_at.is_none());
-    assert!(reason.unwrap().contains("UntrackedFiles"));
+    assert_eq!(reason.as_deref(), Some("untracked files"));
+    // The Archived list says why, so a stray file doesn't keep a worktree out of sight.
+    let archived = app.list_archived_conversations(None, 10).await.unwrap();
+    let listed = archived.items.iter().find(|c| c.id == changed.0).unwrap();
+    assert_eq!(
+        listed.worktree_kept_reason.as_deref(),
+        Some("untracked files")
+    );
 
     assert!(shared.1.execution_path.exists());
     assert_eq!(
@@ -1435,7 +1442,7 @@ async fn restore_rebuilds_a_worktree_deleted_by_hand_before_any_sweep() {
 }
 
 #[tokio::test]
-async fn restore_does_not_rebuild_on_a_leftover_branch_with_commits_of_its_own() {
+async fn restore_rebuilds_on_a_leftover_branch_with_commits_of_its_own_at_its_tip() {
     use crate::app::{ConversationRequest, ConversationWorkspace};
     let temp = tempfile::tempdir().unwrap();
     let (repository, store, app) = repository_and_app(temp.path()).await;
@@ -1450,7 +1457,8 @@ async fn restore_does_not_rebuild_on_a_leftover_branch_with_commits_of_its_own()
     std::fs::write(&lock, "").unwrap();
     assert_eq!(app.remove_expired_worktrees().await.unwrap(), 1);
     std::fs::remove_file(&lock).unwrap();
-    // Someone committed on the leftover branch: its work isn't the chat's base, so it stays as is.
+    // Commits on the leftover branch, which still descends from the chat's base, are the chat's
+    // to go on from, so the rebuild checks the branch out at its tip.
     let branch = format!("prompting-time/{id}");
     git(&repository, &["checkout", "-q", &branch]);
     std::fs::write(repository.join("theirs.txt"), "theirs\n").unwrap();
@@ -1458,16 +1466,16 @@ async fn restore_does_not_rebuild_on_a_leftover_branch_with_commits_of_its_own()
     git(&repository, &["commit", "-q", "-m", "theirs"]);
     git(&repository, &["checkout", "-q", "main"]);
 
-    assert!(matches!(
+    assert_eq!(
         app.restore(id).await.unwrap(),
-        crate::app::RestoredWorktree::NotRebuilt { .. }
-    ));
-    assert!(!workspace.execution_path.exists());
+        crate::app::RestoredWorktree::Rebuilt
+    );
+    assert!(workspace.execution_path.join("theirs.txt").exists());
     assert!(git(&repository, &["log", "--format=%s", "-1", &branch]).contains("theirs"));
 }
 
 #[tokio::test]
-async fn a_hand_deleted_worktree_that_cannot_be_rebuilt_leaves_the_chat_read_only() {
+async fn restore_does_not_rebuild_on_a_branch_that_no_longer_descends_from_the_chats_base() {
     use crate::app::{ConversationRequest, ConversationWorkspace};
     let temp = tempfile::tempdir().unwrap();
     let (repository, store, app) = repository_and_app(temp.path()).await;
@@ -1475,19 +1483,48 @@ async fn a_hand_deleted_worktree_that_cannot_be_rebuilt_leaves_the_chat_read_onl
     request.workspace = ConversationWorkspace::Isolated(repository.clone());
     let id = app.create_conversation(request).await.unwrap().id;
     let workspace = store.load_workspace(id).await.unwrap();
-    // The chat's branch has a commit of its own, so the rebuild refuses it.
+    app.archive(id).await.unwrap();
+    std::fs::remove_dir_all(&workspace.execution_path).unwrap();
+    git(&repository, &["worktree", "prune"]);
+    // Someone pointed the branch at unrelated history: that isn't the chat's work.
+    let branch = format!("prompting-time/{id}");
+    git(&repository, &["checkout", "-q", "--orphan", "elsewhere"]);
+    std::fs::write(repository.join("other.txt"), "other\n").unwrap();
+    git(&repository, &["add", "other.txt"]);
+    git(&repository, &["commit", "-q", "-m", "other"]);
+    git(&repository, &["branch", "-f", &branch, "elsewhere"]);
+    git(&repository, &["checkout", "-q", "main"]);
+
+    assert!(matches!(
+        app.restore(id).await.unwrap(),
+        crate::app::RestoredWorktree::NotRebuilt { .. }
+    ));
+    assert!(git(&repository, &["log", "--format=%s", "-1", &branch]).contains("other"));
+}
+
+#[tokio::test]
+async fn a_hand_deleted_worktree_whose_branch_has_the_chats_commits_is_rebuilt_on_its_tip() {
+    use crate::app::{ConversationRequest, ConversationWorkspace};
+    let temp = tempfile::tempdir().unwrap();
+    let (repository, store, app) = repository_and_app(temp.path()).await;
+    let mut request = ConversationRequest::projectless("clean");
+    request.workspace = ConversationWorkspace::Isolated(repository.clone());
+    let id = app.create_conversation(request).await.unwrap().id;
+    let workspace = store.load_workspace(id).await.unwrap();
+    // The chat committed its work on its branch before the folder went.
     std::fs::write(workspace.execution_path.join("work.txt"), "work\n").unwrap();
     git(&workspace.execution_path, &["add", "work.txt"]);
     git(&workspace.execution_path, &["commit", "-q", "-m", "work"]);
     app.archive(id).await.unwrap();
     std::fs::remove_dir_all(&workspace.execution_path).unwrap();
 
-    assert!(matches!(
+    assert_eq!(
         app.restore(id).await.unwrap(),
-        crate::app::RestoredWorktree::NotRebuilt { .. }
-    ));
+        crate::app::RestoredWorktree::Rebuilt
+    );
+    assert!(workspace.execution_path.join("work.txt").exists());
     let overview = app.load_conversation_overview(id).await.unwrap();
-    assert!(!overview.capabilities.can_send);
+    assert!(overview.capabilities.can_send);
 }
 
 #[tokio::test]
@@ -1674,6 +1711,19 @@ async fn a_restored_chat_whose_worktree_cannot_be_rebuilt_is_read_only_with_the_
             .unwrap()
             .contains("could not rebuild")
     );
+    assert!(
+        app.load_conversation_overview(id)
+            .await
+            .unwrap()
+            .capabilities
+            .can_rebuild_worktree,
+        "the composer offers Try again"
+    );
+    // Try again while the folder is still in the way says why, and leaves the chat read-only.
+    assert!(matches!(
+        app.rebuild_worktree(id).await.unwrap(),
+        RestoredWorktree::NotRebuilt { .. }
+    ));
     assert_eq!(
         std::fs::read_to_string(workspace.execution_path.join("someone-else.txt")).unwrap(),
         "mine\n",
@@ -1712,12 +1762,16 @@ async fn a_restored_chat_whose_worktree_cannot_be_rebuilt_is_read_only_with_the_
         "{error:?}"
     );
     assert!(workspace.execution_path.join("tracked.txt").exists());
-    assert!(
-        app.load_conversation_overview(id)
-            .await
-            .unwrap()
-            .capabilities
-            .can_send
+    let capabilities = app
+        .load_conversation_overview(id)
+        .await
+        .unwrap()
+        .capabilities;
+    assert!(capabilities.can_send && !capabilities.can_rebuild_worktree);
+    // Try again on a chat whose worktree is back has nothing to do.
+    assert_eq!(
+        app.rebuild_worktree(id).await.unwrap(),
+        RestoredWorktree::Kept
     );
 }
 

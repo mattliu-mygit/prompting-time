@@ -20,6 +20,7 @@ import type {
   ProjectPathSnapshot,
   RespondToApprovalRequest,
   RestoredConversation,
+  RestoredWorktree,
   SubmissionSnapshot,
   TimelinePage,
   DiagnosticsPage,
@@ -81,6 +82,7 @@ export type AppApi = {
   archiveConversation(request: { conversationId: string }): Promise<void>;
   listArchivedConversations(request: { cursor: string | null; limit: number }): Promise<ArchivedConversationPage>;
   restoreConversation(request: { conversationId: string }): Promise<RestoredConversation>;
+  rebuildWorktree(request: { conversationId: string }): Promise<RestoredWorktree>;
   listRunAudits(request: { conversationId: string; cursor: string | null; limit: number }): Promise<RunAuditPage>;
   loadRunAudit(request: { conversationId: string; runId: string }): Promise<RunAuditDetailSnapshot>;
   listPlugins(): Promise<PluginSnapshot[]>;
@@ -195,6 +197,8 @@ export type AppStore = {
   listArchivedConversations(cursor: string | null): Promise<ArchivedConversationPage>;
   /** Puts an archived chat back in the list, at its top, and says whether its worktree was removed while it was archived. */
   restoreConversation(conversationId: string): Promise<RestoredConversation>;
+  /** Tries again to rebuild a restored chat's worktree, as the read-only composer's Try again does, then reads the chat again. */
+  rebuildWorktree(conversationId: string): Promise<RestoredWorktree>;
   inspectProject(path: string): Promise<ProjectPathSnapshot>;
   pickProjectDirectory(): Promise<string | null>;
   selectConversation(conversationId: string): Promise<void>;
@@ -768,6 +772,12 @@ export function createAppStore(api: AppApi): AppStore {
     return restored;
   }
 
+  async function rebuildWorktree(conversationId: string) {
+    const worktree = await api.rebuildWorktree({ conversationId });
+    if (!disposed) mergeConversation(await api.loadConversation({ conversationId }));
+    return worktree;
+  }
+
   function receiveEvent(event: AppEvent) {
     if (disposed) return;
     const nextSequence = parseSequence(event.sequence);
@@ -1071,6 +1081,7 @@ export function createAppStore(api: AppApi): AppStore {
     archiveConversation,
     listArchivedConversations: (cursor) => api.listArchivedConversations({ cursor, limit: ARCHIVED_PAGE_SIZE }),
     restoreConversation,
+    rebuildWorktree,
     inspectProject: (path) => api.inspectProject({ path }),
     pickProjectDirectory: () => api.pickProjectDirectory(),
     installPlugin,

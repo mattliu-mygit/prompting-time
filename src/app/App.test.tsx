@@ -62,7 +62,7 @@ describe("conversation hierarchy", () => {
     const unavailableReason = "This provider exposes recorded child activity, not an independently controllable chat.";
     const child = createdConversation({ ...root, id: "reviewer", parentId: root.id, title: "Parser reviewer",
       summary: "Checked parser ownership", capabilities: { canSend: false, canInterrupt: false,
-        canArchive: false, canRoute: false, unavailableReason } });
+        canArchive: false, canRoute: false, canRebuildWorktree: false, unavailableReason } });
     const grandchild = createdConversation({ ...child, id: "researcher", parentId: child.id,
       title: "Schema researcher", hasChildren: false });
     const nodes = [root, child, grandchild];
@@ -332,8 +332,8 @@ describe("Whooper's reviews as status format 2 items", () => {
 
 describe("archived chats", () => {
   const archived = [
-    { id: "old-1", title: "Old refactor", projectRoot: "/projects/compiler", worktreeRemoved: false },
-    { id: "old-2", title: "Gone worktree", projectRoot: "/projects/renderer", worktreeRemoved: true },
+    { id: "old-1", title: "Old refactor", projectRoot: "/projects/compiler", worktreeRemoved: false, worktreeKeptReason: "untracked files" },
+    { id: "old-2", title: "Gone worktree", projectRoot: "/projects/renderer", worktreeRemoved: true, worktreeKeptReason: null },
   ];
   /** An API whose archived list is `items`, whose loadConversation also finds the restored chats. */
   function archivedApi(overrides: Partial<AppApi> = {}) {
@@ -356,7 +356,7 @@ describe("archived chats", () => {
     expect(screen.queryByRole("list", { name: "Archived" })).not.toBeInTheDocument();
     click(toggle);
     const list = screen.getByRole("list", { name: "Archived" });
-    expect(within(list).getByText("compiler")).toBeVisible();
+    expect(within(list).getByText("compiler · worktree kept: untracked files")).toBeVisible();
     expect(within(list).getByText("renderer · worktree removed")).toBeVisible();
     expect(await axeViolations()).toEqual([]);
 
@@ -378,7 +378,7 @@ describe("archived chats", () => {
 
   it("opens a restored chat whose worktree could not be rebuilt as read-only, saying why", async () => {
     const reason = "This chat's worktree was removed while it was archived, and Prompting Time could not rebuild it.";
-    const readOnly = { canSend: false, canInterrupt: false, canArchive: true, canRoute: false, unavailableReason: reason };
+    const readOnly = { canSend: false, canInterrupt: false, canArchive: true, canRoute: false, canRebuildWorktree: false, unavailableReason: reason };
     renderApp(archivedApi({
       restoreConversation: vi.fn().mockResolvedValue({ worktree: { kind: "notRebuilt", reason: "its base commit no longer exists in the repository" } }),
       loadConversation: vi.fn().mockResolvedValue(createdConversation({ id: "old-2", title: "Gone worktree", projectRoot: "/projects/renderer", capabilities: readOnly })),
@@ -399,7 +399,7 @@ describe("archived chats", () => {
     await waitFor(() => expect(listArchivedConversations).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole("button", { name: /^Archived/ })).not.toBeInTheDocument();
 
-    listArchivedConversations.mockResolvedValue({ items: [{ id: "c1", title: "Auth refactor", projectRoot: null, worktreeRemoved: false }], nextCursor: null });
+    listArchivedConversations.mockResolvedValue({ items: [{ id: "c1", title: "Auth refactor", projectRoot: null, worktreeRemoved: false, worktreeKeptReason: null }], nextCursor: null });
     click(await screen.findByRole("button", { name: "More" }));
     click(await screen.findByRole("menuitem", { name: "Archive conversation" }));
     click(within(await screen.findByRole("alertdialog", { name: "Archive Auth refactor" })).getByRole("button", { name: "Confirm archive" }));
@@ -2166,7 +2166,7 @@ function createdConversation(overrides: Partial<ConversationSummary> = {}): Conv
     contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null, thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
     id: "new-1", title: "synthetic-project", routingProfile: "bestFit", workspaceId: "w-1",
     parentId: null, hasChildren: false, summary: null,
-    capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, unavailableReason: null },
+    capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, canRebuildWorktree: false, unavailableReason: null },
     archived: false, projectRoot: "/tmp/synthetic-project", currentRunId: null, provider: null,
     runStatus: null, rollupStatus: null, newestPendingApprovalId: null,
     ...overrides,
@@ -2180,7 +2180,7 @@ function createApi(overrides: Partial<AppApi> = {}): AppApi {
   const child = createdConversation({ ...root, id: "child-1", title: "Reviewer", parentId: "c1",
     hasChildren: false, summary: "Reviewing", provider: "claude", runStatus: "running",
     capabilities: { canSend: false, canInterrupt: false, canArchive: false, canRoute: false,
-      unavailableReason: "Recorded child activity is read-only." } });
+      canRebuildWorktree: false, unavailableReason: "Recorded child activity is read-only." } });
   return {
     ...noPlugins(),
     setContextBudget: vi.fn(), setThinkingPreference: vi.fn(),
@@ -2239,7 +2239,7 @@ function createApi(overrides: Partial<AppApi> = {}): AppApi {
     createConversation: vi.fn().mockResolvedValue(createdConversation()),
     archiveConversation: vi.fn(),
     listArchivedConversations: vi.fn().mockResolvedValue({ items: [], nextCursor: null }),
-    restoreConversation: vi.fn(),
+    restoreConversation: vi.fn(), rebuildWorktree: vi.fn(),
     listenToAppEvents: vi.fn().mockResolvedValue(() => {}),
     ...overrides,
   };

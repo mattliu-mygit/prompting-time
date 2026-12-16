@@ -35,7 +35,7 @@ beforeEach(async () => {
     loadConversation: vi.fn(async ({ conversationId }) => savedConversations.find(item => item.id === conversationId)!), listChildConversations: vi.fn(), loadConversationPath: vi.fn(),
     listenToAppEvents: vi.fn().mockResolvedValue(() => {}), listRunAudits: vi.fn(),
     loadRunAudit: vi.fn(), createConversation: vi.fn(), archiveConversation: vi.fn(),
-    listArchivedConversations: vi.fn().mockResolvedValue({ items: [], nextCursor: null }), restoreConversation: vi.fn(),
+    listArchivedConversations: vi.fn().mockResolvedValue({ items: [], nextCursor: null }), restoreConversation: vi.fn(), rebuildWorktree: vi.fn(),
     inspectProject: vi.fn(), pickProjectDirectory: vi.fn(),
   });
   await testStore.initialize();
@@ -114,7 +114,7 @@ function conversation(overrides: Partial<ConversationSummary> = {}): Conversatio
     contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null, thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
     id: "conversation-1", title: "Work", workspaceId: null, archived: false,
     parentId: null, hasChildren: false, summary: null,
-    capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, unavailableReason: null },
+    capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, canRebuildWorktree: false, unavailableReason: null },
     projectRoot: null, routingProfile: "balanced", currentRunId: null, provider: null, runStatus: null,
     rollupStatus: null, newestPendingApprovalId: null, ...overrides,
   };
@@ -241,7 +241,7 @@ describe("Composer", () => {
 
   it.each(["empty", "lifecycle", "tool", "message"] as const)("keeps the child completeness caveat visible with %s history", async kind => {
     const child = conversation({ id: "reviewer", parentId: "conversation-1", capabilities: {
-      canSend: false, canInterrupt: false, canArchive: false, canRoute: false, unavailableReason: "Recorded activity only.",
+      canSend: false, canInterrupt: false, canArchive: false, canRoute: false, canRebuildWorktree: false, unavailableReason: "Recorded activity only.",
     } });
     const items: TimelineItem[] = kind === "empty" ? [] : [{ id: "captured", sequence: "1", conversationId: child.id,
       runId: "run-1", agentId: "child-execution", kind, role: kind === "message" ? "assistant" : null,
@@ -272,12 +272,28 @@ describe("Composer", () => {
 
   it("explains a read-only root chat without the recorded-child caveat", () => {
     const reason = "This chat's worktree was removed while it was archived, and Prompting Time could not rebuild it.";
-    renderComposer({ conversation: conversation({ capabilities: { canSend: false, canInterrupt: false, canArchive: true, canRoute: false, unavailableReason: reason } }),
+    renderComposer({ conversation: conversation({ capabilities: { canSend: false, canInterrupt: false, canArchive: true, canRoute: false, canRebuildWorktree: false, unavailableReason: reason } }),
       providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
     const composer = within(screen.getByRole("region", { name: "Message composer" }));
     expect(composer.getByText(reason)).toBeVisible();
     expect(screen.queryByText("Captured activity may be incomplete.")).not.toBeInTheDocument();
     expect(composer.queryByRole("textbox")).not.toBeInTheDocument();
+  });
+
+  it("offers Try again on a chat read-only because its worktree couldn't be rebuilt, saying why a retry failed", async () => {
+    const reason = "This chat's worktree was removed while it was archived, and Prompting Time could not rebuild it.";
+    const rebuild = vi.spyOn(testStore, "rebuildWorktree")
+      .mockResolvedValueOnce({ kind: "notRebuilt", reason: "something else now uses its folder" })
+      .mockResolvedValueOnce({ kind: "rebuilt" });
+    renderComposer({ conversation: conversation({ capabilities: { canSend: false, canInterrupt: false, canArchive: true, canRoute: false, canRebuildWorktree: true, unavailableReason: reason } }),
+      providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    const composer = within(screen.getByRole("region", { name: "Message composer" }));
+    fireEvent.click(composer.getByRole("button", { name: "Try again" }));
+    expect(await composer.findByText("Still couldn't rebuild it: something else now uses its folder.")).toBeVisible();
+    fireEvent.click(composer.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(rebuild).toHaveBeenCalledTimes(2));
+    expect(rebuild).toHaveBeenCalledWith("conversation-1");
+    await waitFor(() => expect(composer.queryByText(/Still couldn't rebuild it/)).not.toBeInTheDocument());
   });
 
   it("restores provider choice, preview and draft across a recorded child visit", () => {
@@ -286,7 +302,7 @@ describe("Composer", () => {
     fire.input(screen.getByLabelText("Message"), { target: { value: "**Parent draft**" } });
     fire.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "claude" } });
     fire.click(screen.getByRole("button", { name: "Preview Markdown" }));
-    view.rerender({ key: "child", conversation: conversation({ id: "reviewer", parentId: "conversation-1", capabilities: { canSend: false, canInterrupt: false, canArchive: false, canRoute: false, unavailableReason: "Recorded activity only." } }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    view.rerender({ key: "child", conversation: conversation({ id: "reviewer", parentId: "conversation-1", capabilities: { canSend: false, canInterrupt: false, canArchive: false, canRoute: false, canRebuildWorktree: false, unavailableReason: "Recorded activity only." } }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
     view.rerender({ key: "parent", conversation: conversation(), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
     expect(screen.getByRole("combobox", { name: "Provider" })).toHaveValue("claude");
     expect(screen.getByRole("region", { name: "Message preview" })).toHaveTextContent("Parent draft");
@@ -295,7 +311,7 @@ describe("Composer", () => {
   });
   it("explains recorded children without exposing parent controls", () => {
     const api = actions();
-    renderComposer({ conversation: conversation({ id: "reviewer", parentId: "conversation-1", currentRunId: "parent-run", provider: "codex", runStatus: "running", capabilities: { canSend: false, canInterrupt: false, canArchive: false, canRoute: false, unavailableReason: "Recorded activity only." } }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    renderComposer({ conversation: conversation({ id: "reviewer", parentId: "conversation-1", currentRunId: "parent-run", provider: "codex", runStatus: "running", capabilities: { canSend: false, canInterrupt: false, canArchive: false, canRoute: false, canRebuildWorktree: false, unavailableReason: "Recorded activity only." } }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
     expect(screen.getByText("Recorded activity only.")).toBeVisible();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();

@@ -104,6 +104,7 @@ impl From<ConversationOverview> for ConversationSummary {
                 can_interrupt: value.capabilities.can_interrupt,
                 can_archive: value.capabilities.can_archive,
                 can_route: value.capabilities.can_route,
+                can_rebuild_worktree: value.capabilities.can_rebuild_worktree,
                 unavailable_reason: value.capabilities.unavailable_reason,
             },
             routing_profile: match value.routing_profile {
@@ -157,6 +158,7 @@ impl From<Page<CoreArchivedConversation>> for ArchivedConversationPage {
                         .project_root
                         .map(|path| path.to_string_lossy().into_owned()),
                     worktree_removed: conversation.worktree_removed,
+                    worktree_kept_reason: conversation.worktree_kept_reason,
                 })
                 .collect(),
             next_cursor: value.next_cursor,

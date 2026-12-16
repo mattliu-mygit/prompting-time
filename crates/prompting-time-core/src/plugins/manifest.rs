@@ -144,20 +144,29 @@ pub struct Action {
     pub command: Vec<String>,
     /// PT runs the action only after the user confirms what it will do.
     pub confirm: bool,
-    /// How long PT lets the action run before it stops its process group; None takes PT's default
-    /// (`Action::time_limit`).
-    #[serde(default)]
-    pub timeout_seconds: Option<u32>,
+    /// How long PT lets the action run before it stops its process group: None when the manifest
+    /// leaves it out, which takes PT's default (`Action::time_limit`), and Some(None) for `null`,
+    /// no limit.
+    #[serde(default, deserialize_with = "present")]
+    pub timeout_seconds: Option<Option<u32>>,
+}
+
+/// A field that is there, even as `null`, as Some, so a missing one (serde's default, None) and
+/// `null` differ.
+fn present<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<u32>>, D::Error> {
+    Option::<u32>::deserialize(deserializer).map(Some)
 }
 
 impl Action {
-    /// How long PT lets the action run: its `timeout_seconds`, else two minutes for an action PT
-    /// runs on its own, such as status, and six hours for any other.
-    pub fn time_limit(&self) -> Duration {
+    /// How long PT lets the action run: its `timeout_seconds`, None for `null`, no limit, else two
+    /// minutes for an action PT runs on its own, such as status, and six hours for any other.
+    pub fn time_limit(&self) -> Option<Duration> {
         match self.timeout_seconds {
-            Some(seconds) => Duration::from_secs(seconds.into()),
-            None if QUICK_ACTIONS.contains(&self.name.as_str()) => QUICK_ACTION_LIMIT,
-            None => OTHER_ACTION_LIMIT,
+            Some(seconds) => seconds.map(|seconds| Duration::from_secs(seconds.into())),
+            None if QUICK_ACTIONS.contains(&self.name.as_str()) => Some(QUICK_ACTION_LIMIT),
+            None => Some(OTHER_ACTION_LIMIT),
         }
     }
 }
@@ -284,11 +293,18 @@ impl Manifest {
                 return invalid(format!("two actions are named {}", action.name));
             }
             check_command(&format!("the action {}", action.name), &action.command)?;
-            if let Some(seconds) = action.timeout_seconds
+            if let Some(Some(seconds)) = action.timeout_seconds
                 && !(1..=MAX_TIMEOUT_SECONDS).contains(&seconds)
             {
                 return invalid(format!(
                     "the action {} has timeout_seconds {seconds}, which must be from 1 to {MAX_TIMEOUT_SECONDS}",
+                    action.name
+                ));
+            }
+            if action.timeout_seconds == Some(None) && QUICK_ACTIONS.contains(&action.name.as_str())
+            {
+                return invalid(format!(
+                    "the action {} is one Prompting Time runs on its own and waits on, so its timeout_seconds may not be null",
                     action.name
                 ));
             }
@@ -546,11 +562,33 @@ mod tests {
             .push(serde_json::json!({ "name": "trends", "title": "Trends",
                 "description": "Reads for minutes.", "command": ["bin/trends"], "confirm": false }));
         let manifest = parse(&manifest).unwrap();
-        let limit = |name| manifest.action(name).unwrap().time_limit().as_secs();
+        let limit = |name| {
+            manifest
+                .action(name)
+                .unwrap()
+                .time_limit()
+                .unwrap()
+                .as_secs()
+        };
         assert_eq!(limit("submit"), 900, "declared");
         assert_eq!(limit("status"), 120, "an action PT runs on its own");
         assert_eq!(limit("get-settings"), 120, "an action PT runs on its own");
         assert_eq!(limit("trends"), 6 * 60 * 60, "any other action");
+
+        // null: no limit, as for a backfill that runs as long as its date range needs.
+        let mut unlimited = whooper_like();
+        unlimited["actions"][1]["timeout_seconds"] = serde_json::Value::Null;
+        let unlimited = parse(&unlimited).unwrap();
+        assert_eq!(unlimited.action("submit").unwrap().time_limit(), None);
+        // An action PT runs on its own and waits on can't go without one.
+        let mut quick = whooper_like();
+        quick["actions"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({ "name": "status",
+            "title": "Status", "description": "Prints status.", "command": ["bin/status"],
+            "confirm": false, "timeout_seconds": null }));
+        assert!(parse(&quick).unwrap_err().0.contains("timeout_seconds"));
 
         for seconds in [0, MAX_TIMEOUT_SECONDS + 1] {
             let mut manifest = whooper_like();

@@ -24,7 +24,7 @@ const syntheticStatus = composerScenario === "send" || composerScenario === "fai
 const conversations: ConversationSummary[] = Array.from({ length: 60 }, (_, index) => ({
   id: `conversation-${index}`,
   parentId: null, hasChildren: true, summary: null,
-  capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, unavailableReason: null },
+  capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, canRebuildWorktree: false, unavailableReason: null },
   title: longLabels && index === 0 ? "Synthetic conversation with an intentionally long title for checking the compact header" : `Synthetic conversation ${index}`,
   routingProfile: "balanced",
   thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
@@ -45,7 +45,7 @@ const children: ConversationSummary[] = conversations.flatMap((root, index) => {
     ...root, id: `child-${index}`, parentId: root.id, hasChildren: chatScenario,
     title: longLabels && index === 0 ? `Synthetic child ${"reviewing a long description of invented work ".repeat(12)}` : `Synthetic child ${index}`,
     summary: "Reviewing invented work",
-    capabilities: { canSend: false, canInterrupt: false, canArchive: false, canRoute: false, unavailableReason: "This provider exposes recorded child activity, not an independently controllable chat." },
+    capabilities: { canSend: false, canInterrupt: false, canArchive: false, canRoute: false, canRebuildWorktree: false, unavailableReason: "This provider exposes recorded child activity, not an independently controllable chat." },
   };
   return [child, ...(chatScenario ? [{ ...child, id: `grandchild-${index}`, parentId: child.id, hasChildren: false, title: "Synthetic test conversation" }] : [])];
 });
@@ -63,8 +63,8 @@ async function unsupported(): Promise<never> {
 const folderScenario = new URLSearchParams(location.search).get("folder");
 // With ?archived=1, two invented archived chats, one whose worktree was removed; Restore moves one back.
 const archivedChats = new URLSearchParams(location.search).has("archived") ? [
-  { id: "archived-0", title: "Synthetic archived chat", projectRoot: "/synthetic/project", worktreeRemoved: false },
-  { id: "archived-1", title: "Synthetic chat whose worktree was removed", projectRoot: "/synthetic/project", worktreeRemoved: true },
+  { id: "archived-0", title: "Synthetic archived chat", projectRoot: "/synthetic/project", worktreeRemoved: false, worktreeKeptReason: null },
+  { id: "archived-1", title: "Synthetic chat whose worktree was removed", projectRoot: "/synthetic/project", worktreeRemoved: true, worktreeKeptReason: null },
 ] : [];
 
 const api: AppApi = {
@@ -141,7 +141,7 @@ const api: AppApi = {
     const conversation: ConversationSummary = {
       id: `created-${conversations.length}`, title: request.title,
       parentId: null, hasChildren: false, summary: null,
-      capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, unavailableReason: null },
+      capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, canRebuildWorktree: false, unavailableReason: null },
       routingProfile: request.routingProfile, workspaceId: `synthetic-workspace-${conversations.length}`,
       thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
       contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null,
@@ -155,6 +155,7 @@ const api: AppApi = {
   },
   archiveConversation: unsupported,
   listArchivedConversations: async () => ({ items: archivedChats, nextCursor: null }),
+  rebuildWorktree: async () => ({ kind: "kept" }),
   restoreConversation: async ({ conversationId }) => {
     const index = archivedChats.findIndex(({ id }) => id === conversationId);
     if (index === -1) return unsupported();

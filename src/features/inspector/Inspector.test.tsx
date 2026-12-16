@@ -49,7 +49,7 @@ function actions(overrides: Partial<AppActions> = {}): AppActions {
 const conversation: ConversationSummary = {
   contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null, thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
   parentId: null, hasChildren: false, summary: null,
-  capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, unavailableReason: null },
+  capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, canRebuildWorktree: false, unavailableReason: null },
   id: "conversation-1", title: "Work", workspaceId: "workspace-1", archived: false,
   projectRoot: "/repo", routingProfile: "balanced", currentRunId: "run-1", provider: "codex", runStatus: "running",
   rollupStatus: "active", newestPendingApprovalId: null,
@@ -114,7 +114,7 @@ describe("ApprovalCard", () => {
   });
   it("keeps inherited workspace but hides unavailable child control metadata", async () => {
     const api = actions({ loadDiagnostics: vi.fn().mockResolvedValue({ items: [], nextCursor: null }) });
-    renderInspector({ conversation: { ...conversation, id: "reviewer", parentId: "conversation-1", capabilities: { canSend: false, canInterrupt: false, canArchive: false, canRoute: false, unavailableReason: "Recorded activity only." } }, refreshVersion: 0, actions: api });
+    renderInspector({ conversation: { ...conversation, id: "reviewer", parentId: "conversation-1", capabilities: { canSend: false, canInterrupt: false, canArchive: false, canRoute: false, canRebuildWorktree: false, unavailableReason: "Recorded activity only." } }, refreshVersion: 0, actions: api });
     expect(await screen.findByText("/app-support/worktrees/conversation-1")).toBeVisible();
     expect(screen.queryByRole("heading", { name: /Provider run history|Routing|Context handoff|Active child conversations/ })).not.toBeInTheDocument();
     expect(screen.queryByText(/active descendants/)).not.toBeInTheDocument();

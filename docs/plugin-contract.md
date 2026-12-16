@@ -53,7 +53,10 @@ after a burst of more than 100 files, it says instead that anything may have cha
 - Prompting Time runs an action's `command`, then the arguments the caller adds, at most 256 KiB of
   them together. It returns the exit code, the first 8 MiB of stdout, saying whether there was more,
   and the last 1 MiB of stderr.
-- An action may run for its manifest's `timeout_seconds`, from 1 to 86400. Without it, `status`,
+- An action may run for its manifest's `timeout_seconds`, from 1 to 86400, or with `null` until it
+  ends, for work that runs as long as its input needs, such as a backfill; `status`, `pause`,
+  `resume`, `get-settings`, and `save-settings`, which Prompting Time waits on, may not be `null`.
+  Without it, `status`,
   `pause`, `resume`, `get-settings`, and `save-settings` may run 2 minutes, and every other action
   6 hours, a guard against a hang rather than a bound on real work. Prompting Time kills the
   action's process group with SIGKILL once its time is up, and the caller gets "<action> took

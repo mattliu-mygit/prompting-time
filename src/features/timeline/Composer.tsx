@@ -244,6 +244,21 @@ export function Composer(props: ComposerProps) {
         : `Provider changes happen only between turns. Interrupt the active run before switching to ${providerNames[pending.choice]}.`;
   const interruptionConfirm = (pending: PendingInterruption) =>
     !canInterrupt() ? "Interruption unavailable" : pending.choice === "interrupt" ? `Interrupt ${providerNames[pending.provider]}` : `Interrupt and switch to ${providerNames[pending.choice]}`;
+  const [rebuilding, setRebuilding] = createSignal(false);
+  const [rebuildError, setRebuildError] = createSignal<string | null>(null);
+  /** Try again on a chat read-only because its worktree couldn't be rebuilt; a rebuild that works makes the chat sendable, which redraws this as the composer. */
+  async function rebuildWorktree() {
+    setRebuilding(true);
+    setRebuildError(null);
+    try {
+      const worktree = await store.rebuildWorktree(conversationId);
+      if (worktree.kind === "notRebuilt") setRebuildError(`Still couldn't rebuild it: ${worktree.reason}.`);
+    } catch (reason) {
+      setRebuildError(reason instanceof Error ? reason.message : "The worktree could not be rebuilt.");
+    } finally {
+      setRebuilding(false);
+    }
+  }
   // Keeps the dialog's words while it closes, after the pending interruption is gone.
   const shownInterruption = createMemo((previous: PendingInterruption | null | undefined) => pendingInterruption() ?? previous ?? null);
 
@@ -256,6 +271,12 @@ export function Composer(props: ComposerProps) {
             {props.conversation.capabilities.unavailableReason ?? "This conversation is read-only."}
             <Show when={props.conversation.parentId !== null}><span> Captured activity may be incomplete.</span></Show>
           </p>
+          <Show when={props.conversation.capabilities.canRebuildWorktree}>
+            <div class="composer-retry">
+              <Button disabled={rebuilding()} onClick={() => void rebuildWorktree()}>Try again</Button>
+              <Show when={rebuildError()}>{(error) => <p role="alert" class="inline-error">{error()}</p>}</Show>
+            </div>
+          </Show>
         </section>
       }
     >

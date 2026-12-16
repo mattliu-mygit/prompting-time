@@ -29,6 +29,8 @@ pub struct ArchivedConversation {
     pub project_root: Option<PathBuf>,
     /// Whether Prompting Time removed its worktree after it sat archived past the TTL.
     pub worktree_removed: bool,
+    /// Why the archived-worktree sweep kept its worktree, such as "untracked files", or None.
+    pub worktree_kept_reason: Option<String>,
 }
 
 #[derive(FromRow)]
@@ -38,6 +40,7 @@ struct ArchivedConversationRow {
     updated_at: i64,
     project_root: Option<String>,
     worktree_removed: bool,
+    worktree_kept_reason: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -225,7 +228,8 @@ impl Store {
         let mut query = QueryBuilder::<Sqlite>::new(
             "SELECT conversations.id, substr(conversations.title, 1, 256) AS title, \
              conversations.updated_at, workspaces.project_root, \
-             workspaces.worktree_removed_at IS NOT NULL AS worktree_removed \
+             workspaces.worktree_removed_at IS NOT NULL AS worktree_removed, \
+             workspaces.worktree_kept_reason \
              FROM conversations LEFT JOIN workspaces ON workspaces.conversation_id = conversations.id \
              WHERE conversations.status = 'archived' AND conversations.parent_id IS NULL",
         );
@@ -264,6 +268,7 @@ impl Store {
                     title: row.title,
                     project_root: row.project_root.map(PathBuf::from),
                     worktree_removed: row.worktree_removed,
+                    worktree_kept_reason: row.worktree_kept_reason,
                 })
             })
             .collect::<Result<Vec<_>, StoreError>>()?;

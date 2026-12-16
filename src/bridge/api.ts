@@ -32,7 +32,9 @@ import type {
   EventDetailSnapshot,
   RespondToApprovalRequest,
   RestoreConversationRequest,
+  RebuildWorktreeRequest,
   RestoredConversation,
+  RestoredWorktree,
   SteerRunRequest,
   SubmissionSnapshot,
   SubmitMessageRequest,
@@ -227,6 +229,10 @@ export function listArchivedConversations(request: ListConversationsRequest): Pr
 
 export function restoreConversation(request: RestoreConversationRequest): Promise<RestoredConversation> {
   return call("restore_conversation", { request });
+}
+
+export function rebuildWorktree(request: RebuildWorktreeRequest): Promise<RestoredWorktree> {
+  return call("rebuild_worktree", { request });
 }
 
 export function inspectWorkspace(request: InspectWorkspaceRequest): Promise<InspectorSnapshot> {

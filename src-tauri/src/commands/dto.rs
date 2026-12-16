@@ -135,6 +135,9 @@ pub struct ConversationCapabilities {
     pub can_interrupt: bool,
     pub can_archive: bool,
     pub can_route: bool,
+    /// Whether the chat is read-only only because its worktree couldn't be rebuilt, which
+    /// rebuild_worktree tries again.
+    pub can_rebuild_worktree: bool,
     pub unavailable_reason: Option<String>,
 }
 
@@ -635,6 +638,12 @@ pub struct RestoreConversationRequest {
     pub conversation_id: String,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RebuildWorktreeRequest {
+    pub conversation_id: String,
+}
+
 /// What restoring an archived chat did.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -664,6 +673,8 @@ pub struct ArchivedConversation {
     pub project_root: Option<String>,
     /// Whether Prompting Time removed its worktree after it sat archived past the TTL.
     pub worktree_removed: bool,
+    /// Why the archived-worktree sweep kept its worktree, such as "untracked files", or null.
+    pub worktree_kept_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Type)]

@@ -295,7 +295,7 @@ function child(id: string, parentId: string, status: ConversationSummary["runSta
   return conversation(id, { parentId, currentRunId: "run-c1", runStatus: status,
     rollupStatus: status === "waiting" ? "needsAttention" : status === "completed" ? "completed" : "active",
     capabilities: { canSend: false, canInterrupt: false, canArchive: false, canRoute: false,
-      unavailableReason: "Recorded child activity is read-only." } });
+      canRebuildWorktree: false, unavailableReason: "Recorded child activity is read-only." } });
 }
 
 function inspectorSnapshot(executionPath: string): InspectorSnapshot {
@@ -319,7 +319,7 @@ function conversation(
     id,
     title: `Conversation ${id}`,
     parentId: null, hasChildren: false, summary: null,
-    capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, unavailableReason: null },
+    capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, canRebuildWorktree: false, unavailableReason: null },
     routingProfile: "balanced",
     workspaceId: null,
     archived: false,
@@ -354,6 +354,7 @@ function conversationActions(): Pick<
   | "archiveConversation"
   | "listArchivedConversations"
   | "restoreConversation"
+  | "rebuildWorktree"
   | "inspectProject"
   | "pickProjectDirectory"
   | keyof ReturnType<typeof noPlugins>
@@ -377,7 +378,7 @@ function conversationActions(): Pick<
     createConversation: vi.fn(),
     archiveConversation: vi.fn(),
     listArchivedConversations: vi.fn().mockResolvedValue({ items: [], nextCursor: null }),
-    restoreConversation: vi.fn(),
+    restoreConversation: vi.fn(), rebuildWorktree: vi.fn(),
     inspectProject: vi.fn().mockResolvedValue({ isGit: true }),
     pickProjectDirectory: vi.fn().mockResolvedValue(null),
   };
@@ -476,7 +477,7 @@ function createFakeApi() {
     createConversation: vi.fn(),
     archiveConversation: vi.fn(),
     listArchivedConversations: vi.fn().mockResolvedValue({ items: [], nextCursor: null }),
-    restoreConversation: vi.fn(),
+    restoreConversation: vi.fn(), rebuildWorktree: vi.fn(),
     inspectProject: vi.fn().mockResolvedValue({ isGit: true }),
     pickProjectDirectory: vi.fn().mockResolvedValue(null),
     listenToAppEvents: vi.fn(async (handler) => {

@@ -31,6 +31,11 @@ export const commands = {
 	 *  and says what happened to the worktree.
 	 */
 	restoreConversation: (request: RestoreConversationRequest) => typedError<RestoredConversation, CommandError>(__TAURI_INVOKE("restore_conversation", { request })),
+	/**
+	 *  Tries again to rebuild the worktree of a restored chat that is read-only because its rebuild
+	 *  failed, and says what happened.
+	 */
+	rebuildWorktree: (request: RebuildWorktreeRequest) => typedError<RestoredWorktree, CommandError>(__TAURI_INVOKE("rebuild_worktree", { request })),
 	inspectWorkspace: (request: InspectWorkspaceRequest) => typedError<InspectorSnapshot, CommandError>(__TAURI_INVOKE("inspect_workspace", { request })),
 	inspectProject: (request: InspectProjectRequest) => typedError<ProjectPathSnapshot, CommandError>(__TAURI_INVOKE("inspect_project", { request })),
 	listRunAudits: (request: ListRunAuditsRequest) => typedError<RunAuditPage, CommandError>(__TAURI_INVOKE("list_run_audits", { request })),
@@ -156,6 +161,8 @@ export type ArchivedConversation = {
 	projectRoot: string | null,
 	/**  Whether Prompting Time removed its worktree after it sat archived past the TTL. */
 	worktreeRemoved: boolean,
+	/**  Why the archived-worktree sweep kept its worktree, such as "untracked files", or null. */
+	worktreeKeptReason: string | null,
 };
 
 export type ArchivedConversationPage = {
@@ -201,6 +208,11 @@ export type ConversationCapabilities = {
 	canInterrupt: boolean,
 	canArchive: boolean,
 	canRoute: boolean,
+	/**
+	 *  Whether the chat is read-only only because its worktree couldn't be rebuilt, which
+	 *  rebuild_worktree tries again.
+	 */
+	canRebuildWorktree: boolean,
 	unavailableReason: string | null,
 };
 
@@ -581,6 +593,10 @@ export type ProviderRank = {
 };
 
 export type ProviderUnavailability = "notInstalled" | "unsupportedVersion" | "unauthenticated" | "unhealthy" | "quotaBlocked";
+
+export type RebuildWorktreeRequest = {
+	conversationId: string,
+};
 
 export type RespondToApprovalRequest = {
 	approvalId: string,
