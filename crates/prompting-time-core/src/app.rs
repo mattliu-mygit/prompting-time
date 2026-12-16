@@ -691,12 +691,7 @@ impl PromptingTime {
                     Ok(()) => None,
                     // The folder went, though a step after it failed, such as deleting the
                     // branch, which a concurrent git gc or fetch can lock: the worktree is removed.
-                    Err(_)
-                        if std::fs::symlink_metadata(&workspace.execution_path)
-                            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
-                    {
-                        None
-                    }
+                    Err(_) if crate::workspace::path_is_missing(&workspace.execution_path) => None,
                     Err(error) => Some(error.to_string()),
                 }
             };
@@ -758,8 +753,7 @@ impl PromptingTime {
             None => match self.store.load_workspace(conversation_id).await {
                 Ok(workspace)
                     if workspace.owned_worktree
-                        && std::fs::symlink_metadata(&workspace.execution_path)
-                            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+                        && crate::workspace::path_is_missing(&workspace.execution_path) =>
                 {
                     self.store
                         .record_worktree_cleanup(workspace.id, None)

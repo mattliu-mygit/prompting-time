@@ -659,10 +659,7 @@ impl WorkspaceManager {
                         }
                         WorktreeRegistration::Missing
                             if !worktree_path_is_listed(&worktrees, &path)
-                                && matches!(
-                                    std::fs::symlink_metadata(&path),
-                                    Err(error) if error.kind() == std::io::ErrorKind::NotFound
-                                )
+                                && path_is_missing(&path)
                                 && git_reference_value(
                                     &project_root,
                                     &format!("refs/heads/{branch}"),
@@ -783,12 +780,8 @@ impl WorkspaceManager {
         // branch checked out: that one entry goes, as `git worktree remove --force` on the missing
         // folder drops it, so the rebuild can take its folder and branch again. Other stale entries
         // stay.
-        if worktree_entry_is_prunable(&worktrees, &path)
-            && matches!(
-                std::fs::symlink_metadata(&path),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound
-            )
-        {
+        let missing = path_is_missing(&path);
+        if missing && worktree_entry_is_prunable(&worktrees, &path) {
             let path_argument = path.to_string_lossy().into_owned();
             run_git(
                 project_root,
@@ -809,10 +802,7 @@ impl WorkspaceManager {
                 .lines()
                 .any(|line| line == format!("branch refs/heads/{branch}"));
         let in_use = worktree_path_is_listed(&worktrees, &path)
-            || !matches!(
-                std::fs::symlink_metadata(&path),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound
-            )
+            || !missing
             || (branch_commit.is_some() && !leftover_branch)
             || recorded_base
                 .as_ref()
@@ -1994,6 +1984,11 @@ fn worktree_registration(
         }
     }
     WorktreeRegistration::Missing
+}
+
+/// Whether nothing is at path, not even a broken symlink.
+pub(crate) fn path_is_missing(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// Whether `git worktree list --porcelain` lists expected_path as prunable: its folder is gone.
