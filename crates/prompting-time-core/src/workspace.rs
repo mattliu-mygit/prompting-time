@@ -694,6 +694,7 @@ impl WorkspaceManager {
                         branch,
                     },
                     create_base_reference,
+                    true,
                 )
                 .await
             }
@@ -777,14 +778,21 @@ impl WorkspaceManager {
         )
         .await?;
         let recorded_base = git_reference_value(project_root, &base_revision).await?;
+        let branch_commit =
+            git_reference_value(project_root, &format!("refs/heads/{branch}")).await?;
+        // The chat's own branch, left at its base commit by a removal whose branch delete failed,
+        // or after its folder was deleted by hand, and checked out nowhere: the rebuild reuses it.
+        // A branch with commits of its own is someone's work, so it stays as it is.
+        let leftover_branch = branch_commit.as_deref() == Some(base_commit.as_str())
+            && !worktrees
+                .lines()
+                .any(|line| line == format!("branch refs/heads/{branch}"));
         let in_use = worktree_path_is_listed(&worktrees, &path)
             || !matches!(
                 std::fs::symlink_metadata(&path),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound
             )
-            || git_reference_value(project_root, &format!("refs/heads/{branch}"))
-                .await?
-                .is_some()
+            || (branch_commit.is_some() && !leftover_branch)
             || recorded_base
                 .as_ref()
                 .is_some_and(|recorded| recorded != base_commit);
@@ -806,6 +814,7 @@ impl WorkspaceManager {
                 branch,
             },
             recorded_base.is_none(),
+            !leftover_branch,
         )
         .await
     }
@@ -819,13 +828,19 @@ impl WorkspaceManager {
         app_data_dir: PathBuf,
         ownership: OwnedWorktree,
         create_base_reference: bool,
+        create_branch: bool,
     ) -> Result<PreparedWorkspace, WorkspaceError> {
         let (result_sender, result_receiver) = oneshot::channel();
         let (acknowledgment_sender, acknowledgment_receiver) = oneshot::channel();
         let delivery = tokio::spawn(async move {
             let _lifecycle_reservation = lifecycle_reservation;
-            let result =
-                create_owned_worktree(&app_data_dir, ownership, create_base_reference).await;
+            let result = create_owned_worktree(
+                &app_data_dir,
+                ownership,
+                create_base_reference,
+                create_branch,
+            )
+            .await;
             match result {
                 Ok(ownership) => {
                     deliver_prepared_worktree(
@@ -1369,10 +1384,13 @@ fn index_flags_hide_worktree_changes(index_flags: &str) -> bool {
     })
 }
 
+/// Adds the chat's worktree at its base commit on a new branch, or with create_branch false on the
+/// chat's existing branch, which prepare_rebuild found at that commit.
 async fn create_owned_worktree(
     app_data_dir: &Path,
     ownership: OwnedWorktree,
     create_base_reference: bool,
+    create_branch: bool,
 ) -> Result<OwnedWorktree, WorkspaceError> {
     if create_base_reference {
         run_git(
@@ -1388,8 +1406,7 @@ async fn create_owned_worktree(
         .await?;
     }
     let path_argument = ownership.path.to_string_lossy().into_owned();
-    if let Err(error) = run_git(
-        &ownership.project_root,
+    let arguments: &[&str] = if create_branch {
         &[
             "worktree",
             "add",
@@ -1397,7 +1414,13 @@ async fn create_owned_worktree(
             &ownership.branch,
             &path_argument,
             &ownership.base_commit,
-        ],
+        ]
+    } else {
+        &["worktree", "add", &path_argument, &ownership.branch]
+    };
+    if let Err(error) = run_git(
+        &ownership.project_root,
+        arguments,
         "create isolated worktree",
     )
     .await
@@ -4729,6 +4752,7 @@ mod tests {
                 base_revision: base_revision.clone(),
                 branch: branch.clone(),
             },
+            true,
             true,
         )
         .await

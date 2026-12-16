@@ -1383,6 +1383,46 @@ async fn a_removed_worktree_whose_branch_could_not_be_deleted_is_recorded_as_rem
     .unwrap();
     assert!(removed_at.is_some(), "{reason:?}");
     assert_eq!(reason, None);
+
+    // The chat's branch stayed at its base commit, so restoring rebuilds the worktree on it.
+    std::fs::remove_file(&lock).unwrap();
+    assert_eq!(
+        app.restore(id).await.unwrap(),
+        crate::app::RestoredWorktree::Rebuilt
+    );
+    assert!(workspace.execution_path.join("tracked.txt").exists());
+}
+
+#[tokio::test]
+async fn restore_does_not_rebuild_on_a_leftover_branch_with_commits_of_its_own() {
+    use crate::app::{ConversationRequest, ConversationWorkspace};
+    let temp = tempfile::tempdir().unwrap();
+    let (repository, store, app) = repository_and_app(temp.path()).await;
+    let mut request = ConversationRequest::projectless("clean");
+    request.workspace = ConversationWorkspace::Isolated(repository.clone());
+    let id = app.create_conversation(request).await.unwrap().id;
+    let workspace = store.load_workspace(id).await.unwrap();
+    app.archive(id).await.unwrap();
+    age_archived_chats(&store).await;
+    let lock = repository.join(format!(".git/refs/heads/prompting-time/{id}.lock"));
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    std::fs::write(&lock, "").unwrap();
+    assert_eq!(app.remove_expired_worktrees().await.unwrap(), 1);
+    std::fs::remove_file(&lock).unwrap();
+    // Someone committed on the leftover branch: its work isn't the chat's base, so it stays as is.
+    let branch = format!("prompting-time/{id}");
+    git(&repository, &["checkout", "-q", &branch]);
+    std::fs::write(repository.join("theirs.txt"), "theirs\n").unwrap();
+    git(&repository, &["add", "theirs.txt"]);
+    git(&repository, &["commit", "-q", "-m", "theirs"]);
+    git(&repository, &["checkout", "-q", "main"]);
+
+    assert!(matches!(
+        app.restore(id).await.unwrap(),
+        crate::app::RestoredWorktree::NotRebuilt { .. }
+    ));
+    assert!(!workspace.execution_path.exists());
+    assert!(git(&repository, &["log", "--format=%s", "-1", &branch]).contains("theirs"));
 }
 
 #[tokio::test]
