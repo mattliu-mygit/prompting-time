@@ -771,20 +771,39 @@ impl WorkspaceManager {
         }
         let branch = worktree_branch(conversation_id);
         let base_revision = base_reference(conversation_id);
-        let worktrees = git_text(
-            project_root,
-            &["worktree", "list", "--porcelain"],
-            "inventory Git worktrees",
-        )
-        .await?;
+        let inventory = || {
+            git_text(
+                project_root,
+                &["worktree", "list", "--porcelain"],
+                "inventory Git worktrees",
+            )
+        };
+        let mut worktrees = inventory().await?;
+        // A folder deleted by hand leaves git's entry for it, listed as prunable with the chat's
+        // branch checked out: that one entry goes, as `git worktree remove --force` on the missing
+        // folder drops it, so the rebuild can take its folder and branch again. Other stale entries
+        // stay.
+        if worktree_entry_is_prunable(&worktrees, &path)
+            && matches!(
+                std::fs::symlink_metadata(&path),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            )
+        {
+            let path_argument = path.to_string_lossy().into_owned();
+            run_git(
+                project_root,
+                &["worktree", "remove", "--force", &path_argument],
+                "drop the entry of a deleted worktree folder",
+            )
+            .await?;
+            worktrees = inventory().await?;
+        }
         let recorded_base = git_reference_value(project_root, &base_revision).await?;
         let branch_commit =
             git_reference_value(project_root, &format!("refs/heads/{branch}")).await?;
-        // The chat's own branch, left at its base commit by a removal whose branch delete failed,
-        // and checked out nowhere: the rebuild reuses it. A branch with commits of its own is
-        // someone's work, so it stays as it is. A folder deleted by hand still has git's worktree
-        // entry, listed as prunable with the branch checked out, so that chat stays in use until
-        // `git worktree prune` drops the entry.
+        // The chat's own branch, left at its base commit by a removal whose branch delete failed or
+        // by a folder deleted by hand (whose entry went above), and checked out nowhere: the rebuild
+        // reuses it. A branch with commits of its own is someone's work, so it stays as it is.
         let leftover_branch = branch_commit.as_deref() == Some(base_commit.as_str())
             && !worktrees
                 .lines()
@@ -1975,6 +1994,18 @@ fn worktree_registration(
         }
     }
     WorktreeRegistration::Missing
+}
+
+/// Whether `git worktree list --porcelain` lists expected_path as prunable: its folder is gone.
+fn worktree_entry_is_prunable(inventory: &str, expected_path: &Path) -> bool {
+    inventory.split("\n\n").any(|entry| {
+        let mut lines = entry.lines();
+        lines
+            .next()
+            .and_then(|line| line.strip_prefix("worktree "))
+            .is_some_and(|path| Path::new(path) == expected_path)
+            && lines.any(|line| line == "prunable" || line.starts_with("prunable "))
+    })
 }
 
 fn worktree_path_is_listed(inventory: &str, expected_path: &Path) -> bool {

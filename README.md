@@ -204,7 +204,8 @@ of All work, opens the archived chats with a click; **Restore** puts one back at
 list with its history and opens it, and the sweep below leaves it alone from then on. A chat whose
 worktree is already gone restores too: Prompting Time rebuilds the worktree at the same folder,
 branch, and reference, checked out at the commit the chat started from, and the notice says so.
-A branch left at that commit, as a removal whose branch delete failed leaves it, is reused. If it
+A branch left at that commit, as a removal whose branch delete failed or a folder deleted by hand
+leaves it, is reused. If it
 cannot (the project folder or that commit is gone, something else took the folder, or the branch has
 commits of its own), the chat opens read-only: the notice says why, and the composer says the
 worktree could not be rebuilt; a send that still arrives tries the rebuild again.
