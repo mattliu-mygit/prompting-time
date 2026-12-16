@@ -781,8 +781,10 @@ impl WorkspaceManager {
         let branch_commit =
             git_reference_value(project_root, &format!("refs/heads/{branch}")).await?;
         // The chat's own branch, left at its base commit by a removal whose branch delete failed,
-        // or after its folder was deleted by hand, and checked out nowhere: the rebuild reuses it.
-        // A branch with commits of its own is someone's work, so it stays as it is.
+        // and checked out nowhere: the rebuild reuses it. A branch with commits of its own is
+        // someone's work, so it stays as it is. A folder deleted by hand still has git's worktree
+        // entry, listed as prunable with the branch checked out, so that chat stays in use until
+        // `git worktree prune` drops the entry.
         let leftover_branch = branch_commit.as_deref() == Some(base_commit.as_str())
             && !worktrees
                 .lines()
