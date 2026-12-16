@@ -1416,6 +1416,25 @@ async fn restore_rebuilds_a_worktree_whose_folder_was_deleted_by_hand() {
 }
 
 #[tokio::test]
+async fn restore_rebuilds_a_worktree_deleted_by_hand_before_any_sweep() {
+    use crate::app::{ConversationRequest, ConversationWorkspace};
+    let temp = tempfile::tempdir().unwrap();
+    let (repository, store, app) = repository_and_app(temp.path()).await;
+    let mut request = ConversationRequest::projectless("clean");
+    request.workspace = ConversationWorkspace::Isolated(repository.clone());
+    let id = app.create_conversation(request).await.unwrap().id;
+    let workspace = store.load_workspace(id).await.unwrap();
+    app.archive(id).await.unwrap();
+    std::fs::remove_dir_all(&workspace.execution_path).unwrap();
+
+    assert_eq!(
+        app.restore(id).await.unwrap(),
+        crate::app::RestoredWorktree::Rebuilt
+    );
+    assert!(workspace.execution_path.join("tracked.txt").exists());
+}
+
+#[tokio::test]
 async fn restore_does_not_rebuild_on_a_leftover_branch_with_commits_of_its_own() {
     use crate::app::{ConversationRequest, ConversationWorkspace};
     let temp = tempfile::tempdir().unwrap();
