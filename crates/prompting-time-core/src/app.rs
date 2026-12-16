@@ -752,13 +752,18 @@ impl PromptingTime {
         let workspace = match self.store.load_removed_worktree(conversation_id).await? {
             Some(workspace) => workspace,
             // An app-owned worktree whose folder was deleted by hand before any sweep marked it
-            // removed is rebuilt the same way: prepare_rebuild drops git's stale entry for it.
+            // removed is rebuilt the same way: prepare_rebuild drops git's stale entry for it. It is
+            // marked removed first, so a rebuild that fails leaves the chat read-only and the next
+            // send tries again, as for one the sweep removed.
             None => match self.store.load_workspace(conversation_id).await {
                 Ok(workspace)
                     if workspace.owned_worktree
                         && std::fs::symlink_metadata(&workspace.execution_path)
                             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
                 {
+                    self.store
+                        .record_worktree_cleanup(workspace.id, None)
+                        .await?;
                     workspace
                 }
                 _ => return Ok(false),

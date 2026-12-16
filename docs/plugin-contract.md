@@ -111,7 +111,10 @@ would run now, not the saved file.
 Prompting Time adds `--print` and `--expect` itself and refuses a request whose arguments hold
 `--print`, `--expect`, `--print=…`, `--expect=…`, or `--`, which would make the action read the
 flags after it as plain arguments, from a page, a row's item ID, or anything else. The action should accept those flags only spelled out in full, not abbreviated, so no other
-argument can stand for them.
+argument can stand for them. Prompting Time can't tell which of an action's options take a value, so
+an action whose option takes values that start with `-`, such as a message, must refuse `--print` or
+`--expect` as that value: arguments that end with the option would otherwise make the confirmation's
+flag the option's value, and the action would run unconfirmed.
 
 ## Page
 

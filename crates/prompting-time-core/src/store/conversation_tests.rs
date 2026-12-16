@@ -1467,6 +1467,30 @@ async fn restore_does_not_rebuild_on_a_leftover_branch_with_commits_of_its_own()
 }
 
 #[tokio::test]
+async fn a_hand_deleted_worktree_that_cannot_be_rebuilt_leaves_the_chat_read_only() {
+    use crate::app::{ConversationRequest, ConversationWorkspace};
+    let temp = tempfile::tempdir().unwrap();
+    let (repository, store, app) = repository_and_app(temp.path()).await;
+    let mut request = ConversationRequest::projectless("clean");
+    request.workspace = ConversationWorkspace::Isolated(repository.clone());
+    let id = app.create_conversation(request).await.unwrap().id;
+    let workspace = store.load_workspace(id).await.unwrap();
+    // The chat's branch has a commit of its own, so the rebuild refuses it.
+    std::fs::write(workspace.execution_path.join("work.txt"), "work\n").unwrap();
+    git(&workspace.execution_path, &["add", "work.txt"]);
+    git(&workspace.execution_path, &["commit", "-q", "-m", "work"]);
+    app.archive(id).await.unwrap();
+    std::fs::remove_dir_all(&workspace.execution_path).unwrap();
+
+    assert!(matches!(
+        app.restore(id).await.unwrap(),
+        crate::app::RestoredWorktree::NotRebuilt { .. }
+    ));
+    let overview = app.load_conversation_overview(id).await.unwrap();
+    assert!(!overview.capabilities.can_send);
+}
+
+#[tokio::test]
 async fn restoring_an_archived_chat_returns_it_with_its_worktree_and_stops_the_sweep() {
     use crate::app::{ConversationRequest, ConversationWorkspace};
     let temp = tempfile::tempdir().unwrap();
