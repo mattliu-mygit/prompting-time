@@ -1360,6 +1360,17 @@ async fn the_sweep_keeps_a_changed_worktree_in_place_without_moving_it() {
     );
     // The changes never left their folder, so a quit during the sweep can't strand them.
     assert!(!temp.path().join("app-data/worktree-quarantine").exists());
+
+    // Restored and archived again, the chat has no reason to show until a sweep looks again.
+    let listed = app.list_archived_conversations(None, 10).await.unwrap();
+    assert_eq!(
+        listed.items[0].worktree_kept_reason.as_deref(),
+        Some("untracked files")
+    );
+    app.restore(id).await.unwrap();
+    app.archive(id).await.unwrap();
+    let listed = app.list_archived_conversations(None, 10).await.unwrap();
+    assert_eq!(listed.items[0].worktree_kept_reason, None);
 }
 
 #[tokio::test]

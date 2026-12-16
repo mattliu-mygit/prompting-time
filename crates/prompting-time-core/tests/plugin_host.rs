@@ -204,7 +204,9 @@ impl Fixture {
                 { "name": "slow", "title": "Slow", "description": "Waits, then reads its files.",
                   "command": ["bin/fake-slow"], "confirm": false },
                 { "name": "hang", "title": "Hang", "description": "Never ends.",
-                  "command": ["bin/fake-hang"], "confirm": false, "timeout_seconds": 2 }
+                  "command": ["bin/fake-hang"], "confirm": false, "timeout_seconds": 2 },
+                { "name": "backfill", "title": "Backfill", "description": "Runs as long as it needs.",
+                  "command": ["bin/fake-slow"], "confirm": false, "timeout_seconds": null }
             ],
             "status": {
                 "format": 2,
@@ -1193,6 +1195,40 @@ async fn an_install_waits_for_the_actions_running_from_the_copy_it_replaces() {
     assert_eq!(slow.exit_code, Some(0), "{}", slow.stderr);
     assert_eq!(slow.stdout.trim(), "read its own files");
     install.await.unwrap().unwrap();
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_install_refuses_while_an_action_with_no_time_limit_runs() {
+    let fixture = Fixture::new();
+    let (archive, sha256) = fixture.archive(&fixture.plugin(json!([])));
+    let source = PluginSource::Archive {
+        path: archive,
+        sha256,
+    };
+    let host = fixture.host();
+    host.install(source.clone()).await.unwrap();
+
+    let backfill = tokio::spawn({
+        let host = host.clone();
+        async move { host.run_action(action("backfill", &[], None)).await }
+    });
+    eventually("the action runs", || {
+        fixture.path("state/slow-started").exists()
+    })
+    .await;
+    // Waiting could take hours, and the window's status reads would wait behind the install.
+    let refused = tokio::time::timeout(Duration::from_secs(5), host.install(source.clone()))
+        .await
+        .expect("the install doesn't wait");
+    assert!(
+        matches!(&refused, Err(PluginError::UnlimitedActionRuns { plugin, action })
+            if plugin == NAME && action == "backfill"),
+        "{refused:?}"
+    );
+    fs::write(fixture.path("state/slow-go"), "").unwrap();
+    assert_eq!(backfill.await.unwrap().unwrap().exit_code, Some(0));
+    host.install(source).await.unwrap();
     host.shutdown().await;
 }
 

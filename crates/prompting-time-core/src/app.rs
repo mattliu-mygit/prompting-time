@@ -57,6 +57,19 @@ pub enum RestoredWorktree {
     NotRebuilt { reason: String },
 }
 
+/// What a rebuild that returned `rebuilt` (`rebuild_removed_worktree`) did, as restore and Try again
+/// say it; a failure other than the rebuild's own is passed on.
+fn restored(rebuilt: Result<bool, AppError>) -> Result<RestoredWorktree, AppError> {
+    match rebuilt {
+        Ok(false) => Ok(RestoredWorktree::Kept),
+        Ok(true) => Ok(RestoredWorktree::Rebuilt),
+        Err(AppError::WorktreeNotRebuilt(error)) => Ok(RestoredWorktree::NotRebuilt {
+            reason: error.to_string(),
+        }),
+        Err(error) => Err(error),
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConversationWorkspace {
     Projectless,
@@ -696,9 +709,7 @@ impl PromptingTime {
                     // The folder went, though a step after it failed, such as deleting the
                     // branch, which a concurrent git gc or fetch can lock: the worktree is removed.
                     Err(_) if crate::workspace::path_is_missing(&workspace.execution_path) => None,
-                    Err(WorkspaceError::RemovalBlocked { blocker }) => {
-                        Some(blocker.words().to_owned())
-                    }
+                    Err(WorkspaceError::RemovalBlocked { blocker }) => Some(blocker.to_string()),
                     Err(error) => Some(error.to_string()),
                 }
             };
@@ -732,14 +743,7 @@ impl PromptingTime {
     ) -> Result<RestoredWorktree, AppError> {
         self.require_managed_conversation(conversation_id).await?;
         let _cleanup = self.worktree_cleanup.lock().await;
-        let worktree = match self.rebuild_removed_worktree(conversation_id).await {
-            Ok(false) => RestoredWorktree::Kept,
-            Ok(true) => RestoredWorktree::Rebuilt,
-            Err(AppError::WorktreeNotRebuilt(error)) => RestoredWorktree::NotRebuilt {
-                reason: error.to_string(),
-            },
-            Err(error) => return Err(error),
-        };
+        let worktree = restored(self.rebuild_removed_worktree(conversation_id).await)?;
         self.store.restore_conversation(conversation_id).await?;
         Ok(worktree)
     }
@@ -752,14 +756,7 @@ impl PromptingTime {
     ) -> Result<RestoredWorktree, AppError> {
         self.require_managed_conversation(conversation_id).await?;
         let _cleanup = self.worktree_cleanup.lock().await;
-        match self.rebuild_removed_worktree(conversation_id).await {
-            Ok(false) => Ok(RestoredWorktree::Kept),
-            Ok(true) => Ok(RestoredWorktree::Rebuilt),
-            Err(AppError::WorktreeNotRebuilt(error)) => Ok(RestoredWorktree::NotRebuilt {
-                reason: error.to_string(),
-            }),
-            Err(error) => Err(error),
-        }
+        restored(self.rebuild_removed_worktree(conversation_id).await)
     }
 
     /// Recreates the conversation's worktree at its recorded folder, branch, and base commit if the

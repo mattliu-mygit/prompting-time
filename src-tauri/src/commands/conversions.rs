@@ -1122,6 +1122,13 @@ impl From<PluginError> for CommandError {
                 "Prompting Time is quitting.".to_owned(),
                 None,
             ),
+            PluginError::UnlimitedActionRuns { plugin, action } => (
+                "plugin-busy",
+                format!(
+                    "{plugin}'s {action} is running with no time limit, so Prompting Time won't wait for it to end before installing."
+                ),
+                Some("Install it again once that action ends."),
+            ),
             PluginError::TimedOut { action, seconds } => (
                 "plugin-timed-out",
                 format!("{action} took longer than {seconds} s and was stopped."),

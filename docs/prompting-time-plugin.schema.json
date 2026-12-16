@@ -133,8 +133,16 @@
             "maximum": 86400
           }
         },
-        "if": { "properties": { "name": { "enum": ["status", "round", "pause", "resume", "get-settings", "save-settings"] } } },
-        "then": { "properties": { "confirm": { "const": false } } }
+        "allOf": [
+          {
+            "if": { "properties": { "name": { "enum": ["status", "round", "pause", "resume", "get-settings", "save-settings"] } } },
+            "then": { "properties": { "confirm": { "const": false } } }
+          },
+          {
+            "if": { "properties": { "name": { "enum": ["status", "pause", "resume", "get-settings", "save-settings"] } } },
+            "then": { "properties": { "timeout_seconds": { "type": "integer" } } }
+          }
+        ]
       }
     }
   },

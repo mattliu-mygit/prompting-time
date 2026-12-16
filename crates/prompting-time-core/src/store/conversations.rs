@@ -293,6 +293,14 @@ impl Store {
         .rows_affected()
             == 1;
         if restored {
+            // Why an earlier sweep kept its worktree no longer holds once the chat is back; the
+            // next sweep after another archive says anew.
+            sqlx::query(
+                "UPDATE workspaces SET worktree_kept_reason = NULL WHERE conversation_id = ?",
+            )
+            .bind(conversation_id.to_string())
+            .execute(&self.pool)
+            .await?;
             self.notify_conversation_change(conversation_id);
         }
         Ok(())

@@ -262,28 +262,21 @@ struct WorktreeRemovalTarget {
     metadata: WorktreeMetadataTarget,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// What keeps a worktree, in the words the Archived list shows after "worktree kept: ".
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Error)]
 pub enum WorkspaceBlocker {
+    #[error("Prompting Time didn't make it")]
     NotOwned,
+    #[error("its folder is missing")]
     MissingWorktree,
+    #[error("uncommitted changes")]
     ModifiedTrackedFiles,
+    #[error("untracked files")]
     UntrackedFiles,
+    #[error("commits since it started")]
     UniqueCommits,
+    #[error("a process runs in it")]
     ActiveProcess,
-}
-
-impl WorkspaceBlocker {
-    /// What keeps the worktree, in the words the Archived list shows after "worktree kept: ".
-    pub fn words(self) -> &'static str {
-        match self {
-            Self::NotOwned => "Prompting Time didn't make it",
-            Self::MissingWorktree => "its folder is missing",
-            Self::ModifiedTrackedFiles => "uncommitted changes",
-            Self::UntrackedFiles => "untracked files",
-            Self::UniqueCommits => "commits no other branch has",
-            Self::ActiveProcess => "a process runs in it",
-        }
-    }
 }
 
 /// Why Prompting Time cannot recreate a removed worktree.
@@ -325,7 +318,7 @@ pub enum WorkspaceError {
     },
     #[error("git operation `{operation}` exceeded its execution deadline")]
     GitCommandTimedOut { operation: &'static str },
-    #[error("owned worktree removal blocked: {blocker:?}")]
+    #[error("owned worktree removal blocked: {blocker}")]
     RemovalBlocked { blocker: WorkspaceBlocker },
     #[error("{blocker}")]
     RebuildBlocked { blocker: RebuildBlocker },
@@ -736,7 +729,8 @@ impl WorkspaceManager {
     }
 
     /// Recreates an app-owned worktree that [`Self::remove_owned`] removed, at the folder, branch,
-    /// and base reference it had, checked out at its recorded base commit, so a restored chat works
+    /// and base reference it had, checked out at its recorded base commit, or at the tip of the
+    /// chat's leftover branch when that still descends from it, so a restored chat works
     /// where it did before. Refuses, without touching anything, when the project folder or the base
     /// commit is gone or something else now uses the folder, branch, or base reference.
     pub(crate) async fn prepare_rebuild(
@@ -1432,7 +1426,7 @@ fn index_flags_hide_worktree_changes(index_flags: &str) -> bool {
 }
 
 /// Adds the chat's worktree at its base commit on a new branch, or with create_branch false on the
-/// chat's existing branch, which prepare_rebuild found at that commit.
+/// chat's existing branch, at its tip, which prepare_rebuild found descending from that commit.
 async fn create_owned_worktree(
     app_data_dir: &Path,
     ownership: OwnedWorktree,

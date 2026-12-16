@@ -53,6 +53,12 @@ fn the_manifest_schema_agrees_with_what_prompting_time_reads() {
     let valid = manifest();
     assert!(schema.is_valid(&valid));
     assert!(parses(&valid));
+    let mut unlimited = manifest();
+    unlimited["actions"][1]["timeout_seconds"] = Value::Null;
+    assert!(
+        schema.is_valid(&unlimited) && parses(&unlimited),
+        "no time limit on another action"
+    );
 
     type Change = fn(&mut Value);
     let refused: Vec<(&str, Change)> = vec![
@@ -142,6 +148,9 @@ fn the_manifest_schema_agrees_with_what_prompting_time_reads() {
         }),
         ("a fractional time limit", |m| {
             m["actions"][1]["timeout_seconds"] = 1.5.into()
+        }),
+        ("no time limit on get-settings, which PT waits on", |m| {
+            m["actions"][0]["timeout_seconds"] = Value::Null
         }),
     ];
     for (what, change) in refused {

@@ -216,6 +216,9 @@ pub enum PluginError {
     StartedElsewhere { plugin: String, pid: u32 },
     #[error("Prompting Time is quitting")]
     Quitting,
+    /// An install found an action with no time limit running from the copy it would replace.
+    #[error("{plugin}'s {action} runs with no time limit, so install it again once that ends")]
+    UnlimitedActionRuns { plugin: String, action: String },
     /// The action ran past its time limit (`Action::time_limit`), so PT killed its process group.
     #[error("{action} took longer than {seconds} s and was stopped")]
     TimedOut { action: String, seconds: u64 },
@@ -249,6 +252,9 @@ struct Inner {
     runs: Mutex<Option<mpsc::Sender<()>>>,
     runs_finished: tokio::sync::Mutex<mpsc::Receiver<()>>,
     generations: AtomicU64,
+    /// The actions with no time limit that run now, by plugin, which an install refuses to wait
+    /// for (`PluginHost::install`).
+    unlimited_runs: Mutex<Vec<(String, String)>>,
 }
 
 struct Plugin {
@@ -293,6 +299,7 @@ impl PluginHost {
             runs: Mutex::new(Some(runs)),
             runs_finished: tokio::sync::Mutex::new(runs_finished),
             generations: AtomicU64::new(1),
+            unlimited_runs: Mutex::new(Vec::new()),
         });
         for installed in installed {
             inner.insert(installed);
@@ -323,7 +330,8 @@ impl PluginHost {
     /// replacement waits until the actions running from the copy it replaces end, and actions
     /// called meanwhile, such as the window's status reads, wait for the new copy; an action that
     /// runs for minutes, such as a question to a coding agent, holds the install up that long, but
-    /// no longer than its time limit.
+    /// no longer than its time limit. While an action with no time limit runs, the install is
+    /// refused instead, since it and the reads behind it could wait for hours.
     pub async fn install(&self, source: PluginSource) -> Result<PluginSnapshot, PluginError> {
         let _run = self.inner.begin_run()?;
         let prepared =
@@ -331,6 +339,13 @@ impl PluginHost {
         let name = prepared.installed.manifest.name.clone();
         // The plugin's lock comes first, so waiting for its actions holds up no other plugin's
         // start or stop. Nothing takes a plugin's lock while it holds `operations`.
+        if let Some(action) = self.inner.unlimited_run(&name) {
+            return Err(PluginError::UnlimitedActionRuns {
+                plugin: name,
+                action,
+            });
+        }
+        // An action that starts after the check waits behind this lock, so none slips in.
         let actions = self.inner.action_lock(&name).write_owned().await;
         let _operations = self.inner.operations.lock().await;
         if *self.inner.quitting.borrow() {
@@ -429,6 +444,10 @@ impl PluginHost {
                 false
             }
         };
+        let _unlimited = action
+            .time_limit()
+            .is_none()
+            .then(|| UnlimitedRun::begin(&self.inner, &request.plugin, &action.name));
         let finished = self
             .inner
             .run_command(&installed.folder, &action, args)
@@ -654,6 +673,16 @@ impl Inner {
             watcher: None,
         };
         self.plugins().insert(name, plugin);
+    }
+
+    /// An action of plugin `name` with no time limit that runs now, if any.
+    fn unlimited_run(&self, name: &str) -> Option<String> {
+        self.unlimited_runs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .find(|(plugin, _)| plugin == name)
+            .map(|(_, action)| action.clone())
     }
 
     fn installed(&self, name: &str) -> Result<Installed, PluginError> {
@@ -982,6 +1011,40 @@ fn saved_preview(stdout: &str, state_dir: &Path, fingerprint: &str) -> Option<St
             }
             String::from_utf8(bytes).ok()
         })
+}
+
+/// An action with no time limit that runs, listed in `Inner::unlimited_runs` until it ends.
+struct UnlimitedRun {
+    inner: Arc<Inner>,
+    entry: (String, String),
+}
+
+impl UnlimitedRun {
+    fn begin(inner: &Arc<Inner>, plugin: &str, action: &str) -> Self {
+        let entry = (plugin.to_owned(), action.to_owned());
+        inner
+            .unlimited_runs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(entry.clone());
+        Self {
+            inner: Arc::clone(inner),
+            entry,
+        }
+    }
+}
+
+impl Drop for UnlimitedRun {
+    fn drop(&mut self) {
+        let mut runs = self
+            .inner
+            .unlimited_runs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(index) = runs.iter().position(|run| run == &self.entry) {
+            runs.remove(index);
+        }
+    }
 }
 
 #[cfg(test)]
