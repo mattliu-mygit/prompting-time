@@ -72,12 +72,13 @@
 ### Task 2: `fake-provider`
 
 **Files:**
-- Create: `crates/fake-provider/src/main.rs`, `src/server.rs` (the JSON-RPC loop), `src/environments.rs` (environments as folders)
+- Create: `crates/execution-provider/src/fake/mod.rs`, `src/fake/server.rs` (the JSON-RPC loop), `src/fake/environments.rs` (environments as folders), behind the crate feature `fake`
+- Create: `crates/fake-provider/src/main.rs` (calls `execution_provider::fake::serve`)
 - Test: `crates/fake-provider/tests/wire.rs`
 
 **Interfaces:**
 - Consumes: Task 1's types and wire methods.
-- Produces: binary `fake-provider` with `serve`. State lives under `$FAKE_PROVIDER_STATE` (required). An environment is `<state>/envs/<id>/` holding `meta.json` (labels, deadline, definition) and `root/`; paths in `exec`, `put`, and `get` resolve inside `root/` (`/workspace/x` becomes `root/workspace/x`); a path escaping `root/` is `invalid`. Commands run on the Mac with `root/` + `cwd` as their folder, in a process group of their own, killed with it on `cancel` or timeout. Secrets resolve from `FAKE_PROVIDER_SECRET_<NAME>` in the provider's environment and are passed to every command of that environment; an unset one fails `create` with `invalid` naming it, creating nothing. A snapshot copies `root/<workdir>` to `<state>/snapshots/<id>/`. An environment past its deadline behaves as deleted. Capabilities: all `true`, `max_lifetime_seconds: 2592000`; `FAKE_PROVIDER_CAPABILITIES` (JSON) overrides any field. The fake doesn't enforce networks or run images, which `docs/contract.md` says.
+- Produces: `execution_provider::fake::serve(state: &Path) -> std::io::Result<()>` (feature `fake`), which serves the contract on stdin and stdout until stdin closes, so Golem and Whooper can each build a three-line test binary from it; and the binary `fake-provider` with `serve`, whose state lives under `$FAKE_PROVIDER_STATE` (required). An environment is `<state>/envs/<id>/` holding `meta.json` (labels, deadline, definition) and `root/`; paths in `exec`, `put`, and `get` resolve inside `root/` (`/workspace/x` becomes `root/workspace/x`); a path escaping `root/` is `invalid`. Commands run on the Mac with `root/` + `cwd` as their folder, in a process group of their own, killed with it on `cancel` or timeout. Secrets resolve from `FAKE_PROVIDER_SECRET_<NAME>` in the provider's environment and are passed to every command of that environment; an unset one fails `create` with `invalid` naming it, creating nothing. A snapshot copies `root/<workdir>` to `<state>/snapshots/<id>/`. An environment past its deadline behaves as deleted. Capabilities: all `true`, `max_lifetime_seconds: 2592000`; `FAKE_PROVIDER_CAPABILITIES` (JSON) overrides any field. The fake doesn't enforce networks or run images, which `docs/contract.md` says.
 
 - [ ] **Step 1: Write the failing test** `a_session_over_stdio_creates_runs_and_deletes` in `tests/wire.rs`: spawn `fake-provider serve` with a temporary state folder; write raw JSON lines for `initialize` (assert result `contract_version == 1`), `create` (assert an `id`), `exec` of `["sh","-c","echo out; echo err >&2; exit 3"]` (assert one `exec/output` notification per stream with base64 of `"out\n"` and `"err\n"`, then the response `{exit_code: 3}`), `delete`, then `exec` again (assert error `data.kind == "not_found"`).
 - [ ] **Step 2: Run it to verify it fails**
@@ -216,12 +217,14 @@
 
 **Files:**
 - Create: `providers/coreweave/src/key.ts`, `providers/coreweave/bin/coreweave-provider` (a `#!/usr/bin/env node` launcher for `dist/coreweave-provider.mjs`), `providers/coreweave/README.md`
+- Create: `providers/coreweave/provider.json` and `scripts/build-release` (repo root)
+- Create: `schema/provider-manifest-v1.json`
 - Modify: `providers/coreweave/package.json` (script `build`: esbuild bundling `src/main.ts` into `dist/coreweave-provider.mjs`, Node 22 target)
 - Test: `providers/coreweave/test/key.test.ts`, `test/cli.test.ts`
 
 **Interfaces:**
 - Consumes: Task 6.
-- Produces: `coreweave-provider serve`; one-shot `check`, `list --label k=v...`, `delete <id>`, and `set-key`, which reads the key from stdin (never an argument) and stores it with `security add-generic-password -U -s execution-providers.coreweave -a forge-api-key -w`; `key.ts` `forgeKey(env, run): string` reads `WANDB_API_KEY`, else `security find-generic-password -s execution-providers.coreweave -a forge-api-key -w`, else throws `auth` naming `set-key`. Options from `initialize`: `team` (the Forge team, passed as `WANDB_ENTITY` to the SDK).
+- Produces: `provider.json`, fitting `schema/provider-manifest-v1.json`: `{"manifest_version": 1, "name": "coreweave", "title": "CoreWeave Sandboxes", "version": "0.1.0", "contract_versions": [1], "command": ["bin/coreweave-provider"], "options": <JSON Schema of the options, here `team`>, "needs_key": true}`, with `command` relative to the provider's folder. `scripts/build-release coreweave` builds and writes `release/coreweave-provider-<version>.tar.gz` (the folder holding `provider.json`, `bin/`, `dist/`) and prints its SHA-256; Prompting Time installs that archive (plan 4). `coreweave-provider serve`; one-shot `check`, `list --label k=v...`, `delete <id>`, and `set-key`, which reads the key from stdin (never an argument) and stores it with `security add-generic-password -U -s execution-providers.coreweave -a forge-api-key -w`; `key.ts` `forgeKey(env, run): string` reads `WANDB_API_KEY`, else `security find-generic-password -s execution-providers.coreweave -a forge-api-key -w`, else throws `auth` naming `set-key`. Options from `initialize`: `team` (the Forge team, passed as `WANDB_ENTITY` to the SDK).
 
 - [ ] **Step 1: Write the failing tests:** `key.test.ts` `the environment wins over the Keychain, and a missing key names set-key` (with an injected `run`), and `set-key passes the key on stdin, never in argv` (assert the recorded argv has no key and the recorded stdin does); `cli.test.ts` `list prints one line per environment with its labels` over the double.
 - [ ] **Step 2: Run them to verify they fail**
@@ -235,7 +238,10 @@
   Run (Matt's Forge account; creates and deletes a handful of 1-CPU sandboxes for a few minutes):
   `cargo run -p conformance -- --image python:3.12-slim --allowed-host pypi.org --blocked-host example.com --skip a_secret_reaches_commands_and_never_the_messages --skip an_unknown_secret_is_invalid_and_creates_nothing -- providers/coreweave/bin/coreweave-provider`
   Expected: every case passes or is skipped; `coreweave-provider list --label conformance=<id>` prints nothing afterwards. The two secret cases need a Forge team secret named `CONFORMANCE_SECRET`; run them once Matt adds it, with `--secret CONFORMANCE_SECRET`.
-- [ ] **Step 6: Commit**
+- [ ] **Step 6: Build the release archive**
+  Run: `scripts/build-release coreweave && tar -tzf release/coreweave-provider-0.1.0.tar.gz | head`
+  Expected: the archive lists `coreweave-provider/provider.json`, `bin/coreweave-provider`, and `dist/coreweave-provider.mjs`, and no `node_modules`; `release/` stays out of git.
+- [ ] **Step 7: Commit**
   ```bash
-  git add -A && git commit -m "feat: coreweave-provider key handling, one-shot commands, and bundle; passes conformance live"
+  git add -A && git commit -m "feat: coreweave-provider key handling, one-shot commands, bundle, and release archive; passes conformance live"
   ```
