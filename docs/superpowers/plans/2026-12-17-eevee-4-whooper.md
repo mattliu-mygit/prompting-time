@@ -4,7 +4,7 @@
 
 **Goal:** Whooper's reviews, polls, and asks run their agents through eevee with no change in behavior; then a review of a repo configured to a provider runs its agent steps in provider environments prepared by a setup environment that alone holds the setup secrets.
 
-**Architecture:** Whooper keeps rounds, GitHub reads (its broker), checkouts, run folders, posting, and the page. `src/agent/{claude,codex,devin,devin_clean}.rs`'s command building, environment sealing, and stream handling become `eevee::run_once` calls with `user_setup` profiles, `deny` for Slack writes, and the broker's variables and `gh` shim as additions; `resume` carries an ask's session. On a provider, Whooper (on the Mac) creates a setup environment with `eevee-sandbox`, puts a git bundle and runs the checkouts and the repo's `setup` command there, snapshots `/workspace`, deletes it; each agent step is then an eevee provider run from that snapshot, which first runs the repo's `start` command (databases), and reaches the Mac's broker through an eevee socket bridge.
+**Architecture:** Whooper keeps rounds, GitHub reads (its broker), checkouts, run folders, posting, and the page. `src/agent/{claude,codex,devin,devin_clean}.rs`'s command building, environment sealing, and stream handling become `eevee::run_once` calls, each job a (level, shared settings, the CLI's own options) triple that eevee plan 1 Tasks 4-5 already pin against today's command lines (Slack denials are each CLI's deny option), and the broker's variables and `gh` shim as additions; `resume` carries an ask's session. On a provider, Whooper (on the Mac) creates a setup environment with `eevee-sandbox`, puts a git bundle and runs the checkouts and the repo's `setup` command there, snapshots `/workspace`, deletes it; each agent step is then an eevee provider run from that snapshot, which first runs the repo's `start` command (databases), and reaches the Mac's broker through an eevee socket bridge.
 
 **Tech Stack:** Rust (Whooper), `eevee`, `eevee-sandbox` (fake feature for tests).
 
@@ -40,7 +40,7 @@ In `~/repos/rust-eevee` (its gates; commit there).
 ### Task 2: Reviews and polls through `run_once`
 
 **Files:**
-- Modify: `src/agent/mod.rs`, `claude.rs`, `codex.rs`, `devin.rs`, `devin_clean.rs` (each job's `RunSpec`: agent and model, `Profile { level, user_setup: true, deny: <Slack writes> }`, the broker's variables and `gh` shim from `github::seal` as additions, `answer_schema` from `schemas/findings.json` for Claude, the findings file for Devin and Codex); `src/agent/github.rs` (seal becomes eevee's minimal environment plus Whooper's additions)
+- Modify: `src/agent/mod.rs`, `claude.rs`, `codex.rs`, `devin.rs`, `devin_clean.rs` (each job's `RunSpec`: agent with model and the CLI's options, `Profile { level, settings, folders, network, web, effort, keep_session }` as eevee plan 1 Task 4 maps each form, the broker's variables and `gh` shim from `github::seal` as additions, `answer_schema` from `schemas/findings.json` for Claude, the findings file for Devin and Codex); `src/agent/github.rs` (seal becomes eevee's minimal environment plus Whooper's additions)
 - Keep: `broker.rs`
 
 - [ ] **Step 1:** Baseline: `cargo test --locked 2>&1 | grep "test result"`.
