@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A new repository, `~/repos/execution-providers`, holding the provider contract, a Rust client library the three products will use, a `fake-provider` for their tests, a conformance suite any provider must pass, and a `coreweave-provider` built on CoreWeave's TypeScript SDK that passes the suite against Matt's Forge account.
+**Goal:** A new repository, `~/repos/rust-eevee`, holding the provider contract, a Rust client library the three products will use, a `fake-provider` for their tests, a conformance suite any provider must pass, and a `coreweave-provider` built on CoreWeave's TypeScript SDK that passes the suite against Matt's Forge account.
 
 **Architecture:** A product starts a provider once (`<provider> serve`) and speaks JSON-RPC 2.0 over its stdin and stdout, one JSON message per line; stderr is the provider's log. The Rust crate `execution-provider` holds the message types, the client, and the config loader. `fake-provider` (Rust) runs environments as temporary folders on the Mac. `coreweave-provider` (TypeScript, Node 22) maps each method onto `@coreweave/cwsandbox`. Later plans wire Golem (plan 2), Whooper (plan 3), and Prompting Time's settings (plan 4) to the client.
 
@@ -18,7 +18,7 @@
 - Secret values never appear in a command's arguments, in a provider message, in a log, or in a file the environment's commands can read. A job names secrets; the provider resolves them at `create`.
 - `@coreweave/cwsandbox` is pinned to an exact version at least 7 days old when installed: `1.3.0` from 2026-12-18 on, else `1.2.0`. The lockfile is committed. No other runtime dependency in the CoreWeave provider.
 - The Forge API key is read from `WANDB_API_KEY` when set, else from the macOS Keychain item with service `execution-providers.coreweave` and account `forge-api-key`. Never from the config file.
-- Every environment carries the labels the caller passes; the CoreWeave provider stores label `k` = `v` as the tag `k=v`.
+- Every environment carries the labels the caller passes. Label keys and values use only letters, digits, `_` and `-`, at most 58 characters together; the CoreWeave provider stores label `k` = `v` as the tag `k.v` (ruling R12; the SDK forbids `=` in tags).
 - Config file: `~/.config/execution-providers/config.toml`; `default` and any job set to `local` mean the product's own code path, not a provider.
 - New repositories are created locally only; nothing is pushed or published without Matt's say-so.
 - Deferred from the spec: an environment definition takes a registry `image` only. Building from a `dockerfile` waits until a product needs it; until then images are built and pushed to a registry by hand. `docs/contract.md` says so.
@@ -36,12 +36,12 @@
 ### Task 1: Repository, contract document, message types
 
 **Files:**
-- Create: `~/repos/execution-providers/Cargo.toml` (workspace with `crates/execution-provider`, `crates/fake-provider`, `crates/conformance`)
-- Create: `~/repos/execution-providers/AGENTS.md` (build and test commands, the constraints above)
-- Create: `~/repos/execution-providers/docs/contract.md`
-- Create: `~/repos/execution-providers/schema/contract-v1.json`
-- Create: `~/repos/execution-providers/crates/execution-provider/src/lib.rs`, `src/types.rs`, `src/error.rs`
-- Test: `~/repos/execution-providers/crates/execution-provider/tests/schema.rs`
+- Create: `~/repos/rust-eevee/Cargo.toml` (workspace with `crates/execution-provider`, `crates/fake-provider`, `crates/conformance`)
+- Create: `~/repos/rust-eevee/AGENTS.md` (build and test commands, the constraints above)
+- Create: `~/repos/rust-eevee/docs/contract.md`
+- Create: `~/repos/rust-eevee/schema/contract-v1.json`
+- Create: `~/repos/rust-eevee/crates/execution-provider/src/lib.rs`, `src/types.rs`, `src/error.rs`
+- Test: `~/repos/rust-eevee/crates/execution-provider/tests/schema.rs`
 
 **Interfaces:**
 - Produces, in `execution_provider::types` (all `serde` with `snake_case` fields; IDs are newtypes over `String`):
@@ -66,7 +66,7 @@
   Expected: PASS.
 - [ ] **Step 5: Commit**
   ```bash
-  cd ~/repos/execution-providers && git init -q && git add -A && git commit -m "feat: contract v1 document, schema, and message types"
+  cd ~/repos/rust-eevee && git init -q && git add -A && git commit -m "feat: contract v1 document, schema, and message types"
   ```
 
 ### Task 2: `fake-provider`
