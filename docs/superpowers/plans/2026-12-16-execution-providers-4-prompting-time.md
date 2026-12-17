@@ -1,5 +1,7 @@
 # Execution providers, plan 4: Prompting Time's settings for where agent work runs
 
+> **Superseded** by `2026-12-17-eevee-5-prompting-time.md` (agents now run through eevee, `~/repos/rust-eevee`). Kept for its history and rationale.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A Settings screen in Prompting Time (⌘, from the app menu) where Matt installs providers, checks them, stores a provider's key, and picks where each product's jobs run, editing `~/.config/execution-providers/config.toml`, the file Golem and Whooper read.
