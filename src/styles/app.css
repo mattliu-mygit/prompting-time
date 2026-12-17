@@ -1191,6 +1191,12 @@ body {
   gap: var(--s-space-16);
 }
 
+/* The search box above a plugin's fields, and the notes under it. */
+.settings-search {
+  display: grid;
+  gap: var(--s-space-8);
+}
+
 .settings-group,
 .settings-choices {
   min-inline-size: 0;
