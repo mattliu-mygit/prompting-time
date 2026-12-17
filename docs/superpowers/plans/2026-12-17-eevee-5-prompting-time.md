@@ -40,7 +40,7 @@
 - Test: the existing provider and runtime tests, unchanged except imports
 
 **Interfaces:**
-- Consumes: `eevee::{Session, Turn, Event, Answer, RunSpec, Agent, Profile, Level}`. Prompting Time's permission modes map to `Level::Ask` (default) and `Level::Auto`, with `user_setup: true`.
+- Consumes: `eevee::{Session, Turn, Event, Answer, RunSpec, Agent, Profile, Level}`. Prompting Time's permission modes map to `Level::Ask` (default) and `Level::Auto`, with `settings: Settings::User`.
 - Mapping: each `eevee::Event` becomes the `ProviderEvent` the old adapter emitted for the same CLI message: `MessageDelta` → `AssistantMessageDelta`, `Message` → `AssistantMessage`, `ToolStep` → `ToolActivity` or `NativeItemActivity`, `SubAgent` → `SubAgentActivity` or `ChildAgentActivity`, `ApprovalRequested` → `ApprovalRequested`, `QuestionAsked` → `UserInputRequested`, `Compacted` → `Compaction`, `TurnStarted` → `TurnStarted`, `TurnEnded` → `TurnCompleted` or `Interrupted`, `Raw` → `Unrecognized`. Where the old adapter emitted a detail eevee's events lack (mutation evidence, native child identity), add it to eevee's event model in `~/repos/rust-eevee` (schema and tests, committed there) rather than special-casing a CLI.
 
 - [ ] **Step 1:** Record the baseline: `cargo test --workspace --all-features 2>&1 | grep "test result"`.
