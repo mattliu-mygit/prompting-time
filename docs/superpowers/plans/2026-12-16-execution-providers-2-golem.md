@@ -33,7 +33,7 @@
 ### Task 1: Dependency, config, and the daemon's provider
 
 **Files:**
-- Modify: `crates/golem/Cargo.toml` (`execution-provider = { path = "../../../repos/execution-providers/crates/execution-provider" }` until Matt pushes that repo, then a `git` dependency pinned by `rev`; dev-dependency with `features = ["fake"]`)
+- Modify: `crates/golem/Cargo.toml` (`execution-provider = { path = "../../../repos/rust-eevee/crates/execution-provider" }` until Matt pushes that repo, then a `git` dependency pinned by `rev`; dev-dependency with `features = ["fake"]`)
 - Create: `crates/golem/src/bin/golem-fake-provider.rs` (calls `execution_provider::fake::serve` with `$FAKE_PROVIDER_STATE`; `scripts/build-release` keeps shipping only `golem`)
 - Create: `crates/golem/src/experiments/placement.rs`
 - Modify: `crates/golem/src/experiments/execute.rs` (check placement when an experiment starts)

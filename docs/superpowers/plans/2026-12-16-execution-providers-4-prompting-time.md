@@ -32,7 +32,7 @@
 ### Task 1: Config writing and installed providers in `execution-provider`
 
 **Files:**
-- Modify: `~/repos/execution-providers/crates/execution-provider/src/config.rs`, `Cargo.toml` (`toml_edit`)
+- Modify: `~/repos/rust-eevee/crates/execution-provider/src/config.rs`, `Cargo.toml` (`toml_edit`)
 - Create: `crates/execution-provider/src/installed.rs`
 - Test: `crates/execution-provider/tests/config_write.rs`, `tests/installed.rs`
 
