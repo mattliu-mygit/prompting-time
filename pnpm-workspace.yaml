@@ -1,8 +1,8 @@
 # solid-ditto is first-party (github.com/mattliu-mygit/solid-ditto); its exact reviewed
 # version may skip the release-age wait. Drop the entry once that version is a week old
-# (0.1.0 was published 2026-12-10, so after 2026-12-17).
+# (0.7.0 was published 2026-12-17, so on or after 2026-12-24).
 minimumReleaseAgeExclude:
-  - solid-ditto@0.1.0
+  - solid-ditto@0.7.0
 
 # Solid 2.0 publishes almost daily. solid-js and @solidjs/vite-plugin take their Solid
 # dependencies by range, so pin those to releases at least 7 days old as well.

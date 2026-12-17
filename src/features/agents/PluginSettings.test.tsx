@@ -120,8 +120,8 @@ describe("a background agent's settings", () => {
     input(answer, "0");
     input(poll, "4");
     expect(answer).toHaveAttribute("aria-invalid", "true");
-    expect(answer).toHaveAccessibleDescription("Must be above 0.");
-    expect(poll).toHaveAccessibleDescription("Must be at least 5.");
+    expect(answer).toHaveAccessibleDescription("minutes Must be above 0.");
+    expect(poll).toHaveAccessibleDescription("minutes Must be at least 5.");
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(savePluginSettings).not.toHaveBeenCalled();
