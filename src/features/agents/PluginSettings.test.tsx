@@ -23,6 +23,30 @@ const input = (element: HTMLElement, value: string) => {
   flush();
 };
 
+/** An invented schema of two groups, for the settings search. */
+const searchSchema = JSON.stringify({
+  type: "object",
+  properties: {
+    schedule: {
+      title: "Schedule",
+      type: "object",
+      properties: {
+        days: { title: "Days", type: "array", items: { enum: ["mon", "tue", "wed"] } },
+        start: { title: "Start", type: "string" },
+      },
+    },
+    review: {
+      title: "Review",
+      type: "object",
+      properties: {
+        timeout_minutes: { title: "Stop a review after (minutes)", type: "integer", minimum: 1 },
+        parallel: { title: "Reviews at once", type: "integer", minimum: 1 },
+      },
+    },
+  },
+});
+const searchSettings = { schedule: { days: ["mon"], start: "10:00" }, review: { timeout_minutes: 30, parallel: 2 } };
+
 describe("a background agent's settings", () => {
   it("draws its fields from the settings schema with the values get-settings printed", async () => {
     const { pluginRequest } = renderSettings();
@@ -165,5 +189,49 @@ describe("a background agent's settings", () => {
   it("says who started a running plugin", async () => {
     renderSettings(fixturePlugin({ process: { kind: "runningElsewhere", pid: 77 } }));
     expect(await screen.findByText(/A copy started elsewhere, such as in a terminal, runs it \(process 77\)/)).toBeInTheDocument();
+  });
+  it("searching shows only matching settings with a count", async () => {
+    renderSettings(fixturePlugin({ settingsSchema: searchSchema }), searchSettings);
+    input(await screen.findByRole("searchbox", { name: "Search settings" }), "review timeout");
+    expect(screen.getByRole("spinbutton", { name: "Stop a review after" })).toBeInTheDocument();
+    expect(screen.queryByRole("spinbutton", { name: "Reviews at once" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Days" })).not.toBeInTheDocument();
+    expect(screen.getByText("1 of 4 settings")).toBeInTheDocument();
+    const review = screen.getByRole("group", { name: "Review" });
+    expect(within(review).getByText("Review", { selector: "mark" })).toBeInTheDocument();
+  });
+
+  it("an edit hidden by the search is still saved", async () => {
+    const { savePluginSettings, print } = renderSettings(fixturePlugin({ settingsSchema: searchSchema }), searchSettings);
+    const search = await screen.findByRole("searchbox", { name: "Search settings" });
+    input(search, "timeout");
+    input(screen.getByRole("spinbutton", { name: "Stop a review after" }), "50");
+    input(search, "days");
+    expect(screen.queryByRole("spinbutton", { name: "Stop a review after" })).not.toBeInTheDocument();
+    expect(screen.getByText("1 changed setting is hidden by the search.")).toBeInTheDocument();
+    savePluginSettings.mockImplementationOnce(async () => {
+      print({ ...searchSettings, review: { ...searchSettings.review, timeout_minutes: 50 } });
+      return actionResult();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(screen.getByText("Saved.")).toBeInTheDocument());
+    expect(savePluginSettings).toHaveBeenCalledExactlyOnceWith({ plugin: "whooper", values: JSON.stringify({ review: { timeout_minutes: 50 } }) });
+    expect(screen.queryByText(/hidden by the search/)).not.toBeInTheDocument();
+  });
+
+  it("no match offers Clear", async () => {
+    renderSettings(fixturePlugin({ settingsSchema: searchSchema }), searchSettings);
+    const search = await screen.findByRole("searchbox", { name: "Search settings" });
+    input(search, "zzz");
+    expect(screen.getByText(/^No settings match “zzz”\./)).toBeInTheDocument();
+    expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    flush();
+    expect(search).toHaveValue("");
+    expect(screen.queryByText(/No settings match/)).not.toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Days" })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Start" })).toBeInTheDocument();
+    expect(screen.getAllByRole("spinbutton")).toHaveLength(2);
   });
 });

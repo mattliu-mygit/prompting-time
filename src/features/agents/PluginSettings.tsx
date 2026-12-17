@@ -1,5 +1,5 @@
 import { createMemo, createSignal, createUniqueId, For, onSettled, Show, untrack } from "solid-js";
-import { Button, changedSettings, Checkbox, fieldKey, formValue, leafFields, NumberField, rangeError, Select, settingFields, StatusDot, Textarea, TextField, valueAt, type FormValue, type LeafField, type SettingField } from "solid-ditto";
+import { Button, changedSettings, Checkbox, fieldKey, formValue, Highlight, leafFields, NumberField, rangeError, searchSettingFields, Select, settingFields, SettingsSearch, SettingsSearchNotes, StatusDot, Textarea, TextField, valueAt, type FormValue, type LeafField, type SettingField } from "solid-ditto";
 import type { PluginSnapshot, PluginSource } from "../../bridge/types";
 import type { PluginActions, PluginStatusRead } from "../../app/store";
 import { describeAgent, missingPrograms } from "./status";
@@ -19,7 +19,8 @@ type Props = {
  * A background agent's Settings tab: what it is and where it came from, whether its process runs
  * and who started it, the programs it needs, and its settings in a form drawn from its settings
  * schema. The form refuses a number outside its schema's range; the plugin checks the rest and
- * saves the settings, and a refusal shows the plugin's own words. The caller makes one per plugin.
+ * saves the settings, and a refusal shows the plugin's own words. A search box above the fields
+ * narrows them; fields it hides keep their edits, and Save sends them. The caller makes one per plugin.
  */
 export function PluginSettings(props: Props) {
   const name = untrack(() => props.plugin.name);
@@ -31,6 +32,7 @@ export function PluginSettings(props: Props) {
   const [saving, setSaving] = createSignal(false);
   const [saveError, setSaveError] = createSignal<string | null>(null);
   const [savedNote, setSavedNote] = createSignal(false);
+  const [query, setQuery] = createSignal("");
   let disposed = false;
 
   const changes = createMemo(() => changedSettings(fields(), saved(), draft()));
@@ -38,6 +40,12 @@ export function PluginSettings(props: Props) {
   const value = (field: LeafField) => draft()[fieldKey(field)] ?? formValue(field, valueAt(saved(), field.path));
   // Save stays off while a field shows a number outside its schema's range, which the field explains beside it.
   const canSave = () => dirty() && !saving() && leafFields(fields()).every((field) => rangeError(field, value(field)) === null);
+  const search = createMemo(() => searchSettingFields(fields(), query()));
+  // Changed settings the search hides: their edits stay in the draft and Save sends them.
+  const hiddenEdits = () => {
+    const shown = new Set(leafFields(search().fields).map(fieldKey));
+    return leafFields(fields()).filter((field) => !shown.has(fieldKey(field)) && Object.keys(changedSettings([field], saved(), draft())).length > 0).length;
+  };
 
   async function readSettings(): Promise<Record<string, unknown>> {
     const result = await props.actions.pluginRequest({ plugin: name, action: GET_SETTINGS, args: [], confirmedFingerprint: null });
@@ -133,8 +141,12 @@ export function PluginSettings(props: Props) {
               </Show>
               <Show when={saved()} fallback={<Show when={!loadError()}><p role="status" class="plugin-note">Reading {props.plugin.title}'s settings…</p></Show>}>
                 <Show when={fields().length > 0} fallback={<p class="plugin-note">{props.plugin.title} describes no settings.</p>}>
+                  <div class="settings-search">
+                    <SettingsSearch value={query()} onInput={setQuery} count={search().count} total={search().total} />
+                    <SettingsSearchNotes query={query()} count={search().count} hiddenEdits={hiddenEdits()} onClear={() => setQuery("")} />
+                  </div>
                   <div class="settings-fields">
-                    <For each={fields()}>{(field) => <FieldView field={field} value={value} onChange={change} disabled={saving()} />}</For>
+                    <FieldList fields={search().fields} words={search().words} value={value} onChange={change} disabled={saving()} />
                   </div>
                 </Show>
               </Show>
@@ -160,19 +172,42 @@ export function PluginSettings(props: Props) {
   );
 }
 
+type FieldProps = {
+  value: (field: LeafField) => FormValue;
+  onChange(field: LeafField, value: FormValue): void;
+  disabled: boolean;
+  /** The search's words, marked where this form draws a title or description itself. */
+  words: readonly string[];
+};
+
+/**
+ * Fields in their order. The search makes a new object for each group it narrows, so a group is
+ * keyed by its path, which keeps its fieldset and the fields in it as the query changes.
+ */
+function FieldList(props: FieldProps & { fields: readonly SettingField[] }) {
+  return (
+    <For each={props.fields} keyed={(field) => (field.kind === "group" ? `group ${JSON.stringify(field.path)}` : field)}>
+      {(field) => <FieldView field={field()} words={props.words} value={props.value} onChange={props.onChange} disabled={props.disabled} />}
+    </For>
+  );
+}
+
 /** One field, or a group of fields as a fieldset with its title as the legend. */
-function FieldView(props: { field: SettingField; value: (field: LeafField) => FormValue; onChange(field: LeafField, value: FormValue): void; disabled: boolean }) {
+function FieldView(props: FieldProps & { field: SettingField }) {
   const field = untrack(() => props.field);
   const hint = field.description ?? undefined;
   switch (field.kind) {
-    case "group":
+    case "group": {
+      // The same group at each query, narrowed to the fields that match.
+      const group = () => props.field as typeof field;
       return (
         <fieldset class="settings-group">
-          <legend>{field.title}</legend>
-          <Show when={hint}><p class="plugin-note">{hint}</p></Show>
-          <For each={field.fields}>{(child) => <FieldView field={child} value={props.value} onChange={props.onChange} disabled={props.disabled} />}</For>
+          <legend><Highlight text={group().title} words={props.words} /></legend>
+          <Show when={group().description}>{(description) => <p class="plugin-note"><Highlight text={description()} words={props.words} /></p>}</Show>
+          <FieldList fields={group().fields} words={props.words} value={props.value} onChange={props.onChange} disabled={props.disabled} />
         </fieldset>
       );
+    }
     case "integer":
     case "number":
       return (
@@ -202,12 +237,12 @@ function FieldView(props: { field: SettingField; value: (field: LeafField) => Fo
     case "choices":
       return (
         <fieldset class="settings-choices">
-          <legend>{field.title}</legend>
+          <legend><Highlight text={field.title} words={props.words} /></legend>
           <div class="settings-choice-row">
             <For each={field.options}>
               {(option) => (
                 <Checkbox
-                  label={optionLabel(option)}
+                  label={<Highlight text={optionLabel(option)} words={props.words} />}
                   checked={(props.value(field) as string[]).includes(option)}
                   disabled={props.disabled}
                   onChange={(event) => {
@@ -218,14 +253,14 @@ function FieldView(props: { field: SettingField; value: (field: LeafField) => Fo
               )}
             </For>
           </div>
-          <Show when={hint}><p class="plugin-note">{hint}</p></Show>
+          <Show when={hint}>{(text) => <p class="plugin-note"><Highlight text={text()} words={props.words} /></p>}</Show>
         </fieldset>
       );
     case "list": {
       const id = createUniqueId();
       return (
         <div class="settings-list">
-          <label class="settings-label" for={id}>{field.title}</label>
+          <label class="settings-label" for={id}><Highlight text={field.title} words={props.words} /></label>
           <Textarea
             id={id}
             label={field.title}
@@ -236,15 +271,15 @@ function FieldView(props: { field: SettingField; value: (field: LeafField) => Fo
             aria-describedby={`${id}-hint`}
             onInput={(event) => props.onChange(field, event.currentTarget.value)}
           />
-          <p id={`${id}-hint`} class="plugin-note">One per line.{hint ? ` ${hint}` : ""}</p>
+          <p id={`${id}-hint`} class="plugin-note">One per line.<Show when={hint}>{(text) => <> <Highlight text={text()} words={props.words} /></>}</Show></p>
         </div>
       );
     }
     case "switch":
       return (
         <div class="settings-switch">
-          <Checkbox label={field.title} checked={props.value(field) === true} disabled={props.disabled} onChange={(event) => props.onChange(field, event.currentTarget.checked)} />
-          <Show when={hint}><p class="plugin-note">{hint}</p></Show>
+          <Checkbox label={<Highlight text={field.title} words={props.words} />} checked={props.value(field) === true} disabled={props.disabled} onChange={(event) => props.onChange(field, event.currentTarget.checked)} />
+          <Show when={hint}>{(text) => <p class="plugin-note"><Highlight text={text()} words={props.words} /></p>}</Show>
         </div>
       );
   }
