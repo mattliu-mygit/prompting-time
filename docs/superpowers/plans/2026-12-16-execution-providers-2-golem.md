@@ -1,5 +1,7 @@
 # Execution providers, plan 2: Golem's experiment calls on a provider
 
+> **Tasks 4–5 superseded** by `2026-12-17-eevee-3-golem.md` (Tasks 4–5 there). Tasks 1–3 were built on branch `execution-providers` in `~/golem-ep`; their provider code moves into eevee.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Golem runs an experiment's draft, judge, and tool-using calls on the provider the execution-providers config names for each kind, and locally, exactly as today, when it names none.

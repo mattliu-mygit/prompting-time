@@ -1,5 +1,7 @@
 # Execution providers, plan 3: Whooper reviews on a provider
 
+> **Superseded** by `2026-12-17-eevee-4-whooper.md` (agents now run through eevee, `~/repos/rust-eevee`). Kept for its history and rationale.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A Whooper review of a repo configured to a provider runs its checkouts, setup script, steps, agent, and teardown in that provider's environments, while the round, GitHub reads, and posting stay on the Mac; reviews not configured run locally exactly as today.
