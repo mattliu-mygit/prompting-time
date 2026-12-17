@@ -37,6 +37,24 @@ In `~/repos/rust-eevee` (its gates; commit there).
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Gates; commit `feat(eevee): runs from a snapshot, before commands, and socket bridges`.
 
+### Task 1b: Choosing a review's permission level
+
+Decision (owner, 2026-12-17): Devin reviews default to `auto` (Devin's smart mode) instead of today's `dangerous` mode, and the level is configurable.
+
+**Files:**
+- Modify: `src/config.rs` (`[agents.<cli>] review_level`: `auto` (default), `ask`, or `full`; `full` on the Mac sets eevee's `allow_full_locally`, and the config check says so in its warning), `src/review.rs`, the page's review view, `README.md`
+- Test: `tests/blackbox/review_level.rs`
+
+**Behavior:**
+- `auto`: the review runs with `run_once` at level `auto`; anything the CLI's safe mode doesn't allow is refused, since nobody answers.
+- `ask`: the review runs as an eevee session at level `ask`; each `ApprovalRequested` shows on the review's page with its options, and the user's answer goes back through `turn.respond`. A review waiting on an approval says so in the queue, and its time limit keeps running.
+- `full`: today's Devin behavior (`dangerous`; Claude's and Codex's equivalents), on the Mac only with this explicit setting.
+
+- [ ] **Step 1: Write the failing tests:** `a_devin_review_defaults_to_smart_mode`, `review_level_full_sets_allow_full_locally`, `an_ask_level_review_shows_its_approval_and_continues_after_the_answer` (stand-in ACP agent requests one approval).
+- [ ] **Step 2:** Run; expect FAIL.
+- [ ] **Step 3:** Implement.
+- [ ] **Step 4:** Checks; commit `feat(review): choose each CLI's review permission level, with approvals on the page`.
+
 ### Task 2: Reviews and polls through `run_once`
 
 **Files:**
