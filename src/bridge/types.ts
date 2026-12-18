@@ -88,10 +88,13 @@ export const commands = {
 	installExecutionProvider: (request: InstallExecutionProviderRequest) => typedError<ExecutionProvider, CommandError>(__TAURI_INVOKE("install_execution_provider", { request })),
 	/**
 	 *  Runs the provider's `check`; its reason comes back as the error when it fails, and a provider
-	 *  that doesn't answer within 30 seconds is stopped.
+	 *  that doesn't answer within 60 seconds, eevee's limit for `check`, is stopped.
 	 */
 	checkExecutionProvider: (request: ExecutionProviderRequest) => typedError<null, CommandError>(__TAURI_INVOKE("check_execution_provider", { request })),
-	/**  Sends the key once to the provider's `set-key` on its stdin. Prompting Time keeps no copy. */
+	/**
+	 *  Sends the key once, on its stdin, to the `set-key` of the program jobs on the provider run.
+	 *  Prompting Time keeps no copy.
+	 */
 	setExecutionProviderKey: (request: SetExecutionProviderKeyRequest) => typedError<null, CommandError>(__TAURI_INVOKE("set_execution_provider_key", { request })),
 	/**
 	 *  Shows the background agents' status in the menu bar extra as the window's sidebar shows it, or
@@ -339,6 +342,11 @@ export type ExecutionProvider = {
 	 *  command that is there to run: jobs can run on it, and Check runs through that command.
 	 */
 	configured: boolean,
+	/**
+	 *  True for an installed provider whose config table names a program outside its folder, set
+	 *  by hand, so jobs, Check, and Set key run that program instead.
+	 */
+	runsOtherProgram: boolean,
 };
 
 /**  Names the provider to check. */

@@ -321,7 +321,7 @@ export function installExecutionProvider(request: InstallExecutionProviderReques
   return call("install_execution_provider", { request });
 }
 
-/** Resolves when the provider's check passes; rejects with its reason, or after 30 seconds without an answer. */
+/** Resolves when the provider's check passes; rejects with its reason, or after 60 seconds without an answer. */
 export function checkExecutionProvider(request: ExecutionProviderRequest): Promise<void> {
   return call("check_execution_provider", { request });
 }

@@ -40,8 +40,8 @@ function fixtureExecution(): ExecutionSettings {
       },
     ],
     providers: [
-      { name: "coreweave", title: "Fake Sandboxes", version: "0.1.0", needsKey: true, installed: true, configured: false },
-      { name: "gone", title: "gone", version: null, needsKey: false, installed: false, configured: false },
+      { name: "coreweave", title: "Fake Sandboxes", version: "0.1.0", needsKey: true, installed: true, configured: false, runsOtherProgram: false },
+      { name: "gone", title: "gone", version: null, needsKey: false, installed: false, configured: false, runsOtherProgram: false },
     ],
   };
 }
@@ -164,9 +164,24 @@ describe("the Settings screen", () => {
     expect(within(fallback).getAllByRole("option").map((option) => option.textContent)).toEqual(["On this Mac", "Fake Sandboxes", "gone (not installed)"]);
   });
 
+  it("an_installed_provider_whose_config_runs_another_program_says_so", async () => {
+    const settings = fixtureExecution();
+    settings.providers.push({ name: "devbuild", title: "Dev Build", version: "0.2.0", needsKey: false, installed: true, configured: false, runsOtherProgram: true });
+    renderScreen(settings);
+    const providers = await screen.findByRole("region", { name: "Providers" });
+    const note = "The config file runs a different program for this provider.";
+    const row = within(providers).getByText("Dev Build").closest("li")!;
+    const shown = within(row).getByText(note);
+    expect(shown).toHaveClass("plugin-note");
+    expect(shown).not.toHaveClass("inline-error");
+    expect(within(row).getByRole("button", { name: "Check Dev Build" })).toBeEnabled();
+    const plain = within(providers).getByText("Fake Sandboxes").closest("li")!;
+    expect(within(plain).queryByText(note)).not.toBeInTheDocument();
+  });
+
   it("a_provider_set_up_in_the_config_file_can_be_chosen_and_checked", async () => {
     const settings = fixtureExecution();
-    settings.providers.push({ name: "byhand", title: "byhand", version: null, needsKey: false, installed: false, configured: true });
+    settings.providers.push({ name: "byhand", title: "byhand", version: null, needsKey: false, installed: false, configured: true, runsOtherProgram: false });
     const actions = renderScreen(settings);
     const judge = await screen.findByRole("combobox", { name: "Judge calls" });
     expect(within(judge).getAllByRole("option").map((option) => option.textContent)).toEqual(["Default (on this Mac)", "On this Mac", "Fake Sandboxes", "byhand"]);

@@ -17,7 +17,7 @@ use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use eevee_sandbox::config::{CONFIG_VARIABLE, Config, Document};
-use eevee_sandbox::installed::{self, InstalledProvider};
+use eevee_sandbox::installed::{self, InstalledProvider, PROVIDERS_VARIABLE};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::watch;
@@ -30,8 +30,9 @@ use crate::plugins::{
 use crate::providers::child_path;
 
 /// How long a provider's `check` or `set-key` may take before Prompting Time stops its process
-/// group and says it didn't answer.
-pub const CHECK_LIMIT: Duration = Duration::from_secs(30);
+/// group and says it didn't answer: the 60 seconds eevee's contract gives a provider to answer
+/// `check` ("How long a provider has to answer"), so a provider slow enough for jobs passes here.
+pub const CHECK_LIMIT: Duration = Duration::from_secs(60);
 /// The end of a provider's stderr Prompting Time keeps, which holds its reason for failing.
 const STDERR_KEEP: usize = 64 * 1024;
 /// The reserved name for a product's own code path.
@@ -57,16 +58,39 @@ pub struct ExecutionPaths {
 
 impl ExecutionPaths {
     /// The paths eevee's products read: the config `$EEVEE_CONFIG` names, else
-    /// `~/.config/eevee/config.toml`, and `installed::providers_dir()`. None without an absolute
-    /// HOME, or when either variable names a relative path.
-    pub fn from_environment() -> Option<Self> {
-        let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    /// `~/.config/eevee/config.toml`, and `installed::providers_dir()`. Without an absolute HOME,
+    /// or when either variable names a relative path, the variable at fault.
+    pub fn from_environment() -> Result<Self, &'static str> {
+        Self::from_variables(|name| std::env::var_os(name), installed::providers_dir())
+    }
+
+    /// The paths from the environment `variable` reads and the providers folder eevee found in
+    /// it, or the variable at fault: `EEVEE_CONFIG` or `EEVEE_PROVIDERS_HOME` when it names a
+    /// relative path, else `HOME`.
+    fn from_variables(
+        variable: impl Fn(&str) -> Option<std::ffi::OsString>,
+        providers_dir: PathBuf,
+    ) -> Result<Self, &'static str> {
+        let set = |name: &str| variable(name).filter(|value| !value.is_empty());
         let config = match set(CONFIG_VARIABLE) {
             Some(path) => PathBuf::from(path),
-            None => PathBuf::from(set("HOME")?).join(".config/eevee/config.toml"),
+            None => {
+                PathBuf::from(set("HOME").unwrap_or_default()).join(".config/eevee/config.toml")
+            }
         };
-        let providers_dir = installed::providers_dir();
-        (config.is_absolute() && providers_dir.is_absolute()).then(|| Self {
+        if !config.is_absolute() {
+            return Err(match set(CONFIG_VARIABLE) {
+                Some(_) => CONFIG_VARIABLE,
+                None => "HOME",
+            });
+        }
+        if !providers_dir.is_absolute() {
+            return Err(match set(PROVIDERS_VARIABLE) {
+                Some(_) => PROVIDERS_VARIABLE,
+                None => "HOME",
+            });
+        }
+        Ok(Self {
             config,
             providers_dir,
             downloader: PathBuf::from("/usr/bin/curl"),
@@ -178,6 +202,9 @@ pub struct ProviderEntry {
     /// README shows: its `[providers.<name>]` table names a command that is there to run. Jobs
     /// can run on it and its `check` runs, like an installed one's.
     pub configured: bool,
+    /// True for an installed provider whose `[providers.<name>]` table names a program outside
+    /// its folder, set by hand, so jobs, Check, and Set key run that program instead.
+    pub runs_other_program: bool,
 }
 
 /// The changes one save makes, all or none.
@@ -311,7 +338,7 @@ impl Execution {
         let installed = installed::list(&self.paths.providers_dir);
         let mut providers: BTreeMap<String, ProviderEntry> = installed
             .into_iter()
-            .map(|provider| (provider.name.clone(), entry(provider)))
+            .map(|provider| (provider.name.clone(), entry(provider, &document)))
             .collect();
         let products: Vec<ProductSettings> = listed(products)
             .into_iter()
@@ -371,6 +398,7 @@ impl Execution {
                     version: None,
                     needs_key: false,
                     installed: false,
+                    runs_other_program: false,
                 });
         }
         Ok(ExecutionSettings {
@@ -503,7 +531,8 @@ impl Execution {
     /// speaks contract version 1. It is unpacked in `<providers>/.staging/<random>` and swapped
     /// into `<providers>/<name>` with one rename, so a provider of the same name is replaced whole
     /// or, when anything fails, left as it was. Then the config's `[providers.<name>] command`
-    /// names it.
+    /// names it, unless the table names a program outside the provider's folder, set by hand,
+    /// which stays; the returned row then says the config runs another program.
     pub async fn install_provider(
         &self,
         source: PluginSource,
@@ -552,16 +581,28 @@ impl Execution {
         let provider =
             installed::read(&target).map_err(|error| ExecutionError::Manifest(error.message))?;
         let mut document = self.document()?;
-        document
-            .set_provider_command(&provider.name, &provider.command)
-            .map_err(invalid)?;
-        document.save(&self.paths.config).map_err(|error| {
-            ExecutionError::Config(format!(
-                "{} is installed, but its command couldn't be written to the config: {}",
-                provider.name, error.message
-            ))
-        })?;
-        Ok(entry(provider))
+        // A command set by hand, such as a development build's, stays: jobs keep running it, and
+        // the provider's row says the config runs another program. Only a table without a
+        // command, or one an earlier install wrote into this folder, gets the new command.
+        let set_by_hand = provider_table(&document, &provider.name)
+            .is_some_and(|table| table.contains_key("command"))
+            && !document
+                .provider_command(&provider.name)
+                .ok()
+                .flatten()
+                .is_some_and(|command| inside(&command[0], &target));
+        if !set_by_hand {
+            document
+                .set_provider_command(&provider.name, &provider.command)
+                .map_err(invalid)?;
+            document.save(&self.paths.config).map_err(|error| {
+                ExecutionError::Config(format!(
+                    "{} is installed, but its command couldn't be written to the config: {}",
+                    provider.name, error.message
+                ))
+            })?;
+        }
+        Ok(entry(provider, &document))
     }
 
     /// Runs `<provider> check`, which says whether the provider can work, such as whether its key
@@ -576,9 +617,6 @@ impl Execution {
     /// doesn't answer within the limit is stopped with its process group.
     pub async fn check_provider(&self, name: &str) -> Result<(), ExecutionError> {
         let document = self.document()?;
-        let configured = document
-            .provider_command(name)
-            .map_err(|error| ExecutionError::Config(error.message))?;
         let installed = self.installed(name).ok();
         let none = serde_json::Map::new();
         let named = installed.as_ref().map(|provider| {
@@ -589,35 +627,23 @@ impl Execution {
                 .unwrap_or(&none)
         });
         let options = provider_options(&document, name, named);
-        match (configured, &installed) {
-            (Some(command), Some(provider)) => {
-                self.run(&provider.title, &command, None, "check", &options, None)
-                    .await
-            }
-            (Some(command), None) if runnable(&command) => {
-                self.run(name, &command, None, "check", &options, None)
-                    .await
-            }
-            (None, Some(provider)) => {
-                self.run(
-                    &provider.title,
-                    &provider.command,
-                    Some(&provider.folder),
-                    "check",
-                    &options,
-                    None,
-                )
-                .await
-            }
-            // A table left naming a program that is gone, as a removed provider's folder leaves
-            // it, and no table at all, both leave nothing to run.
-            (_, None) => Err(ExecutionError::NotInstalled(name.to_owned())),
-        }
+        let program = program(&document, name, installed)?;
+        self.run(
+            &program.title,
+            &program.command,
+            program.folder.as_deref(),
+            "check",
+            &options,
+            None,
+        )
+        .await
     }
 
     /// Runs `<provider> set-key` and writes `key`, one line, to its stdin, then closes it. The key
     /// is never an argument, never written anywhere else, and never in an error: a failure carries
-    /// the provider's last stderr line with the key replaced by •••.
+    /// the provider's last stderr line with the key replaced by •••. It goes only to the program
+    /// a job on the provider runs, found as `check_provider` finds it, so a provider that keeps
+    /// its key beside its own program keeps it where jobs read it.
     pub async fn set_provider_key(&self, name: &str, key: &str) -> Result<(), ExecutionError> {
         let key = key.trim();
         if key.is_empty() {
@@ -628,11 +654,12 @@ impl Execution {
                 "A key is one line, without tabs or other control characters.".to_owned(),
             ));
         }
-        let provider = self.installed(name)?;
+        let document = self.document()?;
+        let program = program(&document, name, self.installed(name).ok())?;
         self.run(
-            &provider.title,
-            &provider.command,
-            Some(&provider.folder),
+            &program.title,
+            &program.command,
+            program.folder.as_deref(),
             "set-key",
             &[],
             Some(key),
@@ -736,8 +763,11 @@ fn listed(products: &[ExecutionProduct]) -> Vec<&ExecutionProduct> {
         .collect()
 }
 
-fn entry(provider: InstalledProvider) -> ProviderEntry {
+/// An installed provider's row, which says whether the config `document` runs another program
+/// for it.
+fn entry(provider: InstalledProvider, document: &Document) -> ProviderEntry {
     ProviderEntry {
+        runs_other_program: runs_other_program(document, &provider.name, &provider.folder),
         name: provider.name,
         title: provider.title,
         version: Some(provider.version),
@@ -772,6 +802,71 @@ fn provider_table(document: &Document, name: &str) -> Option<toml::Table> {
         },
         _ => None,
     }
+}
+
+/// The program a job on a provider runs, which its `check` and `set-key` run too.
+struct Program {
+    /// The provider's title for an installed provider, else its name.
+    title: String,
+    command: Vec<String>,
+    /// The folder it runs in: an installed provider's, when its manifest's command runs.
+    folder: Option<PathBuf>,
+}
+
+/// The program a job on the provider `name` runs, as eevee-sandbox reads it from the config's
+/// `[providers.<name>]` table, so a table naming another program than an installed provider's
+/// manifest gives that program; only an installed provider without a table gives its manifest's
+/// command, in its folder. A table naming a program that isn't there, for a provider that isn't
+/// installed, and no table and no install, give nothing to run.
+fn program(
+    document: &Document,
+    name: &str,
+    installed: Option<InstalledProvider>,
+) -> Result<Program, ExecutionError> {
+    let configured = document
+        .provider_command(name)
+        .map_err(|error| ExecutionError::Config(error.message))?;
+    match (configured, installed) {
+        (Some(command), Some(provider)) => Ok(Program {
+            title: provider.title,
+            command,
+            folder: None,
+        }),
+        (Some(command), None) if runnable(&command) => Ok(Program {
+            title: name.to_owned(),
+            command,
+            folder: None,
+        }),
+        (None, Some(provider)) => Ok(Program {
+            title: provider.title,
+            command: provider.command,
+            folder: Some(provider.folder),
+        }),
+        // A table left naming a program that is gone, as a removed provider's folder leaves it,
+        // and no table at all, both leave nothing to run.
+        (_, None) => Err(ExecutionError::NotInstalled(name.to_owned())),
+    }
+}
+
+/// Whether the provider `name`'s config table names a command set by hand rather than by an
+/// install: one whose program isn't inside the provider's installed folder `folder`. A table
+/// without a command, and a command eevee can't read, name no program to keep.
+fn runs_other_program(document: &Document, name: &str, folder: &Path) -> bool {
+    match document.provider_command(name) {
+        Ok(Some(command)) => !inside(&command[0], folder),
+        _ => false,
+    }
+}
+
+/// Whether the path `program` is inside `folder`, read without following links: absolute, under
+/// `folder`, and with no `..` that could lead back out.
+fn inside(program: &str, folder: &Path) -> bool {
+    let path = Path::new(program);
+    path.is_absolute()
+        && path.starts_with(folder)
+        && !path
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
 }
 
 /// Whether the provider `name` is set up in the config to run: its `[providers.<name>]` table
@@ -970,5 +1065,75 @@ fn duration_words(limit: Duration) -> String {
         1 => "1 second".to_owned(),
         0 => format!("{} ms", limit.as_millis()),
         seconds => format!("{seconds} seconds"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths(variables: &[(&str, &str)], providers_dir: &str) -> Result<PathBuf, &'static str> {
+        let variables: BTreeMap<String, std::ffi::OsString> = variables
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).into()))
+            .collect();
+        ExecutionPaths::from_variables(
+            |name| variables.get(name).cloned(),
+            PathBuf::from(providers_dir),
+        )
+        .map(|paths| paths.config)
+    }
+
+    #[test]
+    fn missing_paths_name_the_variable_at_fault() {
+        let providers = "/synthetic/user-home/.local/share/eevee";
+        assert_eq!(
+            paths(&[("HOME", "/synthetic/user-home")], providers),
+            Ok(PathBuf::from(
+                "/synthetic/user-home/.config/eevee/config.toml"
+            ))
+        );
+        assert_eq!(
+            paths(
+                &[
+                    ("HOME", "/synthetic/user-home"),
+                    ("EEVEE_CONFIG", "/etc/eevee.toml")
+                ],
+                providers
+            ),
+            Ok(PathBuf::from("/etc/eevee.toml"))
+        );
+        assert_eq!(paths(&[], providers), Err("HOME"));
+        assert_eq!(paths(&[("HOME", "home")], providers), Err("HOME"));
+        assert_eq!(
+            paths(
+                &[
+                    ("HOME", "/synthetic/user-home"),
+                    ("EEVEE_CONFIG", "config.toml")
+                ],
+                providers
+            ),
+            Err("EEVEE_CONFIG")
+        );
+        // A relative EEVEE_CONFIG is at fault even when HOME is missing too.
+        assert_eq!(
+            paths(&[("EEVEE_CONFIG", "config.toml")], providers),
+            Err("EEVEE_CONFIG")
+        );
+        assert_eq!(
+            paths(
+                &[
+                    ("HOME", "/synthetic/user-home"),
+                    ("EEVEE_PROVIDERS_HOME", "providers")
+                ],
+                "providers"
+            ),
+            Err("EEVEE_PROVIDERS_HOME")
+        );
+        // Without EEVEE_PROVIDERS_HOME, eevee's providers folder is relative only without HOME.
+        assert_eq!(
+            paths(&[("EEVEE_CONFIG", "/etc/eevee.toml")], ".local/share/eevee"),
+            Err("HOME")
+        );
     }
 }

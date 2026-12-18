@@ -340,6 +340,9 @@ function ProviderRow(props: { provider: ExecutionProvider; actions: ExecutionAct
           </Button>
         </Show>
       </div>
+      <Show when={props.provider.installed && props.provider.runsOtherProgram}>
+        <p class="plugin-note">The config file runs a different program for this provider.</p>
+      </Show>
       <Show when={usable(props.provider) && check().kind !== "idle"}>
         <p class={check().kind === "failed" ? "inline-error" : "plugin-note"} role="status">{checkText(check())}</p>
       </Show>
@@ -445,7 +448,7 @@ function InstallProviderDialog(props: { actions: ExecutionActions; onInstalled()
       onConfirm={() => void install()}
       onCancel={() => props.onCancel()}
     >
-      <p>Prompting Time installs the archive only if its SHA-256 matches and the provider speaks contract version 1. It replaces an installed provider of the same name.</p>
+      <p>Prompting Time installs the archive only if its SHA-256 matches and the provider speaks contract version 1. It replaces an installed provider of the same name. A program the config file names for it by hand stays the one jobs run.</p>
       <div class="install-provider-location">
         <TextField
           label="Release URL or archive file"

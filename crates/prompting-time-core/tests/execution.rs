@@ -318,8 +318,9 @@ fn only_the_products_given_are_listed_and_a_section_once() {
 }
 
 #[tokio::test]
-async fn check_stops_a_provider_that_doesnt_answer_within_30_seconds() {
-    assert_eq!(CHECK_LIMIT, Duration::from_secs(30));
+async fn check_stops_a_provider_that_doesnt_answer_within_60_seconds() {
+    // eevee's contract gives a provider 60 seconds to answer `check`.
+    assert_eq!(CHECK_LIMIT, Duration::from_secs(60));
     let fixture = Fixture::new();
     let pid_file = fixture.path("sleeper.pid");
     fixture.installed(&format!(
@@ -358,7 +359,7 @@ async fn check_stops_a_provider_that_doesnt_answer_within_30_seconds() {
     }
     .to_string();
     assert!(
-        message.contains("didn't answer within 30 seconds"),
+        message.contains("didn't answer within 60 seconds"),
         "{message}"
     );
 
@@ -1060,4 +1061,159 @@ async fn a_provider_set_up_by_hand_in_the_config_can_be_picked_and_checked() {
         execution.check_provider("gone").await,
         Err(ExecutionError::NotInstalled(_))
     ));
+}
+
+#[tokio::test]
+async fn set_key_gives_the_key_to_the_command_the_config_table_names() {
+    let fixture = Fixture::new();
+    let ran = fixture.path("ran");
+    fixture.installed(&format!(
+        "#!/bin/sh\nIFS= read -r key\necho \"manifest $* $key\" >> '{}'\nexit 0\n",
+        ran.display()
+    ));
+    // The command eevee runs for jobs on `fake`, set by hand to a program outside its folder.
+    let elsewhere = fixture.path("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let program = elsewhere.join("fake-from-the-config");
+    executable(
+        &program,
+        &format!(
+            "#!/bin/sh\nIFS= read -r key\necho \"table $* $key\" >> '{}'\nexit 0\n",
+            ran.display()
+        ),
+    );
+    fs::write(
+        fixture.config(),
+        format!(
+            "[providers.fake]\ncommand = [\"{}\", \"--verbose\"]\nteam = \"my-team\"\n",
+            program.display()
+        ),
+    )
+    .unwrap();
+    let execution = fixture.execution();
+
+    execution.set_provider_key("fake", "key-1").await.unwrap();
+    assert_eq!(
+        fs::read_to_string(&ran).unwrap(),
+        "table --verbose set-key key-1\n"
+    );
+
+    // A table naming a program that isn't there fails, and the installed program gets no key.
+    fs::remove_file(&ran).unwrap();
+    fs::write(
+        fixture.config(),
+        "[providers.fake]\ncommand = \"/nowhere/fake\"\n",
+    )
+    .unwrap();
+    let error = execution
+        .set_provider_key("fake", "key-2")
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("/nowhere/fake"), "{error}");
+    assert!(!ran.exists(), "the manifest's command didn't run");
+
+    // A command eevee can't read is the config's error.
+    fs::write(fixture.config(), "[providers.fake]\ncommand = 7\n").unwrap();
+    let error = execution
+        .set_provider_key("fake", "key-3")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, ExecutionError::Config(ref message) if message.contains("providers.fake.command")),
+        "{error:?}"
+    );
+    assert!(!ran.exists(), "the manifest's command didn't run");
+
+    // Only without a table does the manifest's command get the key.
+    fs::remove_file(fixture.config()).unwrap();
+    execution.set_provider_key("fake", "key-4").await.unwrap();
+    assert_eq!(
+        fs::read_to_string(&ran).unwrap(),
+        "manifest set-key key-4\n"
+    );
+}
+
+#[tokio::test]
+async fn installing_leaves_a_command_set_by_hand_and_the_row_says_so() {
+    let fixture = Fixture::new();
+    let build = fixture.path("build");
+    let elsewhere = fixture.path("dev/fake");
+    fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+    executable(&elsewhere, QUIET);
+    let config = format!(
+        "# Mine\n[whooper]\nreview = \"fake\"\n\n[providers.fake]\ncommand = \"{}\"\nteam = \"my-team\"\n",
+        elsewhere.display()
+    );
+    fs::write(fixture.config(), &config).unwrap();
+    let execution = fixture.execution();
+
+    let release = fixture.provider_folder(&build, "fake-0.1.0", "fake", "0.1.0", &[1], QUIET);
+    let (archive, sha256) = fixture.archive(&release, "fake-0.1.0.tar.gz");
+    let entry = execution
+        .install_provider(PluginSource::Archive {
+            path: archive,
+            sha256,
+        })
+        .await
+        .unwrap();
+
+    // Jobs keep running the program set by hand, and the row says the config runs another one.
+    assert_eq!(fs::read_to_string(fixture.config()).unwrap(), config);
+    assert!(entry.installed && entry.runs_other_program, "{entry:?}");
+    let settings = execution.load_settings(&products()).unwrap();
+    let row = settings
+        .providers
+        .iter()
+        .find(|provider| provider.name == "fake")
+        .unwrap();
+    assert!(row.installed && row.runs_other_program, "{row:?}");
+
+    // A table whose command points into the provider's installed folder, as an earlier install
+    // writes it, gets the new command; its other keys stay.
+    let installed = fixture.providers().join("fake");
+    fs::write(
+        fixture.config(),
+        format!(
+            "[providers.fake]\ncommand = \"{}\"\nteam = \"my-team\"\n",
+            installed.join("bin/old-fake").display()
+        ),
+    )
+    .unwrap();
+    let (archive, sha256) = fixture.archive(&release, "fake-0.1.0.tar.gz");
+    let entry = execution
+        .install_provider(PluginSource::Archive {
+            path: archive,
+            sha256,
+        })
+        .await
+        .unwrap();
+    assert!(!entry.runs_other_program, "{entry:?}");
+    let written = fs::read_to_string(fixture.config()).unwrap();
+    assert!(
+        written.contains(&format!(
+            "command = \"{}\"",
+            installed.join("bin/fake").display()
+        )),
+        "{written}"
+    );
+    assert!(written.contains("team = \"my-team\""), "{written}");
+    let settings = execution.load_settings(&products()).unwrap();
+    assert!(!settings.providers[0].runs_other_program);
+
+    // A command that only looks inside the folder, through `..`, is set by hand too.
+    let sneaky = format!(
+        "[providers.fake]\ncommand = \"{}/../../dev/fake\"\n",
+        installed.display()
+    );
+    fs::write(fixture.config(), &sneaky).unwrap();
+    let (archive, sha256) = fixture.archive(&release, "fake-0.1.0.tar.gz");
+    let entry = execution
+        .install_provider(PluginSource::Archive {
+            path: archive,
+            sha256,
+        })
+        .await
+        .unwrap();
+    assert!(entry.runs_other_program, "{entry:?}");
+    assert_eq!(fs::read_to_string(fixture.config()).unwrap(), sneaky);
 }
