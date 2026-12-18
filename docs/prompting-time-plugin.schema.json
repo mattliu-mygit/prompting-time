@@ -117,9 +117,9 @@
       "additionalProperties": false,
       "properties": {
         "section": {
-          "description": "The config table the plugin reads its jobs and settings from, such as whooper; not providers, eevee's own table of providers.",
+          "description": "The config table the plugin reads its jobs and settings from, such as whooper; not providers, eevee's own table of providers, nor default, eevee's key naming the default provider.",
           "$ref": "#/$defs/id",
-          "not": { "const": "providers" }
+          "not": { "enum": ["providers", "default"] }
         },
         "jobs": {
           "description": "The jobs whose provider the screen chooses: local, this Mac, or an installed provider. Keys are unique among the jobs and settings.",

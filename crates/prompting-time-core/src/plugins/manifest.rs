@@ -465,7 +465,7 @@ fn check_status(status: &StatusConfig, actions: &HashSet<&str>) -> Result<(), Ma
 }
 
 /// The rules of the manifest's `execution` key: a lowercase-kebab table other than eevee's own
-/// `providers`, at least one job, and job and setting keys that are snake_case TOML keys, each
+/// `providers` and `default`, at least one job, and job and setting keys that are snake_case TOML keys, each
 /// once, none of them `default`, which names the product's default provider, each with a label.
 fn check_execution(execution: &ExecutionConfig) -> Result<(), ManifestError> {
     if !is_id(&execution.section) {
@@ -477,6 +477,12 @@ fn check_execution(execution: &ExecutionConfig) -> Result<(), ManifestError> {
     if execution.section == "providers" {
         return invalid(
             "execution.section can't be providers, which is eevee's own table of providers"
+                .to_owned(),
+        );
+    }
+    if execution.section == "default" {
+        return invalid(
+            "execution.section can't be default, which is eevee's own key naming the default provider"
                 .to_owned(),
         );
     }
@@ -1004,6 +1010,9 @@ mod tests {
             }),
             ("eevee's own", |m| {
                 m["execution"]["section"] = "providers".into()
+            }),
+            ("eevee's own", |m| {
+                m["execution"]["section"] = "default".into()
             }),
             ("declares no job", |m| {
                 m["execution"]["jobs"] = serde_json::json!([])
