@@ -57,8 +57,11 @@ const NOTICE_MS = 8000;
 type PluginView =
   | { kind: "agent"; plugin: string; tab: AgentTab }
   | { kind: "page"; plugin: string; entry: string | null; target: { route: string } };
-/** A row action of a format-2 plugin that waits for the user's confirmation. */
-type EntryConfirmation = { plugin: string; action: string; args: string[] };
+/**
+ * A row action of a format-2 plugin that waits for the user's confirmation, or runs in the
+ * background once confirmed, with the plugin as it was when it opened, so a refresh does not remount it.
+ */
+type EntryConfirmation = { plugin: PluginSnapshot; action: string; args: string[] };
 /**
  * A bulk row action marked confirm, while its one confirmation for all the checked items is open,
  * with the plugin as it was when it opened, so a refresh does not remount it; `done` hears how it ended.
@@ -103,8 +106,10 @@ export function App(props: { store: AppStore }) {
   const [agentPending, setAgentPending] = createSignal<Readonly<Record<string, AgentAction>>>({});
   const [agentError, setAgentError] = createSignal<{ plugin: string; text: string } | null>(null);
   const [stopTarget, setStopTarget] = createSignal<string | null>(null);
-  // A format-2 row action marked confirm, while its confirmation is open.
+  // A format-2 row action marked confirm, while its confirmation is open or its confirmed run goes on in the background.
   const [entryConfirmation, setEntryConfirmation] = createSignal<EntryConfirmation | null>(null);
+  // Whether that confirmation closed as the user confirmed and its run goes on, which leaves the window usable.
+  const [entrySending, setEntrySending] = createSignal(false);
   const [bulkConfirmation, setBulkConfirmation] = createSignal<BulkConfirmation | null>(null);
   // What a row action did, until it times out or is dismissed.
   const [notice, setNotice] = createSignal<Notice | null>(null);
@@ -185,7 +190,7 @@ export function App(props: { store: AppStore }) {
     return parentId ? snapshot().conversationsById[parentId] : undefined;
   };
   const overlay = () => narrow() && inspectorOpen();
-  const lifecycleModalOpen = () => creating() || archiveTarget() !== null || installTarget() !== null || entryConfirmation() !== null || bulkConfirmation() !== null;
+  const lifecycleModalOpen = () => creating() || archiveTarget() !== null || installTarget() !== null || (entryConfirmation() !== null && !entrySending()) || bulkConfirmation() !== null;
   const paletteAvailable = () => snapshot().phase === "ready" && !overlay() && !lifecycleModalOpen() && !composerModalOpen();
   const workspaceLabel = () => (settingsOpen() ? "Settings" : pluginView() && selectedPlugin() ? "Plugin" : "Conversation workspace");
   /** What Needs you lists, in list order: format-2 blockers and items, then the conversations waiting on you; none hidden, only what the filter lists. Command-J steps through it. */
@@ -390,7 +395,10 @@ export function App(props: { store: AppStore }) {
     const declared = plugin?.actions.find((item) => item.name === action);
     if (!plugin || !declared) return;
     if (declared.confirm) {
-      setEntryConfirmation({ plugin: pluginName, action, args });
+      const running = entryConfirmation();
+      // One row action's confirmation at a time, as while its dialog is open: the last one is still running.
+      if (running) notify({ text: `Nothing ran: ${running.plugin.title} · ${running.plugin.actions.find((item) => item.name === running.action)?.title ?? running.action} is still running from your last confirmation. Try again once it finishes.`, alert: true });
+      else setEntryConfirmation({ plugin, action, args });
       return;
     }
     try {
@@ -809,6 +817,7 @@ export function App(props: { store: AppStore }) {
                             theme={themeMode()}
                             actions={store.pluginActions}
                             onPluginFilesChange={(listener) => store.onPluginFilesChange(listener)}
+                            onNotice={(text) => notify({ text, alert: true })}
                           />
                         )}
                       </Match>
@@ -922,20 +931,19 @@ export function App(props: { store: AppStore }) {
         </Show>
         <Show when={entryConfirmation()} keyed>
           {(confirmation: EntryConfirmation) => (
-            <Show when={pluginNamed(confirmation.plugin)}>
-              {(plugin) => (
-                <ConfirmActionDialog
-                  plugin={plugin()}
-                  action={confirmation.action}
-                  args={confirmation.args}
-                  actions={store.pluginActions}
-                  onClose={(outcome) => {
-                    setEntryConfirmation(null);
-                    if ("result" in outcome && outcome.stage === "run" && outcome.result.exitCode === 0) void store.refreshPlugins();
-                  }}
-                />
-              )}
-            </Show>
+            <ConfirmActionDialog
+              plugin={confirmation.plugin}
+              action={confirmation.action}
+              args={confirmation.args}
+              actions={store.pluginActions}
+              onSending={setEntrySending}
+              onRunFailed={(text) => notify({ text, alert: true })}
+              onClose={(outcome) => {
+                setEntryConfirmation(null);
+                setEntrySending(false);
+                if ("result" in outcome && outcome.stage === "run" && outcome.result.exitCode === 0) void store.refreshPlugins();
+              }}
+            />
           )}
         </Show>
         <Show when={bulkConfirmation()} keyed>

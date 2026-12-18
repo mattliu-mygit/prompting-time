@@ -404,9 +404,11 @@ checks, starts, and stops them, and the window shows them.
   the request it would run in a file in the plugin's state folder, names that file in its output,
   and prints `fingerprint: <hex>`, the file's SHA-256, last. Prompting Time returns that file's
   text for the confirmation, and runs the action for real only with the fingerprint the user
-  confirmed, as `--expect <hex>`. Exit 13 means the request changed, so the confirmation shows the
-  new one and asks again; any other refusal shows the exit code and what the plugin printed on
-  stderr. Settings are saved through the `save-settings` action, which checks them.
+  confirmed, as `--expect <hex>`. The confirmation closes as the user confirms, and that run goes
+  on in the background; a second confirmation of the same action is refused until it ends. Exit 13
+  means the request changed, so the confirmation opens again on the new one and asks again; any
+  other failure shows a notice naming the plugin, the action, and the last line it printed on
+  stderr. A refusal at `--print` shows the exit code and stderr in the confirmation. Settings are saved through the `save-settings` action, which checks them.
 - **State.** A plugin keeps its state in `$XDG_STATE_HOME/<name>` (default
   `~/.local/state/<name>`). Prompting Time passes its `XDG_STATE_HOME` to plugin commands, watches
   that folder, and sends the window a `pluginChanged` event naming the files that changed.

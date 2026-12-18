@@ -10,8 +10,18 @@ type Props = {
   /** The arguments after the action's own, such as a review's run ID. */
   args: readonly string[];
   actions: PluginActions;
-  /** How the confirmation ended. */
+  /**
+   * How the confirmation ended. After a confirm it hears the run for real once that ends, which may
+   * be long after the dialog closed; it never hears it once the dialog's host is gone.
+   */
   onClose(outcome: ConfirmOutcome): void;
+  /**
+   * A run for real failed, in words for a notice that name the plugin, the action, and its error
+   * line. It hears this even once the dialog's host is gone, since the run went on without it.
+   */
+  onRunFailed(notice: string): void;
+  /** Whether the dialog is hidden while the confirmed request runs in the background. */
+  onSending?(sending: boolean): void;
 };
 
 /**
@@ -26,18 +36,27 @@ export type ConfirmOutcome =
 
 type Step =
   | { kind: "previewing"; note: string | null }
-  | { kind: "ready" | "running"; fingerprint: string; preview: string; note: string | null }
+  | { kind: "ready"; fingerprint: string; preview: string; note: string | null }
+  | { kind: "sending" }
   | { kind: "stopped"; message: string; detail: string; outcome: ConfirmOutcome };
 
 /** The exit code of a run for real whose request changed after the preview showed it. */
 const CHANGED = 13;
 
 /**
+ * The actions whose confirmed request is still running, by plugin and action name. The dialog
+ * closes as the user confirms, so nothing modal stops a second confirmation of the same action
+ * from another host, such as the row menu, or the page opened again; this refuses it instead.
+ */
+const sending = new Set<string>();
+
+/**
  * The confirmation every action marked `confirm` waits for. It runs the action's preview, which
  * changes nothing outside this Mac, shows exactly what the action will send, and runs it for real
- * only when the user confirms, with the fingerprint of the request shown. A request that changed
- * since (exit 13) is shown again for a new confirmation; any other refusal shows the exit code and
- * the plugin's own words.
+ * only when the user confirms, with the fingerprint of the request shown. The dialog closes as the
+ * user confirms and the run goes on in the background. A request that changed since (exit 13) is
+ * shown again for a new confirmation; a preview's refusal shows the exit code and the plugin's own
+ * words, and a run's failure goes to `onRunFailed` for a notice.
  */
 export function ConfirmActionDialog(props: Props) {
   const plugin = untrack(() => props.plugin);
@@ -45,13 +64,15 @@ export function ConfirmActionDialog(props: Props) {
   const action = plugin.actions.find((item) => item.name === name);
   const title = action?.title ?? name;
   const [step, setStep] = createSignal<Step>({ kind: "previewing", note: null });
+  const key = `${plugin.name}\0${name}`;
+  const named = `${plugin.title} · ${title}`;
   let active = true;
 
   function request(confirmedFingerprint: string | null) {
     return props.actions.pluginRequest({ plugin: plugin.name, action: name, args: [...untrack(() => props.args)], confirmedFingerprint });
   }
 
-  function stop(stage: "preview" | "run", result: PluginActionResult) {
+  function stop(stage: "preview", result: PluginActionResult) {
     setStep({
       kind: "stopped",
       message: `${title} stopped ${result.exitCode === null ? "on a signal" : `with exit code ${result.exitCode}`}. ${plugin.title} said:`,
@@ -60,7 +81,7 @@ export function ConfirmActionDialog(props: Props) {
     });
   }
 
-  function fail(stage: "preview" | "run", reason: unknown) {
+  function fail(stage: "preview", reason: unknown) {
     const message = messageFor(reason);
     if (active) setStep({ kind: "stopped", message, detail: "", outcome: { stage, error: message } });
   }
@@ -80,25 +101,46 @@ export function ConfirmActionDialog(props: Props) {
     }
   }
 
+  /**
+   * Runs exactly the request the user saw, by its fingerprint, with the dialog closed while it runs.
+   * A request that changed since (exit 13) opens the dialog again on the new one; a failure ends the
+   * confirmation with the plugin's result and a notice, since no dialog is left to show it in.
+   */
   async function confirm() {
     const current = step();
-    if (current.kind !== "ready") return;
-    setStep({ ...current, kind: "running" });
-    let result: PluginActionResult;
+    if (current.kind !== "ready" || sending.has(key)) return;
+    sending.add(key);
+    setStep({ kind: "sending" });
+    props.onSending?.(true);
+    let outcome: { stage: "run"; result: PluginActionResult } | { stage: "run"; error: string };
     try {
-      result = await request(current.fingerprint);
+      outcome = { stage: "run", result: await request(current.fingerprint) };
     } catch (reason) {
-      fail("run", reason);
+      outcome = { stage: "run", error: messageFor(reason) };
+    } finally {
+      sending.delete(key);
+    }
+    const changed = "result" in outcome && outcome.result.exitCode === CHANGED;
+    if (active && changed) {
+      props.onSending?.(false);
+      void preview("Nothing was sent: what it would send changed after you saw it. This is the new request; confirm again to send it.");
       return;
     }
-    if (!active) return;
-    if (result.exitCode === 0) props.onClose({ stage: "run", result });
-    else if (result.exitCode === CHANGED) void preview("Nothing was sent: what it would send changed after you saw it. This is the new request; confirm again to send it.");
-    else stop("run", result);
+    if ("error" in outcome) props.onRunFailed(`${named} failed: ${outcome.error}`);
+    else if (outcome.result.exitCode !== 0) props.onRunFailed(`${named} failed: ${errorLine(outcome.result)}`);
+    if (active) {
+      active = false;
+      props.onClose(outcome);
+    }
   }
 
   onSettled(() => {
-    void preview(null);
+    if (sending.has(key)) {
+      const message = `Nothing ran: ${named} is still running from your last confirmation. Try again once it finishes.`;
+      setStep({ kind: "stopped", message, detail: "", outcome: { stage: "preview", error: message } });
+    } else {
+      void preview(null);
+    }
     return () => {
       active = false;
     };
@@ -106,7 +148,7 @@ export function ConfirmActionDialog(props: Props) {
 
   const shown = createMemo(() => {
     const now = step();
-    return now.kind === "ready" || now.kind === "running" ? now : null;
+    return now.kind === "ready" ? now : null;
   });
   const stopped = createMemo(() => {
     const now = step();
@@ -114,49 +156,59 @@ export function ConfirmActionDialog(props: Props) {
   });
   const note = () => {
     const now = step();
-    return now.kind === "stopped" ? null : now.note;
+    return now.kind === "previewing" || now.kind === "ready" ? now.note : null;
   };
   return (
-    <ConfirmDialog
-      open
-      title={title}
-      cancelLabel={stopped() ? "Close" : "Cancel"}
-      confirmLabel={title}
-      busy={step().kind === "running"}
-      confirmDisabled={step().kind === "previewing" || stopped() !== null}
-      onConfirm={() => void confirm()}
-      onCancel={() => {
-        active = false;
-        props.onClose(stopped()?.outcome ?? { stage: "cancelled" });
-      }}
-    >
-      <Show when={action?.description}>{(description) => <p>{description()}</p>}</Show>
-      <Show when={note()}>{(text) => <p role="status" class="plugin-confirm-note">{text()}</p>}</Show>
-      <Show when={step().kind === "previewing"}>
-        <p role="status">{plugin.title} is preparing what it will send. Nothing is sent until you confirm.</p>
-      </Show>
-      <Show when={shown()}>
-        {(ready) => (
-          <>
-            <p>{plugin.title} will send exactly this:</p>
-            <pre class="plugin-preview" tabindex="0" aria-label="What it will send">{ready().preview}</pre>
-            <p class="plugin-note">If it changes before it is sent, nothing is sent and you see the new version.</p>
-            <Show when={ready().kind === "running"}><p role="status">Sending…</p></Show>
-          </>
-        )}
-      </Show>
-      <Show when={stopped()}>
-        {(refused) => (
-          <>
-            <p role="alert">{refused().message}</p>
-            <Show when={refused().detail}>
-              <pre class="plugin-preview plugin-preview-text" tabindex="0" aria-label={`What ${plugin.title} said`}>{refused().detail}</pre>
-            </Show>
-          </>
-        )}
-      </Show>
-    </ConfirmDialog>
+    // While the confirmed request runs, there is no dialog: it closed as the user confirmed.
+    <Show when={step().kind !== "sending"}>
+      <ConfirmDialog
+        open
+        title={title}
+        cancelLabel={stopped() ? "Close" : "Cancel"}
+        confirmLabel={title}
+        confirmDisabled={step().kind === "previewing" || stopped() !== null}
+        onConfirm={() => void confirm()}
+        onCancel={() => {
+          active = false;
+          props.onClose(stopped()?.outcome ?? { stage: "cancelled" });
+        }}
+      >
+        <Show when={action?.description}>{(description) => <p>{description()}</p>}</Show>
+        <Show when={note()}>{(text) => <p role="status" class="plugin-confirm-note">{text()}</p>}</Show>
+        <Show when={step().kind === "previewing"}>
+          <p role="status">{plugin.title} is preparing what it will send. Nothing is sent until you confirm.</p>
+        </Show>
+        <Show when={shown()}>
+          {(ready) => (
+            <>
+              <p>{plugin.title} will send exactly this:</p>
+              <pre class="plugin-preview" tabindex="0" aria-label="What it will send">{ready().preview}</pre>
+              <p class="plugin-note">If it changes before it is sent, nothing is sent and you see the new version.</p>
+            </>
+          )}
+        </Show>
+        <Show when={stopped()}>
+          {(refused) => (
+            <>
+              <p role="alert">{refused().message}</p>
+              <Show when={refused().detail}>
+                <pre class="plugin-preview plugin-preview-text" tabindex="0" aria-label={`What ${plugin.title} said`}>{refused().detail}</pre>
+              </Show>
+            </>
+          )}
+        </Show>
+      </ConfirmDialog>
+    </Show>
   );
+}
+
+/** The line of a failed run's output a notice shows: the last of its stderr, else of its stdout, else its exit. */
+function errorLine(result: PluginActionResult): string {
+  for (const text of [result.stderr, result.stdout]) {
+    const line = text.split("\n").map((item) => item.trim()).filter(Boolean).at(-1);
+    if (line) return line;
+  }
+  return result.exitCode === null ? "stopped on a signal" : `exit code ${result.exitCode}`;
 }
 
 function messageFor(reason: unknown): string {

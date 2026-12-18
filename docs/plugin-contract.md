@@ -105,7 +105,10 @@ An action with `"confirm": true` runs only after the user confirms what it will 
 2. Once the user confirms, Prompting Time runs it again with the same arguments and `--expect <hex>`,
    the fingerprint the user confirmed, as two arguments. The action must refuse to act when the
    request it would run now has another fingerprint, and exit 13 when it does: the confirmation
-   then shows the new request and asks again. Any other refusal shows the exit code and stderr.
+   then opens again on the new request and asks again. The confirmation closes as the user
+   confirms, so this run goes on in the background; any other failure shows a notice with the
+   plugin's title, the action's title, and the last line of stderr (else of stdout). A refusal at
+   `--print` shows the exit code and stderr in the confirmation.
 
 For a bulk action on several items, Prompting Time previews each item in turn, shows one
 confirmation for all of them, and then runs each with its own `--expect`. A later preview may
