@@ -9,7 +9,7 @@ import type {
   InspectorSnapshot,
   PluginSnapshot,
 } from "../bridge/types";
-import { createAppStore, selectVisibleConversations, type AppApi } from "./store";
+import { createAppStore, selectQueuedConversations, selectVisibleConversations, type AppApi } from "./store";
 import { actionResult, fixturePlugin, fixtureStatus, noPlugins } from "../test/plugins";
 
 describe("in-session drafts", () => {
@@ -830,7 +830,7 @@ describe("app store", () => {
     await waitFor(() => expect(listed).toHaveBeenCalledTimes(1));
   });
 
-  it("derives queued count, selection, and status-filtered conversations", async () => {
+  it("derives queued chats, selection, and status-filtered conversations", async () => {
     const fake = createFakeApi();
     const store = createAppStore(fake.api);
     await store.initialize();
@@ -841,7 +841,7 @@ describe("app store", () => {
 
     const after = store.getSnapshot();
     expect(after.selectedConversationId).toBe("c2");
-    expect(after.queuedCount).toBe(1);
+    expect(selectQueuedConversations(after).map(({ id }) => id)).toEqual(["c2"]);
     expect(selectVisibleConversations(after).map(({ id }) => id)).toEqual(["c2"]);
     expect(before.selectedConversationId).toBe("c1");
     expect(before.statusFilter).toBe("all");

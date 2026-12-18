@@ -232,8 +232,9 @@ supported, with the inspector opening as an overlay when it would crowd the chat
 
 A single compact header holds the conversation title, provider, current status,
 and the inspector's toggle. **More → Archive conversation** keeps archival out of the main
-reading area. The sidebar, **All work**, starts with **«** (**Fold All work**), **Search work and chats**, **New chat**, and the
-status filter; then **Needs you**, shown only while something needs you; then the chats;
+reading area. While Settings (⌘,) shows, the header's **Close**, or Escape, goes back to the chat or
+plugin it opened over. The sidebar, **All work**, starts with **«** (**Fold All work**), **Search** (it searches work and chats), **New chat**, and the
+status filter; then, while a chat's message waits for its turn, "1 message queued", which opens that chat; then **Needs you**, shown only while something needs you, or a quiet "Nothing needs you" in its place; then the chats;
 and at its bottom a small **Plugins** section with **Add plugin…**. **«** folds the sidebar to a narrow
 rail, "» All work" in words turned 90 degrees, and a click on the rail unfolds it; a fold you
 choose stays while you move between chats. New chat moves into

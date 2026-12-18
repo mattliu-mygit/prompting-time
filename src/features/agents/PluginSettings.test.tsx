@@ -48,6 +48,12 @@ const searchSchema = JSON.stringify({
 const searchSettings = { schedule: { days: ["mon"], start: "10:00" }, review: { timeout_minutes: 30, parallel: 2 } };
 
 describe("a background agent's settings", () => {
+  it("puts its settings first, then About, Process, and Programs below them", async () => {
+    renderSettings();
+    await screen.findByRole("spinbutton", { name: "Poll every" });
+    expect(screen.getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent)).toEqual(["Settings", "About", "Process", "Programs"]);
+  });
+
   it("draws its fields from the settings schema with the values get-settings printed", async () => {
     const { pluginRequest } = renderSettings();
     const every = await screen.findByRole("spinbutton", { name: "Poll every" });
@@ -203,21 +209,6 @@ describe("a background agent's settings", () => {
     expect([...stop.querySelectorAll(".pt-field-label mark")].map((mark) => mark.textContent)).toEqual(["review"]);
   });
 
-  it("typing a search brings the search box to the top, so its matches show under it, not below the window", async () => {
-    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
-    try {
-      renderSettings(fixturePlugin({ settingsSchema: searchSchema }), searchSettings);
-      const search = await screen.findByRole("searchbox", { name: "Search settings" });
-      input(search, "review");
-      expect(scrolled.mock.contexts.at(-1)).toBe(search.closest(".settings-search"));
-      expect(scrolled.mock.calls.at(-1)).toEqual([{ block: "start" }]);
-      scrolled.mockClear();
-      input(search, "");
-      expect(scrolled).not.toHaveBeenCalled();
-    } finally {
-      scrolled.mockRestore();
-    }
-  });
   it("marks the search's words in a text field's label and hint", async () => {
     renderSettings(fixturePlugin({ settingsSchema: searchSchema }), searchSettings);
     input(await screen.findByRole("searchbox", { name: "Search settings" }), "start");

@@ -181,6 +181,33 @@ body {
   font-size: var(--s-size-xs);
 }
 
+/* "N messages queued" reads as a quiet line but is a 30px target, like every control. */
+button.queue-count {
+  align-self: start;
+  min-block-size: var(--s-control-height-sm);
+  border: 0;
+  background: none;
+  font-family: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+button.queue-count:hover {
+  color: var(--s-text);
+}
+
+/* "Nothing needs you", in Needs you's place at the top of the list, in line with the section headings. */
+.work-open > .work-quiet {
+  display: flex;
+  align-items: center;
+  min-block-size: var(--work-heading-size);
+  padding-inline: var(--s-space-12);
+}
+
+.work-open > .work-quiet + .work-section {
+  border-block-start: var(--s-border-thin) var(--s-border-style) var(--s-border);
+}
+
 .work-group-heading {
   margin: 0;
   padding: 0 var(--s-space-8);
