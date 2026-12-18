@@ -197,7 +197,7 @@ type FieldProps = {
   value: (field: LeafField) => FormValue;
   onChange(field: LeafField, value: FormValue): void;
   disabled: boolean;
-  /** The search's words, marked where this form draws a title or description itself. */
+  /** The search's words, marked in each title and description. */
   words: readonly string[];
 };
 
@@ -234,9 +234,9 @@ function FieldView(props: FieldProps & { field: SettingField }) {
       return (
         <NumberField
           data-setting={fieldKey(field)}
-          label={field.title}
+          label={<Highlight text={field.title} words={props.words} />}
           unit={field.unit ?? undefined}
-          hint={hint}
+          hint={hint ? <Highlight text={hint} words={props.words} /> : undefined}
           error={rangeError(field, props.value(field)) ?? undefined}
           min={field.minimum ?? undefined}
           max={field.maximum ?? undefined}
@@ -247,14 +247,14 @@ function FieldView(props: FieldProps & { field: SettingField }) {
         />
       );
     case "text":
-      return <TextField label={field.title} hint={hint} value={props.value(field) as string} disabled={props.disabled} onInput={(event) => props.onChange(field, event.currentTarget.value)} />;
+      return <TextField label={<Highlight text={field.title} words={props.words} />} hint={hint ? <Highlight text={hint} words={props.words} /> : undefined} value={props.value(field) as string} disabled={props.disabled} onInput={(event) => props.onChange(field, event.currentTarget.value)} />;
     case "choice": {
       const options = () => [
         // An unset choice shows as unset rather than as the first option, which would read as chosen.
         ...(props.value(field) === "" ? [{ value: "", label: "Not set" }] : []),
         ...field.options.map((option) => ({ value: option, label: optionLabel(option) })),
       ];
-      return <Select label={field.title} hint={hint} options={options()} value={props.value(field) as string} disabled={props.disabled} onChange={(event) => props.onChange(field, event.currentTarget.value)} />;
+      return <Select label={<Highlight text={field.title} words={props.words} />} hint={hint ? <Highlight text={hint} words={props.words} /> : undefined} options={options()} value={props.value(field) as string} disabled={props.disabled} onChange={(event) => props.onChange(field, event.currentTarget.value)} />;
     }
     case "choices":
       return (

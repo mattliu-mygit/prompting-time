@@ -214,6 +214,9 @@ describe("the Settings screen", () => {
       "Image for tool-using calls",
     ]);
     expect(screen.getByRole("textbox", { name: "Image for draft and judge calls" })).toHaveValue("registry.example/calls:1");
+    // The search's words are marked in a text field's label too.
+    const label = screen.getByRole("textbox", { name: "Image for draft and judge calls" }).closest(".pt-field")!.querySelector(".pt-field-label")!;
+    expect([...label.querySelectorAll("mark")].map((mark) => mark.textContent)).toEqual(["Image"]);
     expect(screen.queryAllByRole("combobox")).toEqual([]);
     expect(screen.queryByRole("group", { name: "Reviewer" })).toBeNull();
     expect(screen.getByText("2 of 12 settings")).toBeInTheDocument();
