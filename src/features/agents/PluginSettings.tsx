@@ -1,4 +1,4 @@
-import { createMemo, createSignal, createUniqueId, For, onSettled, Show, untrack } from "solid-js";
+import { createMemo, createSignal, createUniqueId, flush, For, onSettled, Show, untrack } from "solid-js";
 import { Button, changedSettings, Checkbox, fieldKey, formValue, Highlight, leafFields, NumberField, rangeError, searchSettingFields, Select, settingFields, SettingsSearch, SettingsSearchNotes, StatusDot, Textarea, TextField, valueAt, type FormValue, type LeafField, type SettingField } from "solid-ditto";
 import type { PluginSnapshot, PluginSource } from "../../bridge/types";
 import type { PluginActions, PluginStatusRead } from "../../app/store";
@@ -20,7 +20,9 @@ type Props = {
  * and who started it, the programs it needs, and its settings in a form drawn from its settings
  * schema. The form refuses a number outside its schema's range; the plugin checks the rest and
  * saves the settings, and a refusal shows the plugin's own words. A search box above the fields
- * narrows them; fields it hides keep their edits, and Save sends them. The caller makes one per plugin.
+ * narrows them; fields it hides keep their edits, and Save sends them. A number out of range that the
+ * search hides shows its title and reason under the search, with a Show button that clears the search
+ * and focuses the field. The caller makes one per plugin.
  */
 export function PluginSettings(props: Props) {
   const name = untrack(() => props.plugin.name);
@@ -41,11 +43,22 @@ export function PluginSettings(props: Props) {
   // Save stays off while a field shows a number outside its schema's range, which the field explains beside it.
   const canSave = () => dirty() && !saving() && leafFields(fields()).every((field) => rangeError(field, value(field)) === null);
   const search = createMemo(() => searchSettingFields(fields(), query()));
+  const shown = createMemo(() => new Set(leafFields(search().fields).map(fieldKey)));
   // Changed settings the search hides: their edits stay in the draft and Save sends them.
-  const hiddenEdits = () => {
-    const shown = new Set(leafFields(search().fields).map(fieldKey));
-    return leafFields(fields()).filter((field) => !shown.has(fieldKey(field)) && Object.keys(changedSettings([field], saved(), draft())).length > 0).length;
-  };
+  const hiddenEdits = () => leafFields(fields()).filter((field) => !shown().has(fieldKey(field)) && Object.keys(changedSettings([field], saved(), draft())).length > 0).length;
+  // The first number out of range that the search hides, so Save is off for a reason the form doesn't show.
+  const hiddenProblem = createMemo(() => {
+    const field = leafFields(fields()).find((field) => !shown().has(fieldKey(field)) && rangeError(field, value(field)) !== null);
+    return field ? { field, reason: rangeError(field, value(field))! } : null;
+  });
+  let form: HTMLFormElement | undefined;
+  function reveal(field: LeafField) {
+    setQuery("");
+    flush();
+    const key = fieldKey(field);
+    const control = [...(form?.querySelectorAll<HTMLElement>("[data-setting]") ?? [])].find((control) => control.dataset.setting === key);
+    control?.focus();
+  }
 
   async function readSettings(): Promise<Record<string, unknown>> {
     const result = await props.actions.pluginRequest({ plugin: name, action: GET_SETTINGS, args: [], confirmedFingerprint: null });
@@ -118,7 +131,7 @@ export function PluginSettings(props: Props) {
 
   return (
     // novalidate: the form shows its own message for a number outside its schema's range, and leaves every other check, such as whether an integer is whole, to the plugin, whose refusal shows.
-    <form class="plugin-settings" aria-label={`${props.plugin.title} settings`} aria-busy={saving() ? "true" : "false"} novalidate onSubmit={(event) => void save(event)}>
+    <form ref={form} class="plugin-settings" aria-label={`${props.plugin.title} settings`} aria-busy={saving() ? "true" : "false"} novalidate onSubmit={(event) => void save(event)}>
       <div class="plugin-scroll">
         <div class="plugin-column">
           <section class="plugin-section" aria-labelledby="plugin-about-heading">
@@ -144,6 +157,14 @@ export function PluginSettings(props: Props) {
                   <div class="settings-search">
                     <SettingsSearch value={query()} onInput={setQuery} count={search().count} total={search().total} />
                     <SettingsSearchNotes query={query()} count={search().count} hiddenEdits={hiddenEdits()} onClear={() => setQuery("")} />
+                    <Show when={hiddenProblem()}>
+                      {(problem) => (
+                        <p class="pt-settings-search-note">
+                          <span class="pt-field-error">{problem().field.title}: {problem().reason}</span>
+                          <Button onClick={() => reveal(problem().field)}>Show</Button>
+                        </p>
+                      )}
+                    </Show>
                   </div>
                   <div class="settings-fields">
                     <FieldList fields={search().fields} words={search().words} value={value} onChange={change} disabled={saving()} />
@@ -212,6 +233,7 @@ function FieldView(props: FieldProps & { field: SettingField }) {
     case "number":
       return (
         <NumberField
+          data-setting={fieldKey(field)}
           label={field.title}
           unit={field.unit ?? undefined}
           hint={hint}

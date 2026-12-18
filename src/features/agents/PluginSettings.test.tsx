@@ -220,6 +220,21 @@ describe("a background agent's settings", () => {
     expect(screen.queryByText(/hidden by the search/)).not.toBeInTheDocument();
   });
 
+  it("a number out of range that the search hides shows its reason, and Show reveals it", async () => {
+    renderSettings(fixturePlugin({ settingsSchema: searchSchema }), searchSettings);
+    const search = await screen.findByRole("searchbox", { name: "Search settings" });
+    input(search, "timeout");
+    input(screen.getByRole("spinbutton", { name: "Stop a review after" }), "0");
+    input(search, "days");
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(screen.getByText("Stop a review after: Must be at least 1.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show" }));
+    flush();
+    expect(search).toHaveValue("");
+    expect(screen.getByRole("spinbutton", { name: "Stop a review after" })).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "Show" })).not.toBeInTheDocument();
+  });
+
   it("no match offers Clear", async () => {
     renderSettings(fixturePlugin({ settingsSchema: searchSchema }), searchSettings);
     const search = await screen.findByRole("searchbox", { name: "Search settings" });
