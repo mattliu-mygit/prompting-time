@@ -116,6 +116,11 @@ a run to Running, except "Score last week's sessions", which Fixture runs refuse
 signed out, Delete run opens the confirmation with the invented request and deletes the run
 after Confirm, and the blocker's Check providers clears it. Everything answers in browser memory.
 
+A notice, such as that refusal or a confirmed action's "Sending…", shows at the top right under the
+header. With one up, at 960 × 600 and 1440 × 900, `checkNoticePlacement()` from
+`/tests/browser/check-compact-layout.ts` checks that it covers none of the composer's or a save
+bar's controls.
+
 Each Needs you row has a checkbox in its icon's place, shown on the open or focused row and on every
 row once one is checked; pointing at a row shows none. Check one (or press x on the focused row),
 Shift+click another for the rows between, or press Command-A on a row for all the chip lists;

@@ -35,6 +35,12 @@ export function PluginSettings(props: Props) {
   const [saveError, setSaveError] = createSignal<string | null>(null);
   const [savedNote, setSavedNote] = createSignal(false);
   const [query, setQuery] = createSignal("");
+  let searchBox: HTMLDivElement | undefined;
+  /** The search sits under About, Process, and Programs; it moves to the top as the user types, so its matches show under it. */
+  function searchFor(value: string) {
+    setQuery(value);
+    if (value !== "") searchBox?.scrollIntoView({ block: "start" });
+  }
   let disposed = false;
 
   const changes = createMemo(() => changedSettings(fields(), saved(), draft()));
@@ -154,8 +160,8 @@ export function PluginSettings(props: Props) {
               </Show>
               <Show when={saved()} fallback={<Show when={!loadError()}><p role="status" class="plugin-note">Reading {props.plugin.title}'s settings…</p></Show>}>
                 <Show when={fields().length > 0} fallback={<p class="plugin-note">{props.plugin.title} describes no settings.</p>}>
-                  <div class="settings-search">
-                    <SettingsSearch value={query()} onInput={setQuery} count={search().count} total={search().total} />
+                  <div ref={searchBox} class="settings-search">
+                    <SettingsSearch value={query()} onInput={searchFor} count={search().count} total={search().total} />
                     <SettingsSearchNotes query={query()} count={search().count} hiddenEdits={hiddenEdits()} onClear={() => setQuery("")} />
                     <Show when={hiddenProblem()}>
                       {(problem) => (

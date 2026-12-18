@@ -28,7 +28,7 @@ export function checkConversationTreeGeometry() {
 // Call after opening a known fixture conversation through its sidebar row.
 export function checkSelectedConversation(title: string, ownMarker: string, otherMarkers: string[]) {
   const heading = document.querySelector("h1")?.textContent;
-  const transcript = document.querySelector(".timeline-scroll")?.textContent ?? "";
+  const transcript = document.querySelector(".sc-thread-scroll")?.textContent ?? "";
   if (heading !== title) throw new Error(`Expected selected title ${title}, got ${heading}`);
   if (!transcript.includes(ownMarker)) throw new Error("Selected conversation's captured activity is absent");
   if (otherMarkers.some((marker) => transcript.includes(marker))) {
