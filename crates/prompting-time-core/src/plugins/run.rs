@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
+use prompting_time_plugin::run_lock::runs_program;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::watch;
@@ -254,19 +255,6 @@ pub(crate) async fn run_lock_holder(state_dir: &Path, start_program: &str) -> Op
     .then_some(pid)
 }
 
-/// Whether `command`, a command line as `ps` prints it, runs `program`: whether it holds `program`
-/// as a whole word or as the last component of a path, such as `/bin/sh /plugins/x/bin/whooper-run`
-/// for a script whose interpreter is argv0. `ps` joins the arguments with spaces, so a path that
-/// holds a space cannot be told from two words; this matches it anyway, and also matches a command
-/// that only names the program's path as an argument, such as an editor open on it.
-fn runs_program(command: &str, program: &str) -> bool {
-    command.match_indices(program).any(|(start, _)| {
-        let before = command[..start].chars().next_back();
-        let after = command[start + program.len()..].chars().next();
-        matches!(before, None | Some('/' | ' ')) && matches!(after, None | Some(' '))
-    })
-}
-
 fn scratch_file(scratch: &Path) -> io::Result<File> {
     let path = scratch.join(format!("output-{}", uuid::Uuid::now_v7()));
     let file = OpenOptions::new()
@@ -328,28 +316,6 @@ mod tests {
             progress_line("é".repeat(300).as_bytes()),
             Some("é".repeat(PROGRESS_LIMIT))
         );
-    }
-
-    #[test]
-    fn a_command_line_runs_a_program_only_as_a_whole_path_component() {
-        for (command, runs) in [
-            ("/bin/sh /plugins/fake-agent/bin/fake-run", true),
-            (
-                "/bin/bash -e /Library/Application Support/plugins/x/bin/fake-run --once",
-                true,
-            ),
-            ("/plugins/fake-agent/bin/fake-run", true),
-            ("fake-run", true),
-            ("/bin/sh fake-run", true),
-            ("/bin/sh /plugins/fake-agent/bin/fake-runner", false),
-            ("/bin/sh -c sleep 30 fake-run-helper", false),
-            ("/usr/bin/vim notes-fake-run", false),
-            ("/usr/bin/python3 -m fake_run", false),
-            ("/bin/sleep 30 --fake-run", false),
-            ("", false),
-        ] {
-            assert_eq!(runs_program(command, "fake-run"), runs, "{command:?}");
-        }
     }
 
     #[tokio::test]

@@ -220,3 +220,26 @@ which sets `data-theme` on the page's root element; the package's CSS reads it, 
 system's light or dark setting until the first `theme` arrives. A page ignores a message type it
 does not know, so Prompting Time can add types like `theme` within protocol 2 without breaking
 older pages.
+
+## Writing a plugin in Rust
+
+The crate `prompting-time-plugin`, in this repository's `crates/prompting-time-plugin`, holds the
+plugin side of this contract, so a Rust plugin need not write its own. Prompting Time applies its
+run lock rule too, so both sides share one definition. It blocks and starts no async runtime.
+
+- `state_dir(name)` finds the state folder as [State folder](#state-folder) says.
+- `confirm::confirm` saves the request and prints its fingerprint for `--print`, and refuses a
+  changed request for `--expect` with `Refusal::Changed`, on which the action exits with
+  `confirm::CHANGED_EXIT` (13). The plugin parses the two flags itself and passes them as
+  `confirm::Mode`.
+- `run_lock::take` takes `run.lock` for the start command, takes a stale one over by the rule in
+  [Start command and run lock](#start-command-and-run-lock), and releases it when dropped.
+- `progress::report` writes the action's step to `PROMPTING_TIME_PROGRESS`, whole.
+- `status::Status` is status format 2; it keeps the first 50 items and sets `truncated`.
+- `schemas::MANIFEST` and `schemas::STATUS_V2` are this folder's schemas, for a plugin's tests.
+
+It reads the schemas from this folder, so depend on it through git, pinned to a commit:
+
+```toml
+prompting-time-plugin = { git = "https://github.com/mattliu-mygit/prompting-time", rev = "<commit>" }
+```
