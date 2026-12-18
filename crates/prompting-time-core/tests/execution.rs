@@ -117,6 +117,53 @@ fn alive(pid: u32) -> bool {
 
 const QUIET: &str = "#!/bin/sh\nexit 0\n";
 
+/// A stand-in provider that speaks eevee's contract as `<program> serve`, as eevee's fake
+/// provider does: it answers `initialize` with contract version 1, then runs `on_check`, shell
+/// with the request's id in `$id`, for each `check`. `log`, when given, gets its arguments, one
+/// per line, then each `initialize` request as it came.
+fn contract_provider(log: Option<&Path>, on_check: &str) -> String {
+    let log = log.map_or_else(|| "/dev/null".to_owned(), |log| log.display().to_string());
+    format!(
+        r#"#!/bin/sh
+printf '%s\n' "$@" > '{log}'
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' "$line" >> '{log}'
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"contract_versions":[1],"capabilities":{{"snapshots":true,"network_allowlist":true,"services":true,"stdin":true,"max_lifetime_seconds":2592000,"max_cpu":null,"max_memory":null}}}}}}\n' "$id" ;;
+    *'"method":"check"'*)
+      {on_check} ;;
+  esac
+done
+"#
+    )
+}
+
+/// `check`'s answer that the provider can work.
+const READY: &str = r#"printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id""#;
+
+/// The options the stand-in's `initialize` got, from its `log`.
+fn initialized_options(log: &Path) -> serde_json::Value {
+    let text = fs::read_to_string(log).unwrap();
+    let line = text
+        .lines()
+        .find(|line| line.starts_with('{'))
+        .expect("the provider was initialized");
+    let request: serde_json::Value = serde_json::from_str(line).unwrap();
+    request["params"]["options"].clone()
+}
+
+/// The arguments the stand-in got, from its `log`.
+fn arguments(log: &Path) -> Vec<String> {
+    fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .take_while(|line| !line.starts_with('{'))
+        .map(str::to_owned)
+        .collect()
+}
+
 fn job(key: &str, label: &str, local_only: bool) -> ExecutionJob {
     ExecutionJob {
         key: key.to_owned(),
@@ -323,9 +370,10 @@ async fn check_stops_a_provider_that_doesnt_answer_within_60_seconds() {
     assert_eq!(CHECK_LIMIT, Duration::from_secs(60));
     let fixture = Fixture::new();
     let pid_file = fixture.path("sleeper.pid");
-    fixture.installed(&format!(
-        "#!/bin/sh\nif [ \"$1\" = check ]; then\n  sleep 600 &\n  echo $! > '{}'\n  wait\nfi\nexit 0\n",
-        pid_file.display()
+    // It stops reading its stdin and never answers `check`.
+    fixture.installed(&contract_provider(
+        None,
+        &format!("echo $$ > '{}'; exec sleep 600", pid_file.display()),
     ));
     let execution = fixture.execution().with_check_limit(Duration::from_secs(1));
 
@@ -346,11 +394,11 @@ async fn check_stops_a_provider_that_doesnt_answer_within_60_seconds() {
         .trim()
         .parse()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(15);
     while alive(pid) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert!(!alive(pid), "the provider's process group was stopped");
+    assert!(!alive(pid), "the provider was stopped");
 
     // The screen shows the full limit's words.
     let message = ExecutionError::NoAnswer {
@@ -370,19 +418,48 @@ async fn check_stops_a_provider_that_doesnt_answer_within_60_seconds() {
 #[tokio::test]
 async fn check_reports_the_providers_reason() {
     let fixture = Fixture::new();
-    fixture.installed(
-        "#!/bin/sh\necho 'starting' >&2\necho 'the key was refused: run set-key again' >&2\nexit 1\n",
-    );
+    // It answers `check` with the contract's error.
+    fixture.installed(&contract_provider(
+        None,
+        r#"printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"the key was refused: run set-key again","data":{"kind":"auth","retry_after_seconds":null}}}\n' "$id""#,
+    ));
     let execution = fixture.execution();
 
     let error = execution.check_provider("fake").await.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ExecutionError::Failed {
+                command: "check",
+                ..
+            }
+        ),
+        "{error:?}"
+    );
     assert!(
         error
             .to_string()
             .contains("the key was refused: run set-key again"),
         "{error}"
     );
-    assert!(!error.to_string().contains("starting"), "{error}");
+
+    // A program that doesn't serve the contract, such as one with only a one-shot `check`, fails
+    // the check as it would fail a job, saying what it wrote as it exited.
+    fixture.installed(
+        "#!/bin/sh\nif [ \"$1\" = check ]; then exit 0; fi\necho 'usage: fake check' >&2\nexit 2\n",
+    );
+    let error = execution.check_provider("fake").await.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ExecutionError::Failed {
+                command: "check",
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("usage: fake check"), "{error}");
 
     let error = execution.check_provider("missing").await.unwrap_err();
     assert!(
@@ -807,30 +884,14 @@ async fn a_change_the_config_refuses_is_a_save_error_and_writes_nothing() {
 }
 
 #[tokio::test]
-async fn check_passes_the_options_the_provider_reads_from_its_config_table() {
+async fn check_initializes_the_provider_with_its_config_table_as_eevee_does() {
     let fixture = Fixture::new();
-    let arguments = fixture.path("arguments");
-    let folder = fixture.installed(&format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexit 0\n",
-        arguments.display()
-    ));
-    // The manifest names the options the provider reads, as CoreWeave's names its team.
-    let manifest = folder.join("provider.json");
-    let mut value: serde_json::Value =
-        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
-    value["options"] = serde_json::json!({
-        "type": "object",
-        "properties": {
-            "team": { "type": "string" },
-            "region": { "type": "string" },
-            "spot": { "type": "boolean" }
-        }
-    });
-    fs::write(&manifest, serde_json::to_vec(&value).unwrap()).unwrap();
+    let log = fixture.path("log");
+    let folder = fixture.installed(&contract_provider(Some(&log), READY));
     fs::write(
         fixture.config(),
         format!(
-            "[providers.fake]\ncommand = \"{}\"\nteam = \"my-team\"\nspot = true\nunknown = \"x\"\n",
+            "[providers.fake]\ncommand = \"{}\"\nteam = \"my-team\"\nspot = true\nlimits = {{ cpu = 2 }}\n",
             folder.join("bin/fake").display()
         ),
     )
@@ -838,36 +899,31 @@ async fn check_passes_the_options_the_provider_reads_from_its_config_table() {
 
     fixture.execution().check_provider("fake").await.unwrap();
 
+    // Started as `<command> serve` and initialized with the whole table but its command, as
+    // eevee's provider_for gives a job's provider its options; the provider picks what it reads.
+    assert_eq!(arguments(&log), ["serve"]);
     assert_eq!(
-        fs::read_to_string(&arguments).unwrap(),
-        "check\n--spot\ntrue\n--team\nmy-team\n"
+        initialized_options(&log),
+        serde_json::json!({"team": "my-team", "spot": true, "limits": {"cpu": 2}})
     );
 
-    // Without a config table, check runs bare.
+    // Without a config table, an installed provider's check gets no options.
     fs::remove_file(fixture.config()).unwrap();
     fixture.execution().check_provider("fake").await.unwrap();
-    assert_eq!(fs::read_to_string(&arguments).unwrap(), "check\n");
+    assert_eq!(initialized_options(&log), serde_json::json!({}));
 }
 
 #[tokio::test]
 async fn check_runs_the_command_the_config_table_names_rather_than_the_manifests() {
     let fixture = Fixture::new();
     let ran = fixture.path("ran");
-    fixture.installed(&format!(
-        "#!/bin/sh\necho manifest >> '{}'\nexit 0\n",
-        ran.display()
-    ));
+    let manifest_log = fixture.path("manifest-log");
+    fixture.installed(&contract_provider(Some(&manifest_log), READY));
     // The command eevee runs for jobs on `fake`, set by hand to a program outside its folder.
     let elsewhere = fixture.path("elsewhere");
     fs::create_dir_all(&elsewhere).unwrap();
     let program = elsewhere.join("fake-from-the-config");
-    executable(
-        &program,
-        &format!(
-            "#!/bin/sh\necho \"table $*\" >> '{}'\nexit 0\n",
-            ran.display()
-        ),
-    );
+    executable(&program, &contract_provider(Some(&ran), READY));
     fs::write(
         fixture.config(),
         format!(
@@ -879,7 +935,8 @@ async fn check_runs_the_command_the_config_table_names_rather_than_the_manifests
     let execution = fixture.execution();
 
     execution.check_provider("fake").await.unwrap();
-    assert_eq!(fs::read_to_string(&ran).unwrap(), "table --verbose check\n");
+    assert_eq!(arguments(&ran), ["--verbose", "serve"]);
+    assert!(!manifest_log.exists(), "the manifest's command didn't run");
 
     // A table naming a program that isn't there fails the check, as the job would fail, rather
     // than pass by running the manifest's.
@@ -891,7 +948,7 @@ async fn check_runs_the_command_the_config_table_names_rather_than_the_manifests
     .unwrap();
     let error = execution.check_provider("fake").await.unwrap_err();
     assert!(error.to_string().contains("/nowhere/fake"), "{error}");
-    assert!(!ran.exists(), "the manifest's command didn't run");
+    assert!(!manifest_log.exists(), "the manifest's command didn't run");
 
     // A command eevee can't read is the config's error, as it is for the job.
     fs::write(fixture.config(), "[providers.fake]\ncommand = 7\n").unwrap();
@@ -900,12 +957,12 @@ async fn check_runs_the_command_the_config_table_names_rather_than_the_manifests
         matches!(error, ExecutionError::Config(ref message) if message.contains("providers.fake.command")),
         "{error:?}"
     );
-    assert!(!ran.exists(), "the manifest's command didn't run");
+    assert!(!manifest_log.exists(), "the manifest's command didn't run");
 
     // Only without a table does the manifest's command run.
     fs::remove_file(fixture.config()).unwrap();
     execution.check_provider("fake").await.unwrap();
-    assert_eq!(fs::read_to_string(&ran).unwrap(), "manifest\n");
+    assert_eq!(arguments(&manifest_log), ["serve"]);
 }
 
 #[tokio::test]
@@ -1005,15 +1062,9 @@ async fn a_provider_set_up_by_hand_in_the_config_can_be_picked_and_checked() {
     // As eevee's README sets one up: a command outside the providers folder, with an option.
     let checkout = fixture.path("checkout/bin");
     fs::create_dir_all(&checkout).unwrap();
-    let arguments = fixture.path("arguments");
+    let log = fixture.path("log");
     let program = checkout.join("by-hand-provider");
-    executable(
-        &program,
-        &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexit 0\n",
-            arguments.display()
-        ),
-    );
+    executable(&program, &contract_provider(Some(&log), READY));
     fs::write(
         fixture.config(),
         format!(
@@ -1050,12 +1101,13 @@ async fn a_provider_set_up_by_hand_in_the_config_can_be_picked_and_checked() {
         .await
         .unwrap();
 
-    // Its check runs the configured command with the table's options, as eevee's initialize gets
-    // them.
+    // Its check serves the configured command and initializes it with the table's options, as
+    // eevee does for a job.
     execution.check_provider("byhand").await.unwrap();
+    assert_eq!(arguments(&log), ["--verbose", "serve"]);
     assert_eq!(
-        fs::read_to_string(&arguments).unwrap(),
-        "--verbose\ncheck\n--team\nmy-team\n"
+        initialized_options(&log),
+        serde_json::json!({"team": "my-team"})
     );
     assert!(matches!(
         execution.check_provider("gone").await,
@@ -1216,4 +1268,101 @@ async fn installing_leaves_a_command_set_by_hand_and_the_row_says_so() {
         .unwrap();
     assert!(entry.runs_other_program, "{entry:?}");
     assert_eq!(fs::read_to_string(fixture.config()).unwrap(), sneaky);
+}
+
+#[tokio::test]
+async fn set_key_runs_only_for_an_installed_provider_whose_manifest_takes_a_key() {
+    // eevee's contract has no `set-key`; a provider's manifest says it takes one, with
+    // `needs_key`, so only an installed provider whose manifest says so gets the key.
+    let fixture = Fixture::new();
+    let ran = fixture.path("ran");
+    let script = format!(
+        "#!/bin/sh\nIFS= read -r key\necho \"$* $key\" >> '{}'\nexit 0\n",
+        ran.display()
+    );
+    let folder = fixture.installed(&script);
+    let manifest = folder.join("provider.json");
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    value["needs_key"] = serde_json::json!(false);
+    fs::write(&manifest, serde_json::to_vec(&value).unwrap()).unwrap();
+    // A provider set up by hand has no manifest to say it takes a key.
+    let program = fixture.path("by-hand-provider");
+    executable(&program, &script);
+    fs::write(
+        fixture.config(),
+        format!("[providers.byhand]\ncommand = \"{}\"\n", program.display()),
+    )
+    .unwrap();
+    let execution = fixture.execution();
+
+    for name in ["fake", "byhand"] {
+        let error = execution.set_provider_key(name, "key-1").await.unwrap_err();
+        assert!(matches!(error, ExecutionError::Invalid(_)), "{error:?}");
+        assert!(error.to_string().contains("key"), "{error}");
+        assert!(!ran.exists(), "{name}'s program got no key");
+    }
+    let settings = execution.load_settings(&products()).unwrap();
+    assert!(
+        settings
+            .providers
+            .iter()
+            .all(|provider| !provider.needs_key)
+    );
+}
+
+#[tokio::test]
+async fn saving_a_job_on_a_provider_whose_table_has_no_command() {
+    let fixture = Fixture::new();
+    let folder = fixture.installed(QUIET);
+    // A table that sets only an option, as one written by hand before the install, or by an
+    // install that couldn't write the config, leaves it.
+    fs::write(
+        fixture.config(),
+        "[providers.fake]\nteam = \"my-team\"\n\n[providers.nocommand]\nteam = \"my-team\"\n",
+    )
+    .unwrap();
+    let execution = fixture.execution();
+    let products = products();
+
+    // An installed provider's table gets the command its manifest names, and keeps its options.
+    execution
+        .save_settings(
+            &products,
+            &ExecutionSettingsChange {
+                changes: vec![job_change("whooper", "review", Some("fake"))],
+            },
+        )
+        .await
+        .unwrap();
+    let config = eevee_sandbox::config::Config::load_from(&fixture.config()).unwrap();
+    let spec = config.provider_for("whooper", "review").unwrap().unwrap();
+    assert_eq!(
+        spec.command
+            .iter()
+            .map(|word| Path::new(word).canonicalize().unwrap())
+            .collect::<Vec<_>>(),
+        vec![folder.join("bin/fake").canonicalize().unwrap()]
+    );
+    assert_eq!(spec.options, serde_json::json!({"team": "my-team"}));
+
+    // One that isn't installed is refused by name, and nothing is written.
+    let saved = fs::read_to_string(fixture.config()).unwrap();
+    for change in [
+        job_change("golem", "draft_calls", Some("nocommand")),
+        SettingChange::Default(Some("nocommand".to_owned())),
+    ] {
+        let error = execution
+            .save_settings(
+                &products,
+                &ExecutionSettingsChange {
+                    changes: vec![change],
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, ExecutionError::Invalid(_)), "{error:?}");
+        assert!(error.to_string().contains("nocommand"), "{error}");
+        assert_eq!(fs::read_to_string(fixture.config()).unwrap(), saved);
+    }
 }

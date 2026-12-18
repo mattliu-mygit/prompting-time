@@ -175,6 +175,8 @@ describe("the Settings screen", () => {
     expect(shown).toHaveClass("plugin-note");
     expect(shown).not.toHaveClass("inline-error");
     expect(within(row).getByRole("button", { name: "Check Dev Build" })).toBeEnabled();
+    // Its manifest doesn't say it needs a key, so it has no key field.
+    expect(within(row).queryByLabelText("Dev Build API key")).not.toBeInTheDocument();
     const plain = within(providers).getByText("Fake Sandboxes").closest("li")!;
     expect(within(plain).queryByText(note)).not.toBeInTheDocument();
   });
@@ -193,6 +195,8 @@ describe("the Settings screen", () => {
     const row = within(providers).getByText("byhand").closest("li")!;
     expect(row).toHaveTextContent("Set up in the config file");
     expect(row).not.toHaveTextContent("Not installed");
+    // Without a manifest to say it takes a key, it has no key field.
+    expect(within(row).queryByLabelText("byhand API key")).not.toBeInTheDocument();
     fireEvent.click(within(row).getByRole("button", { name: "Check byhand" }));
     flush();
     expect(actions.checkExecutionProvider).toHaveBeenCalledExactlyOnceWith({ provider: "byhand" });
