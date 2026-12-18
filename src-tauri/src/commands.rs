@@ -625,7 +625,7 @@ pub async fn install_execution_provider(
 }
 
 /// Runs the provider's `check`; its reason comes back as the error when it fails, and a provider
-/// that doesn't answer within 30 seconds is stopped.
+/// that doesn't answer within 60 seconds, eevee's limit for `check`, is stopped.
 #[tauri::command]
 #[specta::specta]
 pub async fn check_execution_provider(
@@ -635,7 +635,8 @@ pub async fn check_execution_provider(
     Ok(state.execution()?.check_provider(&request.provider).await?)
 }
 
-/// Sends the key once to the provider's `set-key` on its stdin. Prompting Time keeps no copy.
+/// Sends the key once, on its stdin, to the `set-key` of the program jobs on the provider run.
+/// Prompting Time keeps no copy.
 #[tauri::command]
 #[specta::specta]
 pub async fn set_execution_provider_key(
@@ -1380,13 +1381,27 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_execution_names_the_variable_at_fault() {
+        for variable in ["HOME", "EEVEE_CONFIG", "EEVEE_PROVIDERS_HOME"] {
+            let error = CommandError::from(StateError::ExecutionUnavailable { variable });
+            assert_eq!(error.code, "execution-unavailable");
+            assert_eq!(
+                error.message,
+                format!(
+                    "Prompting Time can't find eevee's config: {variable} isn't an absolute path."
+                )
+            );
+        }
+    }
+
+    #[test]
     fn execution_errors_read_as_sentences_and_a_key_request_hides_its_key() {
         let error = CommandError::from(ExecutionError::NoAnswer {
             provider: "Fake Cloud".to_owned(),
             limit: prompting_time_core::execution::CHECK_LIMIT,
         });
         assert_eq!(error.code, "execution-no-answer");
-        assert_eq!(error.message, "Fake Cloud didn't answer within 30 seconds.");
+        assert_eq!(error.message, "Fake Cloud didn't answer within 60 seconds.");
         let error = CommandError::from(ExecutionError::Failed {
             provider: "Fake Cloud".to_owned(),
             command: "set-key",

@@ -77,8 +77,9 @@ pub enum StateError {
     Unavailable,
     #[error("plugins are unavailable")]
     PluginsUnavailable,
-    #[error("execution settings are unavailable")]
-    ExecutionUnavailable,
+    /// `variable` is the environment variable that keeps eevee's paths from being found.
+    #[error("execution settings are unavailable: {variable} isn't an absolute path")]
+    ExecutionUnavailable { variable: &'static str },
 }
 
 pub struct AppState {
@@ -91,8 +92,9 @@ pub struct AppState {
     focused: AtomicBool,
     notifications: Mutex<NotificationTracker>,
     plugins: Option<PluginHost>,
-    /// Where agent work runs; None without an absolute HOME.
-    execution: Option<Execution>,
+    /// Where agent work runs; the environment variable at fault when eevee's paths can't be
+    /// found, such as HOME when it isn't absolute.
+    execution: Result<Execution, &'static str>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -233,7 +235,7 @@ impl AppState {
             focused: AtomicBool::new(true),
             notifications: Mutex::new(NotificationTracker::new(Arc::new(NoopNotifier))),
             plugins,
-            execution: Some(execution),
+            execution: Ok(execution),
         })
     }
 
@@ -401,7 +403,7 @@ impl AppState {
     pub fn execution(&self) -> Result<&Execution, StateError> {
         self.execution
             .as_ref()
-            .ok_or(StateError::ExecutionUnavailable)
+            .map_err(|&variable| StateError::ExecutionUnavailable { variable })
     }
 
     pub fn providers(&self) -> &[ProviderDiagnostic] {
@@ -633,7 +635,7 @@ impl AppState {
         };
         // A provider install stops its download or unpacking and removes its staging folder.
         let execution_shutdown = async {
-            if let Some(execution) = &self.execution {
+            if let Ok(execution) = &self.execution {
                 execution.shutdown().await;
             }
         };
@@ -642,7 +644,7 @@ impl AppState {
 }
 
 /// Reads and changes eevee's config and providers where Golem and Whooper read them.
-fn execution() -> Option<Execution> {
+fn execution() -> Result<Execution, &'static str> {
     ExecutionPaths::from_environment().map(Execution::new)
 }
 
@@ -1317,7 +1319,7 @@ mod tests {
             focused: AtomicBool::new(false),
             notifications: Mutex::new(NotificationTracker::new(notifier.clone())),
             plugins: None,
-            execution: None,
+            execution: Err("HOME"),
         };
 
         state.resync_notifications(&service, false).await;

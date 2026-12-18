@@ -1263,6 +1263,9 @@ pub struct ExecutionProvider {
     /// True for a provider that isn't installed but that the config file sets up by hand, with a
     /// command that is there to run: jobs can run on it, and Check runs through that command.
     pub configured: bool,
+    /// True for an installed provider whose config table names a program outside its folder, set
+    /// by hand, so jobs, Check, and Set key run that program instead.
+    pub runs_other_program: bool,
 }
 
 /// The changes one save makes, all or none.

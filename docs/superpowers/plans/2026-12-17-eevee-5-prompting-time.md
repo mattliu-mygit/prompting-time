@@ -24,8 +24,10 @@
 ## Review Focus
 
 - A config file the owner edited by hand, with comments and an unknown `[whooper] foo = 1`: saving one job keeps both. Test in Task 2.
-- A provider whose `check` hangs: the screen shows "didn't answer within 30 seconds" and stays usable. Test in Task 3.
+- A provider whose `check` hangs: the screen shows "didn't answer within 60 seconds", the limit eevee's contract gives `check`, and stays usable. Test in Task 3.
 - Setting a key for a provider whose `set-key` exits nonzero: the screen shows the provider's stderr line, and the key isn't in it. Test in Task 3.
+- Setting a key for a provider whose `[providers.<name>]` table names another program than the installed one: the key goes only to the table's program, the one jobs run, as Check runs it. Test in Task 3.
+- Installing a provider whose table names a program set by hand outside its folder: the command stays, and the provider's row says "The config file runs a different program for this provider." Test in Task 3.
 - A job set to a provider that's later uninstalled: the screen shows the job's value with "not installed", and Golem or Whooper refuse the job naming the provider (eevee plans 3 and 4 already refuse unknown providers). Test in Task 4.
 - Installing a provider over an installed one of the same name: replaced atomically; a failed install leaves the old one. Test in Task 3.
 
@@ -80,12 +82,12 @@
 - Produces, in `execution`:
   - `ExecutionSettings { default: Option<String>, jobs: Vec<JobSetting>, golem_images: GolemImages, providers: Vec<ProviderEntry> }`, where `JobSetting { product, job, label, provider: Option<String>, editable: bool }`, `GolemImages { calls_image: Option<String>, tools_image: Option<String> }`, `ProviderEntry { name, title, version, needs_key, installed: bool }` (a provider named in the config but not installed has `installed: false`).
   - `load_settings() -> Result<ExecutionSettings, ExecutionError>`, `save_settings(changes: &ExecutionSettingsChange) -> Result<ExecutionSettings, ExecutionError>` (only `default`, editable jobs, and Golem's images change).
-  - `install_provider(source: PluginSource) -> Result<ProviderEntry, ExecutionError>`: download or read, check the SHA-256, unpack to `<providers_dir>/.staging/<random>`, validate the manifest, then replace `<providers_dir>/<name>` with one rename (the old folder moved aside first and removed after); also writes `[providers.<name>] command` in the config.
-  - `check_provider(name: &str) -> Result<(), ExecutionError>`: runs `<command> check` with a 30-second limit, killing its process group on timeout ("didn't answer within 30 seconds").
+  - `install_provider(source: PluginSource) -> Result<ProviderEntry, ExecutionError>`: download or read, check the SHA-256, unpack to `<providers_dir>/.staging/<random>`, validate the manifest, then replace `<providers_dir>/<name>` with one rename (the old folder moved aside first and removed after); also writes `[providers.<name>] command` in the config when there is no table, or its command already points into the provider's installed folder; a command set by hand elsewhere stays.
+  - `check_provider(name: &str) -> Result<(), ExecutionError>`: runs `<command> check` with a 60-second limit, eevee's contract's for `check`, killing its process group on timeout ("didn't answer within 60 seconds").
   - `set_provider_key(name: &str, key: &str) -> Result<(), ExecutionError>`: runs `<command> set-key`, writes the key to its stdin, closes it; an error carries the provider's last stderr line with any occurrence of the key replaced by `•••`.
   - Tauri commands `load_execution_settings`, `save_execution_settings`, `install_execution_provider`, `check_execution_provider`, `set_execution_provider_key`, with DTOs and `CommandError` codes `execution-*`.
 
-- [ ] **Step 1: Write the failing tests** in `tests/execution.rs`, with a fake provider folder whose `bin/fake` is a shell script (`check` sleeps or exits by an environment switch; `set-key` reads stdin into a file and can fail): `a_job_left_on_an_uninstalled_provider_shows_as_not_installed`, `check_stops_a_provider_that_doesnt_answer_within_30_seconds` (with the limit injectable for the test), `set_key_sends_the_key_on_stdin_and_a_failure_never_echoes_it`, `installing_over_a_provider_replaces_it_and_a_bad_checksum_leaves_the_old_one`, `saving_changes_only_editable_jobs_and_golem_images`. In `api.test.ts`, the five commands' wire names and arguments.
+- [ ] **Step 1: Write the failing tests** in `tests/execution.rs`, with a fake provider folder whose `bin/fake` is a shell script (`check` sleeps or exits by an environment switch; `set-key` reads stdin into a file and can fail): `a_job_left_on_an_uninstalled_provider_shows_as_not_installed`, `check_stops_a_provider_that_doesnt_answer_within_60_seconds` (with the limit injectable for the test), `set_key_sends_the_key_on_stdin_and_a_failure_never_echoes_it`, `installing_over_a_provider_replaces_it_and_a_bad_checksum_leaves_the_old_one`, `saving_changes_only_editable_jobs_and_golem_images`. In `api.test.ts`, the five commands' wire names and arguments.
 - [ ] **Step 2: Run them to verify they fail**
   Run: `cargo test -p prompting-time-core --test execution`
   Expected: FAIL.

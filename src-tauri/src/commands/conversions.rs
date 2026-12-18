@@ -922,10 +922,11 @@ impl From<StateError> for CommandError {
                     "Resolve any startup diagnostic and restart Prompting Time.".to_owned(),
                 ),
             },
-            StateError::ExecutionUnavailable => Self {
+            StateError::ExecutionUnavailable { variable } => Self {
                 code: "execution-unavailable",
-                message: "Prompting Time can't find eevee's config: HOME isn't an absolute path."
-                    .to_owned(),
+                message: format!(
+                    "Prompting Time can't find eevee's config: {variable} isn't an absolute path."
+                ),
                 action: None,
             },
         }
@@ -1336,6 +1337,7 @@ impl From<CoreProviderEntry> for ExecutionProvider {
             needs_key: provider.needs_key,
             installed: provider.installed,
             configured: provider.configured,
+            runs_other_program: provider.runs_other_program,
         }
     }
 }
