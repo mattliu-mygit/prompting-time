@@ -12,7 +12,7 @@ function fixtureExecution(): ExecutionSettings {
   return {
     default: null,
     products: [
-      { section: "prompting-time", title: "Prompting Time", default: null, jobs: [{ key: "chats", label: "Chats", provider: null, editable: false }], settings: [] },
+      { section: "prompting-time", title: "Prompting Time", default: null, jobs: [{ key: "chats", label: "Chats", provider: null, editable: false }], settings: [], sharesWith: null },
       {
         section: "whooper",
         title: "Reviewer",
@@ -23,6 +23,7 @@ function fixtureExecution(): ExecutionSettings {
           { key: "swarm", label: "Swarms", provider: null, editable: false },
         ],
         settings: [],
+        sharesWith: null,
       },
       {
         section: "golem",
@@ -37,6 +38,7 @@ function fixtureExecution(): ExecutionSettings {
           { key: "calls_image", label: "Image for draft and judge calls", value: "registry.example/calls:1" },
           { key: "tools_image", label: "Image for tool-using calls", value: null },
         ],
+        sharesWith: null,
       },
     ],
     providers: [
@@ -214,7 +216,57 @@ describe("the Settings screen", () => {
     expect(screen.getByRole("textbox", { name: "Image for draft and judge calls" })).toHaveValue("registry.example/calls:1");
     expect(screen.queryAllByRole("combobox")).toEqual([]);
     expect(screen.queryByRole("group", { name: "Reviewer" })).toBeNull();
-    expect(screen.getByText("2 of 10 settings")).toBeInTheDocument();
+    expect(screen.getByText("2 of 12 settings")).toBeInTheDocument();
+  });
+
+  it("a_plugins_own_default_can_be_set_and_cleared_and_its_unset_jobs_follow_it", async () => {
+    const settings = fixtureExecution();
+    settings.products[2]!.default = "gone";
+    const actions = renderScreen(settings);
+    const climber = await screen.findByRole("group", { name: "Climber" });
+    const own = within(climber).getByRole("combobox", { name: "Default for Climber" });
+    expect(within(climber).getAllByRole("combobox")[0]).toBe(own);
+    expect(own).toBeEnabled();
+    expect(own).toHaveValue("gone");
+    expect(within(own).getAllByRole("option").map((option) => option.textContent)).toEqual(["Default (on this Mac)", "On this Mac", "Fake Sandboxes", "gone (not installed)"]);
+    // Prompting Time's chats run only on this Mac, so it has no default of its own to choose.
+    expect(screen.queryByRole("combobox", { name: "Default for Prompting Time" })).toBeNull();
+    const judge = within(climber).getByRole("combobox", { name: "Judge calls" });
+    expect(within(judge).getAllByRole("option")[0]).toHaveTextContent("Default (gone, not installed)");
+
+    choose(own, "coreweave");
+    // Climber's unset jobs name the default they will follow before it is saved.
+    expect(within(judge).getAllByRole("option")[0]).toHaveTextContent("Default (Fake Sandboxes)");
+    const reviewer = screen.getByRole("group", { name: "Reviewer" });
+    choose(within(reviewer).getByRole("combobox", { name: "Default for Reviewer" }), "local");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    flush();
+    await waitFor(() => expect(actions.saveExecutionSettings).toHaveBeenCalledOnce());
+    expect(actions.saveExecutionSettings).toHaveBeenCalledWith({
+      changes: [
+        { kind: "productDefault", section: "whooper", provider: "local" },
+        { kind: "productDefault", section: "golem", provider: "coreweave" },
+      ],
+    });
+    expect(await screen.findByText("Saved.")).toBeInTheDocument();
+
+    // Choosing Default clears the plugin's own, so its jobs follow the top-level one.
+    choose(own, "");
+    expect(within(judge).getAllByRole("option")[0]).toHaveTextContent("Default (on this Mac)");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    flush();
+    await waitFor(() => expect(actions.saveExecutionSettings).toHaveBeenCalledTimes(2));
+    expect(actions.saveExecutionSettings).toHaveBeenLastCalledWith({ changes: [{ kind: "productDefault", section: "golem", provider: null }] });
+  });
+
+  it("a_plugin_sharing_another_plugins_section_is_noted_under_it", async () => {
+    const settings = fixtureExecution();
+    settings.products.push({ section: "whooper", title: "Impostor", default: null, jobs: [], settings: [], sharesWith: "Reviewer" });
+    renderScreen(settings);
+    expect(await screen.findByText("Impostor uses the same config section as Reviewer; its jobs are listed under Reviewer.")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Impostor" })).toBeNull();
+    expect(screen.getAllByRole("combobox", { name: "Reviews" })).toHaveLength(1);
+    expect(await axeViolations()).toEqual([]);
   });
 
   it("set_key_sends_the_key_once_and_clears_the_field", async () => {
@@ -319,15 +371,18 @@ describe("executionFields", () => {
     expect(climber.kind).toBe("group");
     if (climber.kind !== "group") return;
     expect(climber.fields.map((field) => [field.kind, field.path, field.title])).toEqual([
+      ["choice", ["golem", "default"], "Default for Climber"],
       ["choice", ["golem", "draft_calls"], "Draft calls"],
       ["choice", ["golem", "judge_calls"], "Judge calls"],
       ["choice", ["golem", "tool_calls"], "Tool-using calls"],
       ["text", ["golem", "calls_image"], "Image for draft and judge calls"],
       ["text", ["golem", "tools_image"], "Image for tool-using calls"],
     ]);
-    const draft = climber.fields[0]!;
+    const own = climber.fields[0]!;
+    expect(own.kind === "choice" && own.options).toEqual(["local", "coreweave"]);
+    const draft = climber.fields[1]!;
     expect(draft.kind === "choice" && draft.options).toEqual(["local", "coreweave", "gone"]);
-    const judge = climber.fields[1]!;
+    const judge = climber.fields[2]!;
     expect(judge.kind === "choice" && judge.options).toEqual(["local", "coreweave"]);
   });
 });

@@ -2,7 +2,7 @@ import { createMemo, createSignal, createUniqueId, For, onSettled, Show, untrack
 import { Button, ConfirmDialog, fieldKey, Highlight, leafFields, searchSettingFields, Select, SettingsSearch, SettingsSearchNotes, TextField, type LeafField, type SettingField } from "solid-ditto";
 import type { ExecutionActions } from "../../app/store";
 import type { ExecutionProvider, ExecutionSettingChange, ExecutionSettings, ProviderSource } from "../../bridge/types";
-import { executionFields, isDefaultField, jobAt, LOCAL } from "./executionFields";
+import { executionFields, isDefaultField, isProductDefaultField, jobAt, LOCAL } from "./executionFields";
 
 export type { ExecutionActions } from "../../app/store";
 
@@ -10,7 +10,8 @@ type Props = { actions: ExecutionActions };
 
 /**
  * Prompting Time's Settings screen, which the app menu's Settings… (⌘,) opens: where jobs run by
- * default, then where each job of Prompting Time and of each plugin that declares its jobs runs,
+ * default, then, for each plugin that declares its jobs, where they run by default and where each
+ * runs, and where Prompting Time's run,
  * this Mac or a provider installed or set up in the config file, with Golem-style image settings
  * beside them, all saved in eevee's config; and the providers, each
  * with its version, a Check, and, when it needs one, its API key, which goes once to the provider
@@ -38,6 +39,7 @@ export function SettingsScreen(props: Props) {
     const current = settings();
     if (!current) return "";
     if (isDefaultField(field.path)) return current.default ?? LOCAL;
+    if (isProductDefaultField(field.path)) return current.products.find((product) => product.section === field.path[0])?.default ?? "";
     const job = jobAt(current, field.path);
     if (job) return job.job.editable ? job.job.provider ?? "" : LOCAL;
     const setting = current.products.find((product) => product.section === field.path[0])?.settings.find((item) => item.key === field.path[1]);
@@ -55,6 +57,7 @@ export function SettingsScreen(props: Props) {
       const [section = "", key = ""] = field.path;
       const next = value(field).trim();
       if (isDefaultField(field.path)) return { kind: "default", provider: next === "" ? null : next };
+      if (isProductDefaultField(field.path)) return { kind: "productDefault", section, provider: next === "" ? null : next };
       return jobAt(current, field.path)
         ? { kind: "job", section, job: key, provider: next === "" ? null : next }
         : { kind: "setting", section, key, value: next === "" ? null : next };
@@ -65,6 +68,11 @@ export function SettingsScreen(props: Props) {
   const topDefault = () => {
     const field = leafFields(fields()).find((item) => isDefaultField(item.path));
     return field ? value(field) || LOCAL : LOCAL;
+  };
+  /** Where `section`'s unset jobs run as the form stands: its own default, else the top-level one. */
+  const productDefault = (section: string) => {
+    const field = leafFields(fields()).find((item) => isProductDefaultField(item.path) && item.path[0] === section);
+    return (field ? value(field) : "") || topDefault();
   };
   // Changed settings the search hides: their edits stay in the draft and Save sends them.
   const hiddenEdits = () => {
@@ -143,8 +151,11 @@ export function SettingsScreen(props: Props) {
                     <SettingsSearchNotes query={query()} count={search().count} hiddenEdits={hiddenEdits()} onClear={() => setQuery("")} />
                   </div>
                   <div class="settings-fields">
-                    <FieldList fields={search().fields} words={search().words} settings={current()} topDefault={topDefault()} value={value} onChange={change} disabled={saving()} />
+                    <FieldList fields={search().fields} words={search().words} settings={current()} topDefault={topDefault()} productDefault={productDefault} value={value} onChange={change} disabled={saving()} />
                   </div>
+                  <For each={current().products.filter((product) => product.sharesWith !== null)}>
+                    {(product) => <p class="plugin-note">{`${product.title} uses the same config section as ${product.sharesWith}; its jobs are listed under ${product.sharesWith}.`}</p>}
+                  </For>
                 </form>
                 <Providers settings={current()} actions={actions} onInstall={() => setInstalling(true)} />
               </>
@@ -179,8 +190,10 @@ export function SettingsScreen(props: Props) {
 
 type FieldProps = {
   settings: ExecutionSettings;
-  /** Where jobs run by default as the form stands, which a job's Default option names. */
+  /** Where jobs run by default as the form stands, which a product's Default option names. */
   topDefault: string;
+  /** Where a product's unset jobs run as the form stands, which a job's Default option names. */
+  productDefault: (section: string) => string;
   value: (field: LeafField) => string;
   onChange(field: LeafField, value: string): void;
   disabled: boolean;
@@ -192,7 +205,7 @@ type FieldProps = {
 function FieldList(props: FieldProps & { fields: readonly SettingField[] }) {
   return (
     <For each={props.fields} keyed={(field) => (field.kind === "group" ? `group ${JSON.stringify(field.path)}` : field)}>
-      {(field) => <FieldView field={field()} settings={props.settings} topDefault={props.topDefault} words={props.words} value={props.value} onChange={props.onChange} disabled={props.disabled} />}
+      {(field) => <FieldView field={field()} settings={props.settings} topDefault={props.topDefault} productDefault={props.productDefault} words={props.words} value={props.value} onChange={props.onChange} disabled={props.disabled} />}
     </For>
   );
 }
@@ -206,18 +219,21 @@ function FieldView(props: FieldProps & { field: SettingField }) {
       return (
         <fieldset class="settings-group">
           <legend><Highlight text={group().title} words={props.words} /></legend>
-          <FieldList fields={group().fields} settings={props.settings} topDefault={props.topDefault} words={props.words} value={props.value} onChange={props.onChange} disabled={props.disabled} />
+          <FieldList fields={group().fields} settings={props.settings} topDefault={props.topDefault} productDefault={props.productDefault} words={props.words} value={props.value} onChange={props.onChange} disabled={props.disabled} />
         </fieldset>
       );
     }
     case "choice": {
       const located = () => jobAt(props.settings, field.path);
-      const editable = () => isDefaultField(field.path) || (located()?.job.editable ?? false);
+      const ownDefault = isProductDefaultField(field.path);
+      const editable = () => isDefaultField(field.path) || ownDefault || (located()?.job.editable ?? false);
       const options = () => {
         const job = located();
         return [
+          // A product's unset default follows the top-level one; choosing this clears the product's key.
+          ...(ownDefault ? [{ value: "", label: defaultLabel(props.settings, props.topDefault) }] : []),
           // An unset job follows its product's default, then the top-level one, then this Mac; choosing this clears the job's key.
-          ...(job?.job.editable ? [{ value: "", label: defaultLabel(props.settings, job.product.default ?? props.topDefault) }] : []),
+          ...(job?.job.editable ? [{ value: "", label: defaultLabel(props.settings, props.productDefault(job.product.section)) }] : []),
           ...field.options.map((option) => ({ value: option, label: providerLabel(props.settings, option) })),
         ];
       };

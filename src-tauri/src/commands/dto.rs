@@ -1226,6 +1226,9 @@ pub struct ExecutionProductSettings {
     pub jobs: Vec<ExecutionJob>,
     /// The text settings the product declares, such as the image a job's environment starts from.
     pub settings: Vec<ExecutionTextSetting>,
+    /// For a plugin whose table an earlier product claims too, that product's title: the table's
+    /// jobs and settings are listed under it, so this one lists none.
+    pub shares_with: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Type)]
@@ -1290,6 +1293,12 @@ pub enum ExecutionSettingChange {
     Job {
         section: String,
         job: String,
+        provider: Option<String>,
+    },
+    /// The `default` of a product with an editable job: where its unset jobs run before the
+    /// top-level default.
+    ProductDefault {
+        section: String,
         provider: Option<String>,
     },
     /// A text setting the product declares; a blank value removes it too.

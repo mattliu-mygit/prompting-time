@@ -326,6 +326,11 @@ export type ExecutionProductSettings = {
 	jobs: ExecutionJob[],
 	/**  The text settings the product declares, such as the image a job's environment starts from. */
 	settings: ExecutionTextSetting[],
+	/**
+	 *  For a plugin whose table an earlier product claims too, that product's title: the table's
+	 *  jobs and settings are listed under it, so this one lists none.
+	 */
+	sharesWith: string | null,
 };
 
 export type ExecutionProvider = {
@@ -358,6 +363,11 @@ export type ExecutionProviderRequest = {
 export type ExecutionSettingChange = { kind: "default"; provider: string | null } | 
 /**  Only a job whose `editable` is true. */
 { kind: "job"; section: string; job: string; provider: string | null } | 
+/**
+ *  The `default` of a product with an editable job: where its unset jobs run before the
+ *  top-level default.
+ */
+{ kind: "productDefault"; section: string; provider: string | null } | 
 /**  A text setting the product declares; a blank value removes it too. */
 { kind: "setting"; section: string; key: string; value: string | null };
 

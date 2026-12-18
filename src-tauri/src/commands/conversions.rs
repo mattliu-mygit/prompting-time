@@ -1321,6 +1321,7 @@ impl From<CoreExecutionSettings> for ExecutionSettings {
                             value: setting.value,
                         })
                         .collect(),
+                    shares_with: product.shares_with,
                 })
                 .collect(),
             providers: settings.providers.into_iter().map(Into::into).collect(),
@@ -1361,6 +1362,9 @@ impl From<SaveExecutionSettingsRequest> for CoreExecutionSettingsChange {
                         job,
                         provider,
                     },
+                    ExecutionSettingChange::ProductDefault { section, provider } => {
+                        CoreSettingChange::ProductDefault { section, provider }
+                    }
                     ExecutionSettingChange::Setting {
                         section,
                         key,

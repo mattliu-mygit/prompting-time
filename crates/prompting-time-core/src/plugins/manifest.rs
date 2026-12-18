@@ -465,7 +465,7 @@ fn check_status(status: &StatusConfig, actions: &HashSet<&str>) -> Result<(), Ma
 }
 
 /// The rules of the manifest's `execution` key: a lowercase-kebab table other than eevee's own
-/// `providers` and `default`, at least one job, and job and setting keys that are snake_case TOML keys, each
+/// `providers` and `default` and Prompting Time's own `prompting-time`, at least one job, and job and setting keys that are snake_case TOML keys, each
 /// once, none of them `default`, which names the product's default provider, each with a label.
 fn check_execution(execution: &ExecutionConfig) -> Result<(), ManifestError> {
     if !is_id(&execution.section) {
@@ -483,6 +483,12 @@ fn check_execution(execution: &ExecutionConfig) -> Result<(), ManifestError> {
     if execution.section == "default" {
         return invalid(
             "execution.section can't be default, which is eevee's own key naming the default provider"
+                .to_owned(),
+        );
+    }
+    if execution.section == "prompting-time" {
+        return invalid(
+            "execution.section can't be prompting-time, which is Prompting Time's own table"
                 .to_owned(),
         );
     }
@@ -1013,6 +1019,9 @@ mod tests {
             }),
             ("eevee's own", |m| {
                 m["execution"]["section"] = "default".into()
+            }),
+            ("Prompting Time's own", |m| {
+                m["execution"]["section"] = "prompting-time".into()
             }),
             ("declares no job", |m| {
                 m["execution"]["jobs"] = serde_json::json!([])

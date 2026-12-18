@@ -12,10 +12,16 @@ export function isDefaultField(path: readonly string[]): boolean {
   return path.length === 1 && path[0] === DEFAULT_PATH[0];
 }
 
+/** Whether a field's path is a product's own `default`, which no job or setting can be named. */
+export function isProductDefaultField(path: readonly string[]): boolean {
+  return path.length === 2 && path[1] === DEFAULT_PATH[0];
+}
+
 /**
  * The Settings screen's fields for where agent work runs, for `searchSettingFields` and the form:
- * first the top-level default, then a group per product, titled with its title, holding a choice per
- * job and a text field per setting it declares. A choice's options are `local` and each usable
+ * first the top-level default, then a group per product, titled with its title, holding its own
+ * default when it has a job that can change, then a choice per job and a text field per setting it
+ * declares. A product that shares another's table has no group: its jobs are that one's. A choice's options are `local` and each usable
  * provider's name, installed or set up in the config file, plus the current one when it isn't
  * usable. Each field's path is the product's table, then the job's or setting's key, as in eevee's
  * config; the default's is `default`.
@@ -29,12 +35,21 @@ export function executionFields(settings: ExecutionSettings): SettingField[] {
     description: "Jobs set to Default run here, unless their product names its own.",
     options: withCurrent(settings.default, usable),
   };
-  return [fallback, ...settings.products.map((product): SettingField => ({
+  return [fallback, ...settings.products.filter((product) => product.sharesWith === null).map((product): SettingField => ({
     kind: "group",
     path: [product.section],
     title: product.title,
     description: null,
     fields: [
+      ...(product.jobs.some((job) => job.editable)
+        ? [{
+            kind: "choice",
+            path: [product.section, DEFAULT_PATH[0]!],
+            title: `Default for ${product.title}`,
+            description: null,
+            options: withCurrent(product.default, usable),
+          } satisfies SettingField]
+        : []),
       ...product.jobs.map((job): SettingField => ({
         kind: "choice",
         path: [product.section, job.key],

@@ -1428,6 +1428,7 @@ mod tests {
             "changes": [
                 { "kind": "default", "provider": null },
                 { "kind": "job", "section": "golem", "job": "draft_calls", "provider": "fake" },
+                { "kind": "productDefault", "section": "golem", "provider": "local" },
                 { "kind": "setting", "section": "golem", "key": "tools_image", "value": "registry.example/t:1" },
             ]
         }))
@@ -1440,6 +1441,10 @@ mod tests {
                     section: "golem".to_owned(),
                     job: "draft_calls".to_owned(),
                     provider: Some("fake".to_owned()),
+                },
+                CoreSettingChange::ProductDefault {
+                    section: "golem".to_owned(),
+                    provider: Some("local".to_owned()),
                 },
                 CoreSettingChange::Setting {
                     section: "golem".to_owned(),
