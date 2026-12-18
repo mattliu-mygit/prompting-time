@@ -3,11 +3,13 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
+use std::future::Future;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::watch;
 
@@ -30,6 +32,13 @@ pub const ACTION_OUTPUT_LIMIT: u32 = 8 * 1024 * 1024;
 const STDERR_LIMIT: u64 = 1024 * 1024;
 /// The end of the start command's log PT keeps when the command exits.
 pub(crate) const EXIT_LOG_LIMIT: u64 = 4 * 1024;
+/// The variable that names the file an action may write its current step to, such as "Committing
+/// fix 2 of 4", which the confirmation shows while the action runs.
+pub(crate) const PROGRESS_VARIABLE: &str = "PROMPTING_TIME_PROGRESS";
+/// How often PT reads an action's progress file.
+const PROGRESS_POLL: Duration = Duration::from_millis(250);
+/// The most characters of an action's progress line PT passes on; a step is a few words.
+const PROGRESS_LIMIT: usize = 200;
 
 /// `program` with `args`, run in the plugin's folder, with the PATH PT gives every CLI it starts and
 /// the XDG state home PT watches, so the plugin and PT agree on its state folder.
@@ -113,6 +122,76 @@ pub(crate) async fn run_to_end(
         stdout_truncated,
         stderr,
     })
+}
+
+/// The progress file of one action run, `progress` in a folder of its own in `scratch`, so the
+/// temporary file a plugin renames over it goes away with it. Dropping it removes the folder.
+pub(crate) struct ProgressFile {
+    folder: PathBuf,
+}
+
+impl ProgressFile {
+    pub(crate) fn create(scratch: &Path) -> io::Result<Self> {
+        let folder = scratch.join(format!("progress-{}", uuid::Uuid::now_v7()));
+        fs::create_dir(&folder)?;
+        Ok(Self { folder })
+    }
+
+    /// Where the action may write its progress; nothing is there until it does.
+    pub(crate) fn path(&self) -> PathBuf {
+        self.folder.join("progress")
+    }
+
+    /// Runs `run` to its end, reading the progress file every `PROGRESS_POLL` and passing each line
+    /// that differs from the last one to `report`.
+    pub(crate) async fn watch<T>(
+        &self,
+        run: impl Future<Output = T>,
+        report: &(dyn Fn(String) + Sync),
+    ) -> T {
+        let path = self.path();
+        let mut ticks = tokio::time::interval(PROGRESS_POLL);
+        let mut last = None;
+        tokio::pin!(run);
+        loop {
+            tokio::select! {
+                output = &mut run => return output,
+                _ = ticks.tick() => {
+                    if let Some(line) = read_progress(&path).await
+                        && last.as_ref() != Some(&line)
+                    {
+                        report(line.clone());
+                        last = Some(line);
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Drop for ProgressFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// The first line of the progress file, trimmed and cut to `PROGRESS_LIMIT` characters; None when
+/// the file is missing or blank.
+async fn read_progress(path: &Path) -> Option<String> {
+    let file = tokio::fs::File::open(path).await.ok()?;
+    let mut bytes = Vec::new();
+    // Four bytes per character is the most UTF-8 takes, so this holds any line PT passes on.
+    file.take(PROGRESS_LIMIT as u64 * 4)
+        .read_to_end(&mut bytes)
+        .await
+        .ok()?;
+    progress_line(&bytes)
+}
+
+fn progress_line(bytes: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(bytes);
+    let line = text.trim().lines().next()?.trim();
+    Some(line.chars().take(PROGRESS_LIMIT).collect())
 }
 
 /// Starts the start command in its own process group, writing its output to `log`, which each start
@@ -236,6 +315,19 @@ mod tests {
     fn lock(state_dir: &Path, pid: u32) {
         fs::create_dir_all(state_dir.join("run.lock")).unwrap();
         fs::write(state_dir.join("run.lock/pid"), pid.to_string()).unwrap();
+    }
+
+    #[test]
+    fn a_progress_line_is_the_first_line_trimmed_and_cut_short() {
+        assert_eq!(
+            progress_line(b"  Committing fix 2 of 4  \nleft out\n").as_deref(),
+            Some("Committing fix 2 of 4")
+        );
+        assert_eq!(progress_line(b" \n\t").as_deref(), None);
+        assert_eq!(
+            progress_line("é".repeat(300).as_bytes()),
+            Some("é".repeat(PROGRESS_LIMIT))
+        );
     }
 
     #[test]

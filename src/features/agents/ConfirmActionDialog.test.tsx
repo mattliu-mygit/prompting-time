@@ -26,11 +26,12 @@ type Answer = PluginActionResult | Promise<PluginActionResult> | (() => Promise<
 
 /** Renders the confirmation for the fixture's submit of run-1, answering requests in order. */
 function renderConfirmation(...answers: Answer[]) {
-  const pluginRequest = vi.fn<(request: PluginActionRequest) => Promise<PluginActionResult>>();
+  const pluginRequest = vi.fn<(request: PluginActionRequest, onProgress?: (step: string) => void) => Promise<PluginActionResult>>();
   for (const answer of answers) pluginRequest.mockImplementationOnce(() => (typeof answer === "function" ? answer() : Promise.resolve(answer)));
   const onClose = vi.fn();
   const onRunFailed = vi.fn();
   const onSending = vi.fn();
+  const onProgress = vi.fn<(run: string, notice: string | null) => void>();
   const view = render(() => (
     <ConfirmActionDialog
       plugin={fixturePlugin()}
@@ -40,9 +41,10 @@ function renderConfirmation(...answers: Answer[]) {
       onClose={onClose}
       onRunFailed={onRunFailed}
       onSending={onSending}
+      onProgress={onProgress}
     />
   ));
-  return { pluginRequest, onClose, onRunFailed, onSending, unmount: view.unmount };
+  return { pluginRequest, onClose, onRunFailed, onSending, onProgress, unmount: view.unmount };
 }
 
 /** Waits for the preview, then confirms. */
@@ -86,11 +88,40 @@ describe("confirming a plugin action", () => {
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   });
 
+  it("sends each step the run for real reports to a notice in place of Sending, outside the closed dialog, then takes it down when it ran", async () => {
+    const posted = actionResult({ stdout: "posted the review\n" });
+    let report: ((step: string) => void) | undefined;
+    let finish: (result: PluginActionResult) => void = () => {};
+    const { pluginRequest, onClose, onProgress } = renderConfirmation(preview(first));
+    pluginRequest.mockImplementationOnce((_sent, onStep) => {
+      report = onStep;
+      return new Promise((resolve) => (finish = resolve));
+    });
+    await confirmShown();
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(onProgress).toHaveBeenLastCalledWith(expect.any(String), "Whooper · Submit review: Sending…");
+    const run = onProgress.mock.lastCall![0];
+    report?.("Committing fix 1 of 2");
+    expect(onProgress).toHaveBeenLastCalledWith(run, "Whooper · Submit review: Committing fix 1 of 2…");
+    report?.("Committing fix 2 of 2.");
+    expect(onProgress).toHaveBeenLastCalledWith(run, "Whooper · Submit review: Committing fix 2 of 2…");
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    finish(posted);
+    await waitFor(() => expect(onClose).toHaveBeenCalledExactlyOnceWith({ stage: "run", result: posted }));
+    expect(onProgress).toHaveBeenLastCalledWith(run, null);
+    // A step that arrives after the run ended shows nothing.
+    const calls = onProgress.mock.calls.length;
+    report?.("Cleaning up");
+    expect(onProgress).toHaveBeenCalledTimes(calls);
+    expect(new Set(onProgress.mock.calls.map(([key]) => key))).toEqual(new Set([run]));
+  });
+
   it("shows the new request and asks again when it changed after the preview (exit 13)", async () => {
     const changed = actionResult({ exitCode: 13, stderr: "whooper-submit: nothing posted: the drafts changed" });
     const posted = actionResult({ stdout: "posted the review\n" });
     const run = deferred<PluginActionResult>();
-    const { pluginRequest, onClose, onRunFailed, onSending } = renderConfirmation(preview(first), run.promise, preview(second, "COMMENT"), posted);
+    const { pluginRequest, onClose, onRunFailed, onSending, onProgress } = renderConfirmation(preview(first), run.promise, preview(second, "COMMENT"), posted);
     await confirmShown();
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
 
@@ -98,6 +129,8 @@ describe("confirming a plugin action", () => {
     await waitFor(() => expect(screen.getByLabelText("What it will send").textContent).toBe(request("COMMENT")));
     expect(screen.getByText(/changed after you saw it/)).toBeInTheDocument();
     expect(onSending).toHaveBeenLastCalledWith(false);
+    // The run's notice comes down as the dialog opens again.
+    expect(onProgress).toHaveBeenLastCalledWith(expect.any(String), null);
     expect(onClose).not.toHaveBeenCalled();
     expect(onRunFailed).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Submit review" }));
@@ -171,7 +204,7 @@ describe("confirming a plugin action", () => {
   it("closes with the reason when Prompting Time could not run the preview", async () => {
     const pluginRequest = vi.fn<(request: PluginActionRequest) => Promise<PluginActionResult>>().mockRejectedValue(new Error("Whooper is not installed."));
     const onClose = vi.fn();
-    render(() => <ConfirmActionDialog plugin={fixturePlugin()} action="submit" args={["run-1"]} actions={{ pluginRequest, savePluginSettings: vi.fn(), openUrl: vi.fn(), openPluginFile: vi.fn(), startPlugin: vi.fn() }} onClose={onClose} onRunFailed={vi.fn()} />);
+    render(() => <ConfirmActionDialog plugin={fixturePlugin()} action="submit" args={["run-1"]} actions={{ pluginRequest, savePluginSettings: vi.fn(), openUrl: vi.fn(), openPluginFile: vi.fn(), startPlugin: vi.fn() }} onClose={onClose} onRunFailed={vi.fn()} onProgress={vi.fn()} />);
     expect(await screen.findByRole("alert")).toHaveTextContent("Whooper is not installed.");
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     await waitFor(() => expect(onClose).toHaveBeenCalledExactlyOnceWith({ stage: "preview", error: "Whooper is not installed." }));

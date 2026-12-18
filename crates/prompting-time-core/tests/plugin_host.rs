@@ -137,6 +137,17 @@ const DUMP: &str = r#"#!/bin/sh
 head -c "$1" /dev/zero | tr '\0' x
 "#;
 
+const PROGRESS: &str = r#"#!/bin/sh
+# Reports each step as a plugin should: writes a temporary file in the progress file's folder and
+# renames it over the file. Prints the file's path so the test can check that it is gone afterwards.
+echo "$PROMPTING_TIME_PROGRESS"
+for step in "Committing fix 1 of 2" "Committing fix 2 of 2" "  Pushing the branch  "; do
+  printf '%s\n' "$step" > "$PROMPTING_TIME_PROGRESS.tmp"
+  mv "$PROMPTING_TIME_PROGRESS.tmp" "$PROMPTING_TIME_PROGRESS"
+  sleep 0.8
+done
+"#;
+
 struct Fixture {
     root: TempDir,
 }
@@ -201,6 +212,8 @@ impl Fixture {
                   "command": ["bin/fake-rerun", "--now"], "confirm": false },
                 { "name": "dump", "title": "Dump", "description": "Prints many bytes.",
                   "command": ["bin/fake-dump"], "confirm": false },
+                { "name": "progress", "title": "Progress", "description": "Reports its steps.",
+                  "command": ["bin/fake-progress"], "confirm": false },
                 { "name": "slow", "title": "Slow", "description": "Waits, then reads its files.",
                   "command": ["bin/fake-slow"], "confirm": false },
                 { "name": "hang", "title": "Hang", "description": "Never ends.",
@@ -236,6 +249,7 @@ impl Fixture {
             ("fake-rerun", RERUN),
             ("fake-dump", DUMP),
             ("fake-slow", SLOW),
+            ("fake-progress", PROGRESS),
             ("fake-hang", HANG),
         ] {
             executable(&folder.join("bin").join(name), body);
@@ -1383,5 +1397,40 @@ async fn an_action_past_its_time_limit_is_killed_with_its_process_group_and_lets
         .expect("the install goes on once the stopped action lets go of the lock")
         .unwrap()
         .unwrap();
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_action_reports_its_progress_in_order_and_its_progress_file_goes_away() {
+    let fixture = Fixture::new();
+    let host = fixture.host();
+    host.install(PluginSource::Folder {
+        path: fixture.plugin(json!([])),
+    })
+    .await
+    .unwrap();
+
+    let reported = std::sync::Mutex::new(Vec::new());
+    let output = host
+        .run_action_with_progress(action("progress", &[], None), &|line| {
+            reported.lock().unwrap().push(line);
+        })
+        .await
+        .unwrap();
+    assert_eq!(output.exit_code, Some(0), "{}", output.stderr);
+    assert_eq!(
+        *reported.lock().unwrap(),
+        [
+            "Committing fix 1 of 2",
+            "Committing fix 2 of 2",
+            "Pushing the branch"
+        ]
+    );
+    let file = PathBuf::from(output.stdout.trim());
+    assert!(file.starts_with(fixture.path("plugins")), "{file:?}");
+    assert!(
+        !file.parent().unwrap().exists(),
+        "the progress file and its folder are removed when the action ends"
+    );
     host.shutdown().await;
 }

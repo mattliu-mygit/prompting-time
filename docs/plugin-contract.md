@@ -66,6 +66,18 @@ after a burst of more than 100 files, it says instead that anything may have cha
   read of the state folder, so a hang releases the plugin sooner: an install waits for the actions
   that run.
 - A refusal is a nonzero exit with the reason on stderr, which the user sees.
+- An action may report the step it is on, such as `Committing fix 2 of 4`. Prompting Time sets
+  `PROMPTING_TIME_PROGRESS` to the path of a file that does not exist yet, in a folder of the
+  action's own that Prompting Time removes, with everything in it, when the action ends. The action
+  may write that file, and write it again for each step, with one short line of UTF-8 text. Write
+  it atomically, so Prompting Time never reads half a line: write a temporary file in the same
+  folder, then rename it over the file, as in
+  `printf '%s\n' "$step" > "$PROMPTING_TIME_PROGRESS.tmp" && mv "$PROMPTING_TIME_PROGRESS.tmp" "$PROMPTING_TIME_PROGRESS"`.
+  Prompting Time reads the file about every 250 ms while the action runs and keeps its first line,
+  trimmed and cut to 200 characters; a step that lasts less than that may never show. While the
+  confirmed run (`--expect`) of a confirm action goes on in the background, a notice names the
+  plugin, the action, and its latest step, until the run ends; other callers ignore it, and a
+  preview (`--print`) gets the variable too.
 
 ### Action names
 

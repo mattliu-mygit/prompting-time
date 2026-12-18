@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -51,7 +51,12 @@ import {
   updateMenuBar,
 } from "./api";
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+  Channel: class {
+    constructor(public onmessage: (message: unknown) => void = () => {}) {}
+  },
+}));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
@@ -119,6 +124,16 @@ describe("desktop bridge", () => {
   });
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("passes the steps a plugin action reports to the caller of that run", async () => {
+    invokeMock.mockResolvedValueOnce({ exitCode: 0 });
+    const steps: string[] = [];
+    await pluginRequest({ plugin: "fixture", action: "fix", args: [], confirmedFingerprint: "a".repeat(64) }, (step) => steps.push(step));
+    const progress = (invokeMock.mock.lastCall?.[1] as { progress: Channel<string> }).progress;
+    progress.onmessage("Committing fix 1 of 2");
+    progress.onmessage("Committing fix 2 of 2");
+    expect(steps).toEqual(["Committing fix 1 of 2", "Committing fix 2 of 2"]);
   });
 
   it("selects one native directory", async () => {
@@ -285,7 +300,7 @@ describe("desktop bridge", () => {
       ["load_run_audit", { request: { conversationId: "c-1", runId: "run-1" } }],
       ["list_plugins"],
       ["install_plugin", { request: { source: { kind: "folder", path: "/tmp/plugin" } } }],
-      ["plugin_request", { request: { plugin: "fixture", action: "submit", args: ["run-1"], confirmedFingerprint: null } }],
+      ["plugin_request", { request: { plugin: "fixture", action: "submit", args: ["run-1"], confirmedFingerprint: null }, progress: expect.any(Channel) }],
       ["save_plugin_settings", { request: { plugin: "fixture", values: "{}" } }],
       ["plugin:opener|open_url", { url: "https://github.com/synthetic-org/repo/pull/74" }],
       ["open_plugin_file", { request: { plugin: "fixture", path: "/state/fixture/runs/1.png" } }],

@@ -46,7 +46,11 @@ const themeOptions: Array<{ value: ThemeChoice; label: string; description?: str
 ];
 
 /** A short note at the bottom of the window about what a row action did, an alert when it failed, with Undo when it can be undone. */
-type Notice = { text: string; alert?: boolean; undo?: () => void };
+/**
+ * What the notice shows. `progress` marks a confirmed run's latest step, keyed by that run: it stays
+ * up until the run ends or another notice replaces it, rather than timing out.
+ */
+type Notice = { text: string; alert?: boolean; undo?: () => void; progress?: string };
 const NOTICE_MS = 8000;
 
 /**
@@ -413,7 +417,13 @@ export function App(props: { store: AppStore }) {
   function notify(next: Notice | null) {
     clearTimeout(noticeTimer);
     setNotice(next);
-    if (next) noticeTimer = setTimeout(() => setNotice(null), NOTICE_MS);
+    if (next && next.progress === undefined) noticeTimer = setTimeout(() => setNotice(null), NOTICE_MS);
+  }
+
+  /** Shows a confirmed run's latest step in the notice, and takes it down when that run ends, unless another notice replaced it. */
+  function showProgress(run: string, text: string | null) {
+    if (text !== null) notify({ text, progress: run });
+    else if (untrack(notice)?.progress === run) notify(null);
   }
 
   const pluginNamed = (name: string) => snapshot().plugins.items.find((plugin) => plugin.name === name) ?? null;
@@ -818,6 +828,7 @@ export function App(props: { store: AppStore }) {
                             actions={store.pluginActions}
                             onPluginFilesChange={(listener) => store.onPluginFilesChange(listener)}
                             onNotice={(text) => notify({ text, alert: true })}
+                            onProgress={showProgress}
                           />
                         )}
                       </Match>
@@ -938,6 +949,7 @@ export function App(props: { store: AppStore }) {
               actions={store.pluginActions}
               onSending={setEntrySending}
               onRunFailed={(text) => notify({ text, alert: true })}
+              onProgress={showProgress}
               onClose={(outcome) => {
                 setEntryConfirmation(null);
                 setEntrySending(false);

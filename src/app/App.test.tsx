@@ -841,16 +841,16 @@ describe("status format 2", () => {
    * fingerprint, but refuses at its preview to delete run-gone. `status` answers its status action;
    * `overrides` replace other bridge calls; `deleting`, when set, answers a confirmed delete instead.
    */
-  let deleting: ((sent: PluginActionRequest) => Promise<ReturnType<typeof actionResult>>) | null = null;
+  let deleting: ((sent: PluginActionRequest, onProgress?: (step: string) => void) => Promise<ReturnType<typeof actionResult>>) | null = null;
   afterEach(() => {
     deleting = null;
   });
   function v2Api(status: () => ReturnType<typeof actionResult> = () => actionResult({ stdout: JSON.stringify(fixtureV2Status()) }), overrides: Partial<AppApi> = {}) {
-    const pluginRequest = vi.fn(async (sent: PluginActionRequest) => {
+    const pluginRequest = vi.fn(async (sent: PluginActionRequest, onProgress?: (step: string) => void) => {
       if (sent.action === "status") return status();
       if (sent.action === "delete") {
         if (sent.args.includes("run-gone")) return actionResult({ exitCode: 10, stderr: "fixture-runs: no run run-gone\n" });
-        if (sent.confirmedFingerprint !== null && deleting) return deleting(sent);
+        if (sent.confirmedFingerprint !== null && deleting) return deleting(sent, onProgress);
         return sent.confirmedFingerprint === null
           ? actionResult({ stdout: `printed the request; nothing deleted\nfingerprint: ${fingerprint}\n`, fingerprint, preview: "delete run-74c91b1d" })
           : actionResult({ stdout: "deleted\n" });
@@ -1026,13 +1026,15 @@ describe("status format 2", () => {
     const confirm = within(dialog).getByRole("button", { name: "Delete run" });
     await waitFor(() => expect(confirm).toBeEnabled());
     fireEvent.click(confirm);
-    await waitFor(() => expect(pluginRequest).toHaveBeenCalledWith({ plugin: "fixture-runs", action: "delete", args: ["--item", "run-74c91b1d"], confirmedFingerprint: fingerprint }));
+    await waitFor(() => expect(pluginRequest).toHaveBeenCalledWith({ plugin: "fixture-runs", action: "delete", args: ["--item", "run-74c91b1d"], confirmedFingerprint: fingerprint }, expect.any(Function)));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
   });
 
-  it("closes a row action's confirmation as the user confirms, refuses it again while it runs, and names a failure in a notice", async () => {
+  it("closes a row action's confirmation as the user confirms, shows its steps in a notice, refuses it again while it runs, and names a failure in a notice", async () => {
     let finish!: (result: ReturnType<typeof actionResult>) => void;
-    deleting = () => new Promise((resolve) => {
+    let report: (step: string) => void = () => {};
+    deleting = (_sent, onProgress) => new Promise((resolve) => {
+      report = onProgress ?? report;
       finish = resolve;
     });
     const { api, pluginRequest } = v2Api();
@@ -1047,8 +1049,15 @@ describe("status format 2", () => {
     await waitFor(() => expect(confirm).toBeEnabled());
     fireEvent.click(confirm);
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
-    expect(pluginRequest).toHaveBeenCalledWith({ plugin: "fixture-runs", action: "delete", args: ["--item", "run-74c91b1d"], confirmedFingerprint: fingerprint });
+    expect(pluginRequest).toHaveBeenCalledWith({ plugin: "fixture-runs", action: "delete", args: ["--item", "run-74c91b1d"], confirmedFingerprint: fingerprint }, expect.any(Function));
     expect(document.querySelector(".command-center")).not.toHaveAttribute("inert");
+
+    // The notice, not the closed confirmation, shows the step the run last reported, and stays up while it runs.
+    const shown = () => document.querySelector(".app-notice");
+    await waitFor(() => expect(shown()).toHaveTextContent("Fixture runs · Delete run: Sending…"));
+    expect(shown()).toHaveAttribute("role", "status");
+    report("Deleting run-74c91b1d's records");
+    await waitFor(() => expect(shown()).toHaveTextContent("Fixture runs · Delete run: Deleting run-74c91b1d's records…"));
 
     // While it runs, the row menu's Delete run is refused and previews nothing.
     const previews = () => pluginRequest.mock.calls.filter(([sent]) => sent.action === "delete" && sent.confirmedFingerprint === null).length;
@@ -1060,6 +1069,36 @@ describe("status format 2", () => {
 
     finish(actionResult({ exitCode: 12, stderr: "fixture-runs: run-74c91b1d is still running\n" }));
     await waitFor(() => expect(document.querySelector(".app-notice")).toHaveTextContent("Fixture runs · Delete run failed: fixture-runs: run-74c91b1d is still running"));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
+  it("keeps a confirmed row action's step in a notice past the notice's time while it runs, and takes it down when it ran", async () => {
+    let finish!: (result: ReturnType<typeof actionResult>) => void;
+    let report: (step: string) => void = () => {};
+    deleting = (_sent, onProgress) => new Promise((resolve) => {
+      report = onProgress ?? report;
+      finish = resolve;
+    });
+    const { api } = v2Api();
+    renderApp(api);
+    fireEvent.click(await screen.findByRole("button", { name: `Actions for ${failedTitle}` }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete run" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Delete run" });
+    const confirm = within(dialog).getByRole("button", { name: "Delete run" });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fireEvent.click(confirm);
+      await vi.waitFor(() => expect(document.querySelector(".app-notice")).toHaveTextContent("Fixture runs · Delete run: Sending…"));
+      report("Deleting run-74c91b1d's records.");
+      await vi.waitFor(() => expect(document.querySelector(".app-notice")).toHaveTextContent("Fixture runs · Delete run: Deleting run-74c91b1d's records…"));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(document.querySelector(".app-notice")).toHaveTextContent("Fixture runs · Delete run: Deleting run-74c91b1d's records…");
+    } finally {
+      vi.useRealTimers();
+    }
+    finish(actionResult({ stdout: "deleted\n" }));
+    await waitFor(() => expect(document.querySelector(".app-notice")).not.toBeInTheDocument());
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   });
 
@@ -1373,7 +1412,7 @@ describe("status format 2", () => {
     fireEvent.click(confirm);
     await settle();
     await settle();
-    expect(pluginRequest).toHaveBeenCalledWith({ plugin: "fixture-runs", action: "delete", args: ["--item", "run-74c91b1d"], confirmedFingerprint: fingerprint });
+    expect(pluginRequest).toHaveBeenCalledWith({ plugin: "fixture-runs", action: "delete", args: ["--item", "run-74c91b1d"], confirmedFingerprint: fingerprint }, expect.any(Function));
     expect(page.posted).toHaveBeenLastCalledWith({ version: 2, type: "result", reply_to: 3, json: "deleted\n" }, "*");
 
     // Cancelling runs nothing for real and tells the page.
