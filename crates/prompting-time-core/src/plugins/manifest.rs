@@ -69,6 +69,44 @@ pub struct Manifest {
     /// in and the actions their rows offer. None for a plugin whose status PT reads another way.
     #[serde(default)]
     pub status: Option<StatusConfig>,
+    /// Where the plugin reads, in eevee's config, which provider runs each of its jobs, for the
+    /// Settings screen to list. None for a plugin that runs everything on this Mac.
+    #[serde(default)]
+    pub execution: Option<ExecutionConfig>,
+}
+
+/// The plugin's part of eevee's config (`~/.config/eevee/config.toml`): its table, the jobs whose
+/// provider the Settings screen chooses, and the text settings it shows beside them, such as the
+/// image a job's environment starts from. PT keeps no plugin's jobs of its own.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionConfig {
+    /// The table the plugin reads its jobs and settings from, such as `whooper`.
+    pub section: String,
+    pub jobs: Vec<ExecutionJob>,
+    #[serde(default)]
+    pub settings: Vec<ExecutionSetting>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionJob {
+    /// The job's key in the table, such as `review`.
+    pub key: String,
+    /// What the Settings screen calls it, such as "Reviews".
+    pub label: String,
+    /// The plugin runs it only on this Mac for now, so the screen shows it and can't change it.
+    #[serde(default)]
+    pub local_only: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionSetting {
+    /// The setting's key in the table, such as `calls_image`.
+    pub key: String,
+    /// What the Settings screen calls it.
+    pub label: String,
 }
 
 /// The vocabulary of a plugin's status format 2, which its `status` action fills in. PT keeps no
@@ -328,6 +366,9 @@ impl Manifest {
         if let Some(status) = &self.status {
             check_status(status, &names)?;
         }
+        if let Some(execution) = &self.execution {
+            check_execution(execution)?;
+        }
         Ok(())
     }
 
@@ -418,6 +459,60 @@ fn check_status(status: &StatusConfig, actions: &HashSet<&str>) -> Result<(), Ma
         }
         if !item_actions.insert(name.as_str()) {
             return invalid(format!("status.item_actions names {name} twice"));
+        }
+    }
+    Ok(())
+}
+
+/// The rules of the manifest's `execution` key: a lowercase-kebab table other than eevee's own
+/// `providers`, at least one job, and job and setting keys that are snake_case TOML keys, each
+/// once, none of them `default`, which names the product's default provider, each with a label.
+fn check_execution(execution: &ExecutionConfig) -> Result<(), ManifestError> {
+    if !is_id(&execution.section) {
+        return invalid(format!(
+            "execution.section {:?} must start with a lowercase letter and hold only lowercase letters, digits, and hyphens",
+            execution.section
+        ));
+    }
+    if execution.section == "providers" {
+        return invalid(
+            "execution.section can't be providers, which is eevee's own table of providers"
+                .to_owned(),
+        );
+    }
+    if execution.jobs.is_empty() {
+        return invalid("execution.jobs declares no job".to_owned());
+    }
+    let mut keys = HashSet::new();
+    let entries = execution
+        .jobs
+        .iter()
+        .map(|job| ("job", &job.key, &job.label))
+        .chain(
+            execution
+                .settings
+                .iter()
+                .map(|setting| ("setting", &setting.key, &setting.label)),
+        );
+    for (kind, key, label) in entries {
+        let mut characters = key.chars();
+        let snake = characters.next().is_some_and(|c| c.is_ascii_lowercase())
+            && characters.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+        if !snake {
+            return invalid(format!(
+                "the execution {kind} {key:?} must start with a lowercase letter and hold only lowercase letters, digits, and underscores"
+            ));
+        }
+        if key == "default" {
+            return invalid(format!(
+                "the execution {kind} can't be default, which names the product's default provider"
+            ));
+        }
+        if !keys.insert(key.as_str()) {
+            return invalid(format!("execution names {key} twice"));
+        }
+        if label.trim().is_empty() {
+            return invalid(format!("the execution {kind} {key} has no label"));
         }
     }
     Ok(())
@@ -828,6 +923,118 @@ mod tests {
         ];
         for (expected, change) in cases {
             let mut manifest = with_status();
+            change(&mut manifest);
+            let error = parse(&manifest).unwrap_err();
+            assert!(error.0.contains(expected), "{expected}: {error}");
+        }
+    }
+
+    /// The fixture with an `execution` block: two jobs, one local only, and one setting.
+    fn with_execution() -> serde_json::Value {
+        let mut manifest = whooper_like();
+        manifest["execution"] = serde_json::json!({
+            "section": "fixture-agent",
+            "jobs": [
+                { "key": "review", "label": "Reviews" },
+                { "key": "ask", "label": "Asks", "local_only": true }
+            ],
+            "settings": [{ "key": "review_image", "label": "Image for reviews" }]
+        });
+        manifest
+    }
+
+    #[test]
+    fn an_execution_block_declares_where_jobs_run() {
+        assert_eq!(parse(&whooper_like()).unwrap().execution, None);
+        let execution = parse(&with_execution()).unwrap().execution.unwrap();
+        assert_eq!(execution.section, "fixture-agent");
+        assert_eq!(
+            execution.jobs,
+            vec![
+                ExecutionJob {
+                    key: "review".into(),
+                    label: "Reviews".into(),
+                    local_only: false,
+                },
+                ExecutionJob {
+                    key: "ask".into(),
+                    label: "Asks".into(),
+                    local_only: true,
+                },
+            ]
+        );
+        assert_eq!(
+            execution.settings,
+            vec![ExecutionSetting {
+                key: "review_image".into(),
+                label: "Image for reviews".into(),
+            }]
+        );
+        let mut no_settings = with_execution();
+        no_settings["execution"]
+            .as_object_mut()
+            .unwrap()
+            .remove("settings");
+        assert!(
+            parse(&no_settings)
+                .unwrap()
+                .execution
+                .unwrap()
+                .settings
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn execution_blocks_that_break_a_rule_are_refused_with_the_rule() {
+        type Change = fn(&mut serde_json::Value);
+        let cases: Vec<(&str, Change)> = vec![
+            ("does not fit", |m| m["execution"]["extra"] = true.into()),
+            ("does not fit", |m| {
+                m["execution"]["jobs"][0]["editable"] = true.into()
+            }),
+            ("does not fit", |m| {
+                m["execution"].as_object_mut().unwrap().remove("section");
+            }),
+            ("lowercase letter", |m| {
+                m["execution"]["section"] = "Fixture".into()
+            }),
+            ("lowercase letter", |m| {
+                m["execution"]["section"] = "fixture.agent".into()
+            }),
+            ("eevee's own", |m| {
+                m["execution"]["section"] = "providers".into()
+            }),
+            ("declares no job", |m| {
+                m["execution"]["jobs"] = serde_json::json!([])
+            }),
+            ("lowercase letters, digits, and underscores", |m| {
+                m["execution"]["jobs"][0]["key"] = "draft-calls".into()
+            }),
+            ("lowercase letters, digits, and underscores", |m| {
+                m["execution"]["settings"][0]["key"] = "Image".into()
+            }),
+            ("product's default", |m| {
+                m["execution"]["jobs"][0]["key"] = "default".into()
+            }),
+            ("product's default", |m| {
+                m["execution"]["settings"][0]["key"] = "default".into()
+            }),
+            ("twice", |m| {
+                m["execution"]["jobs"][1]["key"] = "review".into()
+            }),
+            ("twice", |m| {
+                m["execution"]["settings"][0]["key"] = "ask".into()
+            }),
+            ("has no label", |m| {
+                m["execution"]["jobs"][0]["label"] = " ".into()
+            }),
+            ("has no label", |m| {
+                m["execution"]["settings"][0]["label"] = "".into()
+            }),
+        ];
+        for (expected, change) in cases {
+            let mut manifest = with_execution();
             change(&mut manifest);
             let error = parse(&manifest).unwrap_err();
             assert!(error.0.contains(expected), "{expected}: {error}");

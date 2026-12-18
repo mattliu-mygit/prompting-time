@@ -120,6 +120,26 @@ an action whose option takes values that start with `-`, such as a message, must
 `--expect` as that value: arguments that end with the option would otherwise make the confirmation's
 flag the option's value, and the action would run unconfirmed.
 
+## Where jobs run
+
+A plugin that can run jobs on an eevee provider, such as a cloud sandbox, declares them in the
+manifest's `execution` key, so Prompting Time's Settings screen (⌘,) lists them under the plugin's
+title and writes the plugin's table in eevee's config, `~/.config/eevee/config.toml`:
+
+```json
+"execution": {
+  "section": "golem",
+  "jobs": [{ "key": "draft_calls", "label": "Draft calls" }, { "key": "chats", "label": "Chats", "local_only": true }],
+  "settings": [{ "key": "calls_image", "label": "Image for draft calls" }]
+}
+```
+
+`section` is the table the plugin reads. Each job is a key in it whose value names `local` or a
+provider, which the screen lets the user choose among `local` and the installed providers; a
+`local_only` job shows as local and can't change. Each setting is a text key in the same table, such
+as an image. Saving keeps the config's comments and every key the screen doesn't show, and the
+plugin reads the config itself when a job starts, refusing a provider that isn't installed.
+
 ## Page
 
 The manifest's `page.entry` is an HTML file in a folder of its own, such as `page/dist/index.html`.

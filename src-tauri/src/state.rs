@@ -215,6 +215,28 @@ impl AppState {
         })
     }
 
+    /// A state without conversations whose execution settings use `execution`, for tests of the
+    /// commands that read and change them.
+    #[cfg(test)]
+    pub(crate) fn for_execution_tests(
+        plugins: Option<PluginHost>,
+        execution: Execution,
+    ) -> Arc<Self> {
+        let (event_shutdown, _) = watch::channel(false);
+        Arc::new(Self {
+            service: Mutex::new(None),
+            providers: unavailable_provider_diagnostics(),
+            startup_diagnostic: None,
+            shutting_down: AtomicBool::new(false),
+            event_shutdown,
+            event_task: Mutex::new(None),
+            focused: AtomicBool::new(true),
+            notifications: Mutex::new(NotificationTracker::new(Arc::new(NoopNotifier))),
+            plugins,
+            execution: Some(execution),
+        })
+    }
+
     pub async fn initialize(app_data_dir: PathBuf) -> Arc<Self> {
         Self::initialize_with_notifier(app_data_dir, Arc::new(NoopNotifier)).await
     }

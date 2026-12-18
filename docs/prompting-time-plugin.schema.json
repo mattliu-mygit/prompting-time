@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/mattliu-mygit/prompting-time/docs/prompting-time-plugin.schema.json",
   "title": "Prompting Time plugin manifest, version 1",
-  "description": "What Prompting Time reads from a plugin's prompting-time-plugin.json to install, check, start, configure, and show it. docs/plugin-contract.md says what Prompting Time expects of the commands it names. Paths are relative to the plugin's folder and stay inside it: no leading /, and no . or .. component. Prompting Time also checks what a schema cannot: that the start command and every action's command are executable files, that the settings file holds a JSON object, that action names are unique, that a manifest with a prerequisite's only_when has a get-settings action, that status.item_actions name declared actions, and that a port in page.open_urls is at most 65535.",
+  "description": "What Prompting Time reads from a plugin's prompting-time-plugin.json to install, check, start, configure, and show it. docs/plugin-contract.md says what Prompting Time expects of the commands it names. Paths are relative to the plugin's folder and stay inside it: no leading /, and no . or .. component. Prompting Time also checks what a schema cannot: that the start command and every action's command are executable files, that the settings file holds a JSON object, that action names are unique, that a manifest with a prerequisite's only_when has a get-settings action, that status.item_actions name declared actions, that execution's job and setting keys are unique, and that a port in page.open_urls is at most 65535.",
   "type": "object",
   "required": ["manifest_version", "name", "title", "version", "description", "start", "prerequisites", "page", "settings", "actions"],
   "additionalProperties": false,
@@ -110,6 +110,47 @@
       }
     },
     "settings": { "description": "The path of the JSON Schema of the settings, from which Prompting Time draws its settings form.", "type": "string" },
+    "execution": {
+      "description": "Where the plugin reads, in eevee's config (~/.config/eevee/config.toml), which provider runs each of its jobs, so Prompting Time's Settings screen can list them under the plugin's title and write the plugin's table. Leave it out for a plugin that runs everything on this Mac.",
+      "type": "object",
+      "required": ["section", "jobs"],
+      "additionalProperties": false,
+      "properties": {
+        "section": {
+          "description": "The config table the plugin reads its jobs and settings from, such as whooper; not providers, eevee's own table of providers.",
+          "$ref": "#/$defs/id",
+          "not": { "const": "providers" }
+        },
+        "jobs": {
+          "description": "The jobs whose provider the screen chooses: local, this Mac, or an installed provider. Keys are unique among the jobs and settings.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["key", "label"],
+            "additionalProperties": false,
+            "properties": {
+              "key": { "description": "The job's key in the table, such as review.", "$ref": "#/$defs/config_key" },
+              "label": { "description": "What the screen calls the job, such as Reviews.", "type": "string", "pattern": "\\S" },
+              "local_only": { "description": "The plugin runs the job only on this Mac for now, so the screen shows it as local and can't change it.", "type": "boolean" }
+            }
+          }
+        },
+        "settings": {
+          "description": "Text settings the screen shows beside the jobs, such as the image a job's environment starts from.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["key", "label"],
+            "additionalProperties": false,
+            "properties": {
+              "key": { "description": "The setting's key in the table, such as calls_image.", "$ref": "#/$defs/config_key" },
+              "label": { "description": "What the screen calls the setting.", "type": "string", "pattern": "\\S" }
+            }
+          }
+        }
+      }
+    },
     "actions": {
       "description": "The commands Prompting Time runs. Some names have a meaning of their own; see docs/plugin-contract.md.",
       "type": "array",
@@ -148,6 +189,12 @@
   },
   "$defs": {
     "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+    "config_key": {
+      "description": "A snake_case key in a plugin's config table; not default, which names the plugin's default provider.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "not": { "const": "default" }
+    },
     "command": { "type": "array", "minItems": 1, "items": { "type": "string" } }
   }
 }

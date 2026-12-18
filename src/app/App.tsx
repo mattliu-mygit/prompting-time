@@ -7,6 +7,7 @@ import { agentMenuItems, itemsInProgress, type AgentAction, type AgentTab } from
 import { INSTALL_ITEMS, PluginsSection, type InstallKind } from "../features/agents/PluginsSection";
 import { InstallPluginDialog } from "../features/agents/InstallPluginDialog";
 import { menuBarRequest, readMenuBarEnabled, saveMenuBarEnabled } from "../features/agents/menuBar";
+import { SettingsScreen } from "../features/settings/SettingsScreen";
 import { PluginInspector } from "../features/agents/PluginSettings";
 import { describeAgent } from "../features/agents/status";
 import { blockerKey, itemKey, NO_STATUS_V2_WORK, readStatusV2, statusV2Work, type StatusV2Work } from "../features/agents/statusV2";
@@ -95,6 +96,8 @@ export function App(props: { store: AppStore }) {
   const [messageFocusRequested, setMessageFocusRequested] = createSignal(false);
   // What the workspace shows of a background agent instead of the selected conversation.
   const [pluginView, setPluginView] = createSignal<PluginView | null>(null);
+  // Whether the workspace shows the Settings screen, which the app menu's Settings… (⌘,) opens.
+  const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [installTarget, setInstallTarget] = createSignal<{ kind: InstallKind; path: string } | null>(null);
   // The control that runs for each agent, the last one's failure, and the agent Stop asks about.
   const [agentPending, setAgentPending] = createSignal<Readonly<Record<string, AgentAction>>>({});
@@ -184,7 +187,7 @@ export function App(props: { store: AppStore }) {
   const overlay = () => narrow() && inspectorOpen();
   const lifecycleModalOpen = () => creating() || archiveTarget() !== null || installTarget() !== null || entryConfirmation() !== null || bulkConfirmation() !== null;
   const paletteAvailable = () => snapshot().phase === "ready" && !overlay() && !lifecycleModalOpen() && !composerModalOpen();
-  const workspaceLabel = () => (pluginView() && selectedPlugin() ? "Plugin" : "Conversation workspace");
+  const workspaceLabel = () => (settingsOpen() ? "Settings" : pluginView() && selectedPlugin() ? "Plugin" : "Conversation workspace");
   /** What Needs you lists, in list order: format-2 blockers and items, then the conversations waiting on you; none hidden, only what the filter lists. Command-J steps through it. */
   const waiting = () => unhidden().filter(({ plugin }) => inFilter(filter(), plugin));
   /** Every format-2 blocker and item, in list order, as the palette's Work group finds and opens them. */
@@ -216,6 +219,7 @@ export function App(props: { store: AppStore }) {
   }
 
   function selectConversation(id: string) {
+    setSettingsOpen(false);
     setPluginView(null);
     setRailed(false);
     void store.selectConversation(id);
@@ -224,9 +228,17 @@ export function App(props: { store: AppStore }) {
 
   /** Shows a plugin in the workspace and folds the sidebar to its rail. */
   function showPlugin(view: PluginView) {
+    setSettingsOpen(false);
     setPluginView(view);
     setRailed(true);
     if (window.matchMedia?.("(max-width: 46rem)").matches) setSidebarOpen(false);
+  }
+
+  /** The app menu's Settings… (⌘,) and the palette's Settings: where agent work runs, in the workspace. */
+  function openSettings() {
+    setPluginView(null);
+    setRailed(false);
+    setSettingsOpen(true);
   }
 
   const openPlugin = (name: string, tab: AgentTab = "logs") => showPlugin({ kind: "agent", plugin: name, tab });
@@ -357,6 +369,7 @@ export function App(props: { store: AppStore }) {
   function runMenuBarCommand(command: MenuBarCommand) {
     if (command.kind === "agent") void runAgentAction(command.plugin, command.action);
     else if (command.kind === "openAgent") openHome(command.plugin);
+    else if (command.kind === "openSettings") openSettings();
     else {
       const first = needsYouItems()[0];
       if (first) openNeedsYou(first);
@@ -493,6 +506,10 @@ export function App(props: { store: AppStore }) {
       } else if (key === "l" && event.shiftKey) {
         event.preventDefault();
         switchTheme();
+      } else if (key === "," && !event.shiftKey && paletteAvailable()) {
+        // The app menu's Settings… takes ⌘, in the app; this serves the window without that menu.
+        event.preventDefault();
+        openSettings();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -598,6 +615,7 @@ export function App(props: { store: AppStore }) {
     <Show when={snapshot().phase === "ready"} fallback={<StartupState store={store} snapshot={snapshot()} />}>
       <div class="app-shell" inert={composerModalOpen()}>
         <header class="app-toolbar" inert={overlay() || lifecycleModalOpen()}>
+          <Show when={!settingsOpen()} fallback={<div class="shell-title"><h1>Settings</h1></div>}>
           <Show
             when={selectedPlugin()}
             fallback={
@@ -620,6 +638,7 @@ export function App(props: { store: AppStore }) {
                 <span class="shell-meta"><Show when={selectedAgentState()}>{(state) => <StatusWords words={state().meta} status={state().status} />}</Show></span>
               </div>
             )}
+          </Show>
           </Show>
           <div class="toolbar-actions">
             <IconButton label="Search (⌘K)" disabled={!paletteAvailable()} onClick={() => setPaletteOpen(true)}>
@@ -654,7 +673,7 @@ export function App(props: { store: AppStore }) {
                 />
               )}
             </Show>
-            <Show when={!selectedPlugin() && selected()?.capabilities.canArchive}>
+            <Show when={!settingsOpen() && !selectedPlugin() && selected()?.capabilities.canArchive}>
               <Menu
                 label="More"
                 icon={<EllipsisIcon />}
@@ -742,7 +761,7 @@ export function App(props: { store: AppStore }) {
               conversationsById={snapshot().conversationsById}
               childPagesById={snapshot().childPagesById}
               expandedById={snapshot().expandedById}
-              selectedId={selectedPlugin() ? null : selectedId()}
+              selectedId={selectedPlugin() || settingsOpen() ? null : selectedId()}
               selectedPath={snapshot().selectedPath}
               onSelect={selectConversation}
               onToggle={(id) => store.toggleConversation(id)}
@@ -771,6 +790,7 @@ export function App(props: { store: AppStore }) {
           </aside>
 
           <main class="workspace-pane" aria-label={workspaceLabel()} inert={overlay()}>
+            <Show when={!settingsOpen()} fallback={<SettingsScreen actions={store.executionActions} />}>
             <Show when={selectedPlugin()?.name} keyed fallback={conversationWorkspace()}>
               {(name: string) => (
                 <Show when={snapshot().plugins.items.find((plugin) => plugin.name === name)}>
@@ -806,6 +826,7 @@ export function App(props: { store: AppStore }) {
                 </Show>
               )}
             </Show>
+            </Show>
           </main>
 
           <Show when={inspectorOpen()}>
@@ -828,7 +849,7 @@ export function App(props: { store: AppStore }) {
               <Show
                 when={selectedPlugin()}
                 fallback={
-                  <Show when={selectedId()} keyed fallback={<ProviderList snapshot={snapshot()} />}>
+                  <Show when={settingsOpen() ? null : selectedId()} keyed fallback={<ProviderList snapshot={snapshot()} />}>
                     {(id) => (
                       <Inspector
                         conversation={snapshot().conversationsById[id]!}
@@ -992,6 +1013,7 @@ export function App(props: { store: AppStore }) {
                 { id: "command:theme-switch", label: themeMode() === "dark" ? "Switch to light mode (⇧⌘L)" : "Switch to dark mode (⇧⌘L)" },
                 { id: "command:theme-system", label: "Appearance: System, which follows macOS", disabled: themeChoice() === "system" },
                 { id: "command:inspector", label: inspectorOpen() ? "Hide inspector" : "Show inspector" },
+                { id: "command:settings", label: "Settings: where agent work runs (⌘,)" },
                 {
                   id: "command:message",
                   label: "Focus message",
@@ -1016,6 +1038,7 @@ export function App(props: { store: AppStore }) {
               if (target) selectConversation(target.id);
             } else if (id === "command:sidebar") (folded() ? unfold : fold)();
             else if (id === "command:inspector") setInspectorOpen((open) => !open);
+            else if (id === "command:settings") openSettings();
             else if (id === "command:menu-bar") {
               // Solid applies the write on its next flush, so read the new value first.
               const enabled = !menuBarEnabled();

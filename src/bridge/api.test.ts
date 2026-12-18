@@ -63,8 +63,8 @@ describe("desktop bridge", () => {
     for (let call = 0; call < 5; call += 1) invokeMock.mockResolvedValueOnce(undefined);
     await loadExecutionSettings();
     await saveExecutionSettings({ changes: [
-      { kind: "job", product: "whooper", job: "review", provider: "coreweave" },
-      { kind: "golemImage", image: "calls", value: null },
+      { kind: "job", section: "whooper", job: "review", provider: "coreweave" },
+      { kind: "setting", section: "golem", key: "calls_image", value: null },
     ] });
     await installExecutionProvider({ source: { kind: "archive", path: "/tmp/fake.tar.gz", sha256: "a".repeat(64) } });
     await checkExecutionProvider({ provider: "coreweave" });
@@ -73,8 +73,8 @@ describe("desktop bridge", () => {
     expect(invokeMock.mock.calls).toEqual([
       ["load_execution_settings"],
       ["save_execution_settings", { request: { changes: [
-        { kind: "job", product: "whooper", job: "review", provider: "coreweave" },
-        { kind: "golemImage", image: "calls", value: null },
+        { kind: "job", section: "whooper", job: "review", provider: "coreweave" },
+        { kind: "setting", section: "golem", key: "calls_image", value: null },
       ] } }],
       ["install_execution_provider", { request: {
         source: { kind: "archive", path: "/tmp/fake.tar.gz", sha256: "a".repeat(64) },

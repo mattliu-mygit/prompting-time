@@ -1,0 +1,446 @@
+import { createMemo, createSignal, createUniqueId, For, onSettled, Show, untrack } from "solid-js";
+import { Button, ConfirmDialog, fieldKey, Highlight, leafFields, searchSettingFields, Select, SettingsSearch, SettingsSearchNotes, TextField, type LeafField, type SettingField } from "solid-ditto";
+import type { ExecutionActions } from "../../app/store";
+import type { ExecutionProvider, ExecutionSettingChange, ExecutionSettings, ProviderSource } from "../../bridge/types";
+import { executionFields, jobAt, LOCAL } from "./executionFields";
+
+export type { ExecutionActions } from "../../app/store";
+
+type Props = { actions: ExecutionActions };
+
+/**
+ * Prompting Time's Settings screen, which the app menu's Settings… (⌘,) opens: where each job of
+ * Prompting Time and of each plugin that declares its jobs runs, this Mac or an installed provider,
+ * with Golem-style image settings beside them, all saved in eevee's config; and the providers, each
+ * with its version, a Check, and, when it needs one, its API key, which goes once to the provider
+ * and is never kept. A search box narrows the jobs and settings as the plugin settings form does.
+ */
+export function SettingsScreen(props: Props) {
+  const actions = untrack(() => props.actions);
+  const [settings, setSettings] = createSignal<ExecutionSettings | null>(null);
+  const [loadError, setLoadError] = createSignal<string | null>(null);
+  const [draft, setDraft] = createSignal<Readonly<Record<string, string>>>({});
+  const [query, setQuery] = createSignal("");
+  const [saving, setSaving] = createSignal(false);
+  const [saveError, setSaveError] = createSignal<string | null>(null);
+  const [savedNote, setSavedNote] = createSignal(false);
+  const [installing, setInstalling] = createSignal(false);
+  let disposed = false;
+
+  const fields = createMemo(() => {
+    const current = settings();
+    return current ? executionFields(current) : [];
+  });
+  const search = createMemo(() => searchSettingFields(fields(), query()));
+  /** What the config says for a field now: a job's provider, "" when unset, or a setting's text. */
+  const savedValue = (field: LeafField): string => {
+    const current = settings();
+    if (!current) return "";
+    const job = jobAt(current, field.path);
+    if (job) return job.job.editable ? job.job.provider ?? "" : LOCAL;
+    const setting = current.products.find((product) => product.section === field.path[0])?.settings.find((item) => item.key === field.path[1]);
+    return setting?.value ?? "";
+  };
+  const value = (field: LeafField) => draft()[fieldKey(field)] ?? savedValue(field);
+  const changed = (field: LeafField) => {
+    const edited = draft()[fieldKey(field)];
+    return edited !== undefined && edited.trim() !== savedValue(field).trim();
+  };
+  const changes = createMemo((): ExecutionSettingChange[] => {
+    const current = settings();
+    if (!current) return [];
+    return leafFields(fields()).filter(changed).map((field) => {
+      const [section = "", key = ""] = field.path;
+      const next = value(field).trim();
+      return jobAt(current, field.path)
+        ? { kind: "job", section, job: key, provider: next === "" ? null : next }
+        : { kind: "setting", section, key, value: next === "" ? null : next };
+    });
+  });
+  const dirty = () => changes().length > 0;
+  // Changed settings the search hides: their edits stay in the draft and Save sends them.
+  const hiddenEdits = () => {
+    const shown = new Set(leafFields(search().fields).map(fieldKey));
+    return leafFields(fields()).filter((field) => !shown.has(fieldKey(field)) && changed(field)).length;
+  };
+
+  async function load() {
+    setLoadError(null);
+    try {
+      const loaded = await actions.loadExecutionSettings();
+      if (!disposed) setSettings(loaded);
+    } catch (reason) {
+      if (!disposed) setLoadError(messageFor(reason, "Prompting Time could not read where agent work runs."));
+    }
+  }
+
+  async function save() {
+    if (!dirty() || saving()) return;
+    setSaving(true);
+    setSaveError(null);
+    setSavedNote(false);
+    try {
+      const saved = await actions.saveExecutionSettings({ changes: changes() });
+      if (disposed) return;
+      setSettings(saved);
+      setDraft({});
+      setSavedNote(true);
+    } catch (reason) {
+      if (!disposed) setSaveError(messageFor(reason, "Prompting Time could not save these settings."));
+    } finally {
+      if (!disposed) setSaving(false);
+    }
+  }
+
+  function change(field: LeafField, next: string) {
+    setDraft({ ...draft(), [fieldKey(field)]: next });
+    setSavedNote(false);
+  }
+
+  onSettled(() => {
+    void load();
+    return () => {
+      disposed = true;
+    };
+  });
+
+  return (
+    <div class="plugin-settings settings-screen" aria-busy={saving() ? "true" : "false"}>
+      <div class="plugin-scroll">
+        <div class="plugin-column">
+          <Show when={loadError()}>
+            {(error) => (
+              <div role="alert" class="plugin-note">
+                <p>{error()}</p>
+                <Button onClick={() => void load()}>Read again</Button>
+              </div>
+            )}
+          </Show>
+          <Show when={settings()} fallback={<Show when={!loadError()}><p role="status" class="plugin-note">Reading where agent work runs…</p></Show>}>
+            {(current) => (
+              <>
+                <form
+                  class="plugin-section"
+                  aria-labelledby="execution-jobs-heading"
+                  novalidate
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void save();
+                  }}
+                >
+                  <h3 id="execution-jobs-heading" class="section-heading">Where agent work runs</h3>
+                  <p class="plugin-note">Each job runs on this Mac or on an installed provider. Prompting Time writes your choices to eevee's config, which each product reads when a job starts.</p>
+                  <div class="settings-search">
+                    <SettingsSearch value={query()} onInput={setQuery} count={search().count} total={search().total} />
+                    <SettingsSearchNotes query={query()} count={search().count} hiddenEdits={hiddenEdits()} onClear={() => setQuery("")} />
+                  </div>
+                  <div class="settings-fields">
+                    <FieldList fields={search().fields} words={search().words} settings={current()} value={value} onChange={change} disabled={saving()} />
+                  </div>
+                </form>
+                <Providers settings={current()} actions={actions} onInstall={() => setInstalling(true)} />
+              </>
+            )}
+          </Show>
+        </div>
+      </div>
+      <Show when={settings()}>
+        <div class="plugin-save-bar">
+          <div class="plugin-save-text">
+            <Show when={saveError()} fallback={<p class="plugin-note" role="status">{savedNote() ? "Saved." : "Saving keeps the config's comments and the keys this screen doesn't show."}</p>}>
+              {(error) => <p role="alert" class="inline-error plugin-refusal">{error()}</p>}
+            </Show>
+          </div>
+          <Button disabled={!dirty() || saving()} onClick={() => { setDraft({}); setSaveError(null); }}>Revert</Button>
+          <Button variant="primary" disabled={!dirty() || saving()} onClick={() => void save()}>{saving() ? "Saving…" : "Save"}</Button>
+        </div>
+      </Show>
+      <Show when={installing()}>
+        <InstallProviderDialog
+          actions={actions}
+          onInstalled={() => {
+            setInstalling(false);
+            void load();
+          }}
+          onCancel={() => setInstalling(false)}
+        />
+      </Show>
+    </div>
+  );
+}
+
+type FieldProps = {
+  settings: ExecutionSettings;
+  value: (field: LeafField) => string;
+  onChange(field: LeafField, value: string): void;
+  disabled: boolean;
+  /** The search's words, marked in the group titles this screen draws. */
+  words: readonly string[];
+};
+
+/** Fields in their order; a group is keyed by its path, which keeps its fieldset as the query changes. */
+function FieldList(props: FieldProps & { fields: readonly SettingField[] }) {
+  return (
+    <For each={props.fields} keyed={(field) => (field.kind === "group" ? `group ${JSON.stringify(field.path)}` : field)}>
+      {(field) => <FieldView field={field()} settings={props.settings} words={props.words} value={props.value} onChange={props.onChange} disabled={props.disabled} />}
+    </For>
+  );
+}
+
+/** A product's group, a job's choice of where it runs, or a text setting. */
+function FieldView(props: FieldProps & { field: SettingField }) {
+  const field = untrack(() => props.field);
+  switch (field.kind) {
+    case "group": {
+      const group = () => props.field as typeof field;
+      return (
+        <fieldset class="settings-group">
+          <legend><Highlight text={group().title} words={props.words} /></legend>
+          <FieldList fields={group().fields} settings={props.settings} words={props.words} value={props.value} onChange={props.onChange} disabled={props.disabled} />
+        </fieldset>
+      );
+    }
+    case "choice": {
+      const editable = () => jobAt(props.settings, field.path)?.job.editable ?? false;
+      const options = () => [
+        // An unset job shows as unset rather than as the first option, which would read as chosen.
+        ...(props.value(field) === "" ? [{ value: "", label: "Not set" }] : []),
+        ...field.options.map((option) => ({ value: option, label: providerLabel(props.settings, option) })),
+      ];
+      return (
+        <Select
+          label={field.title}
+          hint={field.description ?? undefined}
+          options={options()}
+          value={props.value(field)}
+          disabled={props.disabled || !editable()}
+          onChange={(event) => props.onChange(field, event.currentTarget.value)}
+        />
+      );
+    }
+    case "text":
+      return (
+        <TextField
+          label={field.title}
+          value={props.value(field)}
+          spellcheck={false}
+          autocomplete="off"
+          disabled={props.disabled}
+          onInput={(event) => props.onChange(field, event.currentTarget.value)}
+        />
+      );
+    default:
+      return null;
+  }
+}
+
+/** How a job's option reads: this Mac, an installed provider's title, or a name the config holds that isn't installed. */
+function providerLabel(settings: ExecutionSettings, name: string): string {
+  if (name === LOCAL) return "On this Mac";
+  const provider = settings.providers.find((item) => item.name === name);
+  if (!provider || !provider.installed) return `${name} (not installed)`;
+  return provider.title;
+}
+
+/** The installed providers and those the config names that aren't installed, and Install provider…. */
+function Providers(props: { settings: ExecutionSettings; actions: ExecutionActions; onInstall(): void }) {
+  return (
+    <section class="plugin-section" aria-labelledby="execution-providers-heading">
+      <h3 id="execution-providers-heading" class="section-heading">Providers</h3>
+      <Show when={props.settings.providers.length > 0} fallback={<p class="plugin-note">No provider is installed, so every job runs on this Mac.</p>}>
+        <ul class="provider-rows">
+          <For each={props.settings.providers} keyed={(provider) => `${provider.name} ${provider.version ?? ""}`}>
+            {(provider) => <ProviderRow provider={provider()} actions={props.actions} />}
+          </For>
+        </ul>
+      </Show>
+      <div>
+        <Button onClick={() => props.onInstall()}>Install provider…</Button>
+      </div>
+    </section>
+  );
+}
+
+type CheckState = { kind: "idle" } | { kind: "checking" } | { kind: "ready" } | { kind: "failed"; message: string };
+type KeyState = { kind: "idle" } | { kind: "saving" } | { kind: "saved" } | { kind: "failed"; message: string };
+
+/**
+ * One provider: its title and version, Check with its result under it, and, for one that needs a
+ * key, a password field whose key goes once to the provider's set-key. The field clears as the key
+ * is sent, so Prompting Time holds it no longer than the request.
+ */
+function ProviderRow(props: { provider: ExecutionProvider; actions: ExecutionActions }) {
+  const keyId = createUniqueId();
+  const [check, setCheck] = createSignal<CheckState>({ kind: "idle" });
+  const [key, setKey] = createSignal("");
+  const [keyState, setKeyState] = createSignal<KeyState>({ kind: "idle" });
+  let disposed = false;
+  onSettled(() => () => {
+    disposed = true;
+  });
+
+  async function runCheck() {
+    setCheck({ kind: "checking" });
+    try {
+      await props.actions.checkExecutionProvider({ provider: props.provider.name });
+      if (!disposed) setCheck({ kind: "ready" });
+    } catch (reason) {
+      if (!disposed) setCheck({ kind: "failed", message: messageFor(reason, `Prompting Time could not check ${props.provider.title}.`) });
+    }
+  }
+
+  async function saveKey(event: SubmitEvent) {
+    event.preventDefault();
+    const entered = key();
+    if (entered.trim() === "" || keyState().kind === "saving") return;
+    setKey("");
+    setKeyState({ kind: "saving" });
+    try {
+      await props.actions.setExecutionProviderKey({ provider: props.provider.name, key: entered });
+      if (!disposed) setKeyState({ kind: "saved" });
+    } catch (reason) {
+      if (!disposed) setKeyState({ kind: "failed", message: messageFor(reason, `Prompting Time could not give ${props.provider.title} the key.`) });
+    }
+  }
+
+  return (
+    <li class="provider-row">
+      <div class="provider-row-head">
+        <span class="provider-row-title">{props.provider.title}</span>
+        <span class="plugin-meta">{props.provider.installed ? `Version ${props.provider.version ?? "unknown"}` : "Not installed"}</span>
+        <Show when={props.provider.installed}>
+          <Button aria-label={`Check ${props.provider.title}`} disabled={check().kind === "checking"} onClick={() => void runCheck()}>
+            {check().kind === "checking" ? "Checking…" : "Check"}
+          </Button>
+        </Show>
+      </div>
+      <Show when={props.provider.installed && check().kind !== "idle"}>
+        <p class={check().kind === "failed" ? "inline-error" : "plugin-note"} role="status">{checkText(check())}</p>
+      </Show>
+      <Show when={props.provider.installed && props.provider.needsKey}>
+        <form class="provider-key" onSubmit={(event) => void saveKey(event)}>
+          <div class="pt-field">
+            <label class="pt-field-label" for={keyId}>{props.provider.title} API key</label>
+            <div class="pt-field-control">
+              <input
+                id={keyId}
+                class="pt-input"
+                type="password"
+                autocomplete="off"
+                spellcheck={false}
+                value={key()}
+                disabled={keyState().kind === "saving"}
+                onInput={(event) => setKey(event.currentTarget.value)}
+              />
+            </div>
+          </div>
+          <Button type="submit" disabled={key().trim() === "" || keyState().kind === "saving"}>Set key</Button>
+        </form>
+        <Show when={keyState().kind !== "idle"}>
+          <p class={keyState().kind === "failed" ? "inline-error" : "plugin-note"} role="status">{keyText(keyState(), props.provider.title)}</p>
+        </Show>
+      </Show>
+    </li>
+  );
+}
+
+function checkText(state: CheckState): string {
+  switch (state.kind) {
+    case "checking": return "Checking…";
+    case "ready": return "Ready.";
+    case "failed": return state.message;
+    case "idle": return "";
+  }
+}
+
+function keyText(state: KeyState, title: string): string {
+  switch (state.kind) {
+    case "saving": return `Giving ${title} the key…`;
+    case "saved": return "Key saved.";
+    case "failed": return state.message;
+    case "idle": return "";
+  }
+}
+
+/**
+ * Installs a provider from a release archive's https URL or an archive file on this Mac, checked
+ * against the SHA-256 the user gives, as a plugin installs. A refusal stays in the dialog; an
+ * install replaces a provider of the same name whole, or leaves it as it was.
+ */
+function InstallProviderDialog(props: { actions: ExecutionActions; onInstalled(): void; onCancel(): void }) {
+  const [location, setLocation] = createSignal("");
+  const [sha256, setSha256] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal<string | null>(null);
+  const checksum = () => sha256().trim().toLowerCase();
+  const source = (): ProviderSource | null => {
+    const where = location().trim();
+    if (!/^[0-9a-f]{64}$/.test(checksum())) return null;
+    if (where.startsWith("https://")) return { kind: "release", url: where, sha256: checksum() };
+    if (where.startsWith("/")) return { kind: "archive", path: where, sha256: checksum() };
+    return null;
+  };
+
+  async function choose() {
+    try {
+      const path = await props.actions.pickProviderArchive();
+      if (path) setLocation(path);
+    } catch (reason) {
+      setError(messageFor(reason, "Prompting Time could not open the archive picker."));
+    }
+  }
+
+  async function install() {
+    const chosen = source();
+    if (!chosen) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await props.actions.installExecutionProvider({ source: chosen });
+      props.onInstalled();
+    } catch (reason) {
+      setError(messageFor(reason, "Prompting Time could not install the provider."));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <ConfirmDialog
+      open
+      title="Install a provider"
+      confirmLabel={busy() ? "Installing…" : "Install"}
+      busy={busy()}
+      confirmDisabled={source() === null}
+      onConfirm={() => void install()}
+      onCancel={() => props.onCancel()}
+    >
+      <p>Prompting Time installs the archive only if its SHA-256 matches and the provider speaks contract version 1. It replaces an installed provider of the same name.</p>
+      <div class="install-provider-location">
+        <TextField
+          label="Release URL or archive file"
+          hint="An https URL, or the path of a .tar.gz on this Mac."
+          value={location()}
+          spellcheck={false}
+          autocomplete="off"
+          disabled={busy()}
+          onInput={(event) => setLocation(event.currentTarget.value)}
+        />
+        <Button disabled={busy()} onClick={() => void choose()}>Choose file…</Button>
+      </div>
+      <TextField
+        label="SHA-256"
+        hint="The archive's checksum, 64 hexadecimal digits, such as the ones in its .sha256 file."
+        value={sha256()}
+        spellcheck={false}
+        autocomplete="off"
+        disabled={busy()}
+        onInput={(event) => setSha256(event.currentTarget.value)}
+      />
+      <Show when={error()}>{(message) => <p role="alert" class="inline-error">{message()}</p>}</Show>
+    </ConfirmDialog>
+  );
+}
+
+function messageFor(reason: unknown, fallback: string): string {
+  return reason instanceof Error ? reason.message : fallback;
+}

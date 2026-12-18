@@ -201,6 +201,15 @@ export function pickPluginArchive(): Promise<string | null> {
   }, "archive");
 }
 
+export function pickProviderArchive(): Promise<string | null> {
+  return pickPath({
+    directory: false,
+    multiple: false,
+    title: "Choose a provider release archive",
+    filters: [{ name: "Release archive", extensions: ["gz", "tgz"] }],
+  }, "archive");
+}
+
 export function submitMessage(request: SubmitMessageRequest): Promise<SubmissionSnapshot> {
   return submitCall("submit_message", { request });
 }

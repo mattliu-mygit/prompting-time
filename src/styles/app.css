@@ -1344,6 +1344,50 @@ body {
   padding-inline-start: var(--s-space-16);
 }
 
+/* The Settings screen's providers: a quiet row each, with its check and key under it. */
+.provider-rows {
+  display: grid;
+  gap: var(--s-space-16);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.provider-row {
+  display: grid;
+  gap: var(--s-space-8);
+}
+
+.provider-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s-space-8);
+}
+
+.provider-row-head > :last-child:not(:first-child, .plugin-meta) {
+  margin-inline-start: auto;
+}
+
+.provider-row-title {
+  font-size: var(--s-size-sm);
+  font-weight: var(--s-input-label-weight);
+}
+
+.provider-key,
+.install-provider-location {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--s-space-8);
+}
+
+.provider-key .pt-field,
+.install-provider-location .pt-field {
+  flex: 1 1 16rem;
+  min-inline-size: 0;
+}
+
 .install-path code {
   font-family: var(--s-font-mono);
   overflow-wrap: anywhere;

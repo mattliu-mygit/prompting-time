@@ -37,7 +37,10 @@ use crate::providers::child_path;
 use install::Installed;
 pub(crate) use install::{STAGING_DIR, fetch_and_unpack};
 use manifest::Action;
-pub use manifest::{GET_SETTINGS_ACTION, Manifest, ManifestError, SAVE_SETTINGS_ACTION};
+pub use manifest::{
+    ExecutionConfig, ExecutionJob, ExecutionSetting, GET_SETTINGS_ACTION, Manifest, ManifestError,
+    SAVE_SETTINGS_ACTION,
+};
 pub use page::{PAGE_FILE_LIMIT, PageFileError};
 pub use prerequisites::PrerequisiteStatus;
 pub use run::ACTION_OUTPUT_LIMIT;

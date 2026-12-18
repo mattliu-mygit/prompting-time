@@ -37,6 +37,14 @@ fn manifest() -> Value {
             "item_actions": ["rerun"]
         },
         "settings": "schemas/settings.json",
+        "execution": {
+            "section": "fixture-agent",
+            "jobs": [
+                { "key": "draft_calls", "label": "Draft calls" },
+                { "key": "ask", "label": "Asks", "local_only": true }
+            ],
+            "settings": [{ "key": "calls_image", "label": "Image for draft calls" }]
+        },
         "actions": [
             { "name": "get-settings", "title": "Read settings", "description": "Prints them.",
               "command": ["bin/settings", "get"], "confirm": false },
@@ -53,6 +61,21 @@ fn the_manifest_schema_agrees_with_what_prompting_time_reads() {
     let valid = manifest();
     assert!(schema.is_valid(&valid));
     assert!(parses(&valid));
+    let mut no_execution = manifest();
+    no_execution.as_object_mut().unwrap().remove("execution");
+    assert!(
+        schema.is_valid(&no_execution) && parses(&no_execution),
+        "execution is optional"
+    );
+    let mut no_execution_settings = manifest();
+    no_execution_settings["execution"]
+        .as_object_mut()
+        .unwrap()
+        .remove("settings");
+    assert!(
+        schema.is_valid(&no_execution_settings) && parses(&no_execution_settings),
+        "execution settings are optional"
+    );
     let mut unlimited = manifest();
     unlimited["actions"][1]["timeout_seconds"] = Value::Null;
     assert!(
@@ -151,6 +174,43 @@ fn the_manifest_schema_agrees_with_what_prompting_time_reads() {
         }),
         ("no time limit on get-settings, which PT waits on", |m| {
             m["actions"][0]["timeout_seconds"] = Value::Null
+        }),
+        ("an extra execution field", |m| {
+            m["execution"]["extra"] = true.into()
+        }),
+        ("an execution block without a section", |m| {
+            m["execution"].as_object_mut().unwrap().remove("section");
+        }),
+        ("an uppercase execution section", |m| {
+            m["execution"]["section"] = "Fixture".into()
+        }),
+        ("the providers table as an execution section", |m| {
+            m["execution"]["section"] = "providers".into()
+        }),
+        ("no execution jobs", |m| m["execution"]["jobs"] = json!([])),
+        ("a kebab-case job key", |m| {
+            m["execution"]["jobs"][0]["key"] = "draft-calls".into()
+        }),
+        ("a job named default", |m| {
+            m["execution"]["jobs"][0]["key"] = "default".into()
+        }),
+        ("a setting named default", |m| {
+            m["execution"]["settings"][0]["key"] = "default".into()
+        }),
+        ("a blank job label", |m| {
+            m["execution"]["jobs"][0]["label"] = " ".into()
+        }),
+        ("a job without a label", |m| {
+            m["execution"]["jobs"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("label");
+        }),
+        ("a local_only that isn't true or false", |m| {
+            m["execution"]["jobs"][1]["local_only"] = "yes".into()
+        }),
+        ("an extra job field", |m| {
+            m["execution"]["jobs"][0]["editable"] = true.into()
         }),
     ];
     for (what, change) in refused {

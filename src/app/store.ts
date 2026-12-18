@@ -35,6 +35,12 @@ import type {
   MenuBarCommand,
   SavePluginSettingsRequest,
   UpdateMenuBarRequest,
+  ExecutionSettings,
+  SaveExecutionSettingsRequest,
+  InstallExecutionProviderRequest,
+  ExecutionProvider,
+  ExecutionProviderRequest,
+  SetExecutionProviderKeyRequest,
 } from "../bridge/types";
 
 const PAGE_SIZE = 200;
@@ -100,6 +106,12 @@ export type AppApi = {
   readPluginLog(request: { plugin: string }): Promise<PluginLog>;
   updateMenuBar(request: UpdateMenuBarRequest): Promise<void>;
   listenToMenuBar(handler: (command: MenuBarCommand) => void): Promise<() => void>;
+  loadExecutionSettings(): Promise<ExecutionSettings>;
+  saveExecutionSettings(request: SaveExecutionSettingsRequest): Promise<ExecutionSettings>;
+  installExecutionProvider(request: InstallExecutionProviderRequest): Promise<ExecutionProvider>;
+  checkExecutionProvider(request: ExecutionProviderRequest): Promise<void>;
+  setExecutionProviderKey(request: SetExecutionProviderKeyRequest): Promise<void>;
+  pickProviderArchive(): Promise<string | null>;
 };
 
 export type ConversationActions = Pick<
@@ -121,6 +133,9 @@ export type AppActions = ConversationActions & Pick<AppApi, "listRunAudits" | "l
 
 /** What a plugin's screens run: its actions, saving its settings, opening a URL or file its page may open, and starting it for its page. */
 export type PluginActions = Pick<AppApi, "pluginRequest" | "savePluginSettings" | "openUrl" | "openPluginFile" | "startPlugin">;
+
+/** What the Settings screen runs: reading and saving where agent work runs, and installing, checking, and keying providers. */
+export type ExecutionActions = Pick<AppApi, "loadExecutionSettings" | "saveExecutionSettings" | "installExecutionProvider" | "checkExecutionProvider" | "setExecutionProviderKey" | "pickProviderArchive">;
 
 /** What a background agent's controls run besides its actions: stop, start, its log, and reading its status again. */
 export type AgentControls = Pick<AppStore, "stopPlugin" | "startPlugin" | "readPluginLog" | "refreshPlugins">;
@@ -230,6 +245,7 @@ export type AppStore = {
   onMenuBarCommand(listener: (command: MenuBarCommand) => void): () => void;
   readonly actions: AppActions;
   readonly pluginActions: PluginActions;
+  readonly executionActions: ExecutionActions;
 };
 
 const emptySnapshot: AppSnapshot = freezeSnapshot({
@@ -1146,6 +1162,14 @@ export function createAppStore(api: AppApi): AppStore {
       openUrl: api.openUrl,
       openPluginFile: api.openPluginFile,
       startPlugin,
+    },
+    executionActions: {
+      loadExecutionSettings: () => api.loadExecutionSettings(),
+      saveExecutionSettings: (request) => api.saveExecutionSettings(request),
+      installExecutionProvider: (request) => api.installExecutionProvider(request),
+      checkExecutionProvider: (request) => api.checkExecutionProvider(request),
+      setExecutionProviderKey: (request) => api.setExecutionProviderKey(request),
+      pickProviderArchive: () => api.pickProviderArchive(),
     },
   };
 }

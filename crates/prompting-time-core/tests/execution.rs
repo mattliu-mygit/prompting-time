@@ -9,10 +9,10 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use prompting_time_core::execution::{
-    CHECK_LIMIT, Execution, ExecutionError, ExecutionPaths, ExecutionSettingsChange, GolemImage,
-    SettingChange,
+    CHECK_LIMIT, Execution, ExecutionError, ExecutionPaths, ExecutionProduct, ExecutionSettings,
+    ExecutionSettingsChange, JobSetting, SettingChange,
 };
-use prompting_time_core::plugins::PluginSource;
+use prompting_time_core::plugins::{ExecutionConfig, ExecutionJob, ExecutionSetting, PluginSource};
 use sha2::{Digest, Sha256};
 
 struct Fixture {
@@ -44,6 +44,7 @@ impl Fixture {
             providers_dir: self.providers(),
             // No test downloads; a release install would fail here rather than reach the network.
             downloader: PathBuf::from("/usr/bin/false"),
+            check_like_eevee: false,
         })
     }
 
@@ -116,6 +117,91 @@ fn alive(pid: u32) -> bool {
 
 const QUIET: &str = "#!/bin/sh\nexit 0\n";
 
+fn job(key: &str, label: &str, local_only: bool) -> ExecutionJob {
+    ExecutionJob {
+        key: key.to_owned(),
+        label: label.to_owned(),
+        local_only,
+    }
+}
+
+/// The products the screen lists here: Prompting Time's own, then two invented plugins that
+/// declare their jobs as Whooper's and Golem's manifests do.
+fn products() -> Vec<ExecutionProduct> {
+    vec![
+        ExecutionProduct::prompting_time(),
+        ExecutionProduct {
+            title: "Reviewer".to_owned(),
+            execution: ExecutionConfig {
+                section: "whooper".to_owned(),
+                jobs: vec![
+                    job("review", "Reviews", false),
+                    job("ask", "Asks", true),
+                    job("swarm", "Swarms", true),
+                ],
+                settings: Vec::new(),
+            },
+        },
+        ExecutionProduct {
+            title: "Climber".to_owned(),
+            execution: ExecutionConfig {
+                section: "golem".to_owned(),
+                jobs: vec![
+                    job("draft_calls", "Draft calls", false),
+                    job("judge_calls", "Judge calls", false),
+                    job("tool_calls", "Tool-using calls", false),
+                ],
+                settings: vec![
+                    ExecutionSetting {
+                        key: "calls_image".to_owned(),
+                        label: "Image for draft and judge calls".to_owned(),
+                    },
+                    ExecutionSetting {
+                        key: "tools_image".to_owned(),
+                        label: "Image for tool-using calls".to_owned(),
+                    },
+                ],
+            },
+        },
+    ]
+}
+
+fn find_job<'a>(settings: &'a ExecutionSettings, section: &str, key: &str) -> &'a JobSetting {
+    settings
+        .products
+        .iter()
+        .find(|product| product.section == section)
+        .and_then(|product| product.jobs.iter().find(|job| job.key == key))
+        .unwrap_or_else(|| panic!("{section}.{key} is listed"))
+}
+
+fn setting_value(settings: &ExecutionSettings, section: &str, key: &str) -> Option<String> {
+    settings
+        .products
+        .iter()
+        .find(|product| product.section == section)
+        .and_then(|product| product.settings.iter().find(|setting| setting.key == key))
+        .unwrap_or_else(|| panic!("{section}.{key} is listed"))
+        .value
+        .clone()
+}
+
+fn job_change(section: &str, key: &str, provider: Option<&str>) -> SettingChange {
+    SettingChange::Job {
+        section: section.to_owned(),
+        job: key.to_owned(),
+        provider: provider.map(str::to_owned),
+    }
+}
+
+fn text_change(section: &str, key: &str, value: Option<&str>) -> SettingChange {
+    SettingChange::Setting {
+        section: section.to_owned(),
+        key: key.to_owned(),
+        value: value.map(str::to_owned),
+    }
+}
+
 #[test]
 fn a_job_left_on_an_uninstalled_provider_shows_as_not_installed() {
     let fixture = Fixture::new();
@@ -126,14 +212,10 @@ fn a_job_left_on_an_uninstalled_provider_shows_as_not_installed() {
     )
     .unwrap();
 
-    let settings = fixture.execution().load_settings().unwrap();
+    let settings = fixture.execution().load_settings(&products()).unwrap();
 
     assert_eq!(settings.default.as_deref(), Some("local"));
-    let review = settings
-        .jobs
-        .iter()
-        .find(|job| job.product == "whooper" && job.job == "review")
-        .unwrap();
+    let review = find_job(&settings, "whooper", "review");
     assert_eq!(review.provider.as_deref(), Some("gone"));
     assert!(review.editable);
     assert_eq!(review.label, "Reviews");
@@ -153,35 +235,66 @@ fn a_job_left_on_an_uninstalled_provider_shows_as_not_installed() {
     assert_eq!(fake.version.as_deref(), Some("0.1.0"));
     assert!(fake.needs_key);
     assert_eq!(
-        settings.golem_images.calls_image.as_deref(),
+        setting_value(&settings, "golem", "calls_image").as_deref(),
         Some("registry.example/golem-calls:1")
     );
-    assert_eq!(settings.golem_images.tools_image, None);
+    assert_eq!(setting_value(&settings, "golem", "tools_image"), None);
 
-    let jobs: Vec<_> = settings
-        .jobs
+    let listed: Vec<_> = settings
+        .products
         .iter()
-        .map(|job| {
-            (
-                job.product.as_str(),
-                job.job.as_str(),
-                job.label.as_str(),
-                job.editable,
-            )
+        .flat_map(|product| {
+            product.jobs.iter().map(|job| {
+                (
+                    product.title.as_str(),
+                    product.section.as_str(),
+                    job.key.as_str(),
+                    job.label.as_str(),
+                    job.editable,
+                )
+            })
         })
         .collect();
     assert_eq!(
-        jobs,
+        listed,
         [
-            ("whooper", "review", "Reviews", true),
-            ("whooper", "ask", "Asks", false),
-            ("whooper", "swarm", "Swarms", false),
-            ("golem", "draft_calls", "Draft calls", true),
-            ("golem", "judge_calls", "Judge calls", true),
-            ("golem", "tool_calls", "Tool-using calls", true),
-            ("prompting-time", "chats", "Chats", false),
+            ("Prompting Time", "prompting-time", "chats", "Chats", false),
+            ("Reviewer", "whooper", "review", "Reviews", true),
+            ("Reviewer", "whooper", "ask", "Asks", false),
+            ("Reviewer", "whooper", "swarm", "Swarms", false),
+            ("Climber", "golem", "draft_calls", "Draft calls", true),
+            ("Climber", "golem", "judge_calls", "Judge calls", true),
+            ("Climber", "golem", "tool_calls", "Tool-using calls", true),
         ]
     );
+}
+
+#[test]
+fn only_the_products_given_are_listed_and_a_section_once() {
+    let fixture = Fixture::new();
+    let mut given = products();
+    // A second plugin claiming a table already listed is left out rather than shown twice.
+    given.push(ExecutionProduct {
+        title: "Impostor".to_owned(),
+        execution: ExecutionConfig {
+            section: "whooper".to_owned(),
+            jobs: vec![job("review", "Other reviews", false)],
+            settings: Vec::new(),
+        },
+    });
+    let settings = fixture.execution().load_settings(&given).unwrap();
+    let titles: Vec<_> = settings
+        .products
+        .iter()
+        .map(|product| product.title.as_str())
+        .collect();
+    assert_eq!(titles, ["Prompting Time", "Reviewer", "Climber"]);
+
+    let settings = fixture
+        .execution()
+        .load_settings(&[ExecutionProduct::prompting_time()])
+        .unwrap();
+    assert_eq!(settings.products.len(), 1);
 }
 
 #[tokio::test]
@@ -230,7 +343,7 @@ async fn check_stops_a_provider_that_doesnt_answer_within_30_seconds() {
     );
 
     // The screen stays usable: the next call runs as usual.
-    execution.load_settings().unwrap();
+    execution.load_settings(&products()).unwrap();
 }
 
 #[tokio::test]
@@ -388,7 +501,7 @@ async fn installing_over_a_provider_replaces_it_and_a_bad_checksum_leaves_the_ol
         matches!(error, ExecutionError::ChecksumMismatch { ref actual, .. } if *actual == sha256),
         "{error:?}"
     );
-    let settings = execution.load_settings().unwrap();
+    let settings = execution.load_settings(&products()).unwrap();
     assert_eq!(settings.providers.len(), 1);
     assert_eq!(settings.providers[0].version.as_deref(), Some("0.2.0"));
     assert_eq!(fs::read_to_string(fixture.config()).unwrap(), config);
@@ -459,32 +572,29 @@ async fn an_archive_link_pointing_outside_its_folder_is_refused() {
 }
 
 #[tokio::test]
-async fn saving_changes_only_editable_jobs_and_golem_images() {
+async fn saving_changes_only_declared_editable_jobs_and_settings() {
     let fixture = Fixture::new();
     fixture.installed(QUIET);
     let original = "# Where my agents run\ndefault = \"local\"\n\n[providers.fake]\ncommand = \"/somewhere/fake\" # by hand\n\n[whooper]\n# reviews go local for now\nreview = \"local\"\nfoo = 1\n";
     fs::write(fixture.config(), original).unwrap();
     let execution = fixture.execution();
+    let products = products();
 
     let settings = execution
-        .save_settings(&ExecutionSettingsChange {
-            changes: vec![
-                SettingChange::Job {
-                    product: "whooper".to_owned(),
-                    job: "review".to_owned(),
-                    provider: Some("fake".to_owned()),
-                },
-                SettingChange::Job {
-                    product: "golem".to_owned(),
-                    job: "tool_calls".to_owned(),
-                    provider: Some("local".to_owned()),
-                },
-                SettingChange::GolemImage {
-                    image: GolemImage::Calls,
-                    value: Some(" registry.example/golem-calls:1 ".to_owned()),
-                },
-            ],
-        })
+        .save_settings(
+            &products,
+            &ExecutionSettingsChange {
+                changes: vec![
+                    job_change("whooper", "review", Some("fake")),
+                    job_change("golem", "tool_calls", Some("local")),
+                    text_change(
+                        "golem",
+                        "calls_image",
+                        Some(" registry.example/golem-calls:1 "),
+                    ),
+                ],
+            },
+        )
         .await
         .unwrap();
 
@@ -504,47 +614,32 @@ async fn saving_changes_only_editable_jobs_and_golem_images() {
         saved.contains("calls_image = \"registry.example/golem-calls:1\""),
         "{saved}"
     );
-    let review = settings
-        .jobs
-        .iter()
-        .find(|job| job.job == "review")
-        .unwrap();
-    assert_eq!(review.provider.as_deref(), Some("fake"));
+    assert_eq!(
+        find_job(&settings, "whooper", "review").provider.as_deref(),
+        Some("fake")
+    );
 
     let refused = [
-        SettingChange::Job {
-            product: "whooper".to_owned(),
-            job: "ask".to_owned(),
-            provider: Some("fake".to_owned()),
-        },
-        SettingChange::Job {
-            product: "prompting-time".to_owned(),
-            job: "chats".to_owned(),
-            provider: None,
-        },
-        SettingChange::Job {
-            product: "whooper".to_owned(),
-            job: "foo".to_owned(),
-            provider: Some("local".to_owned()),
-        },
-        SettingChange::Job {
-            product: "golem".to_owned(),
-            job: "draft_calls".to_owned(),
-            provider: Some("nowhere".to_owned()),
-        },
+        job_change("whooper", "ask", Some("fake")),
+        job_change("prompting-time", "chats", None),
+        job_change("whooper", "foo", Some("local")),
+        job_change("monopole", "review", Some("local")),
+        job_change("golem", "draft_calls", Some("nowhere")),
         SettingChange::Default(Some("fake\nlocal".to_owned())),
-        SettingChange::GolemImage {
-            image: GolemImage::Tools,
-            value: Some("registry.example/x:1\t".to_owned()),
-        },
+        text_change("golem", "tools_image", Some("registry.example/x:1\t")),
+        text_change("golem", "draft_calls", Some("local")),
+        text_change("whooper", "foo", Some("2")),
     ];
     for change in refused {
         let described = format!("{change:?}");
         let error = execution
-            .save_settings(&ExecutionSettingsChange {
-                // A good change beside a refused one isn't written either.
-                changes: vec![SettingChange::Default(None), change],
-            })
+            .save_settings(
+                &products,
+                &ExecutionSettingsChange {
+                    // A good change beside a refused one isn't written either.
+                    changes: vec![SettingChange::Default(None), change],
+                },
+            )
             .await
             .unwrap_err();
         assert!(
@@ -560,32 +655,89 @@ async fn saving_changes_only_editable_jobs_and_golem_images() {
 
     // Clearing a job lets it fall back to the defaults.
     execution
-        .save_settings(&ExecutionSettingsChange {
-            changes: vec![
-                SettingChange::Default(Some("fake".to_owned())),
-                SettingChange::Job {
-                    product: "whooper".to_owned(),
-                    job: "review".to_owned(),
-                    provider: None,
-                },
-                SettingChange::GolemImage {
-                    image: GolemImage::Calls,
-                    value: Some("  ".to_owned()),
-                },
-            ],
-        })
+        .save_settings(
+            &products,
+            &ExecutionSettingsChange {
+                changes: vec![
+                    SettingChange::Default(Some("fake".to_owned())),
+                    job_change("whooper", "review", None),
+                    text_change("golem", "calls_image", Some("  ")),
+                ],
+            },
+        )
         .await
         .unwrap();
-    let settings = execution.load_settings().unwrap();
+    let settings = execution.load_settings(&products).unwrap();
     assert_eq!(settings.default.as_deref(), Some("fake"));
-    let review = settings
-        .jobs
-        .iter()
-        .find(|job| job.job == "review")
-        .unwrap();
-    assert_eq!(review.provider, None);
-    assert_eq!(settings.golem_images.calls_image, None);
+    assert_eq!(find_job(&settings, "whooper", "review").provider, None);
+    assert_eq!(setting_value(&settings, "golem", "calls_image"), None);
     let saved = fs::read_to_string(fixture.config()).unwrap();
     assert!(saved.contains("foo = 1"), "{saved}");
     assert!(saved.contains("# reviews go local for now"), "{saved}");
+}
+
+#[tokio::test]
+async fn check_passes_the_options_the_provider_reads_from_its_config_table() {
+    let fixture = Fixture::new();
+    let arguments = fixture.path("arguments");
+    let folder = fixture.installed(&format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexit 0\n",
+        arguments.display()
+    ));
+    // The manifest names the options the provider reads, as CoreWeave's names its team.
+    let manifest = folder.join("provider.json");
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    value["options"] = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "team": { "type": "string" },
+            "region": { "type": "string" },
+            "spot": { "type": "boolean" }
+        }
+    });
+    fs::write(&manifest, serde_json::to_vec(&value).unwrap()).unwrap();
+    fs::write(
+        fixture.config(),
+        "[providers.fake]\ncommand = \"/somewhere/fake\"\nteam = \"my-team\"\nspot = true\nunknown = \"x\"\n",
+    )
+    .unwrap();
+
+    fixture.execution().check_provider("fake").await.unwrap();
+
+    assert_eq!(
+        fs::read_to_string(&arguments).unwrap(),
+        "check\n--spot\ntrue\n--team\nmy-team\n"
+    );
+
+    // Without a config table, check runs bare.
+    fs::remove_file(fixture.config()).unwrap();
+    fixture.execution().check_provider("fake").await.unwrap();
+    assert_eq!(fs::read_to_string(&arguments).unwrap(), "check\n");
+}
+
+#[tokio::test]
+async fn an_install_first_clears_what_an_interrupted_install_left_in_staging() {
+    let fixture = Fixture::new();
+    let leftover = fixture.providers().join(".staging/0123-crashed/fake");
+    fs::create_dir_all(&leftover).unwrap();
+    fs::write(leftover.join("provider.json"), "{}").unwrap();
+    let build = fixture.path("build");
+    let folder = fixture.provider_folder(&build, "fake-0.1.0", "fake", "0.1.0", &[1], QUIET);
+    let (archive, sha256) = fixture.archive(&folder, "fake.tar.gz");
+
+    fixture
+        .execution()
+        .install_provider(PluginSource::Archive {
+            path: archive,
+            sha256,
+        })
+        .await
+        .unwrap();
+
+    let staging: Vec<_> = fs::read_dir(fixture.providers().join(".staging"))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert!(staging.is_empty(), "{staging:?}");
 }

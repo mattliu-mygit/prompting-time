@@ -3,7 +3,7 @@ import type { AppApi } from "../app/store";
 import type { PluginActionResult, PluginSnapshot } from "../bridge/types";
 
 /** The plugin half of a fake bridge with no plugins installed, for tests about other things. */
-export function noPlugins(): Pick<AppApi, "listPlugins" | "installPlugin" | "pluginRequest" | "savePluginSettings" | "openUrl" | "openPluginFile" | "pickPluginFolder" | "pickPluginArchive" | "stopPlugin" | "startPlugin" | "readPluginLog" | "updateMenuBar" | "listenToMenuBar"> {
+export function noPlugins(): Pick<AppApi, "listPlugins" | "installPlugin" | "pluginRequest" | "savePluginSettings" | "openUrl" | "openPluginFile" | "pickPluginFolder" | "pickPluginArchive" | "stopPlugin" | "startPlugin" | "readPluginLog" | "updateMenuBar" | "listenToMenuBar" | "loadExecutionSettings" | "saveExecutionSettings" | "installExecutionProvider" | "checkExecutionProvider" | "setExecutionProviderKey" | "pickProviderArchive"> {
   return {
     listPlugins: vi.fn().mockResolvedValue([]),
     installPlugin: vi.fn(),
@@ -18,6 +18,12 @@ export function noPlugins(): Pick<AppApi, "listPlugins" | "installPlugin" | "plu
     readPluginLog: vi.fn().mockResolvedValue({ path: "/synthetic/plugins/whooper.log", text: "", truncated: false }),
     updateMenuBar: vi.fn().mockResolvedValue(undefined),
     listenToMenuBar: vi.fn().mockResolvedValue(() => {}),
+    loadExecutionSettings: vi.fn().mockResolvedValue({ default: null, products: [], providers: [] }),
+    saveExecutionSettings: vi.fn(),
+    installExecutionProvider: vi.fn(),
+    checkExecutionProvider: vi.fn(),
+    setExecutionProviderKey: vi.fn(),
+    pickProviderArchive: vi.fn().mockResolvedValue(null),
   };
 }
 
