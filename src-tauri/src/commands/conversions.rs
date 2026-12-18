@@ -1294,21 +1294,33 @@ impl From<CoreExecutionSettings> for ExecutionSettings {
     fn from(settings: CoreExecutionSettings) -> Self {
         Self {
             default: settings.default,
-            jobs: settings
-                .jobs
+            products: settings
+                .products
                 .into_iter()
-                .map(|job| ExecutionJob {
-                    product: job.product,
-                    job: job.job,
-                    label: job.label,
-                    provider: job.provider,
-                    editable: job.editable,
+                .map(|product| ExecutionProductSettings {
+                    section: product.section,
+                    title: product.title,
+                    jobs: product
+                        .jobs
+                        .into_iter()
+                        .map(|job| ExecutionJob {
+                            key: job.key,
+                            label: job.label,
+                            provider: job.provider,
+                            editable: job.editable,
+                        })
+                        .collect(),
+                    settings: product
+                        .settings
+                        .into_iter()
+                        .map(|setting| ExecutionTextSetting {
+                            key: setting.key,
+                            label: setting.label,
+                            value: setting.value,
+                        })
+                        .collect(),
                 })
                 .collect(),
-            golem_images: GolemImages {
-                calls_image: settings.golem_images.calls_image,
-                tools_image: settings.golem_images.tools_image,
-            },
             providers: settings.providers.into_iter().map(Into::into).collect(),
         }
     }
@@ -1337,23 +1349,23 @@ impl From<SaveExecutionSettingsRequest> for CoreExecutionSettingsChange {
                         CoreSettingChange::Default(provider)
                     }
                     ExecutionSettingChange::Job {
-                        product,
+                        section,
                         job,
                         provider,
                     } => CoreSettingChange::Job {
-                        product,
+                        section,
                         job,
                         provider,
                     },
-                    ExecutionSettingChange::GolemImage { image, value } => {
-                        CoreSettingChange::GolemImage {
-                            image: match image {
-                                GolemImageKind::Calls => CoreGolemImage::Calls,
-                                GolemImageKind::Tools => CoreGolemImage::Tools,
-                            },
-                            value,
-                        }
-                    }
+                    ExecutionSettingChange::Setting {
+                        section,
+                        key,
+                        value,
+                    } => CoreSettingChange::Setting {
+                        section,
+                        key,
+                        value,
+                    },
                 })
                 .collect(),
         }

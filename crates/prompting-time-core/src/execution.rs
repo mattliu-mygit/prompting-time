@@ -1,7 +1,10 @@
-//! Where agent work runs: the jobs of Whooper, Golem, and Prompting Time in eevee's config
-//! (`~/.config/eevee/config.toml`, or the file `$EEVEE_CONFIG` names), and the providers installed
-//! in eevee's providers folder (`~/.local/share/eevee`, or `$EEVEE_PROVIDERS_HOME`), which
-//! Prompting Time installs from a release archive, checks, and gives an API key.
+//! Where agent work runs: the jobs of Prompting Time and of each plugin whose manifest declares an
+//! `execution` block, in eevee's config (`~/.config/eevee/config.toml`, or the file
+//! `$EEVEE_CONFIG` names), and the providers installed in eevee's providers folder
+//! (`~/.local/share/eevee`, or `$EEVEE_PROVIDERS_HOME`), which Prompting Time installs from a
+//! release archive, checks, and gives an API key. Prompting Time keeps no plugin's jobs: each
+//! plugin names its table, jobs, and settings in its manifest, and only Prompting Time's own
+//! `chats` job is declared here.
 //!
 //! Every change loads the config right before it and saves it at once, through eevee's
 //! `Document`, which keeps the file's comments and the keys the Settings screen doesn't know. A
@@ -13,14 +16,17 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
-use eevee_sandbox::config::{CONFIG_VARIABLE, Document};
+use eevee_sandbox::config::{CONFIG_VARIABLE, Config, Document};
 use eevee_sandbox::installed::{self, InstalledProvider};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::watch;
 
 use crate::owned_process::OwnedProcess;
-use crate::plugins::{PluginError, PluginSource, STAGING_DIR, fetch_and_unpack};
+use crate::plugins::{
+    ExecutionConfig, ExecutionJob, Manifest, PluginError, PluginSource, STAGING_DIR,
+    fetch_and_unpack,
+};
 use crate::providers::child_path;
 
 /// How long a provider's `check` or `set-key` may take before Prompting Time stops its process
@@ -30,20 +36,10 @@ pub const CHECK_LIMIT: Duration = Duration::from_secs(30);
 const STDERR_KEEP: usize = 64 * 1024;
 /// The reserved name for a product's own code path.
 const LOCAL: &str = "local";
-/// The product name Golem reads its settings under.
-const GOLEM: &str = "golem";
-
-/// Each job the Settings screen lists: its product's table in the config, its key, its label, and
-/// whether the product can run it on a provider yet.
-const JOBS: [(&str, &str, &str, bool); 7] = [
-    ("whooper", "review", "Reviews", true),
-    ("whooper", "ask", "Asks", false),
-    ("whooper", "swarm", "Swarms", false),
-    (GOLEM, "draft_calls", "Draft calls", true),
-    (GOLEM, "judge_calls", "Judge calls", true),
-    (GOLEM, "tool_calls", "Tool-using calls", true),
-    ("prompting-time", "chats", "Chats", false),
-];
+/// Prompting Time's own table in the config.
+const PROMPTING_TIME: &str = "prompting-time";
+/// eevee's table of providers, which no product's table may be.
+const PROVIDERS: &str = "providers";
 
 /// Where the config and the providers are, and the program that downloads release archives.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -52,6 +48,11 @@ pub struct ExecutionPaths {
     pub providers_dir: PathBuf,
     /// `/usr/bin/curl`, or a fake in tests.
     pub downloader: PathBuf,
+    /// True for the paths eevee's products find from the environment: then every load first runs
+    /// eevee's own loader, `Config::load`, so the screen shows what the products refuse, such as a
+    /// config left only at its old path, `~/.config/execution-providers/config.toml`, rather than
+    /// start a new file the products wouldn't read. False in tests that name their own paths.
+    pub check_like_eevee: bool,
 }
 
 impl ExecutionPaths {
@@ -69,8 +70,55 @@ impl ExecutionPaths {
             config,
             providers_dir,
             downloader: PathBuf::from("/usr/bin/curl"),
+            check_like_eevee: true,
         })
     }
+}
+
+/// A product whose jobs the Settings screen lists: the name it shows and the table, jobs, and
+/// settings the product declares.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExecutionProduct {
+    pub title: String,
+    pub execution: ExecutionConfig,
+}
+
+impl ExecutionProduct {
+    /// Prompting Time's own jobs: its chats, which run on this Mac only for now.
+    pub fn prompting_time() -> Self {
+        Self {
+            title: "Prompting Time".to_owned(),
+            execution: ExecutionConfig {
+                section: PROMPTING_TIME.to_owned(),
+                jobs: vec![ExecutionJob {
+                    key: "chats".to_owned(),
+                    label: "Chats".to_owned(),
+                    local_only: true,
+                }],
+                settings: Vec::new(),
+            },
+        }
+    }
+
+    /// The jobs a plugin's manifest declares, named by its title; None without an `execution`
+    /// block.
+    pub fn from_manifest(manifest: &Manifest) -> Option<Self> {
+        manifest.execution.clone().map(|execution| Self {
+            title: manifest.title.clone(),
+            execution,
+        })
+    }
+}
+
+/// Prompting Time's own product, then each plugin's that declares one, in their order.
+pub fn products<'a>(manifests: impl IntoIterator<Item = &'a Manifest>) -> Vec<ExecutionProduct> {
+    std::iter::once(ExecutionProduct::prompting_time())
+        .chain(
+            manifests
+                .into_iter()
+                .filter_map(ExecutionProduct::from_manifest),
+        )
+        .collect()
 }
 
 /// What the Settings screen shows of where agent work runs.
@@ -78,18 +126,26 @@ impl ExecutionPaths {
 pub struct ExecutionSettings {
     /// The top-level `default`: the provider a job runs on when nothing else names one.
     pub default: Option<String>,
-    pub jobs: Vec<JobSetting>,
-    pub golem_images: GolemImages,
+    /// Each product's jobs and settings, in the order given, each table once.
+    pub products: Vec<ProductSettings>,
     /// The installed providers and any the config names that aren't installed, by name.
     pub providers: Vec<ProviderEntry>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct JobSetting {
+pub struct ProductSettings {
     /// The product's table in the config, such as `whooper`.
-    pub product: String,
-    /// The job's key in it, such as `review`.
-    pub job: String,
+    pub section: String,
+    /// What the screen calls the product: a plugin's title.
+    pub title: String,
+    pub jobs: Vec<JobSetting>,
+    pub settings: Vec<TextSetting>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct JobSetting {
+    /// The job's key in its product's table, such as `review`.
+    pub key: String,
     /// What the screen calls it, such as "Reviews".
     pub label: String,
     /// The provider the job's own key names, `local` included; None falls back to the defaults.
@@ -98,13 +154,12 @@ pub struct JobSetting {
     pub editable: bool,
 }
 
-/// The images Golem's environments start from on a provider.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct GolemImages {
-    /// `[golem] calls_image`, for draft and judge calls.
-    pub calls_image: Option<String>,
-    /// `[golem] tools_image`, for tool-using calls.
-    pub tools_image: Option<String>,
+/// A text setting a product declares, such as the image a job's environment starts from.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TextSetting {
+    pub key: String,
+    pub label: String,
+    pub value: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -132,30 +187,16 @@ pub enum SettingChange {
     /// Sets an editable job's provider, or removes its key for None so it falls back to the
     /// defaults.
     Job {
-        product: String,
+        section: String,
         job: String,
         provider: Option<String>,
     },
-    /// Sets one of Golem's images, or removes it for None or a blank value.
-    GolemImage {
-        image: GolemImage,
+    /// Sets a declared text setting, or removes it for None or a blank value.
+    Setting {
+        section: String,
+        key: String,
         value: Option<String>,
     },
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum GolemImage {
-    Calls,
-    Tools,
-}
-
-impl GolemImage {
-    fn key(self) -> &'static str {
-        match self {
-            GolemImage::Calls => "calls_image",
-            GolemImage::Tools => "tools_image",
-        }
-    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -245,28 +286,58 @@ impl Execution {
         &self.paths
     }
 
-    pub fn load_settings(&self) -> Result<ExecutionSettings, ExecutionError> {
+    /// Each product's jobs and settings as the config says now, and the providers.
+    pub fn load_settings(
+        &self,
+        products: &[ExecutionProduct],
+    ) -> Result<ExecutionSettings, ExecutionError> {
         let document = self.document()?;
         let installed = installed::list(&self.paths.providers_dir);
         let mut providers: BTreeMap<String, ProviderEntry> = installed
             .into_iter()
             .map(|provider| (provider.name.clone(), entry(provider)))
             .collect();
-        let jobs: Vec<JobSetting> = JOBS
-            .iter()
-            .map(|&(product, job, label, editable)| JobSetting {
-                product: product.to_owned(),
-                job: job.to_owned(),
-                label: label.to_owned(),
-                provider: document.job(product, job),
-                editable,
+        let products: Vec<ProductSettings> = listed(products)
+            .into_iter()
+            .map(|product| {
+                let section = &product.execution.section;
+                ProductSettings {
+                    section: section.clone(),
+                    title: product.title.clone(),
+                    jobs: product
+                        .execution
+                        .jobs
+                        .iter()
+                        .map(|job| JobSetting {
+                            key: job.key.clone(),
+                            label: job.label.clone(),
+                            provider: document.job(section, &job.key),
+                            editable: !job.local_only,
+                        })
+                        .collect(),
+                    settings: product
+                        .execution
+                        .settings
+                        .iter()
+                        .map(|setting| TextSetting {
+                            key: setting.key.clone(),
+                            label: setting.label.clone(),
+                            value: document.setting(section, &setting.key),
+                        })
+                        .collect(),
+                }
             })
             .collect();
         let default = document.default_provider();
         let named = provider_tables(&document)
             .into_iter()
             .chain(default.clone())
-            .chain(jobs.iter().filter_map(|job| job.provider.clone()))
+            .chain(
+                products
+                    .iter()
+                    .flat_map(|product| &product.jobs)
+                    .filter_map(|job| job.provider.clone()),
+            )
             .filter(|name| name != LOCAL);
         for name in named {
             providers
@@ -281,24 +352,27 @@ impl Execution {
         }
         Ok(ExecutionSettings {
             default,
-            jobs,
-            golem_images: GolemImages {
-                calls_image: document.setting(GOLEM, GolemImage::Calls.key()),
-                tools_image: document.setting(GOLEM, GolemImage::Tools.key()),
-            },
+            products,
             providers: providers.into_values().collect(),
         })
     }
 
-    /// Makes every change or, when any is refused, none: only `default`, the editable jobs, and
-    /// Golem's images change. A job or the default may name `local`, an installed provider, or one
-    /// the config has a `[providers.<name>]` table for.
+    /// Makes every change or, when any is refused, none: only `default` and the editable jobs and
+    /// settings `products` declare change. A job or the default may name `local`, an installed
+    /// provider, or one the config has a `[providers.<name>]` table for.
     pub async fn save_settings(
         &self,
+        products: &[ExecutionProduct],
         change: &ExecutionSettingsChange,
     ) -> Result<ExecutionSettings, ExecutionError> {
         let _changing = self.changes.lock().await;
         let mut document = self.document()?;
+        let listed = listed(products);
+        let product = |section: &str| {
+            listed
+                .iter()
+                .find(|product| product.execution.section == section)
+        };
         let known: Vec<String> = installed::list(&self.paths.providers_dir)
             .into_iter()
             .map(|provider| provider.name)
@@ -327,31 +401,49 @@ impl Execution {
                     document.set_default(value.as_deref()).map_err(invalid)?;
                 }
                 SettingChange::Job {
-                    product,
+                    section,
                     job,
                     provider: value,
                 } => {
-                    let key = format!("{product}.{job}");
-                    match JOBS.iter().find(|(p, j, ..)| p == product && j == job) {
-                        None => {
-                            return Err(ExecutionError::Invalid(format!(
+                    let key = format!("{section}.{job}");
+                    let declared = product(section)
+                        .and_then(|product| {
+                            product.execution.jobs.iter().find(|item| item.key == *job)
+                        })
+                        .ok_or_else(|| {
+                            ExecutionError::Invalid(format!(
                                 "{key} isn't a job the Settings screen sets."
-                            )));
-                        }
-                        Some((.., label, false)) => {
-                            return Err(ExecutionError::Invalid(format!(
-                                "{label} run locally only for now, so {key} can't change."
-                            )));
-                        }
-                        Some(_) => {}
+                            ))
+                        })?;
+                    if declared.local_only {
+                        return Err(ExecutionError::Invalid(format!(
+                            "{} run locally only for now, so {key} can't change.",
+                            declared.label
+                        )));
                     }
                     let value = provider(&key, value)?;
                     document
-                        .set_job(product, job, value.as_deref())
+                        .set_job(section, job, value.as_deref())
                         .map_err(invalid)?;
                 }
-                SettingChange::GolemImage { image, value } => {
-                    let key = format!("{GOLEM}.{}", image.key());
+                SettingChange::Setting {
+                    section,
+                    key: name,
+                    value,
+                } => {
+                    let key = format!("{section}.{name}");
+                    let declared = product(section).is_some_and(|product| {
+                        product
+                            .execution
+                            .settings
+                            .iter()
+                            .any(|setting| setting.key == *name)
+                    });
+                    if !declared {
+                        return Err(ExecutionError::Invalid(format!(
+                            "{key} isn't a setting the Settings screen sets."
+                        )));
+                    }
                     if let Some(value) = value {
                         plain(&key, value)?;
                     }
@@ -360,7 +452,7 @@ impl Execution {
                         .map(str::trim)
                         .filter(|value| !value.is_empty());
                     document
-                        .set_setting(GOLEM, image.key(), value)
+                        .set_setting(section, name, value)
                         .map_err(invalid)?;
                 }
             }
@@ -368,7 +460,7 @@ impl Execution {
         document
             .save(&self.paths.config)
             .map_err(|error| ExecutionError::Config(error.message))?;
-        self.load_settings()
+        self.load_settings(products)
     }
 
     /// Installs a provider from a release archive or an archive file, refused unless its SHA-256
@@ -383,6 +475,9 @@ impl Execution {
     ) -> Result<ProviderEntry, ExecutionError> {
         let _changing = self.changes.lock().await;
         let staging = self.paths.providers_dir.join(STAGING_DIR);
+        // Installs take turns behind `changes`, so whatever is in staging now is what an install
+        // interrupted by a crash or a forced quit left.
+        clear_folder(&staging)?;
         std::fs::create_dir_all(&staging).map_err(|source| ExecutionError::Io {
             context: format!("could not create {}", staging.display()),
             source,
@@ -432,11 +527,14 @@ impl Execution {
     }
 
     /// Runs `<provider> check`, which says whether the provider can work, such as whether its key
-    /// is accepted. A provider that doesn't answer within the limit is stopped with its process
-    /// group.
+    /// is accepted. The options its config table sets that its manifest's options schema names,
+    /// such as CoreWeave's `team`, follow as `--<option> <value>`, the one-shot form of the
+    /// options `initialize` takes. A provider that doesn't answer within the limit is stopped with
+    /// its process group.
     pub async fn check_provider(&self, name: &str) -> Result<(), ExecutionError> {
         let provider = self.installed(name)?;
-        self.run(&provider, "check", None).await
+        let options = provider_options(&self.document()?, &provider);
+        self.run(&provider, "check", &options, None).await
     }
 
     /// Runs `<provider> set-key` and writes `key`, one line, to its stdin, then closes it. The key
@@ -453,7 +551,7 @@ impl Execution {
             ));
         }
         let provider = self.installed(name)?;
-        self.run(&provider, "set-key", Some(key)).await
+        self.run(&provider, "set-key", &[], Some(key)).await
     }
 
     fn installed(&self, name: &str) -> Result<InstalledProvider, ExecutionError> {
@@ -463,18 +561,20 @@ impl Execution {
             .ok_or_else(|| ExecutionError::NotInstalled(name.to_owned()))
     }
 
-    /// Runs `<provider> <verb>` in its folder within the limit, writing `key` to its stdin when
-    /// given, and returns its last stderr line, with `key` hidden, when it fails.
+    /// Runs `<provider> <verb> <arguments>` in its folder within the limit, writing `key` to its
+    /// stdin when given, and returns its last stderr line, with `key` hidden, when it fails.
     async fn run(
         &self,
         provider: &InstalledProvider,
         verb: &'static str,
+        arguments: &[String],
         key: Option<&str>,
     ) -> Result<(), ExecutionError> {
         let mut command = Command::new(&provider.command[0]);
         command
             .args(&provider.command[1..])
             .arg(verb)
+            .args(arguments)
             .current_dir(&provider.folder)
             .env("PATH", child_path())
             .stdin(if key.is_some() {
@@ -529,8 +629,24 @@ impl Execution {
     }
 
     fn document(&self) -> Result<Document, ExecutionError> {
+        if self.paths.check_like_eevee {
+            Config::load().map_err(|error| ExecutionError::Config(error.message))?;
+        }
         Document::load(&self.paths.config).map_err(|error| ExecutionError::Config(error.message))
     }
+}
+
+/// The products to list: each table once, the first product that claims it, and never eevee's own
+/// `providers` table.
+fn listed(products: &[ExecutionProduct]) -> Vec<&ExecutionProduct> {
+    let mut seen = std::collections::HashSet::new();
+    products
+        .iter()
+        .filter(|product| {
+            product.execution.section != PROVIDERS
+                && seen.insert(product.execution.section.as_str())
+        })
+        .collect()
 }
 
 fn entry(provider: InstalledProvider) -> ProviderEntry {
@@ -556,6 +672,77 @@ fn provider_tables(document: &Document) -> Vec<String> {
             .collect(),
         _ => Vec::new(),
     }
+}
+
+/// The options `provider`'s config table sets that its manifest's options schema names under
+/// `properties`, as `--<option> <value>` in the options' order, for its one-shot commands. Only
+/// strings, numbers, and true or false pass: a table or a list has no one-shot form, and a key that
+/// isn't a plain word could read as something other than a flag.
+fn provider_options(document: &Document, provider: &InstalledProvider) -> Vec<String> {
+    let Ok(table) = document.to_string().parse::<toml::Table>() else {
+        return Vec::new();
+    };
+    let Some(toml::Value::Table(options)) = table
+        .get(PROVIDERS)
+        .and_then(|providers| providers.get(&provider.name))
+    else {
+        return Vec::new();
+    };
+    let named = provider
+        .options_schema
+        .get("properties")
+        .and_then(serde_json::Value::as_object);
+    let mut arguments: Vec<(&String, String)> = options
+        .iter()
+        .filter(|(key, _)| key.as_str() != "command")
+        .filter(|(key, _)| named.is_some_and(|named| named.contains_key(key.as_str())))
+        .filter(|(key, _)| {
+            key.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                && !key.starts_with('-')
+        })
+        .filter_map(|(key, value)| {
+            let value = match value {
+                toml::Value::String(text) => text.clone(),
+                toml::Value::Integer(number) => number.to_string(),
+                toml::Value::Float(number) => number.to_string(),
+                toml::Value::Boolean(flag) => flag.to_string(),
+                _ => return None,
+            };
+            Some((key, value))
+        })
+        .collect();
+    arguments.sort();
+    arguments
+        .into_iter()
+        .flat_map(|(key, value)| [format!("--{key}"), value])
+        .collect()
+}
+
+/// Deletes everything in `folder`, which may not exist.
+fn clear_folder(folder: &Path) -> Result<(), ExecutionError> {
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(ExecutionError::Io {
+                context: format!("could not read {}", folder.display()),
+                source,
+            });
+        }
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let removed = match entry.file_type() {
+            Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(&path),
+            _ => std::fs::remove_file(&path),
+        };
+        removed.map_err(|source| ExecutionError::Io {
+            context: format!("could not clear {}", path.display()),
+            source,
+        })?;
+    }
+    Ok(())
 }
 
 /// Refuses `value` for `key` when it holds a control character, which the config doesn't take.

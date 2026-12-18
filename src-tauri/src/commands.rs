@@ -17,9 +17,9 @@ use prompting_time_core::domain::{
     TimelineEventKind as CoreTimelineEventKind,
 };
 use prompting_time_core::execution::{
-    ExecutionError, ExecutionSettings as CoreExecutionSettings,
-    ExecutionSettingsChange as CoreExecutionSettingsChange, GolemImage as CoreGolemImage,
-    ProviderEntry as CoreProviderEntry, SettingChange as CoreSettingChange,
+    ExecutionError, ExecutionProduct, ExecutionSettings as CoreExecutionSettings,
+    ExecutionSettingsChange as CoreExecutionSettingsChange, ProviderEntry as CoreProviderEntry,
+    SettingChange as CoreSettingChange,
 };
 use prompting_time_core::handoff::HandoffError;
 use prompting_time_core::plugins::{
@@ -568,13 +568,29 @@ pub async fn read_plugin_log(
     Ok(state.plugins()?.read_log(&request.plugin)?.into())
 }
 
+/// The products whose jobs the Settings screen lists: Prompting Time's own, then each installed
+/// plugin whose manifest declares an `execution` block. Without plugins, only Prompting Time's.
+async fn execution_products(state: &AppState) -> Vec<ExecutionProduct> {
+    let manifests = match state.plugins() {
+        Ok(plugins) => plugins
+            .list()
+            .await
+            .into_iter()
+            .map(|plugin| plugin.manifest)
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    prompting_time_core::execution::products(&manifests)
+}
+
 /// Where agent work runs, as eevee's config and providers folder say now.
 #[tauri::command]
 #[specta::specta]
 pub async fn load_execution_settings(
     state: State<'_, Arc<AppState>>,
 ) -> Result<ExecutionSettings, CommandError> {
-    Ok(state.execution()?.load_settings()?.into())
+    let products = execution_products(&state).await;
+    Ok(state.execution()?.load_settings(&products)?.into())
 }
 
 /// Makes every change or none, keeping the config's comments and the keys the screen doesn't
@@ -585,9 +601,10 @@ pub async fn save_execution_settings(
     state: State<'_, Arc<AppState>>,
     request: SaveExecutionSettingsRequest,
 ) -> Result<ExecutionSettings, CommandError> {
+    let products = execution_products(&state).await;
     Ok(state
         .execution()?
-        .save_settings(&request.into())
+        .save_settings(&products, &request.into())
         .await?
         .into())
 }
@@ -1391,8 +1408,8 @@ mod tests {
         let change: SaveExecutionSettingsRequest = serde_json::from_value(serde_json::json!({
             "changes": [
                 { "kind": "default", "provider": null },
-                { "kind": "job", "product": "golem", "job": "draft_calls", "provider": "fake" },
-                { "kind": "golemImage", "image": "tools", "value": "registry.example/t:1" },
+                { "kind": "job", "section": "golem", "job": "draft_calls", "provider": "fake" },
+                { "kind": "setting", "section": "golem", "key": "tools_image", "value": "registry.example/t:1" },
             ]
         }))
         .unwrap();
@@ -1401,16 +1418,155 @@ mod tests {
             [
                 CoreSettingChange::Default(None),
                 CoreSettingChange::Job {
-                    product: "golem".to_owned(),
+                    section: "golem".to_owned(),
                     job: "draft_calls".to_owned(),
                     provider: Some("fake".to_owned()),
                 },
-                CoreSettingChange::GolemImage {
-                    image: CoreGolemImage::Tools,
+                CoreSettingChange::Setting {
+                    section: "golem".to_owned(),
+                    key: "tools_image".to_owned(),
                     value: Some("registry.example/t:1".to_owned()),
                 },
             ]
         );
+    }
+
+    /// The execution commands list Prompting Time's chats and the jobs an installed plugin's
+    /// manifest declares, under its title, and save a declared job to the config.
+    #[tokio::test]
+    async fn execution_commands_list_and_save_the_jobs_installed_plugins_declare() {
+        use std::os::unix::fs::PermissionsExt;
+        use tauri::Manager;
+
+        let temporary = tempfile::tempdir().unwrap();
+        let plugin = temporary.path().join("plugin");
+        std::fs::create_dir_all(plugin.join("bin")).unwrap();
+        std::fs::write(
+            plugin.join("prompting-time-plugin.json"),
+            serde_json::json!({
+                "manifest_version": 1,
+                "name": "fixture-agent",
+                "title": "Fixture agent",
+                "version": "0.1.0",
+                "description": "An invented background agent.",
+                "start": ["bin/fixture-run"],
+                "prerequisites": [],
+                "page": { "entry": "page/index.html", "protocol": 2 },
+                "settings": "settings.json",
+                "actions": [],
+                "execution": {
+                    "section": "fixture",
+                    "jobs": [
+                        { "key": "review", "label": "Reviews" },
+                        { "key": "ask", "label": "Asks", "local_only": true }
+                    ],
+                    "settings": [{ "key": "image", "label": "Image for reviews" }]
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(plugin.join("settings.json"), "{}").unwrap();
+        let run = plugin.join("bin/fixture-run");
+        std::fs::write(&run, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let plugins = prompting_time_core::plugins::PluginHost::new(
+            prompting_time_core::plugins::PluginHostConfig {
+                plugins_dir: temporary.path().join("plugins"),
+                state_home: temporary.path().join("state"),
+                downloader: PathBuf::from("/usr/bin/false"),
+            },
+        )
+        .unwrap();
+        plugins
+            .install(CorePluginSource::Folder { path: plugin })
+            .await
+            .unwrap();
+        let config = temporary.path().join("config.toml");
+        std::fs::write(&config, "# mine\n[fixture]\nfoo = 1\n").unwrap();
+        let execution = prompting_time_core::execution::Execution::new(
+            prompting_time_core::execution::ExecutionPaths {
+                config: config.clone(),
+                providers_dir: temporary.path().join("providers"),
+                downloader: PathBuf::from("/usr/bin/false"),
+                check_like_eevee: false,
+            },
+        );
+        let app = tauri::test::mock_app();
+        app.manage(AppState::for_execution_tests(Some(plugins), execution));
+        let state = || app.state::<Arc<AppState>>();
+
+        let settings = load_execution_settings(state()).await.unwrap();
+        let listed: Vec<_> = settings
+            .products
+            .iter()
+            .map(|product| {
+                (
+                    product.title.as_str(),
+                    product.section.as_str(),
+                    product
+                        .jobs
+                        .iter()
+                        .map(|job| (job.key.as_str(), job.editable))
+                        .collect::<Vec<_>>(),
+                    product
+                        .settings
+                        .iter()
+                        .map(|setting| setting.label.as_str())
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (
+                    "Prompting Time",
+                    "prompting-time",
+                    vec![("chats", false)],
+                    vec![]
+                ),
+                (
+                    "Fixture agent",
+                    "fixture",
+                    vec![("review", true), ("ask", false)],
+                    vec!["Image for reviews"]
+                ),
+            ]
+        );
+
+        let request: SaveExecutionSettingsRequest = serde_json::from_value(serde_json::json!({
+            "changes": [
+                { "kind": "job", "section": "fixture", "job": "review", "provider": "local" },
+                { "kind": "setting", "section": "fixture", "key": "image", "value": "registry.example/r:1" },
+            ]
+        }))
+        .unwrap();
+        let saved = save_execution_settings(state(), request).await.unwrap();
+        assert_eq!(saved.products[1].jobs[0].provider.as_deref(), Some("local"));
+        let text = std::fs::read_to_string(&config).unwrap();
+        assert!(text.starts_with("# mine\n[fixture]\nfoo = 1\n"), "{text}");
+        assert!(text.contains("review = \"local\""), "{text}");
+        assert!(text.contains("image = \"registry.example/r:1\""), "{text}");
+
+        let refused: SaveExecutionSettingsRequest = serde_json::from_value(serde_json::json!({
+            "changes": [{ "kind": "job", "section": "fixture", "job": "ask", "provider": "local" }]
+        }))
+        .unwrap();
+        let error = save_execution_settings(state(), refused).await.unwrap_err();
+        assert_eq!(error.code, "execution-invalid-request");
+
+        let error = check_execution_provider(
+            state(),
+            ExecutionProviderRequest {
+                provider: "missing".to_owned(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "execution-not-installed");
+
+        app.state::<Arc<AppState>>().shutdown().await;
     }
 
     #[test]

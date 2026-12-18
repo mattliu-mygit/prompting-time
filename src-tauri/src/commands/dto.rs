@@ -1197,28 +1197,40 @@ pub enum MenuBarCommand {
     OpenAgent { plugin: String },
     /// The first item under Needs you.
     OpenNeedsYou,
+    /// The Settings screen, from the app menu's Settings… (⌘,).
+    OpenSettings,
 }
 
-/// Where agent work runs: the jobs of the products that read eevee's config and the providers
-/// they can run on.
+/// Where agent work runs: the jobs of Prompting Time and of each plugin that declares an
+/// `execution` block in its manifest, and the providers they can run on.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecutionSettings {
     /// The provider a job runs on when nothing else names one; null runs it locally.
     pub default: Option<String>,
-    pub jobs: Vec<ExecutionJob>,
-    pub golem_images: GolemImages,
+    /// Prompting Time's own jobs first, then each plugin's, each named by its title.
+    pub products: Vec<ExecutionProductSettings>,
     /// The installed providers and any the config names that aren't installed, by name.
     pub providers: Vec<ExecutionProvider>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
-pub struct ExecutionJob {
+pub struct ExecutionProductSettings {
     /// The product's table in the config, such as "whooper".
-    pub product: String,
-    /// The job's key in it, such as "review".
-    pub job: String,
+    pub section: String,
+    /// What the screen calls the product: Prompting Time, or a plugin's title.
+    pub title: String,
+    pub jobs: Vec<ExecutionJob>,
+    /// The text settings the product declares, such as the image a job's environment starts from.
+    pub settings: Vec<ExecutionTextSetting>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionJob {
+    /// The job's key in its product's table, such as "review".
+    pub key: String,
     /// What the screen calls it, such as "Reviews".
     pub label: String,
     /// The provider the job's own key names, "local" included; null falls back to the defaults.
@@ -1229,11 +1241,10 @@ pub struct ExecutionJob {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
-pub struct GolemImages {
-    /// The image for Golem's draft and judge calls on a provider.
-    pub calls_image: Option<String>,
-    /// The image for Golem's tool-using calls on a provider.
-    pub tools_image: Option<String>,
+pub struct ExecutionTextSetting {
+    pub key: String,
+    pub label: String,
+    pub value: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Type)]
@@ -1269,22 +1280,16 @@ pub enum ExecutionSettingChange {
     },
     /// Only a job whose `editable` is true.
     Job {
-        product: String,
+        section: String,
         job: String,
         provider: Option<String>,
     },
-    /// A blank image removes it too.
-    GolemImage {
-        image: GolemImageKind,
+    /// A text setting the product declares; a blank value removes it too.
+    Setting {
+        section: String,
+        key: String,
         value: Option<String>,
     },
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Type)]
-#[serde(rename_all = "camelCase")]
-pub enum GolemImageKind {
-    Calls,
-    Tools,
 }
 
 /// Where a provider comes from: a release archive over HTTPS or an archive file on this Mac,

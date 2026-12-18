@@ -757,6 +757,28 @@ describe("menu bar", () => {
     expect(selectedRow()).toBeUndefined();
   });
 
+  it("opens the Settings screen from the app menu's Settings… and leaves it for a chat", async () => {
+    const { api, choose } = menuBarApi();
+    vi.mocked(api.loadExecutionSettings).mockResolvedValue({
+      default: null,
+      products: [{ section: "prompting-time", title: "Prompting Time", jobs: [{ key: "chats", label: "Chats", provider: null, editable: false }], settings: [] }],
+      providers: [],
+    });
+    renderApp(api);
+    await screen.findByText("Can't review · Docker isn't running");
+
+    choose({ kind: "openSettings" });
+    expect(screen.getByRole("main", { name: "Settings" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeInTheDocument();
+    expect(await screen.findByRole("combobox", { name: "Chats" })).toBeDisabled();
+    expect(api.loadExecutionSettings).toHaveBeenCalledOnce();
+
+    click(screen.getByRole("treeitem", { name: /Auth refactor/ }));
+    await settle();
+    expect(screen.queryByRole("main", { name: "Settings" })).toBeNull();
+    expect(screen.getByRole("heading", { level: 1, name: "Auth refactor" })).toBeInTheDocument();
+  });
+
   it("turns the menu bar extra off and on from the palette, and remembers the choice", async () => {
     const { api, lastRequest } = menuBarApi();
     renderApp(api);

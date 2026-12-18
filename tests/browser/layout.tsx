@@ -2,7 +2,7 @@ import { render } from "@solidjs/web";
 import "solid-ditto/styles.css";
 import { App } from "../../src/app/App";
 import { createAppStore, type AppApi } from "../../src/app/store";
-import type { ConversationSummary } from "../../src/bridge/types";
+import type { ConversationSummary, ExecutionSettings } from "../../src/bridge/types";
 import { chatApproval, chatDiagnostics, chatScenario, chatTimeline, listenToChatEvents } from "./chat-fixture";
 import { composerMessages, composerScenario, steerComposerRun, submitComposerMessage } from "./composer-fixture";
 import { listenToToolEvents, toolEventDetail, toolProvider, toolScenario, toolTimeline } from "./tool-operations-fixture";
@@ -178,6 +178,36 @@ const api: AppApi = {
   // The browser has no menu bar extra.
   updateMenuBar: async () => {},
   listenToMenuBar: async () => () => {},
+  // ⌘, opens the Settings screen over these invented jobs and providers; nothing is saved or run.
+  loadExecutionSettings: async () => fixtureExecution,
+  saveExecutionSettings: async () => fixtureExecution,
+  installExecutionProvider: unsupported,
+  checkExecutionProvider: async () => {},
+  setExecutionProviderKey: async () => {},
+  pickProviderArchive: async () => null,
+};
+
+const fixtureExecution: ExecutionSettings = {
+  default: null,
+  products: [
+    { section: "prompting-time", title: "Prompting Time", jobs: [{ key: "chats", label: "Chats", provider: null, editable: false }], settings: [] },
+    {
+      section: "whooper",
+      title: "Whooper",
+      jobs: [
+        { key: "review", label: "Reviews", provider: "local", editable: true },
+        { key: "ask", label: "Asks", provider: null, editable: false },
+      ],
+      settings: [],
+    },
+    {
+      section: "golem",
+      title: "Golem",
+      jobs: [{ key: "draft_calls", label: "Draft calls", provider: "fake", editable: true }],
+      settings: [{ key: "calls_image", label: "Image for draft and judge calls", value: "registry.example/calls:1" }],
+    },
+  ],
+  providers: [{ name: "fake", title: "Fake Sandboxes", version: "0.1.0", needsKey: true, installed: true }],
 };
 
 const fixtureApi = treeScenario ? {

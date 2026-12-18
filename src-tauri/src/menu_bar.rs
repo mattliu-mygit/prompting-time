@@ -5,12 +5,16 @@
 //! that acts on an agent or opens a screen goes back to the window as a `MenuBarCommand`, which the
 //! window runs as the sidebar would.
 //!
+//! The app menu's Settings… (⌘,) comes back to the window the same way, as `OpenSettings`.
+//!
 //! The icon is a template image: macOS draws it in the menu bar's own color, so it suits light and
 //! dark menu bars, and a dot marks it while an agent fails, is blocked, or can't start.
 
 use std::sync::{Mutex, PoisonError};
 
 use tauri::image::Image;
+#[cfg(target_os = "macos")]
+use tauri::menu::MenuItemKind;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Emitter, Manager};
@@ -22,6 +26,8 @@ pub const MENU_BAR_EVENT: &str = "prompting-time://menu-bar";
 const TRAY_ID: &str = "background-agents";
 const OPEN_ID: &str = "open";
 const QUIT_ID: &str = "quit";
+/// The app menu's Settings… shortcut, macOS's own for an app's settings.
+const SETTINGS_SHORTCUT: &str = "CmdOrCtrl+,";
 /// Black on clear at 36 pixels, which macOS draws 18 points tall: a clock, as in the app's icon.
 const ICON: Image<'static> = tauri::include_image!("icons/menu-bar.png");
 /// The clock with a dot at its top right.
@@ -79,6 +85,35 @@ impl MenuBar {
         }
         Ok(())
     }
+}
+
+/// The app's menu bar: Tauri's default menus, with Settings… (⌘,) after About in the app menu, as
+/// macOS apps place it.
+pub fn app_menu<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
+    let menu = Menu::default(app)?;
+    #[cfg(target_os = "macos")]
+    if let Some(MenuItemKind::Submenu(app_menu)) = menu.items()?.into_iter().next() {
+        // After About and its separator.
+        app_menu.insert_items(
+            &[
+                &MenuItem::with_id(
+                    app,
+                    settings_id(),
+                    "Settings…",
+                    true,
+                    Some(SETTINGS_SHORTCUT),
+                )?,
+                &PredefinedMenuItem::separator(app)?,
+            ],
+            2,
+        )?;
+    }
+    Ok(menu)
+}
+
+/// The Settings… item's ID, which `choice` reads as `OpenSettings`.
+fn settings_id() -> String {
+    command_id(&MenuBarCommand::OpenSettings)
 }
 
 /// Carries out a click on the menu item `id`. Every menu's clicks arrive here, so an ID that is not
@@ -479,6 +514,19 @@ mod tests {
                 assert!(choice(id).is_some(), "{text} does nothing");
             }
         }
+    }
+
+    #[test]
+    fn the_app_menus_settings_item_opens_the_settings_screen() {
+        assert_eq!(SETTINGS_SHORTCUT, "CmdOrCtrl+,");
+        assert_eq!(
+            choice(&settings_id()),
+            Some(Choice::Window(MenuBarCommand::OpenSettings))
+        );
+        assert_eq!(
+            serde_json::to_value(MenuBarCommand::OpenSettings).unwrap(),
+            serde_json::json!({ "kind": "openSettings" })
+        );
     }
 
     #[test]

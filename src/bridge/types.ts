@@ -303,16 +303,24 @@ export type EventDetailSnapshot = {
 };
 
 export type ExecutionJob = {
-	/**  The product's table in the config, such as "whooper". */
-	product: string,
-	/**  The job's key in it, such as "review". */
-	job: string,
+	/**  The job's key in its product's table, such as "review". */
+	key: string,
 	/**  What the screen calls it, such as "Reviews". */
 	label: string,
 	/**  The provider the job's own key names, "local" included; null falls back to the defaults. */
 	provider: string | null,
 	/**  False for a job its product runs only locally for now. */
 	editable: boolean,
+};
+
+export type ExecutionProductSettings = {
+	/**  The product's table in the config, such as "whooper". */
+	section: string,
+	/**  What the screen calls the product: Prompting Time, or a plugin's title. */
+	title: string,
+	jobs: ExecutionJob[],
+	/**  The text settings the product declares, such as the image a job's environment starts from. */
+	settings: ExecutionTextSetting[],
 };
 
 export type ExecutionProvider = {
@@ -334,21 +342,27 @@ export type ExecutionProviderRequest = {
 /**  One change; null removes the key, so a job falls back to the defaults. */
 export type ExecutionSettingChange = { kind: "default"; provider: string | null } | 
 /**  Only a job whose `editable` is true. */
-{ kind: "job"; product: string; job: string; provider: string | null } | 
-/**  A blank image removes it too. */
-{ kind: "golemImage"; image: GolemImageKind; value: string | null };
+{ kind: "job"; section: string; job: string; provider: string | null } | 
+/**  A text setting the product declares; a blank value removes it too. */
+{ kind: "setting"; section: string; key: string; value: string | null };
 
 /**
- *  Where agent work runs: the jobs of the products that read eevee's config and the providers
- *  they can run on.
+ *  Where agent work runs: the jobs of Prompting Time and of each plugin that declares an
+ *  `execution` block in its manifest, and the providers they can run on.
  */
 export type ExecutionSettings = {
 	/**  The provider a job runs on when nothing else names one; null runs it locally. */
 	default: string | null,
-	jobs: ExecutionJob[],
-	golemImages: GolemImages,
+	/**  Prompting Time's own jobs first, then each plugin's, each named by its title. */
+	products: ExecutionProductSettings[],
 	/**  The installed providers and any the config names that aren't installed, by name. */
 	providers: ExecutionProvider[],
+};
+
+export type ExecutionTextSetting = {
+	key: string,
+	label: string,
+	value: string | null,
 };
 
 export type FileChange = {
@@ -361,15 +375,6 @@ export type FileChangeKind = { kind: "add" } | { kind: "delete" } | { kind: "upd
 export type FileSystemAccess = "read" | "write" | "deny";
 
 export type FileSystemPath = { type: "path"; path: string } | { type: "glob_pattern"; pattern: string } | { type: "special"; value: SpecialPath };
-
-export type GolemImageKind = "calls" | "tools";
-
-export type GolemImages = {
-	/**  The image for Golem's draft and judge calls on a provider. */
-	callsImage: string | null,
-	/**  The image for Golem's tool-using calls on a provider. */
-	toolsImage: string | null,
-};
 
 export type InspectProjectRequest = {
 	path: string,
@@ -485,7 +490,9 @@ export type MenuBarCommand =
 /**  The agent's screen. */
 { kind: "openAgent"; plugin: string } | 
 /**  The first item under Needs you. */
-{ kind: "openNeedsYou" };
+{ kind: "openNeedsYou" } | 
+/**  The Settings screen, from the app menu's Settings… (⌘,). */
+{ kind: "openSettings" };
 
 export type MenuBarControl = {
 	action: MenuBarAction,

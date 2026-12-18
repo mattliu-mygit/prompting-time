@@ -16,6 +16,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(command_builder.invoke_handler())
         .manage(menu_bar::MenuBar::default())
+        .menu(menu_bar::app_menu)
         .on_menu_event(|app, event| menu_bar::handle_menu_event(app, event.id().as_ref()))
         .register_asynchronous_uri_scheme_protocol(
             plugin_pages::SCHEME,

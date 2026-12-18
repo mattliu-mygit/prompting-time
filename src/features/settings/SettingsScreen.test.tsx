@@ -1,0 +1,240 @@
+import { fireEvent, screen, waitFor, within } from "@testing-library/dom";
+import { flush } from "solid-js";
+import { describe, expect, it, vi } from "vitest";
+import { BridgeError } from "../../bridge/api";
+import type { ExecutionProvider, ExecutionSettings, InstallExecutionProviderRequest, SaveExecutionSettingsRequest, SetExecutionProviderKeyRequest } from "../../bridge/types";
+import { axeViolations, render } from "../../test/render";
+import { executionFields } from "./executionFields";
+import { SettingsScreen, type ExecutionActions } from "./SettingsScreen";
+
+/** Prompting Time's chats, and two invented plugins that declare jobs as Whooper's and Golem's manifests do. */
+function fixtureExecution(): ExecutionSettings {
+  return {
+    default: null,
+    products: [
+      { section: "prompting-time", title: "Prompting Time", jobs: [{ key: "chats", label: "Chats", provider: null, editable: false }], settings: [] },
+      {
+        section: "whooper",
+        title: "Reviewer",
+        jobs: [
+          { key: "review", label: "Reviews", provider: "local", editable: true },
+          { key: "ask", label: "Asks", provider: null, editable: false },
+          { key: "swarm", label: "Swarms", provider: null, editable: false },
+        ],
+        settings: [],
+      },
+      {
+        section: "golem",
+        title: "Climber",
+        jobs: [
+          { key: "draft_calls", label: "Draft calls", provider: "gone", editable: true },
+          { key: "judge_calls", label: "Judge calls", provider: null, editable: true },
+          { key: "tool_calls", label: "Tool-using calls", provider: null, editable: true },
+        ],
+        settings: [
+          { key: "calls_image", label: "Image for draft and judge calls", value: "registry.example/calls:1" },
+          { key: "tools_image", label: "Image for tool-using calls", value: null },
+        ],
+      },
+    ],
+    providers: [
+      { name: "coreweave", title: "Fake Sandboxes", version: "0.1.0", needsKey: true, installed: true },
+      { name: "gone", title: "gone", version: null, needsKey: false, installed: false },
+    ],
+  };
+}
+
+function renderScreen(settings: ExecutionSettings = fixtureExecution()) {
+  const actions = {
+    loadExecutionSettings: vi.fn(async () => settings),
+    saveExecutionSettings: vi.fn<(request: SaveExecutionSettingsRequest) => Promise<ExecutionSettings>>(async () => settings),
+    installExecutionProvider: vi.fn<(request: InstallExecutionProviderRequest) => Promise<ExecutionProvider>>(async () => settings.providers[0]!),
+    checkExecutionProvider: vi.fn(async () => undefined),
+    setExecutionProviderKey: vi.fn<(request: SetExecutionProviderKeyRequest) => Promise<void>>(async () => undefined),
+    pickProviderArchive: vi.fn(async (): Promise<string | null> => "/synthetic/release/fake-provider.tar.gz"),
+  } satisfies ExecutionActions;
+  render(() => <SettingsScreen actions={actions} />);
+  return actions;
+}
+
+const input = (element: HTMLElement, value: string) => {
+  fireEvent.input(element, { target: { value } });
+  flush();
+};
+
+const choose = (element: HTMLElement, value: string) => {
+  fireEvent.change(element, { target: { value } });
+  flush();
+};
+
+describe("the Settings screen", () => {
+  it("choosing_coreweave_for_reviews_saves_only_that_job", async () => {
+    const actions = renderScreen();
+    const reviews = await screen.findByRole("combobox", { name: "Reviews" });
+    expect(reviews).toHaveValue("local");
+    expect(within(reviews).getAllByRole("option").map((option) => option.textContent)).toEqual(["On this Mac", "Fake Sandboxes"]);
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+
+    choose(reviews, "coreweave");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    flush();
+
+    await waitFor(() => expect(actions.saveExecutionSettings).toHaveBeenCalledOnce());
+    expect(actions.saveExecutionSettings).toHaveBeenCalledWith({ changes: [{ kind: "job", section: "whooper", job: "review", provider: "coreweave" }] });
+    expect(await screen.findByText("Saved.")).toBeInTheDocument();
+    expect(await axeViolations()).toEqual([]);
+  });
+
+  it("asks_swarms_and_chats_say_local_only_for_now_and_cant_change", async () => {
+    renderScreen();
+    for (const [group, label] of [["Reviewer", "Asks"], ["Reviewer", "Swarms"], ["Prompting Time", "Chats"]] as const) {
+      const field = within(await screen.findByRole("group", { name: group })).getByRole("combobox", { name: label });
+      expect(field).toBeDisabled();
+      expect(field).toHaveValue("local");
+      expect(field.closest(".pt-field")).toHaveTextContent("Local only for now");
+    }
+    expect(screen.getByRole("combobox", { name: "Reviews" })).toBeEnabled();
+  });
+
+  it("a_job_on_an_uninstalled_provider_says_not_installed", async () => {
+    renderScreen();
+    const draft = await screen.findByRole("combobox", { name: "Draft calls" });
+    expect(draft).toHaveValue("gone");
+    expect(within(draft).getAllByRole("option").map((option) => option.textContent)).toEqual(["On this Mac", "Fake Sandboxes", "gone (not installed)"]);
+    const judge = screen.getByRole("combobox", { name: "Judge calls" });
+    expect(judge).toHaveValue("");
+    expect(within(judge).getAllByRole("option").map((option) => option.textContent)).toEqual(["Not set", "On this Mac", "Fake Sandboxes"]);
+    expect(draft.closest(".pt-field")).toHaveTextContent("gone is not installed");
+    // The providers list names it too, with no Check or key.
+    const providers = screen.getByRole("region", { name: "Providers" });
+    const row = within(providers).getByText("gone").closest("li")!;
+    expect(row).toHaveTextContent("Not installed");
+    expect(within(row).queryByRole("button", { name: /Check/ })).toBeNull();
+  });
+
+  it("searching_golem_image_shows_only_golems_image_fields", async () => {
+    renderScreen();
+    input(await screen.findByRole("searchbox", { name: "Search settings" }), "climber image");
+    const climber = screen.getByRole("group", { name: "Climber" });
+    expect(within(climber).getAllByRole("textbox").map((field) => field.getAttribute("aria-label") ?? field.closest(".pt-field")?.querySelector("label")?.textContent)).toEqual([
+      "Image for draft and judge calls",
+      "Image for tool-using calls",
+    ]);
+    expect(screen.getByRole("textbox", { name: "Image for draft and judge calls" })).toHaveValue("registry.example/calls:1");
+    expect(screen.queryAllByRole("combobox")).toEqual([]);
+    expect(screen.queryByRole("group", { name: "Reviewer" })).toBeNull();
+    expect(screen.getByText("2 of 9 settings")).toBeInTheDocument();
+  });
+
+  it("set_key_sends_the_key_once_and_clears_the_field", async () => {
+    const actions = renderScreen();
+    const providers = await screen.findByRole("region", { name: "Providers" });
+    const key = within(providers).getByLabelText("Fake Sandboxes API key");
+    expect(key).toHaveAttribute("type", "password");
+    const setKey = within(providers).getByRole("button", { name: "Set key" });
+    expect(setKey).toBeDisabled();
+
+    input(key, "fixture-key-123");
+    fireEvent.click(setKey);
+    flush();
+
+    expect(actions.setExecutionProviderKey).toHaveBeenCalledExactlyOnceWith({ provider: "coreweave", key: "fixture-key-123" });
+    expect(key).toHaveValue("");
+    expect(await within(providers).findByText("Key saved.")).toBeInTheDocument();
+    expect(document.body.innerHTML).not.toContain("fixture-key-123");
+  });
+
+  it("set_key_shows_the_providers_reason_and_still_clears_the_field", async () => {
+    const actions = renderScreen();
+    actions.setExecutionProviderKey.mockRejectedValueOnce(new BridgeError("execution-provider-failed", "Fake Sandboxes's set-key failed: the key ••• was refused.", null));
+    const providers = await screen.findByRole("region", { name: "Providers" });
+    const key = within(providers).getByLabelText("Fake Sandboxes API key");
+    input(key, "fixture-key-456");
+    fireEvent.click(within(providers).getByRole("button", { name: "Set key" }));
+    flush();
+
+    expect(await within(providers).findByText("Fake Sandboxes's set-key failed: the key ••• was refused.")).toBeInTheDocument();
+    expect(key).toHaveValue("");
+    expect(document.body.innerHTML).not.toContain("fixture-key-456");
+  });
+
+  it("check_shows_the_providers_reason_on_failure", async () => {
+    const actions = renderScreen();
+    const providers = await screen.findByRole("region", { name: "Providers" });
+    actions.checkExecutionProvider.mockRejectedValueOnce(new BridgeError("execution-provider-failed", "Fake Sandboxes's check failed: the key was refused: run set-key again.", null));
+    fireEvent.click(within(providers).getByRole("button", { name: "Check Fake Sandboxes" }));
+    flush();
+
+    expect(actions.checkExecutionProvider).toHaveBeenCalledExactlyOnceWith({ provider: "coreweave" });
+    expect(await within(providers).findByText("Fake Sandboxes's check failed: the key was refused: run set-key again.")).toBeInTheDocument();
+
+    fireEvent.click(within(providers).getByRole("button", { name: "Check Fake Sandboxes" }));
+    flush();
+    expect(await within(providers).findByText("Ready.")).toBeInTheDocument();
+  });
+
+  it("installs a provider from a release URL with its SHA-256, then reads the settings again", async () => {
+    const actions = renderScreen();
+    fireEvent.click(await screen.findByRole("button", { name: "Install provider…" }));
+    flush();
+    const dialog = screen.getByRole("alertdialog", { name: "Install a provider" });
+    const install = within(dialog).getByRole("button", { name: "Install" });
+    expect(install).toBeDisabled();
+
+    input(within(dialog).getByRole("textbox", { name: "Release URL or archive file" }), "https://example.test/fake-provider-0.1.0.tar.gz");
+    input(within(dialog).getByRole("textbox", { name: "SHA-256" }), "A".repeat(64));
+    fireEvent.click(install);
+    flush();
+
+    await waitFor(() => expect(actions.installExecutionProvider).toHaveBeenCalledExactlyOnceWith({
+      source: { kind: "release", url: "https://example.test/fake-provider-0.1.0.tar.gz", sha256: "a".repeat(64) },
+    }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(actions.loadExecutionSettings).toHaveBeenCalledTimes(2);
+  });
+
+  it("installs from an archive file the picker chooses, and a refusal stays in the dialog", async () => {
+    const actions = renderScreen();
+    actions.installExecutionProvider.mockRejectedValueOnce(new BridgeError("execution-checksum-mismatch", "The archive's SHA-256 is b…, not the expected a….", null));
+    fireEvent.click(await screen.findByRole("button", { name: "Install provider…" }));
+    flush();
+    const dialog = screen.getByRole("alertdialog", { name: "Install a provider" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Choose file…" }));
+    await waitFor(() => expect(within(dialog).getByRole("textbox", { name: "Release URL or archive file" })).toHaveValue("/synthetic/release/fake-provider.tar.gz"));
+    input(within(dialog).getByRole("textbox", { name: "SHA-256" }), "a".repeat(64));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Install" }));
+    flush();
+
+    expect(await within(dialog).findByText("The archive's SHA-256 is b…, not the expected a….")).toBeInTheDocument();
+    expect(actions.installExecutionProvider).toHaveBeenCalledWith({ source: { kind: "archive", path: "/synthetic/release/fake-provider.tar.gz", sha256: "a".repeat(64) } });
+  });
+
+  it("shows why the settings can't be read, such as a config left at its old path", async () => {
+    const actions = renderScreen();
+    actions.loadExecutionSettings.mockRejectedValueOnce(new BridgeError("execution-config-error", "the eevee config is now ~/.config/eevee/config.toml, but there is none there and one is left at its old path.", "Fix the eevee config file, then try again."));
+    render(() => <SettingsScreen actions={actions} />);
+    expect(await screen.findByText(/one is left at its old path/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Read again" })).toBeInTheDocument();
+  });
+});
+
+describe("executionFields", () => {
+  it("makes a group per product with a choice per job and a text field per setting", () => {
+    const fields = executionFields(fixtureExecution());
+    expect(fields.map((field) => field.title)).toEqual(["Prompting Time", "Reviewer", "Climber"]);
+    const climber = fields[2]!;
+    expect(climber.kind).toBe("group");
+    if (climber.kind !== "group") return;
+    expect(climber.fields.map((field) => [field.kind, field.path, field.title])).toEqual([
+      ["choice", ["golem", "draft_calls"], "Draft calls"],
+      ["choice", ["golem", "judge_calls"], "Judge calls"],
+      ["choice", ["golem", "tool_calls"], "Tool-using calls"],
+      ["text", ["golem", "calls_image"], "Image for draft and judge calls"],
+      ["text", ["golem", "tools_image"], "Image for tool-using calls"],
+    ]);
+    const draft = climber.fields[0]!;
+    expect(draft.kind === "choice" && draft.options).toEqual(["local", "coreweave", "gone"]);
+    const judge = climber.fields[1]!;
+    expect(judge.kind === "choice" && judge.options).toEqual(["local", "coreweave"]);
+  });
+});
