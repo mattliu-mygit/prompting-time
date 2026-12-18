@@ -7,16 +7,20 @@
 //! `chats` job is declared here.
 //!
 //! Every change loads the config right before it and saves it at once, through eevee's
-//! `Document`, which keeps the file's comments and the keys the Settings screen doesn't know. A
-//! provider's key goes once to `<provider> set-key` on its stdin; Prompting Time keeps no copy.
+//! `Document`, which keeps the file's comments and the keys the Settings screen doesn't know.
+//! Check speaks eevee's contract through eevee-sandbox's client, as a job does. A provider whose
+//! manifest says it needs a key gets it once on the stdin of `<provider> set-key`, which the
+//! manifest, not the contract, defines; Prompting Time keeps no copy.
 
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use eevee_sandbox::client::Provider;
 use eevee_sandbox::config::{CONFIG_VARIABLE, Config, Document};
+use eevee_sandbox::error::ErrorKind;
 use eevee_sandbox::installed::{self, InstalledProvider, PROVIDERS_VARIABLE};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
@@ -29,9 +33,9 @@ use crate::plugins::{
 };
 use crate::providers::child_path;
 
-/// How long a provider's `check` or `set-key` may take before Prompting Time stops its process
-/// group and says it didn't answer: the 60 seconds eevee's contract gives a provider to answer
-/// `check` ("How long a provider has to answer"), so a provider slow enough for jobs passes here.
+/// How long a provider's `initialize` and `check` together, or its `set-key`, may take before
+/// Prompting Time says it didn't answer and stops it: the 60 seconds eevee's contract gives a
+/// provider to answer `initialize` or `check` ("How long a provider has to answer").
 pub const CHECK_LIMIT: Duration = Duration::from_secs(60);
 /// The end of a provider's stderr Prompting Time keeps, which holds its reason for failing.
 const STDERR_KEEP: usize = 64 * 1024;
@@ -251,12 +255,14 @@ pub enum ExecutionError {
     Manifest(String),
     #[error("no provider named {0} is installed")]
     NotInstalled(String),
-    /// The provider's `check` or `set-key` ran past its limit, so its process group was stopped.
-    /// `provider` is its title.
+    /// The provider's `check` or `set-key` ran past its limit, so it was stopped: `set-key`'s
+    /// process group at once, a `check`'s provider through eevee's client. `provider` is its
+    /// title.
     #[error("{provider} didn't answer within {}", duration_words(*limit))]
     NoAnswer { provider: String, limit: Duration },
-    /// The provider's `check` or `set-key` exited unsuccessfully; `reason` is its last stderr
-    /// line, with any key in it replaced by •••. `provider` is its title.
+    /// The provider's `check` failed, `reason` being the contract's error message, or its
+    /// `set-key` exited unsuccessfully, `reason` being its last stderr line with any key in it
+    /// replaced by •••. `provider` is its title.
     #[error("{provider}'s {command} failed: {reason}")]
     Failed {
         provider: String,
@@ -309,7 +315,8 @@ impl Execution {
         }
     }
 
-    /// The limit for a provider's `check` and `set-key`, `CHECK_LIMIT` unless a test shortens it.
+    /// The limit for a provider's `initialize` and `check`, and its `set-key`, `CHECK_LIMIT`
+    /// unless a test shortens it.
     pub fn with_check_limit(mut self, limit: Duration) -> Self {
         self.check_limit = limit;
         self
@@ -427,9 +434,16 @@ impl Execution {
         };
         let installed = installed::list(&self.paths.providers_dir);
         let tables = provider_tables(&document);
-        // eevee finds a provider only through its `[providers.<name>]` table, so a job set to an
-        // installed provider without one, as an install that couldn't write the config leaves,
-        // gets the command the provider's manifest names, as an install writes it.
+        // The providers whose `[providers.<name>]` table names a command eevee reads.
+        let commanded: Vec<String> = tables
+            .iter()
+            .filter(|name| matches!(document.provider_command(name), Ok(Some(_))))
+            .cloned()
+            .collect();
+        // eevee runs a provider only through the command its `[providers.<name>]` table names, so
+        // a job set to an installed provider without one, whether it has no table, as an install
+        // that couldn't write the config leaves, or a table of options only, gets the command the
+        // provider's manifest names, as an install writes it.
         let mut commands: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut provider = |key: &str,
                             value: &Option<String>|
@@ -439,13 +453,18 @@ impl Execution {
             };
             plain(key, value)?;
             let value = value.trim();
-            if value == LOCAL || tables.iter().any(|name| name == value) {
+            if value == LOCAL || commanded.iter().any(|name| name == value) {
                 return Ok(Some(value.to_owned()));
             }
             match installed.iter().find(|provider| provider.name == value) {
                 Some(provider) => {
                     commands.insert(provider.name.clone(), provider.command.clone());
                     Ok(Some(value.to_owned()))
+                }
+                None if tables.iter().any(|name| name == value) => {
+                    Err(ExecutionError::Invalid(format!(
+                        "{key} can't run on {value}: it isn't installed, and its [providers.{value}] table in the config names no command eevee can run."
+                    )))
                 }
                 None => Err(ExecutionError::Invalid(format!(
                     "{key} can't run on {value}: no provider by that name is installed or in the config."
@@ -605,45 +624,61 @@ impl Execution {
         Ok(entry(provider, &document))
     }
 
-    /// Runs `<provider> check`, which says whether the provider can work, such as whether its key
-    /// is accepted. It runs the command a job on the provider runs, as eevee-sandbox reads it
-    /// from the config's `[providers.<name>]` table, so a table naming another program than an
-    /// installed provider's manifest checks that program, and one naming a program that isn't
-    /// there fails; only an installed provider without a table runs its manifest's command, in
-    /// its folder. The options its config table sets follow as `--<option> <value>`, the one-shot
-    /// form of the options `initialize` takes: for an installed provider, those its manifest's
-    /// options schema names, such as CoreWeave's `team`; for one set up by hand, which has no
-    /// manifest to name them, every option, as eevee's `initialize` gets them. A provider that
-    /// doesn't answer within the limit is stopped with its process group.
+    /// Asks the provider, through eevee's client, whether it can work, such as whether its key
+    /// is accepted: it starts the program a job on the provider runs as `<command> serve`,
+    /// initializes it with its config table's options, as eevee's `provider_for` gives a job's
+    /// provider them, and calls the contract's `check`. The program is the one eevee-sandbox
+    /// reads from the config's `[providers.<name>]` table, so a table naming another program than
+    /// an installed provider's manifest checks that program, and one naming a program that isn't
+    /// there fails; only an installed provider without a table runs its manifest's command. Both
+    /// calls together get the limit, eevee's 60 seconds for `initialize` or `check`; past it the
+    /// check says the provider didn't answer, and the client closes the provider's stdin and
+    /// kills it 5 seconds later if it hasn't exited.
     pub async fn check_provider(&self, name: &str) -> Result<(), ExecutionError> {
         let document = self.document()?;
-        let installed = self.installed(name).ok();
-        let none = serde_json::Map::new();
-        let named = installed.as_ref().map(|provider| {
-            provider
-                .options_schema
-                .get("properties")
-                .and_then(serde_json::Value::as_object)
-                .unwrap_or(&none)
+        let program = program(&document, name, self.installed(name).ok())?;
+        let options = provider_options(&document, name);
+        let limit = self.check_limit;
+        let started = Instant::now();
+        let command = program.command;
+        let check = tokio::task::spawn_blocking(move || {
+            let path = child_path().to_string_lossy().into_owned();
+            let provider = Provider::spawn(&command, &options, &[("PATH".to_owned(), path)])?;
+            provider.check_within(limit.saturating_sub(started.elapsed()))
         });
-        let options = provider_options(&document, name, named);
-        let program = program(&document, name, installed)?;
-        self.run(
-            &program.title,
-            &program.command,
-            program.folder.as_deref(),
-            "check",
-            &options,
-            None,
-        )
-        .await
+        let no_answer = || ExecutionError::NoAnswer {
+            provider: program.title.clone(),
+            limit,
+        };
+        // A provider that hangs in `initialize`, whose own deadline is eevee's 60 seconds, is left
+        // to the client, which stops it then.
+        let Ok(answer) = tokio::time::timeout(limit, check).await else {
+            return Err(no_answer());
+        };
+        let answer = answer.map_err(|error| ExecutionError::Io {
+            context: format!("could not check {}", program.title),
+            source: io::Error::other(error),
+        })?;
+        match answer {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind == ErrorKind::NoResponse && started.elapsed() >= limit => {
+                Err(no_answer())
+            }
+            Err(error) => Err(ExecutionError::Failed {
+                provider: program.title.clone(),
+                command: "check",
+                reason: error.message,
+            }),
+        }
     }
 
     /// Runs `<provider> set-key` and writes `key`, one line, to its stdin, then closes it. The key
     /// is never an argument, never written anywhere else, and never in an error: a failure carries
-    /// the provider's last stderr line with the key replaced by •••. It goes only to the program
-    /// a job on the provider runs, found as `check_provider` finds it, so a provider that keeps
-    /// its key beside its own program keeps it where jobs read it.
+    /// the provider's last stderr line with the key replaced by •••. eevee's contract has no
+    /// `set-key`; a provider's manifest says it takes one with `needs_key`, so only an installed
+    /// provider whose manifest says so gets a key, and any other is refused. It goes only to the
+    /// program a job on the provider runs, found as `check_provider` finds it, so a provider
+    /// that keeps its key beside its own program keeps it where jobs read it.
     pub async fn set_provider_key(&self, name: &str, key: &str) -> Result<(), ExecutionError> {
         let key = key.trim();
         if key.is_empty() {
@@ -654,14 +689,22 @@ impl Execution {
                 "A key is one line, without tabs or other control characters.".to_owned(),
             ));
         }
+        let installed = self.installed(name).ok();
+        if !installed
+            .as_ref()
+            .is_some_and(|provider| provider.needs_key)
+        {
+            return Err(ExecutionError::Invalid(format!(
+                "{name} doesn't take a key: only an installed provider whose provider.json sets needs_key does."
+            )));
+        }
         let document = self.document()?;
-        let program = program(&document, name, self.installed(name).ok())?;
+        let program = program(&document, name, installed)?;
         self.run(
             &program.title,
             &program.command,
             program.folder.as_deref(),
             "set-key",
-            &[],
             Some(key),
         )
         .await
@@ -674,7 +717,7 @@ impl Execution {
             .ok_or_else(|| ExecutionError::NotInstalled(name.to_owned()))
     }
 
-    /// Runs `<program> <verb> <arguments>`, in `folder` when given, within the limit, writing
+    /// Runs `<program> <verb>`, in `folder` when given, within the limit, writing
     /// `key` to its stdin when given, and returns its last stderr line, with `key` hidden, when it
     /// fails. `title` names the provider in errors.
     async fn run(
@@ -683,14 +726,12 @@ impl Execution {
         program: &[String],
         folder: Option<&Path>,
         verb: &'static str,
-        arguments: &[String],
         key: Option<&str>,
     ) -> Result<(), ExecutionError> {
         let mut command = Command::new(&program[0]);
         command
             .args(&program[1..])
             .arg(verb)
-            .args(arguments)
             .env("PATH", child_path())
             .stdin(if key.is_some() {
                 Stdio::piped()
@@ -809,7 +850,7 @@ struct Program {
     /// The provider's title for an installed provider, else its name.
     title: String,
     command: Vec<String>,
-    /// The folder it runs in: an installed provider's, when its manifest's command runs.
+    /// The folder `set-key` runs in: an installed provider's, when its manifest's command runs.
     folder: Option<PathBuf>,
 }
 
@@ -894,44 +935,40 @@ fn runnable(command: &[String]) -> bool {
     }
 }
 
-/// The options the config table of the provider `name` sets, as `--<option> <value>` in the
-/// options' order, for its one-shot commands: those `named` lists, an installed provider's
-/// manifest's options schema's `properties`, or every one for `None`, a provider set up by hand.
-/// Only strings, numbers, and true or false pass: a table or a list has no one-shot form, and a
-/// key that isn't a plain word could read as something other than a flag.
-fn provider_options(
-    document: &Document,
-    name: &str,
-    named: Option<&serde_json::Map<String, serde_json::Value>>,
-) -> Vec<String> {
-    let Some(options) = provider_table(document, name) else {
-        return Vec::new();
-    };
-    let mut arguments: Vec<(&String, String)> = options
-        .iter()
-        .filter(|(key, _)| key.as_str() != "command")
-        .filter(|(key, _)| named.is_none_or(|named| named.contains_key(key.as_str())))
-        .filter(|(key, _)| {
-            key.chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-                && !key.starts_with('-')
-        })
-        .filter_map(|(key, value)| {
-            let value = match value {
-                toml::Value::String(text) => text.clone(),
-                toml::Value::Integer(number) => number.to_string(),
-                toml::Value::Float(number) => number.to_string(),
-                toml::Value::Boolean(flag) => flag.to_string(),
-                _ => return None,
-            };
-            Some((key, value))
-        })
-        .collect();
-    arguments.sort();
-    arguments
-        .into_iter()
-        .flat_map(|(key, value)| [format!("--{key}"), value])
-        .collect()
+/// The options eevee's `initialize` gives the provider `name`: its config table without
+/// `command`, as JSON, as eevee-sandbox's `provider_for` reads them for a job; none without a
+/// table.
+fn provider_options(document: &Document, name: &str) -> serde_json::Value {
+    serde_json::Value::Object(
+        provider_table(document, name)
+            .unwrap_or_default()
+            .iter()
+            .filter(|(key, _)| key.as_str() != "command")
+            .map(|(key, value)| (key.clone(), json(value)))
+            .collect(),
+    )
+}
+
+/// A TOML value as JSON, as eevee-sandbox's config reads it: dates and times become their TOML
+/// text.
+fn json(value: &toml::Value) -> serde_json::Value {
+    use serde_json::Value as Json;
+    match value {
+        toml::Value::String(text) => Json::String(text.clone()),
+        toml::Value::Integer(number) => Json::from(*number),
+        toml::Value::Float(number) => {
+            serde_json::Number::from_f64(*number).map_or(Json::Null, Json::Number)
+        }
+        toml::Value::Boolean(flag) => Json::Bool(*flag),
+        toml::Value::Datetime(when) => Json::String(when.to_string()),
+        toml::Value::Array(items) => Json::Array(items.iter().map(json).collect()),
+        toml::Value::Table(table) => Json::Object(
+            table
+                .iter()
+                .map(|(key, value)| (key.clone(), json(value)))
+                .collect(),
+        ),
+    }
 }
 
 /// Deletes everything in `folder`, which may not exist.
