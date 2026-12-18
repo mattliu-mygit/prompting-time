@@ -261,7 +261,7 @@ export function AgentsConfirmation(props: { store: AppStore }) {
   const [open, setOpen] = createSignal(agentsScenario === "confirm" || agentsScenario === "mentions");
   return (
     <Show when={open()}>
-      <ConfirmActionDialog plugin={plugin} action="submit" args={["fixture-run"]} actions={props.store.pluginActions} onClose={() => setOpen(false)} />
+      <ConfirmActionDialog plugin={plugin} action="submit" args={["fixture-run"]} actions={props.store.pluginActions} onClose={() => setOpen(false)} onRunFailed={() => {}} />
     </Show>
   );
 }

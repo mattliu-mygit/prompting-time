@@ -17,6 +17,8 @@ type Props = {
   theme: ThemeMode;
   actions: PluginActions;
   onPluginFilesChange(listener: (change: PluginFilesChange) => void): () => void;
+  /** Shows a notice when a confirmed action fails after its confirmation closed, even once this page is gone. */
+  onNotice(text: string): void;
 };
 
 type Confirmation = { action: string; args: readonly string[]; resolve(outcome: ConfirmOutcome): void };
@@ -40,7 +42,8 @@ export function PluginPage(props: Props) {
     post: (message) => frame?.contentWindow?.postMessage(message, "*"),
     confirm: (action, args) => new Promise((resolve, reject) => {
       if (untrack(confirmation)) {
-        reject(new Error("Another action is waiting for your confirmation."));
+        // The confirmation holds its place until its run for real ends, though it closed as the user confirmed.
+        reject(new Error("Another action is waiting for your confirmation or still running."));
         return;
       }
       setConfirmation({ action, args, resolve });
@@ -85,6 +88,7 @@ export function PluginPage(props: Props) {
             action={current.action}
             args={current.args}
             actions={props.actions}
+            onRunFailed={(text) => props.onNotice(text)}
             onClose={(outcome) => {
               setConfirmation(null);
               current.resolve(outcome);
