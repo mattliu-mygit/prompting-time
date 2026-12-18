@@ -122,7 +122,7 @@
           "not": { "enum": ["providers", "default"] }
         },
         "jobs": {
-          "description": "The jobs whose provider the screen chooses: local, this Mac, or an installed provider. Keys are unique among the jobs and settings.",
+          "description": "The jobs whose provider the screen chooses: local (this Mac), an installed provider, or one the config sets up by hand. Keys are unique among the jobs and settings.",
           "type": "array",
           "minItems": 1,
           "items": {
