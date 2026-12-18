@@ -33,9 +33,10 @@ use crate::plugins::{
 };
 use crate::providers::child_path;
 
-/// How long a provider's `initialize` and `check` together, or its `set-key`, may take before
-/// Prompting Time says it didn't answer and stops it: the 60 seconds eevee's contract gives a
-/// provider to answer `initialize` or `check` ("How long a provider has to answer").
+/// How long a provider's `initialize`, its `check`, each on its own, or its `set-key` may take
+/// before Prompting Time says it didn't answer and stops it: the 60 seconds eevee's contract
+/// gives a provider to answer `initialize` and, again, `check` ("How long a provider has to
+/// answer").
 pub const CHECK_LIMIT: Duration = Duration::from_secs(60);
 /// The end of a provider's stderr Prompting Time keeps, which holds its reason for failing.
 const STDERR_KEEP: usize = 64 * 1024;
@@ -43,8 +44,6 @@ const STDERR_KEEP: usize = 64 * 1024;
 const LOCAL: &str = "local";
 /// Prompting Time's own table in the config.
 const PROMPTING_TIME: &str = "prompting-time";
-/// eevee's table of providers, which no product's table may be.
-const PROVIDERS: &str = "providers";
 
 /// Where the config and the providers are, and the program that downloads release archives.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -255,11 +254,16 @@ pub enum ExecutionError {
     Manifest(String),
     #[error("no provider named {0} is installed")]
     NotInstalled(String),
-    /// The provider's `check` or `set-key` ran past its limit, so it was stopped: `set-key`'s
-    /// process group at once, a `check`'s provider through eevee's client. `provider` is its
-    /// title.
-    #[error("{provider} didn't answer within {}", duration_words(*limit))]
-    NoAnswer { provider: String, limit: Duration },
+    /// The provider's `initialize` or `check`, during a check, or its `set-key` ran past its
+    /// limit, so it was stopped: `set-key`'s process group at once, a check's provider through
+    /// eevee's client. `provider` is its title, and `step` the request or command it didn't
+    /// answer.
+    #[error("{provider} didn't answer {step} within {}", duration_words(*limit))]
+    NoAnswer {
+        provider: String,
+        step: &'static str,
+        limit: Duration,
+    },
     /// The provider's `check` failed, `reason` being the contract's error message, or its
     /// `set-key` exited unsuccessfully, `reason` being its last stderr line with any key in it
     /// replaced by •••. `provider` is its title.
@@ -380,7 +384,9 @@ impl Execution {
             })
             .collect();
         let default = document.default_provider();
-        let named = provider_tables(&document)
+        let named = document
+            .provider_names()
+            .unwrap_or_default()
             .into_iter()
             .chain(default.clone())
             .chain(
@@ -433,7 +439,7 @@ impl Execution {
                 .find(|product| product.execution.section == section)
         };
         let installed = installed::list(&self.paths.providers_dir);
-        let tables = provider_tables(&document);
+        let tables = document.provider_names().unwrap_or_default();
         // The providers whose `[providers.<name>]` table names a command eevee reads.
         let commanded: Vec<String> = tables
             .iter()
@@ -596,24 +602,27 @@ impl Execution {
             )));
         }
         let target = self.paths.providers_dir.join(&provider.name);
-        swap_into_place(&unpacked.folder, &target)?;
-        let provider =
-            installed::read(&target).map_err(|error| ExecutionError::Manifest(error.message))?;
+        // The config is read, and the command checked, before the swap, so a config that can't
+        // be read or a command it would refuse leaves the installed provider as it was.
         let mut document = self.document()?;
         // A command set by hand, such as a development build's, stays: jobs keep running it, and
         // the provider's row says the config runs another program. Only a table without a
-        // command, or one an earlier install wrote into this folder, gets the new command.
-        let set_by_hand = provider_table(&document, &provider.name)
-            .is_some_and(|table| table.contains_key("command"))
-            && !document
-                .provider_command(&provider.name)
-                .ok()
-                .flatten()
-                .is_some_and(|command| inside(&command[0], &target));
+        // command eevee reads, which runs nothing, or one an earlier install wrote into this
+        // folder, gets the new command.
+        let set_by_hand = document
+            .provider_command(&provider.name)
+            .ok()
+            .flatten()
+            .is_some_and(|command| !inside(&command[0], &target));
         if !set_by_hand {
             document
-                .set_provider_command(&provider.name, &provider.command)
+                .set_provider_command(&provider.name, &moved(&provider, &target)?)
                 .map_err(invalid)?;
+        }
+        swap_into_place(&unpacked.folder, &target)?;
+        let provider =
+            installed::read(&target).map_err(|error| ExecutionError::Manifest(error.message))?;
+        if !set_by_hand {
             document.save(&self.paths.config).map_err(|error| {
                 ExecutionError::Config(format!(
                     "{} is installed, but its command couldn't be written to the config: {}",
@@ -630,45 +639,62 @@ impl Execution {
     /// provider them, and calls the contract's `check`. The program is the one eevee-sandbox
     /// reads from the config's `[providers.<name>]` table, so a table naming another program than
     /// an installed provider's manifest checks that program, and one naming a program that isn't
-    /// there fails; only an installed provider without a table runs its manifest's command. Both
-    /// calls together get the limit, eevee's 60 seconds for `initialize` or `check`; past it the
-    /// check says the provider didn't answer, and the client closes the provider's stdin and
-    /// kills it 5 seconds later if it hasn't exited.
+    /// there fails; only an installed provider without a table runs its manifest's command. As
+    /// eevee does, `initialize` and `check` each get the limit, eevee's 60 seconds; past either,
+    /// the check says which one the provider didn't answer, and the client closes the provider's
+    /// stdin and kills it 5 seconds later if it hasn't exited.
     pub async fn check_provider(&self, name: &str) -> Result<(), ExecutionError> {
         let document = self.document()?;
         let program = program(&document, name, self.installed(name).ok())?;
-        let options = provider_options(&document, name);
+        let options = document
+            .provider_options(name)
+            .map_err(|error| ExecutionError::Config(error.message))?
+            .unwrap_or_else(|| serde_json::json!({}));
         let limit = self.check_limit;
-        let started = Instant::now();
         let command = program.command;
-        let check = tokio::task::spawn_blocking(move || {
-            let path = child_path().to_string_lossy().into_owned();
-            let provider = Provider::spawn(&command, &options, &[("PATH".to_owned(), path)])?;
-            provider.check_within(limit.saturating_sub(started.elapsed()))
-        });
-        let no_answer = || ExecutionError::NoAnswer {
+        let no_answer = |step| ExecutionError::NoAnswer {
             provider: program.title.clone(),
+            step,
             limit,
         };
-        // A provider that hangs in `initialize`, whose own deadline is eevee's 60 seconds, is left
-        // to the client, which stops it then.
-        let Ok(answer) = tokio::time::timeout(limit, check).await else {
-            return Err(no_answer());
+        let failed = |error: eevee_sandbox::error::Error| ExecutionError::Failed {
+            provider: program.title.clone(),
+            command: "check",
+            reason: error.message,
         };
-        let answer = answer.map_err(|error| ExecutionError::Io {
+        let joined = |error: tokio::task::JoinError| ExecutionError::Io {
             context: format!("could not check {}", program.title),
             source: io::Error::other(error),
-        })?;
+        };
+        // A provider that exits early fails its request with `no_response` too, which is a
+        // failure, not a request left unanswered.
+        let timed_out = |error: &eevee_sandbox::error::Error, since: Instant| {
+            error.kind == ErrorKind::NoResponse && since.elapsed() >= limit
+        };
+        let started_at = Instant::now();
+        let start = tokio::task::spawn_blocking(move || {
+            let path = child_path().to_string_lossy().into_owned();
+            Provider::spawn(&command, &options, &[("PATH".to_owned(), path)])
+        });
+        // eevee's client gives `initialize` its own 60 seconds and then stops the provider; this
+        // limit is the same but for tests, and a provider that answers after it is stopped when
+        // the client returns it here, dropped.
+        let Ok(started) = tokio::time::timeout(limit, start).await else {
+            return Err(no_answer("initialize"));
+        };
+        let provider = match started.map_err(joined)? {
+            Ok(provider) => provider,
+            Err(error) if timed_out(&error, started_at) => return Err(no_answer("initialize")),
+            Err(error) => return Err(failed(error)),
+        };
+        let checked_at = Instant::now();
+        let answer = tokio::task::spawn_blocking(move || provider.check_within(limit))
+            .await
+            .map_err(joined)?;
         match answer {
             Ok(()) => Ok(()),
-            Err(error) if error.kind == ErrorKind::NoResponse && started.elapsed() >= limit => {
-                Err(no_answer())
-            }
-            Err(error) => Err(ExecutionError::Failed {
-                provider: program.title.clone(),
-                command: "check",
-                reason: error.message,
-            }),
+            Err(error) if timed_out(&error, checked_at) => Err(no_answer("check")),
+            Err(error) => Err(failed(error)),
         }
     }
 
@@ -766,6 +792,7 @@ impl Execution {
             let _ = process.terminate().await;
             return Err(ExecutionError::NoAnswer {
                 provider: title.to_owned(),
+                step: verb,
                 limit: self.check_limit,
             });
         };
@@ -815,33 +842,6 @@ fn entry(provider: InstalledProvider, document: &Document) -> ProviderEntry {
         needs_key: provider.needs_key,
         installed: true,
         configured: false,
-    }
-}
-
-/// The names of the config's `[providers.<name>]` tables.
-fn provider_tables(document: &Document) -> Vec<String> {
-    let Ok(table) = document.to_string().parse::<toml::Table>() else {
-        return Vec::new();
-    };
-    match table.get("providers") {
-        Some(toml::Value::Table(providers)) => providers
-            .iter()
-            .filter(|(_, provider)| provider.is_table())
-            .map(|(name, _)| name.clone())
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// The config's `[providers.<name>]` table.
-fn provider_table(document: &Document, name: &str) -> Option<toml::Table> {
-    let mut table = document.to_string().parse::<toml::Table>().ok()?;
-    match table.remove(PROVIDERS)? {
-        toml::Value::Table(mut providers) => match providers.remove(name)? {
-            toml::Value::Table(provider) => Some(provider),
-            _ => None,
-        },
-        _ => None,
     }
 }
 
@@ -935,40 +935,24 @@ fn runnable(command: &[String]) -> bool {
     }
 }
 
-/// The options eevee's `initialize` gives the provider `name`: its config table without
-/// `command`, as JSON, as eevee-sandbox's `provider_for` reads them for a job; none without a
-/// table.
-fn provider_options(document: &Document, name: &str) -> serde_json::Value {
-    serde_json::Value::Object(
-        provider_table(document, name)
-            .unwrap_or_default()
-            .iter()
-            .filter(|(key, _)| key.as_str() != "command")
-            .map(|(key, value)| (key.clone(), json(value)))
-            .collect(),
-    )
-}
-
-/// A TOML value as JSON, as eevee-sandbox's config reads it: dates and times become their TOML
-/// text.
-fn json(value: &toml::Value) -> serde_json::Value {
-    use serde_json::Value as Json;
-    match value {
-        toml::Value::String(text) => Json::String(text.clone()),
-        toml::Value::Integer(number) => Json::from(*number),
-        toml::Value::Float(number) => {
-            serde_json::Number::from_f64(*number).map_or(Json::Null, Json::Number)
-        }
-        toml::Value::Boolean(flag) => Json::Bool(*flag),
-        toml::Value::Datetime(when) => Json::String(when.to_string()),
-        toml::Value::Array(items) => Json::Array(items.iter().map(json).collect()),
-        toml::Value::Table(table) => Json::Object(
-            table
-                .iter()
-                .map(|(key, value)| (key.clone(), json(value)))
-                .collect(),
-        ),
-    }
+/// `provider`'s command once its folder is swapped into `target`: its program, an absolute path
+/// in its unpacked folder, at the same place in `target`, as `installed::read` gives it there.
+fn moved(provider: &InstalledProvider, target: &Path) -> Result<Vec<String>, ExecutionError> {
+    let program = Path::new(&provider.command[0])
+        .strip_prefix(&provider.folder)
+        .map_err(|_| {
+            ExecutionError::Manifest(format!(
+                "{}'s command names a program outside its folder.",
+                provider.name
+            ))
+        })?;
+    let target = std::path::absolute(target).map_err(|source| ExecutionError::Io {
+        context: format!("could not resolve {}", target.display()),
+        source,
+    })?;
+    let mut command = provider.command.clone();
+    command[0] = target.join(program).to_string_lossy().into_owned();
+    Ok(command)
 }
 
 /// Deletes everything in `folder`, which may not exist.
