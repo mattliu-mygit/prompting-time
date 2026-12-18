@@ -382,11 +382,11 @@ async fn check_stops_a_provider_that_doesnt_answer_within_60_seconds() {
 
     assert!(started.elapsed() < Duration::from_secs(10));
     assert!(
-        matches!(error, ExecutionError::NoAnswer { .. }),
+        matches!(error, ExecutionError::NoAnswer { step: "check", .. }),
         "{error:?}"
     );
     assert!(
-        error.to_string().contains("didn't answer within"),
+        error.to_string().contains("didn't answer check within"),
         "{error}"
     );
     let pid: u32 = fs::read_to_string(&pid_file)
@@ -403,16 +403,63 @@ async fn check_stops_a_provider_that_doesnt_answer_within_60_seconds() {
     // The screen shows the full limit's words.
     let message = ExecutionError::NoAnswer {
         provider: "fake".to_owned(),
+        step: "check",
         limit: CHECK_LIMIT,
     }
     .to_string();
     assert!(
-        message.contains("didn't answer within 60 seconds"),
+        message.contains("didn't answer check within 60 seconds"),
         "{message}"
     );
 
     // The screen stays usable: the next call runs as usual.
     execution.load_settings(&products()).unwrap();
+}
+
+/// A stand-in provider that takes `initialize_delay` to answer `initialize`, then runs
+/// `on_check` for each `check`, as `contract_provider`'s does.
+fn slow_provider(initialize_delay: &str, on_check: &str) -> String {
+    contract_provider(None, on_check).replace(
+        "      printf '%s\\n' \"$line\" >> '/dev/null'\n",
+        &format!("      printf '%s\\n' \"$line\" >> '/dev/null'\n      sleep {initialize_delay}\n"),
+    )
+}
+
+#[tokio::test]
+async fn check_gives_initialize_and_check_each_the_contracts_limit() {
+    // eevee gives each request its own limit, so neither counts against the other: a provider
+    // that takes most of the limit for each works for jobs and passes Check.
+    let fixture = Fixture::new();
+    fixture.installed(&slow_provider("1.4", &format!("sleep 1.4; {READY}")));
+    let execution = fixture.execution().with_check_limit(Duration::from_secs(2));
+    let started = Instant::now();
+    execution.check_provider("fake").await.unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(2800));
+}
+
+#[tokio::test]
+async fn check_says_which_request_the_provider_didnt_answer() {
+    let fixture = Fixture::new();
+    // It answers `initialize` after the limit, and is stopped once it does.
+    fixture.installed(&slow_provider("3", READY));
+    let execution = fixture.execution().with_check_limit(Duration::from_secs(1));
+    let started = Instant::now();
+    let error = execution.check_provider("fake").await.unwrap_err();
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(
+        matches!(
+            error,
+            ExecutionError::NoAnswer {
+                step: "initialize",
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "Fake Cloud didn't answer initialize within 1 second"
+    );
 }
 
 #[tokio::test]
@@ -615,6 +662,57 @@ async fn installing_over_a_provider_replaces_it_and_a_bad_checksum_leaves_the_ol
             .await,
         Err(ExecutionError::Invalid(_))
     ));
+}
+
+#[tokio::test]
+async fn an_install_with_a_config_it_cant_read_leaves_the_old_provider() {
+    let fixture = Fixture::new();
+    let build = fixture.path("build");
+    let execution = fixture.execution();
+    let first = fixture.provider_folder(&build, "fake-0.1.0", "fake", "0.1.0", &[1], QUIET);
+    let (archive, sha256) = fixture.archive(&first, "fake-0.1.0.tar.gz");
+    execution
+        .install_provider(PluginSource::Archive {
+            path: archive,
+            sha256,
+        })
+        .await
+        .unwrap();
+    let installed = fixture.providers().join("fake");
+    let manifest = fs::read_to_string(installed.join("provider.json")).unwrap();
+
+    // The config stops parsing; installing 0.2.0 fails and leaves 0.1.0 and the config as they were.
+    fs::write(fixture.config(), "[whooper\n").unwrap();
+    let second = fixture.provider_folder(&build, "fake-0.2.0", "fake", "0.2.0", &[1], QUIET);
+    let (archive, sha256) = fixture.archive(&second, "fake-0.2.0.tar.gz");
+    let error = execution
+        .install_provider(PluginSource::Archive {
+            path: archive.clone(),
+            sha256: sha256.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ExecutionError::Config(_)), "{error:?}");
+    assert_eq!(
+        fs::read_to_string(installed.join("provider.json")).unwrap(),
+        manifest
+    );
+    assert_eq!(fs::read_to_string(fixture.config()).unwrap(), "[whooper\n");
+    let staging: Vec<_> = fs::read_dir(fixture.providers().join(".staging"))
+        .map(|entries| entries.flatten().collect())
+        .unwrap_or_default();
+    assert!(staging.is_empty(), "nothing is left in the staging folder");
+
+    // A first install, with nothing to leave, installs nothing either.
+    fs::remove_dir_all(&installed).unwrap();
+    execution
+        .install_provider(PluginSource::Archive {
+            path: archive,
+            sha256,
+        })
+        .await
+        .unwrap_err();
+    assert!(!installed.exists());
 }
 
 #[tokio::test]

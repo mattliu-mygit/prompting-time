@@ -1398,10 +1398,14 @@ mod tests {
     fn execution_errors_read_as_sentences_and_a_key_request_hides_its_key() {
         let error = CommandError::from(ExecutionError::NoAnswer {
             provider: "Fake Cloud".to_owned(),
+            step: "check",
             limit: prompting_time_core::execution::CHECK_LIMIT,
         });
         assert_eq!(error.code, "execution-no-answer");
-        assert_eq!(error.message, "Fake Cloud didn't answer within 60 seconds.");
+        assert_eq!(
+            error.message,
+            "Fake Cloud didn't answer check within 60 seconds."
+        );
         let error = CommandError::from(ExecutionError::Failed {
             provider: "Fake Cloud".to_owned(),
             command: "set-key",
