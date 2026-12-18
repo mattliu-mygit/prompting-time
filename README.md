@@ -406,7 +406,11 @@ checks, starts, and stops them, and the window shows them.
   text for the confirmation, and runs the action for real only with the fingerprint the user
   confirmed, as `--expect <hex>`. Exit 13 means the request changed, so the confirmation shows the
   new one and asks again; any other refusal shows the exit code and what the plugin printed on
-  stderr. Settings are saved through the `save-settings` action, which checks them.
+  stderr. While the confirmed action runs, the confirmation shows the step it last reported, such
+  as "Committing fix 2 of 4…", in place of "Sending…": every action gets
+  `PROMPTING_TIME_PROGRESS`, a file to write that step to, which Prompting Time reads every 250 ms
+  and removes when the action ends. Settings are saved through the `save-settings` action, which
+  checks them.
 - **State.** A plugin keeps its state in `$XDG_STATE_HOME/<name>` (default
   `~/.local/state/<name>`). Prompting Time passes its `XDG_STATE_HOME` to plugin commands, watches
   that folder, and sends the window a `pluginChanged` event naming the files that changed.

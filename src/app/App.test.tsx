@@ -980,7 +980,7 @@ describe("status format 2", () => {
     const confirm = within(dialog).getByRole("button", { name: "Delete run" });
     await waitFor(() => expect(confirm).toBeEnabled());
     fireEvent.click(confirm);
-    await waitFor(() => expect(pluginRequest).toHaveBeenCalledWith({ plugin: "fixture-runs", action: "delete", args: ["--item", "run-74c91b1d"], confirmedFingerprint: fingerprint }));
+    await waitFor(() => expect(pluginRequest).toHaveBeenCalledWith({ plugin: "fixture-runs", action: "delete", args: ["--item", "run-74c91b1d"], confirmedFingerprint: fingerprint }, expect.any(Function)));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
   });
 
@@ -1294,7 +1294,7 @@ describe("status format 2", () => {
     fireEvent.click(confirm);
     await settle();
     await settle();
-    expect(pluginRequest).toHaveBeenCalledWith({ plugin: "fixture-runs", action: "delete", args: ["--item", "run-74c91b1d"], confirmedFingerprint: fingerprint });
+    expect(pluginRequest).toHaveBeenCalledWith({ plugin: "fixture-runs", action: "delete", args: ["--item", "run-74c91b1d"], confirmedFingerprint: fingerprint }, expect.any(Function));
     expect(page.posted).toHaveBeenLastCalledWith({ version: 2, type: "result", reply_to: 3, json: "deleted\n" }, "*");
 
     // Cancelling runs nothing for real and tells the page.

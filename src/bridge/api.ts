@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open, type OpenDialogOptions } from "@tauri-apps/plugin-dialog";
 import type {
@@ -259,8 +259,9 @@ export function installPlugin(request: InstallPluginRequest): Promise<PluginSnap
   return call("install_plugin", { request });
 }
 
-export function pluginRequest(request: PluginActionRequest): Promise<PluginActionResult> {
-  return call("plugin_request", { request });
+/** Runs a plugin's action; `onProgress` gets each step the action writes to its progress file while it runs. */
+export function pluginRequest(request: PluginActionRequest, onProgress?: (step: string) => void): Promise<PluginActionResult> {
+  return call("plugin_request", { request, progress: new Channel<string>(onProgress) });
 }
 
 export function savePluginSettings(request: SavePluginSettingsRequest): Promise<PluginActionResult> {

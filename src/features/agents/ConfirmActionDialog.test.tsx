@@ -12,7 +12,7 @@ const preview = (fingerprint: string, event = "APPROVE") => actionResult({ stdou
 
 /** Renders the confirmation for the fixture's submit of run-1, answering requests in order. */
 function renderConfirmation(...answers: PluginActionResult[]) {
-  const pluginRequest = vi.fn<(request: PluginActionRequest) => Promise<PluginActionResult>>();
+  const pluginRequest = vi.fn<(request: PluginActionRequest, onProgress?: (step: string) => void) => Promise<PluginActionResult>>();
   for (const answer of answers) pluginRequest.mockResolvedValueOnce(answer);
   const onClose = vi.fn();
   render(() => (
@@ -53,6 +53,29 @@ describe("confirming a plugin action", () => {
 
     await waitFor(() => expect(onClose).toHaveBeenCalledExactlyOnceWith({ stage: "run", result: posted }));
     expect(pluginRequest.mock.calls.map(([sent]) => sent)).toEqual([call(null), call(first)]);
+  });
+
+  it("shows each step the run for real reports in place of Sending, then closes when it ran", async () => {
+    const posted = actionResult({ stdout: "posted the review\n" });
+    let report: ((step: string) => void) | undefined;
+    let finish: (result: PluginActionResult) => void = () => {};
+    const { pluginRequest, onClose } = renderConfirmation(preview(first));
+    pluginRequest.mockImplementationOnce((_sent, onProgress) => {
+      report = onProgress;
+      return new Promise((resolve) => (finish = resolve));
+    });
+    const confirm = await screen.findByRole("button", { name: "Submit review" });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    fireEvent.click(confirm);
+
+    expect(await screen.findByText("Sending…")).toHaveAttribute("role", "status");
+    report?.("Committing fix 1 of 2");
+    expect(await screen.findByText("Committing fix 1 of 2…")).toHaveAttribute("role", "status");
+    report?.("Committing fix 2 of 2.");
+    expect(await screen.findByText("Committing fix 2 of 2…")).toBeInTheDocument();
+    expect(screen.queryByText("Sending…")).not.toBeInTheDocument();
+    finish(posted);
+    await waitFor(() => expect(onClose).toHaveBeenCalledExactlyOnceWith({ stage: "run", result: posted }));
   });
 
   it("shows the new request and asks again when it changed after the preview (exit 13)", async () => {

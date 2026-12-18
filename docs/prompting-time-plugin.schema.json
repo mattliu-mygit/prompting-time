@@ -121,7 +121,7 @@
           "name": { "$ref": "#/$defs/id" },
           "title": { "type": "string" },
           "description": { "type": "string" },
-          "command": { "description": "A path and its fixed arguments; Prompting Time adds the rest, such as a run ID.", "$ref": "#/$defs/command" },
+          "command": { "description": "A path and its fixed arguments; Prompting Time adds the rest, such as a run ID. The command may report its current step by writing one line to the file PROMPTING_TIME_PROGRESS names, as docs/plugin-contract.md describes.", "$ref": "#/$defs/command" },
           "confirm": {
             "description": "Prompting Time runs the action only after the user confirms what it will do, as docs/plugin-contract.md describes; for an action that acts outside this Mac, such as posting to GitHub. An action name with a meaning of its own may not be marked confirm.",
             "type": "boolean"

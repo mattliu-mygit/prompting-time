@@ -45,10 +45,17 @@ export function ConfirmActionDialog(props: Props) {
   const action = plugin.actions.find((item) => item.name === name);
   const title = action?.title ?? name;
   const [step, setStep] = createSignal<Step>({ kind: "previewing", note: null });
+  /** The last step the run for real reported, such as "Committing fix 2 of 4"; null before one arrives. */
+  const [progress, setProgress] = createSignal<string | null>(null);
   let active = true;
 
   function request(confirmedFingerprint: string | null) {
-    return props.actions.pluginRequest({ plugin: plugin.name, action: name, args: [...untrack(() => props.args)], confirmedFingerprint });
+    const sent = { plugin: plugin.name, action: name, args: [...untrack(() => props.args)], confirmedFingerprint };
+    // Only the run for real shows its steps; the preview's take no time worth showing.
+    if (confirmedFingerprint === null) return props.actions.pluginRequest(sent);
+    return props.actions.pluginRequest(sent, (text) => {
+      if (active) setProgress(text);
+    });
   }
 
   function stop(stage: "preview" | "run", result: PluginActionResult) {
@@ -83,6 +90,7 @@ export function ConfirmActionDialog(props: Props) {
   async function confirm() {
     const current = step();
     if (current.kind !== "ready") return;
+    setProgress(null);
     setStep({ ...current, kind: "running" });
     let result: PluginActionResult;
     try {
@@ -141,7 +149,7 @@ export function ConfirmActionDialog(props: Props) {
             <p>{plugin.title} will send exactly this:</p>
             <pre class="plugin-preview" tabindex="0" aria-label="What it will send">{ready().preview}</pre>
             <p class="plugin-note">If it changes before it is sent, nothing is sent and you see the new version.</p>
-            <Show when={ready().kind === "running"}><p role="status">Sending…</p></Show>
+            <Show when={ready().kind === "running"}><p role="status">{`${progress()?.replace(/[.…]+$/, "") ?? "Sending"}…`}</p></Show>
           </>
         )}
       </Show>

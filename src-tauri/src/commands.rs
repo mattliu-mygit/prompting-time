@@ -45,6 +45,7 @@ use prompting_time_core::workspace::{
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::State;
+use tauri::ipc::Channel;
 use uuid::Uuid;
 
 use crate::menu_bar::MenuBar;
@@ -487,14 +488,25 @@ pub async fn list_plugins(
 }
 
 /// Runs one of a plugin's actions to its end. A failure the plugin reports, such as a refused
-/// submit, comes back as its exit code and stderr rather than as an error.
+/// submit, comes back as its exit code and stderr rather than as an error. Each new line the action
+/// writes to its progress file, such as "Committing fix 2 of 4", goes to `progress` while it runs,
+/// so only the caller that started this run sees it.
 #[tauri::command]
 #[specta::specta]
 pub async fn plugin_request(
     state: State<'_, Arc<AppState>>,
     request: PluginActionRequest,
+    progress: Channel<String>,
 ) -> Result<PluginActionResult, CommandError> {
-    Ok(state.plugins()?.run_action(request.into()).await?.into())
+    let report = |line| {
+        // A window that went away no longer needs the step.
+        let _ = progress.send(line);
+    };
+    Ok(state
+        .plugins()?
+        .run_action_with_progress(request.into(), &report)
+        .await?
+        .into())
 }
 
 /// Opens an image or PDF in the plugin's state folder in the Mac's default app for it, such as
