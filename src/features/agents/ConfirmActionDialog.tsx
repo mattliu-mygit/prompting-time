@@ -20,6 +20,13 @@ type Props = {
    * line. It hears this even once the dialog's host is gone, since the run went on without it.
    */
   onRunFailed(notice: string): void;
+  /**
+   * The run for real's latest step, in words for a notice that name the plugin and the action, such
+   * as "Whooper · Submit review: Committing fix 2 of 4…", or "…: Sending…" before its first step;
+   * null once the run ended, so its notice comes down. `run` tells the plugin's actions apart, so a
+   * host takes down only this run's notice. It hears this even once the dialog's host is gone.
+   */
+  onProgress(run: string, notice: string | null): void;
   /** Whether the dialog is hidden while the confirmed request runs in the background. */
   onSending?(sending: boolean): void;
 };
@@ -56,7 +63,8 @@ const sending = new Set<string>();
  * only when the user confirms, with the fingerprint of the request shown. The dialog closes as the
  * user confirms and the run goes on in the background. A request that changed since (exit 13) is
  * shown again for a new confirmation; a preview's refusal shows the exit code and the plugin's own
- * words, and a run's failure goes to `onRunFailed` for a notice.
+ * words. While the run goes on, its steps go to `onProgress` for a notice, and its failure to
+ * `onRunFailed`.
  */
 export function ConfirmActionDialog(props: Props) {
   const plugin = untrack(() => props.plugin);
@@ -68,8 +76,17 @@ export function ConfirmActionDialog(props: Props) {
   const named = `${plugin.title} · ${title}`;
   let active = true;
 
+  /** Whether the run for real is going, so a step that arrives after it ended shows nothing. */
+  let running = false;
+
   function request(confirmedFingerprint: string | null) {
-    return props.actions.pluginRequest({ plugin: plugin.name, action: name, args: [...untrack(() => props.args)], confirmedFingerprint });
+    const sent = { plugin: plugin.name, action: name, args: [...untrack(() => props.args)], confirmedFingerprint };
+    // Only the run for real shows its steps; the preview's take no time worth showing.
+    if (confirmedFingerprint === null) return props.actions.pluginRequest(sent);
+    // The dialog closed as the user confirmed, so each step goes to a notice, even once its host is gone.
+    return props.actions.pluginRequest(sent, (text) => {
+      if (running) props.onProgress(key, `${named}: ${text.replace(/[.…]+$/, "")}…`);
+    });
   }
 
   function stop(stage: "preview", result: PluginActionResult) {
@@ -112,6 +129,8 @@ export function ConfirmActionDialog(props: Props) {
     sending.add(key);
     setStep({ kind: "sending" });
     props.onSending?.(true);
+    running = true;
+    props.onProgress(key, `${named}: Sending…`);
     let outcome: { stage: "run"; result: PluginActionResult } | { stage: "run"; error: string };
     try {
       outcome = { stage: "run", result: await request(current.fingerprint) };
@@ -119,6 +138,8 @@ export function ConfirmActionDialog(props: Props) {
       outcome = { stage: "run", error: messageFor(reason) };
     } finally {
       sending.delete(key);
+      running = false;
+      props.onProgress(key, null);
     }
     const changed = "result" in outcome && outcome.result.exitCode === CHANGED;
     if (active && changed) {

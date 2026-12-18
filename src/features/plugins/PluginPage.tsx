@@ -19,6 +19,8 @@ type Props = {
   onPluginFilesChange(listener: (change: PluginFilesChange) => void): () => void;
   /** Shows a notice when a confirmed action fails after its confirmation closed, even once this page is gone. */
   onNotice(text: string): void;
+  /** Shows a confirmed action's latest step in a notice while it runs, and takes it down when it ends, as `ConfirmActionDialog`'s `onProgress`. */
+  onProgress(run: string, text: string | null): void;
 };
 
 type Confirmation = { action: string; args: readonly string[]; resolve(outcome: ConfirmOutcome): void };
@@ -89,6 +91,7 @@ export function PluginPage(props: Props) {
             args={current.args}
             actions={props.actions}
             onRunFailed={(text) => props.onNotice(text)}
+            onProgress={(run, text) => props.onProgress(run, text)}
             onClose={(outcome) => {
               setConfirmation(null);
               current.resolve(outcome);

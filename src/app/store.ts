@@ -93,7 +93,8 @@ export type AppApi = {
   loadRunAudit(request: { conversationId: string; runId: string }): Promise<RunAuditDetailSnapshot>;
   listPlugins(): Promise<PluginSnapshot[]>;
   installPlugin(request: InstallPluginRequest): Promise<PluginSnapshot>;
-  pluginRequest(request: PluginActionRequest): Promise<PluginActionResult>;
+  /** Runs a plugin's action; `onProgress` gets each step the action reports while it runs, such as "Committing fix 2 of 4". */
+  pluginRequest(request: PluginActionRequest, onProgress?: (step: string) => void): Promise<PluginActionResult>;
   savePluginSettings(request: SavePluginSettingsRequest): Promise<PluginActionResult>;
   /** Opens an https URL in the user's browser, for a plugin's page that may open it. */
   openUrl(url: string): Promise<void>;

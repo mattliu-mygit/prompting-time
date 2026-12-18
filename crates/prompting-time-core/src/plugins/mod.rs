@@ -8,7 +8,8 @@
 //!
 //! Beyond the manifest (`docs/prompting-time-plugin.schema.json`), PT relies on the conventions in
 //! `docs/plugin-contract.md`: the state folder, the run lock, the action names with a meaning of
-//! their own, `--item`, and the `--print` and `--expect` flags of a confirm action.
+//! their own, `--item`, the progress file, and the `--print` and `--expect` flags of a confirm
+//! action.
 
 mod install;
 pub mod manifest;
@@ -384,12 +385,26 @@ impl PluginHost {
     /// runs past its time limit (`Action::time_limit`) is killed with its process group and returns
     /// `TimedOut`.
     pub async fn run_action(&self, request: ActionRequest) -> Result<ActionOutput, PluginError> {
-        let _running = self.inner.lock_actions(&request.plugin).await?;
-        self.run_action_locked(request).await
+        self.run_action_with_progress(request, &|_| {}).await
     }
 
-    /// `run_action` for a caller that holds the plugin's action lock.
-    async fn run_action_locked(&self, request: ActionRequest) -> Result<ActionOutput, PluginError> {
+    /// `run_action`, passing `report` each new line the action writes to its progress file
+    /// (`PROMPTING_TIME_PROGRESS`), in order, while it runs.
+    pub async fn run_action_with_progress(
+        &self,
+        request: ActionRequest,
+        report: &(dyn Fn(String) + Sync),
+    ) -> Result<ActionOutput, PluginError> {
+        let _running = self.inner.lock_actions(&request.plugin).await?;
+        self.run_action_locked(request, report).await
+    }
+
+    /// `run_action_with_progress` for a caller that holds the plugin's action lock.
+    async fn run_action_locked(
+        &self,
+        request: ActionRequest,
+        report: &(dyn Fn(String) + Sync),
+    ) -> Result<ActionOutput, PluginError> {
         // Read under the lock: an install may have replaced the plugin while the caller waited.
         let installed = self.inner.installed(&request.plugin)?;
         let action = installed
@@ -454,7 +469,7 @@ impl PluginHost {
             .then(|| UnlimitedRun::begin(&self.inner, &request.plugin, &action.name));
         let finished = self
             .inner
-            .run_command(&installed.folder, &action, args)
+            .run_command(&installed.folder, &action, args, report)
             .await?;
         let output = ActionOutput {
             exit_code: finished.status.code(),
@@ -557,12 +572,15 @@ impl PluginHost {
         // The check after a save runs get-settings, so it holds the lock as the save does.
         let _running = self.inner.lock_actions(plugin).await?;
         let output = self
-            .run_action_locked(ActionRequest {
-                plugin: plugin.to_owned(),
-                action: SAVE_SETTINGS_ACTION.to_owned(),
-                args: vec![Value::Object(values).to_string()],
-                confirmed_fingerprint: None,
-            })
+            .run_action_locked(
+                ActionRequest {
+                    plugin: plugin.to_owned(),
+                    action: SAVE_SETTINGS_ACTION.to_owned(),
+                    args: vec![Value::Object(values).to_string()],
+                    confirmed_fingerprint: None,
+                },
+                &|_| {},
+            )
             .await?;
         if output.exit_code == Some(0) {
             let installed = self.inner.installed(plugin)?;
@@ -858,7 +876,7 @@ impl Inner {
             .action(GET_SETTINGS_ACTION)
             .expect("a manifest whose prerequisites depend on settings has get-settings");
         let finished = self
-            .run_command(&installed.folder, action, Vec::new())
+            .run_command(&installed.folder, action, Vec::new(), &|_| {})
             .await
             .map_err(|error| error.to_string())?;
         if !finished.status.success() {
@@ -876,24 +894,35 @@ impl Inner {
     }
 
     /// Runs `action`'s command (a path in `folder` and its fixed arguments), then `extra`, and kills
-    /// its process group once it runs past the action's time limit.
+    /// its process group once it runs past the action's time limit. Each line the command writes
+    /// to its progress file goes to `report`; the file is removed when the command ends.
     async fn run_command(
         &self,
         folder: &Path,
         action: &Action,
         extra: Vec<String>,
+        report: &(dyn Fn(String) + Sync),
     ) -> Result<run::Finished, PluginError> {
         let _run = self.begin_run()?;
         let mut args = action.command[1..].to_vec();
         args.extend(extra);
-        let command = run::plugin_command(
+        let mut command = run::plugin_command(
             &folder.join(&action.command[0]),
             &args,
             folder,
             &self.config.state_home,
         );
         let staging = self.staging();
-        let run = run::run_to_end(command, &staging, self.quitting.subscribe());
+        // Declared before the run, so it outlives a run dropped at the deadline below.
+        let progress = run::ProgressFile::create(&staging).map_err(|source| PluginError::Io {
+            context: format!("could not prepare the progress file of {}", action.name),
+            source,
+        })?;
+        command.env(run::PROGRESS_VARIABLE, progress.path());
+        let run = progress.watch(
+            run::run_to_end(command, &staging, self.quitting.subscribe()),
+            report,
+        );
         // An action with no limit runs until it ends, or until the app quits.
         let Some(limit) = action.time_limit() else {
             return run.await;
