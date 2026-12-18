@@ -8,7 +8,7 @@ async-trait.workspace = true
 base64 = "0.22"
 # Where jobs run and which providers are installed. A git dependency pinned by rev; bump the rev to
 # take a new eevee.
-eevee-sandbox = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "5cd835139cd9fa5d8f1f74bf1d827504cc49c331" }
+eevee-sandbox = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "52ffce56084d90feac2c257c85e7846466f36a0a" }
 # File-system events for plugin state folders (FSEvents on macOS).
 notify = "=8.2.2"
 serde.workspace = true

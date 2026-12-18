@@ -828,7 +828,10 @@ async fn check_passes_the_options_the_provider_reads_from_its_config_table() {
     fs::write(&manifest, serde_json::to_vec(&value).unwrap()).unwrap();
     fs::write(
         fixture.config(),
-        "[providers.fake]\ncommand = \"/somewhere/fake\"\nteam = \"my-team\"\nspot = true\nunknown = \"x\"\n",
+        format!(
+            "[providers.fake]\ncommand = \"{}\"\nteam = \"my-team\"\nspot = true\nunknown = \"x\"\n",
+            folder.join("bin/fake").display()
+        ),
     )
     .unwrap();
 
@@ -843,6 +846,65 @@ async fn check_passes_the_options_the_provider_reads_from_its_config_table() {
     fs::remove_file(fixture.config()).unwrap();
     fixture.execution().check_provider("fake").await.unwrap();
     assert_eq!(fs::read_to_string(&arguments).unwrap(), "check\n");
+}
+
+#[tokio::test]
+async fn check_runs_the_command_the_config_table_names_rather_than_the_manifests() {
+    let fixture = Fixture::new();
+    let ran = fixture.path("ran");
+    fixture.installed(&format!(
+        "#!/bin/sh\necho manifest >> '{}'\nexit 0\n",
+        ran.display()
+    ));
+    // The command eevee runs for jobs on `fake`, set by hand to a program outside its folder.
+    let elsewhere = fixture.path("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let program = elsewhere.join("fake-from-the-config");
+    executable(
+        &program,
+        &format!(
+            "#!/bin/sh\necho \"table $*\" >> '{}'\nexit 0\n",
+            ran.display()
+        ),
+    );
+    fs::write(
+        fixture.config(),
+        format!(
+            "[providers.fake]\ncommand = [\"{}\", \"--verbose\"]\n",
+            program.display()
+        ),
+    )
+    .unwrap();
+    let execution = fixture.execution();
+
+    execution.check_provider("fake").await.unwrap();
+    assert_eq!(fs::read_to_string(&ran).unwrap(), "table --verbose check\n");
+
+    // A table naming a program that isn't there fails the check, as the job would fail, rather
+    // than pass by running the manifest's.
+    fs::remove_file(&ran).unwrap();
+    fs::write(
+        fixture.config(),
+        "[providers.fake]\ncommand = \"/nowhere/fake\"\n",
+    )
+    .unwrap();
+    let error = execution.check_provider("fake").await.unwrap_err();
+    assert!(error.to_string().contains("/nowhere/fake"), "{error}");
+    assert!(!ran.exists(), "the manifest's command didn't run");
+
+    // A command eevee can't read is the config's error, as it is for the job.
+    fs::write(fixture.config(), "[providers.fake]\ncommand = 7\n").unwrap();
+    let error = execution.check_provider("fake").await.unwrap_err();
+    assert!(
+        matches!(error, ExecutionError::Config(ref message) if message.contains("providers.fake.command")),
+        "{error:?}"
+    );
+    assert!(!ran.exists(), "the manifest's command didn't run");
+
+    // Only without a table does the manifest's command run.
+    fs::remove_file(fixture.config()).unwrap();
+    execution.check_provider("fake").await.unwrap();
+    assert_eq!(fs::read_to_string(&ran).unwrap(), "manifest\n");
 }
 
 #[tokio::test]

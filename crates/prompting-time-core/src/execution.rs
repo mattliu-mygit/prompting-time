@@ -366,7 +366,7 @@ impl Execution {
                 .entry(name.clone())
                 .or_insert_with(|| ProviderEntry {
                     title: name.clone(),
-                    configured: configured_command(&document, &name).is_some(),
+                    configured: configured(&document, &name),
                     name,
                     version: None,
                     needs_key: false,
@@ -565,24 +565,41 @@ impl Execution {
     }
 
     /// Runs `<provider> check`, which says whether the provider can work, such as whether its key
-    /// is accepted. The options its config table sets that its manifest's options schema names,
-    /// such as CoreWeave's `team`, follow as `--<option> <value>`, the one-shot form of the
-    /// options `initialize` takes. A provider set up by hand in the config runs through the
-    /// command its table names, with every option the table sets, as eevee's `initialize` gets
-    /// them, since it has no manifest to name them. A provider that doesn't answer within the limit
-    /// is stopped with its process group.
+    /// is accepted. It runs the command a job on the provider runs, as eevee-sandbox reads it
+    /// from the config's `[providers.<name>]` table, so a table naming another program than an
+    /// installed provider's manifest checks that program, and one naming a program that isn't
+    /// there fails; only an installed provider without a table runs its manifest's command, in
+    /// its folder. The options its config table sets follow as `--<option> <value>`, the one-shot
+    /// form of the options `initialize` takes: for an installed provider, those its manifest's
+    /// options schema names, such as CoreWeave's `team`; for one set up by hand, which has no
+    /// manifest to name them, every option, as eevee's `initialize` gets them. A provider that
+    /// doesn't answer within the limit is stopped with its process group.
     pub async fn check_provider(&self, name: &str) -> Result<(), ExecutionError> {
         let document = self.document()?;
-        if let Ok(provider) = self.installed(name) {
-            let none = serde_json::Map::new();
-            let named = provider
+        let configured = document
+            .provider_command(name)
+            .map_err(|error| ExecutionError::Config(error.message))?;
+        let installed = self.installed(name).ok();
+        let none = serde_json::Map::new();
+        let named = installed.as_ref().map(|provider| {
+            provider
                 .options_schema
                 .get("properties")
                 .and_then(serde_json::Value::as_object)
-                .unwrap_or(&none);
-            let options = provider_options(&document, &provider.name, Some(named));
-            return self
-                .run(
+                .unwrap_or(&none)
+        });
+        let options = provider_options(&document, name, named);
+        match (configured, &installed) {
+            (Some(command), Some(provider)) => {
+                self.run(&provider.title, &command, None, "check", &options, None)
+                    .await
+            }
+            (Some(command), None) if runnable(&command) => {
+                self.run(name, &command, None, "check", &options, None)
+                    .await
+            }
+            (None, Some(provider)) => {
+                self.run(
                     &provider.title,
                     &provider.command,
                     Some(&provider.folder),
@@ -590,13 +607,12 @@ impl Execution {
                     &options,
                     None,
                 )
-                .await;
+                .await
+            }
+            // A table left naming a program that is gone, as a removed provider's folder leaves
+            // it, and no table at all, both leave nothing to run.
+            (_, None) => Err(ExecutionError::NotInstalled(name.to_owned())),
         }
-        let command = configured_command(&document, name)
-            .ok_or_else(|| ExecutionError::NotInstalled(name.to_owned()))?;
-        let options = provider_options(&document, name, None);
-        self.run(name, &command, None, "check", &options, None)
-            .await
     }
 
     /// Runs `<provider> set-key` and writes `key`, one line, to its stdin, then closes it. The key
@@ -758,40 +774,29 @@ fn provider_table(document: &Document, name: &str) -> Option<toml::Table> {
     }
 }
 
-/// The command the config's `[providers.<name>]` table names, a program or a list of words with
-/// `~/` read as eevee reads it, when its program is there to run: an absolute path to a file, or a
-/// bare name on the PATH Prompting Time gives providers. None without one, such as for a table
-/// left naming a provider folder that was removed.
-fn configured_command(document: &Document, name: &str) -> Option<Vec<String>> {
-    let words = match provider_table(document, name)?.remove("command")? {
-        toml::Value::String(program) => vec![program],
-        toml::Value::Array(words) if !words.is_empty() => words
-            .into_iter()
-            .map(|word| match word {
-                toml::Value::String(word) => Some(word),
-                _ => None,
-            })
-            .collect::<Option<Vec<_>>>()?,
-        _ => return None,
+/// Whether the provider `name` is set up in the config to run: its `[providers.<name>]` table
+/// names a command, read as eevee reads it, whose program is there to run. Not for a table left
+/// naming a provider folder that was removed, or one whose command eevee can't read.
+fn configured(document: &Document, name: &str) -> bool {
+    document
+        .provider_command(name)
+        .ok()
+        .flatten()
+        .is_some_and(|command| runnable(&command))
+}
+
+/// Whether `command`'s program is there to run: an absolute path to a file, or a bare name on the
+/// PATH Prompting Time gives providers.
+fn runnable(command: &[String]) -> bool {
+    let Some(program) = command.first() else {
+        return false;
     };
-    let home = std::env::var("HOME").ok().filter(|home| !home.is_empty());
-    let words = words
-        .into_iter()
-        .map(|word| match word.strip_prefix("~/") {
-            Some(rest) => home
-                .as_deref()
-                .map(|home| format!("{}/{rest}", home.trim_end_matches('/'))),
-            None if word == "~" => home.clone(),
-            None => Some(word),
-        })
-        .collect::<Option<Vec<_>>>()?;
-    let program = Path::new(&words[0]);
-    let runnable = if words[0].contains('/') {
-        program.is_absolute() && program.is_file()
+    let path = Path::new(program);
+    if program.contains('/') {
+        path.is_absolute() && path.is_file()
     } else {
-        std::env::split_paths(&child_path()).any(|folder| folder.join(program).is_file())
-    };
-    runnable.then_some(words)
+        std::env::split_paths(&child_path()).any(|folder| folder.join(path).is_file())
+    }
 }
 
 /// The options the config table of the provider `name` sets, as `--<option> <value>` in the
