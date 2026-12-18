@@ -116,24 +116,21 @@ impl OwnedProcess {
         let deadline = *self
             .cleanup_deadline
             .get_or_insert_with(|| tokio::time::Instant::now() + Duration::from_secs(2));
-        loop {
-            match self.signal_group() {
-                // Darwin can exclude an exiting leader from killpg before waitid reports it
-                // waitable, and additional zombies can briefly remain after natural exit.
-                // Allow either transition to settle; persistent errors remain errors.
-                #[cfg(target_os = "macos")]
-                Err(error)
-                    if error.kind() == io::ErrorKind::PermissionDenied
-                        && tokio::time::Instant::now() < deadline =>
-                {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-                result => {
-                    result?;
-                    return Ok(deadline);
-                }
+        // Darwin can exclude an exiting leader from killpg before waitid reports it waitable,
+        // and additional zombies can briefly remain after natural exit. Allow either transition
+        // to settle; persistent errors remain errors. Other systems signal once.
+        #[cfg(target_os = "macos")]
+        while let Err(error) = self.signal_group() {
+            if error.kind() != io::ErrorKind::PermissionDenied
+                || tokio::time::Instant::now() >= deadline
+            {
+                return Err(error);
             }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        #[cfg(not(target_os = "macos"))]
+        self.signal_group()?;
+        Ok(deadline)
     }
 
     fn signal_group(&mut self) -> io::Result<()> {
