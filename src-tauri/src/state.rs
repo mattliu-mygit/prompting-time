@@ -631,7 +631,13 @@ impl AppState {
                 plugins.shutdown().await;
             }
         };
-        tokio::join!(service_shutdown, plugin_shutdown);
+        // A provider install stops its download or unpacking and removes its staging folder.
+        let execution_shutdown = async {
+            if let Some(execution) = &self.execution {
+                execution.shutdown().await;
+            }
+        };
+        tokio::join!(service_shutdown, plugin_shutdown, execution_shutdown);
     }
 }
 
@@ -1025,6 +1031,63 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+
+    /// Quitting stops a provider install in progress: its download's process group is stopped and
+    /// the staging folder it was writing is removed. The downloader is a stand-in script.
+    #[tokio::test]
+    async fn quitting_stops_a_provider_install_and_removes_its_staging_folder() {
+        let directory = tempdir().unwrap();
+        let providers = directory.path().join("providers");
+        fs::create_dir_all(&providers).unwrap();
+        let started = directory.path().join("download.started");
+        let downloader = directory.path().join("slow-curl");
+        fs::write(
+            &downloader,
+            format!(
+                "#!/bin/sh\ntouch '{}'\nsleep 600 &\nwait\n",
+                started.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&downloader, fs::Permissions::from_mode(0o700)).unwrap();
+        let state = AppState::for_execution_tests(
+            None,
+            Execution::new(ExecutionPaths {
+                config: directory.path().join("config.toml"),
+                providers_dir: providers.clone(),
+                downloader,
+                check_like_eevee: false,
+            }),
+        );
+
+        let install = state.execution().unwrap().install_provider(
+            prompting_time_core::plugins::PluginSource::Release {
+                url: "https://example.test/fake-provider.tar.gz".to_owned(),
+                sha256: "a".repeat(64),
+            },
+        );
+        let quit = async {
+            while !started.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(providers.join(".staging").exists());
+            state.shutdown().await;
+        };
+        let (installed, ()) = tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(install, quit)
+        })
+        .await
+        .expect("quitting stops the install");
+
+        assert!(
+            matches!(
+                installed,
+                Err(prompting_time_core::execution::ExecutionError::Quitting)
+            ),
+            "{installed:?}"
+        );
+        assert!(!providers.join(".staging").exists());
+    }
 
     #[tokio::test]
     async fn claude_registration_uses_adapter_health_and_exposes_supported_capabilities() {

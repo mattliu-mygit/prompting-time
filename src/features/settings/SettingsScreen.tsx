@@ -2,16 +2,17 @@ import { createMemo, createSignal, createUniqueId, For, onSettled, Show, untrack
 import { Button, ConfirmDialog, fieldKey, Highlight, leafFields, searchSettingFields, Select, SettingsSearch, SettingsSearchNotes, TextField, type LeafField, type SettingField } from "solid-ditto";
 import type { ExecutionActions } from "../../app/store";
 import type { ExecutionProvider, ExecutionSettingChange, ExecutionSettings, ProviderSource } from "../../bridge/types";
-import { executionFields, jobAt, LOCAL } from "./executionFields";
+import { executionFields, isDefaultField, jobAt, LOCAL } from "./executionFields";
 
 export type { ExecutionActions } from "../../app/store";
 
 type Props = { actions: ExecutionActions };
 
 /**
- * Prompting Time's Settings screen, which the app menu's Settings… (⌘,) opens: where each job of
- * Prompting Time and of each plugin that declares its jobs runs, this Mac or an installed provider,
- * with Golem-style image settings beside them, all saved in eevee's config; and the providers, each
+ * Prompting Time's Settings screen, which the app menu's Settings… (⌘,) opens: where jobs run by
+ * default, then where each job of Prompting Time and of each plugin that declares its jobs runs,
+ * this Mac or a provider installed or set up in the config file, with Golem-style image settings
+ * beside them, all saved in eevee's config; and the providers, each
  * with its version, a Check, and, when it needs one, its API key, which goes once to the provider
  * and is never kept. A search box narrows the jobs and settings as the plugin settings form does.
  */
@@ -36,6 +37,7 @@ export function SettingsScreen(props: Props) {
   const savedValue = (field: LeafField): string => {
     const current = settings();
     if (!current) return "";
+    if (isDefaultField(field.path)) return current.default ?? LOCAL;
     const job = jobAt(current, field.path);
     if (job) return job.job.editable ? job.job.provider ?? "" : LOCAL;
     const setting = current.products.find((product) => product.section === field.path[0])?.settings.find((item) => item.key === field.path[1]);
@@ -52,12 +54,18 @@ export function SettingsScreen(props: Props) {
     return leafFields(fields()).filter(changed).map((field) => {
       const [section = "", key = ""] = field.path;
       const next = value(field).trim();
+      if (isDefaultField(field.path)) return { kind: "default", provider: next === "" ? null : next };
       return jobAt(current, field.path)
         ? { kind: "job", section, job: key, provider: next === "" ? null : next }
         : { kind: "setting", section, key, value: next === "" ? null : next };
     });
   });
   const dirty = () => changes().length > 0;
+  /** Where unset jobs run as the form stands: the default choice, edited or saved. */
+  const topDefault = () => {
+    const field = leafFields(fields()).find((item) => isDefaultField(item.path));
+    return field ? value(field) || LOCAL : LOCAL;
+  };
   // Changed settings the search hides: their edits stay in the draft and Save sends them.
   const hiddenEdits = () => {
     const shown = new Set(leafFields(search().fields).map(fieldKey));
@@ -129,13 +137,13 @@ export function SettingsScreen(props: Props) {
                   }}
                 >
                   <h3 id="execution-jobs-heading" class="section-heading">Where agent work runs</h3>
-                  <p class="plugin-note">Each job runs on this Mac or on an installed provider. Prompting Time writes your choices to eevee's config, which each product reads when a job starts.</p>
+                  <p class="plugin-note">Each job runs on this Mac or on a provider. Prompting Time writes your choices to eevee's config, which each product reads when a job starts.</p>
                   <div class="settings-search">
                     <SettingsSearch value={query()} onInput={setQuery} count={search().count} total={search().total} />
                     <SettingsSearchNotes query={query()} count={search().count} hiddenEdits={hiddenEdits()} onClear={() => setQuery("")} />
                   </div>
                   <div class="settings-fields">
-                    <FieldList fields={search().fields} words={search().words} settings={current()} value={value} onChange={change} disabled={saving()} />
+                    <FieldList fields={search().fields} words={search().words} settings={current()} topDefault={topDefault()} value={value} onChange={change} disabled={saving()} />
                   </div>
                 </form>
                 <Providers settings={current()} actions={actions} onInstall={() => setInstalling(true)} />
@@ -171,6 +179,8 @@ export function SettingsScreen(props: Props) {
 
 type FieldProps = {
   settings: ExecutionSettings;
+  /** Where jobs run by default as the form stands, which a job's Default option names. */
+  topDefault: string;
   value: (field: LeafField) => string;
   onChange(field: LeafField, value: string): void;
   disabled: boolean;
@@ -182,7 +192,7 @@ type FieldProps = {
 function FieldList(props: FieldProps & { fields: readonly SettingField[] }) {
   return (
     <For each={props.fields} keyed={(field) => (field.kind === "group" ? `group ${JSON.stringify(field.path)}` : field)}>
-      {(field) => <FieldView field={field()} settings={props.settings} words={props.words} value={props.value} onChange={props.onChange} disabled={props.disabled} />}
+      {(field) => <FieldView field={field()} settings={props.settings} topDefault={props.topDefault} words={props.words} value={props.value} onChange={props.onChange} disabled={props.disabled} />}
     </For>
   );
 }
@@ -196,18 +206,18 @@ function FieldView(props: FieldProps & { field: SettingField }) {
       return (
         <fieldset class="settings-group">
           <legend><Highlight text={group().title} words={props.words} /></legend>
-          <FieldList fields={group().fields} settings={props.settings} words={props.words} value={props.value} onChange={props.onChange} disabled={props.disabled} />
+          <FieldList fields={group().fields} settings={props.settings} topDefault={props.topDefault} words={props.words} value={props.value} onChange={props.onChange} disabled={props.disabled} />
         </fieldset>
       );
     }
     case "choice": {
       const located = () => jobAt(props.settings, field.path);
-      const editable = () => located()?.job.editable ?? false;
+      const editable = () => isDefaultField(field.path) || (located()?.job.editable ?? false);
       const options = () => {
         const job = located();
         return [
           // An unset job follows its product's default, then the top-level one, then this Mac; choosing this clears the job's key.
-          ...(job?.job.editable ? [{ value: "", label: defaultLabel(props.settings, job.product.default ?? props.settings.default ?? LOCAL) }] : []),
+          ...(job?.job.editable ? [{ value: "", label: defaultLabel(props.settings, job.product.default ?? props.topDefault) }] : []),
           ...field.options.map((option) => ({ value: option, label: providerLabel(props.settings, option) })),
         ];
       };
@@ -238,11 +248,11 @@ function FieldView(props: FieldProps & { field: SettingField }) {
   }
 }
 
-/** How a job's option reads: this Mac, an installed provider's title, or a name the config holds that isn't installed. */
+/** How an option reads: this Mac, a usable provider's title, or a name the config holds that isn't installed. */
 function providerLabel(settings: ExecutionSettings, name: string): string {
   if (name === LOCAL) return "On this Mac";
   const provider = settings.providers.find((item) => item.name === name);
-  if (!provider || !provider.installed) return `${name} (not installed)`;
+  if (!provider || !usable(provider)) return `${name} (not installed)`;
   return provider.title;
 }
 
@@ -250,7 +260,12 @@ function providerLabel(settings: ExecutionSettings, name: string): string {
 function defaultLabel(settings: ExecutionSettings, name: string): string {
   if (name === LOCAL) return "Default (on this Mac)";
   const provider = settings.providers.find((item) => item.name === name);
-  return provider?.installed ? `Default (${provider.title})` : `Default (${name}, not installed)`;
+  return provider && usable(provider) ? `Default (${provider.title})` : `Default (${name}, not installed)`;
+}
+
+/** Whether jobs can run on a provider: it is installed, or the config file sets it up by hand. */
+function usable(provider: ExecutionProvider): boolean {
+  return provider.installed || provider.configured;
 }
 
 /** The installed providers and those the config names that aren't installed, and Install provider…. */
@@ -318,14 +333,14 @@ function ProviderRow(props: { provider: ExecutionProvider; actions: ExecutionAct
     <li class="provider-row">
       <div class="provider-row-head">
         <span class="provider-row-title">{props.provider.title}</span>
-        <span class="plugin-meta">{props.provider.installed ? `Version ${props.provider.version ?? "unknown"}` : "Not installed"}</span>
-        <Show when={props.provider.installed}>
+        <span class="plugin-meta">{providerMeta(props.provider)}</span>
+        <Show when={usable(props.provider)}>
           <Button aria-label={`Check ${props.provider.title}`} disabled={check().kind === "checking"} onClick={() => void runCheck()}>
             {check().kind === "checking" ? "Checking…" : "Check"}
           </Button>
         </Show>
       </div>
-      <Show when={props.provider.installed && check().kind !== "idle"}>
+      <Show when={usable(props.provider) && check().kind !== "idle"}>
         <p class={check().kind === "failed" ? "inline-error" : "plugin-note"} role="status">{checkText(check())}</p>
       </Show>
       <Show when={props.provider.installed && props.provider.needsKey}>
@@ -353,6 +368,11 @@ function ProviderRow(props: { provider: ExecutionProvider; actions: ExecutionAct
       </Show>
     </li>
   );
+}
+
+function providerMeta(provider: ExecutionProvider): string {
+  if (provider.installed) return `Version ${provider.version ?? "unknown"}`;
+  return provider.configured ? "Set up in the config file" : "Not installed";
 }
 
 function checkText(state: CheckState): string {

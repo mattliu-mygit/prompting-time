@@ -1335,6 +1335,7 @@ impl From<CoreProviderEntry> for ExecutionProvider {
             version: provider.version,
             needs_key: provider.needs_key,
             installed: provider.installed,
+            configured: provider.configured,
         }
     }
 }

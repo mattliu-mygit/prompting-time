@@ -334,6 +334,11 @@ export type ExecutionProvider = {
 	needsKey: boolean,
 	/**  False for a provider the config names that isn't installed. */
 	installed: boolean,
+	/**
+	 *  True for a provider that isn't installed but that the config file sets up by hand, with a
+	 *  command that is there to run: jobs can run on it, and Check runs through that command.
+	 */
+	configured: boolean,
 };
 
 /**  Names the provider to check. */

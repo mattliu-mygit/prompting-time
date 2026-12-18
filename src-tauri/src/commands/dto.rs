@@ -1260,6 +1260,9 @@ pub struct ExecutionProvider {
     pub needs_key: bool,
     /// False for a provider the config names that isn't installed.
     pub installed: bool,
+    /// True for a provider that isn't installed but that the config file sets up by hand, with a
+    /// command that is there to run: jobs can run on it, and Check runs through that command.
+    pub configured: bool,
 }
 
 /// The changes one save makes, all or none.
