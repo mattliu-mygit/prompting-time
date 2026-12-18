@@ -174,6 +174,10 @@ pub struct ProviderEntry {
     pub needs_key: bool,
     /// False for a provider the config names that isn't in the providers folder.
     pub installed: bool,
+    /// True for a provider that isn't installed but that the config sets up by hand, as eevee's
+    /// README shows: its `[providers.<name>]` table names a command that is there to run. Jobs
+    /// can run on it and its `check` runs, like an installed one's.
+    pub configured: bool,
 }
 
 /// The changes one save makes, all or none.
@@ -284,6 +288,16 @@ impl Execution {
         self
     }
 
+    /// What Prompting Time does as it quits: stops a provider's download or unpacking, with its
+    /// process group, waits for that install to end, and removes the staging folder. An install
+    /// asked for after this is refused.
+    pub async fn shutdown(&self) {
+        self.quitting.send_replace(true);
+        let _changing = self.changes.lock().await;
+        // Nothing is left to say it to; the next install clears what stays.
+        let _ = std::fs::remove_dir_all(self.paths.providers_dir.join(STAGING_DIR));
+    }
+
     pub fn paths(&self) -> &ExecutionPaths {
         &self.paths
     }
@@ -352,6 +366,7 @@ impl Execution {
                 .entry(name.clone())
                 .or_insert_with(|| ProviderEntry {
                     title: name.clone(),
+                    configured: configured_command(&document, &name).is_some(),
                     name,
                     version: None,
                     needs_key: false,
@@ -494,6 +509,9 @@ impl Execution {
         source: PluginSource,
     ) -> Result<ProviderEntry, ExecutionError> {
         let _changing = self.changes.lock().await;
+        if *self.quitting.borrow() {
+            return Err(ExecutionError::Quitting);
+        }
         let staging = self.paths.providers_dir.join(STAGING_DIR);
         // Installs take turns behind `changes`, so whatever is in staging now is what an install
         // interrupted by a crash or a forced quit left.
@@ -549,12 +567,36 @@ impl Execution {
     /// Runs `<provider> check`, which says whether the provider can work, such as whether its key
     /// is accepted. The options its config table sets that its manifest's options schema names,
     /// such as CoreWeave's `team`, follow as `--<option> <value>`, the one-shot form of the
-    /// options `initialize` takes. A provider that doesn't answer within the limit is stopped with
-    /// its process group.
+    /// options `initialize` takes. A provider set up by hand in the config runs through the
+    /// command its table names, with every option the table sets, as eevee's `initialize` gets
+    /// them, since it has no manifest to name them. A provider that doesn't answer within the limit
+    /// is stopped with its process group.
     pub async fn check_provider(&self, name: &str) -> Result<(), ExecutionError> {
-        let provider = self.installed(name)?;
-        let options = provider_options(&self.document()?, &provider);
-        self.run(&provider, "check", &options, None).await
+        let document = self.document()?;
+        if let Ok(provider) = self.installed(name) {
+            let none = serde_json::Map::new();
+            let named = provider
+                .options_schema
+                .get("properties")
+                .and_then(serde_json::Value::as_object)
+                .unwrap_or(&none);
+            let options = provider_options(&document, &provider.name, Some(named));
+            return self
+                .run(
+                    &provider.title,
+                    &provider.command,
+                    Some(&provider.folder),
+                    "check",
+                    &options,
+                    None,
+                )
+                .await;
+        }
+        let command = configured_command(&document, name)
+            .ok_or_else(|| ExecutionError::NotInstalled(name.to_owned()))?;
+        let options = provider_options(&document, name, None);
+        self.run(name, &command, None, "check", &options, None)
+            .await
     }
 
     /// Runs `<provider> set-key` and writes `key`, one line, to its stdin, then closes it. The key
@@ -571,7 +613,15 @@ impl Execution {
             ));
         }
         let provider = self.installed(name)?;
-        self.run(&provider, "set-key", &[], Some(key)).await
+        self.run(
+            &provider.title,
+            &provider.command,
+            Some(&provider.folder),
+            "set-key",
+            &[],
+            Some(key),
+        )
+        .await
     }
 
     fn installed(&self, name: &str) -> Result<InstalledProvider, ExecutionError> {
@@ -581,21 +631,23 @@ impl Execution {
             .ok_or_else(|| ExecutionError::NotInstalled(name.to_owned()))
     }
 
-    /// Runs `<provider> <verb> <arguments>` in its folder within the limit, writing `key` to its
-    /// stdin when given, and returns its last stderr line, with `key` hidden, when it fails.
+    /// Runs `<program> <verb> <arguments>`, in `folder` when given, within the limit, writing
+    /// `key` to its stdin when given, and returns its last stderr line, with `key` hidden, when it
+    /// fails. `title` names the provider in errors.
     async fn run(
         &self,
-        provider: &InstalledProvider,
+        title: &str,
+        program: &[String],
+        folder: Option<&Path>,
         verb: &'static str,
         arguments: &[String],
         key: Option<&str>,
     ) -> Result<(), ExecutionError> {
-        let mut command = Command::new(&provider.command[0]);
+        let mut command = Command::new(&program[0]);
         command
-            .args(&provider.command[1..])
+            .args(&program[1..])
             .arg(verb)
             .args(arguments)
-            .current_dir(&provider.folder)
             .env("PATH", child_path())
             .stdin(if key.is_some() {
                 Stdio::piped()
@@ -604,9 +656,12 @@ impl Execution {
             })
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
+        if let Some(folder) = folder {
+            command.current_dir(folder);
+        }
         let mut process =
             OwnedProcess::spawn(&mut command).map_err(|source| ExecutionError::Io {
-                context: format!("could not start {}", provider.command[0]),
+                context: format!("could not start {}", program[0]),
                 source,
             })?;
         let stdin = process.stdin.take();
@@ -626,12 +681,12 @@ impl Execution {
         let Ok((status, stderr)) = tokio::time::timeout(self.check_limit, run).await else {
             let _ = process.terminate().await;
             return Err(ExecutionError::NoAnswer {
-                provider: provider.title.clone(),
+                provider: title.to_owned(),
                 limit: self.check_limit,
             });
         };
         let status = status.map_err(|source| ExecutionError::Io {
-            context: format!("could not wait for {}", provider.command[0]),
+            context: format!("could not wait for {}", program[0]),
             source,
         })?;
         if status.success() {
@@ -642,7 +697,7 @@ impl Execution {
             reason = reason.replace(key, "•••");
         }
         Err(ExecutionError::Failed {
-            provider: provider.title.clone(),
+            provider: title.to_owned(),
             command: verb,
             reason,
         })
@@ -656,17 +711,12 @@ impl Execution {
     }
 }
 
-/// The products to list: each table once, the first product that claims it, and never eevee's own
-/// `providers` table or `default` key, which eevee refuses as a product's table.
+/// The products to list: each table once, the first product that claims it.
 fn listed(products: &[ExecutionProduct]) -> Vec<&ExecutionProduct> {
     let mut seen = std::collections::HashSet::new();
     products
         .iter()
-        .filter(|product| {
-            product.execution.section != PROVIDERS
-                && product.execution.section != "default"
-                && seen.insert(product.execution.section.as_str())
-        })
+        .filter(|product| seen.insert(product.execution.section.as_str()))
         .collect()
 }
 
@@ -677,6 +727,7 @@ fn entry(provider: InstalledProvider) -> ProviderEntry {
         version: Some(provider.version),
         needs_key: provider.needs_key,
         installed: true,
+        configured: false,
     }
 }
 
@@ -695,28 +746,71 @@ fn provider_tables(document: &Document) -> Vec<String> {
     }
 }
 
-/// The options `provider`'s config table sets that its manifest's options schema names under
-/// `properties`, as `--<option> <value>` in the options' order, for its one-shot commands. Only
-/// strings, numbers, and true or false pass: a table or a list has no one-shot form, and a key that
-/// isn't a plain word could read as something other than a flag.
-fn provider_options(document: &Document, provider: &InstalledProvider) -> Vec<String> {
-    let Ok(table) = document.to_string().parse::<toml::Table>() else {
+/// The config's `[providers.<name>]` table.
+fn provider_table(document: &Document, name: &str) -> Option<toml::Table> {
+    let mut table = document.to_string().parse::<toml::Table>().ok()?;
+    match table.remove(PROVIDERS)? {
+        toml::Value::Table(mut providers) => match providers.remove(name)? {
+            toml::Value::Table(provider) => Some(provider),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The command the config's `[providers.<name>]` table names, a program or a list of words with
+/// `~/` read as eevee reads it, when its program is there to run: an absolute path to a file, or a
+/// bare name on the PATH Prompting Time gives providers. None without one, such as for a table
+/// left naming a provider folder that was removed.
+fn configured_command(document: &Document, name: &str) -> Option<Vec<String>> {
+    let words = match provider_table(document, name)?.remove("command")? {
+        toml::Value::String(program) => vec![program],
+        toml::Value::Array(words) if !words.is_empty() => words
+            .into_iter()
+            .map(|word| match word {
+                toml::Value::String(word) => Some(word),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?,
+        _ => return None,
+    };
+    let home = std::env::var("HOME").ok().filter(|home| !home.is_empty());
+    let words = words
+        .into_iter()
+        .map(|word| match word.strip_prefix("~/") {
+            Some(rest) => home
+                .as_deref()
+                .map(|home| format!("{}/{rest}", home.trim_end_matches('/'))),
+            None if word == "~" => home.clone(),
+            None => Some(word),
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let program = Path::new(&words[0]);
+    let runnable = if words[0].contains('/') {
+        program.is_absolute() && program.is_file()
+    } else {
+        std::env::split_paths(&child_path()).any(|folder| folder.join(program).is_file())
+    };
+    runnable.then_some(words)
+}
+
+/// The options the config table of the provider `name` sets, as `--<option> <value>` in the
+/// options' order, for its one-shot commands: those `named` lists, an installed provider's
+/// manifest's options schema's `properties`, or every one for `None`, a provider set up by hand.
+/// Only strings, numbers, and true or false pass: a table or a list has no one-shot form, and a
+/// key that isn't a plain word could read as something other than a flag.
+fn provider_options(
+    document: &Document,
+    name: &str,
+    named: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> Vec<String> {
+    let Some(options) = provider_table(document, name) else {
         return Vec::new();
     };
-    let Some(toml::Value::Table(options)) = table
-        .get(PROVIDERS)
-        .and_then(|providers| providers.get(&provider.name))
-    else {
-        return Vec::new();
-    };
-    let named = provider
-        .options_schema
-        .get("properties")
-        .and_then(serde_json::Value::as_object);
     let mut arguments: Vec<(&String, String)> = options
         .iter()
         .filter(|(key, _)| key.as_str() != "command")
-        .filter(|(key, _)| named.is_some_and(|named| named.contains_key(key.as_str())))
+        .filter(|(key, _)| named.is_none_or(|named| named.contains_key(key.as_str())))
         .filter(|(key, _)| {
             key.chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')

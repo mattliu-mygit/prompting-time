@@ -207,7 +207,7 @@ const fixtureExecution: ExecutionSettings = {
       settings: [{ key: "calls_image", label: "Image for draft and judge calls", value: "registry.example/calls:1" }],
     },
   ],
-  providers: [{ name: "fake", title: "Fake Sandboxes", version: "0.1.0", needsKey: true, installed: true }],
+  providers: [{ name: "fake", title: "Fake Sandboxes", version: "0.1.0", needsKey: true, installed: true, configured: false }],
 };
 
 const fixtureApi = treeScenario ? {

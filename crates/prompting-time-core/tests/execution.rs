@@ -870,3 +870,132 @@ async fn an_install_first_clears_what_an_interrupted_install_left_in_staging() {
         .collect();
     assert!(staging.is_empty(), "{staging:?}");
 }
+
+#[tokio::test]
+async fn quitting_stops_a_provider_download_and_clears_its_staging_folder() {
+    let fixture = Fixture::new();
+    let pid_file = fixture.path("download.pid");
+    // A stand-in downloader that writes part of the archive, then hangs as a slow download does.
+    let downloader = fixture.path("slow-curl");
+    executable(
+        &downloader,
+        &format!(
+            "#!/bin/sh\nwhile [ \"$1\" != --output ]; do shift; done\necho partial > \"$2\"\nsleep 600 &\necho $! > '{}'\nwait\n",
+            pid_file.display()
+        ),
+    );
+    let execution = Execution::new(ExecutionPaths {
+        config: fixture.config(),
+        providers_dir: fixture.providers(),
+        downloader,
+        check_like_eevee: false,
+    });
+
+    let install = execution.install_provider(PluginSource::Release {
+        url: "https://example.test/fake-provider-0.1.0.tar.gz".to_owned(),
+        sha256: "a".repeat(64),
+    });
+    let quit = async {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !pid_file.exists() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(pid_file.exists(), "the download started");
+        execution.shutdown().await;
+    };
+    let (installed, ()) = tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::join!(install, quit)
+    })
+    .await
+    .expect("quitting stops the install");
+
+    assert!(
+        matches!(installed, Err(ExecutionError::Quitting)),
+        "{installed:?}"
+    );
+    let pid: u32 = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(!alive(pid), "the download's process group was stopped");
+    assert!(
+        !fixture.providers().join(".staging").exists(),
+        "the staging folder is removed"
+    );
+
+    // An install asked for once Prompting Time is quitting doesn't start.
+    let error = execution
+        .install_provider(PluginSource::Release {
+            url: "https://example.test/fake-provider-0.1.0.tar.gz".to_owned(),
+            sha256: "a".repeat(64),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ExecutionError::Quitting), "{error:?}");
+    assert!(!fixture.providers().join(".staging").exists());
+}
+
+#[tokio::test]
+async fn a_provider_set_up_by_hand_in_the_config_can_be_picked_and_checked() {
+    let fixture = Fixture::new();
+    // As eevee's README sets one up: a command outside the providers folder, with an option.
+    let checkout = fixture.path("checkout/bin");
+    fs::create_dir_all(&checkout).unwrap();
+    let arguments = fixture.path("arguments");
+    let program = checkout.join("by-hand-provider");
+    executable(
+        &program,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexit 0\n",
+            arguments.display()
+        ),
+    );
+    fs::write(
+        fixture.config(),
+        format!(
+            "[providers.byhand]\ncommand = [\"{}\", \"--verbose\"]\nteam = \"my-team\"\n\n[providers.gone]\ncommand = \"/nowhere/gone\"\n",
+            program.display()
+        ),
+    )
+    .unwrap();
+    let execution = fixture.execution();
+
+    let settings = execution.load_settings(&products()).unwrap();
+    let byhand = settings
+        .providers
+        .iter()
+        .find(|provider| provider.name == "byhand")
+        .unwrap();
+    assert!(!byhand.installed);
+    assert!(byhand.configured, "{byhand:?}");
+    // A table whose command is gone, as a removed provider's folder leaves it, isn't usable.
+    let gone = settings
+        .providers
+        .iter()
+        .find(|provider| provider.name == "gone")
+        .unwrap();
+    assert!(!gone.installed && !gone.configured, "{gone:?}");
+
+    execution
+        .save_settings(
+            &products(),
+            &ExecutionSettingsChange {
+                changes: vec![job_change("whooper", "review", Some("byhand"))],
+            },
+        )
+        .await
+        .unwrap();
+
+    // Its check runs the configured command with the table's options, as eevee's initialize gets
+    // them.
+    execution.check_provider("byhand").await.unwrap();
+    assert_eq!(
+        fs::read_to_string(&arguments).unwrap(),
+        "--verbose\ncheck\n--team\nmy-team\n"
+    );
+    assert!(matches!(
+        execution.check_provider("gone").await,
+        Err(ExecutionError::NotInstalled(_))
+    ));
+}

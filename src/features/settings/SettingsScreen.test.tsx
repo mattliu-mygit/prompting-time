@@ -40,8 +40,8 @@ function fixtureExecution(): ExecutionSettings {
       },
     ],
     providers: [
-      { name: "coreweave", title: "Fake Sandboxes", version: "0.1.0", needsKey: true, installed: true },
-      { name: "gone", title: "gone", version: null, needsKey: false, installed: false },
+      { name: "coreweave", title: "Fake Sandboxes", version: "0.1.0", needsKey: true, installed: true, configured: false },
+      { name: "gone", title: "gone", version: null, needsKey: false, installed: false, configured: false },
     ],
   };
 }
@@ -135,6 +135,55 @@ describe("the Settings screen", () => {
     expect(actions.saveExecutionSettings).toHaveBeenCalledWith({ changes: [{ kind: "job", section: "whooper", job: "review", provider: null }] });
   });
 
+  it("the_default_choice_at_the_top_sets_where_unset_jobs_run", async () => {
+    const actions = renderScreen();
+    const fallback = await screen.findByRole("combobox", { name: "Where jobs run by default" });
+    expect(screen.getAllByRole("combobox")[0]).toBe(fallback);
+    expect(fallback).toBeEnabled();
+    expect(fallback).toHaveValue("local");
+    expect(within(fallback).getAllByRole("option").map((option) => option.textContent)).toEqual(["On this Mac", "Fake Sandboxes"]);
+    const judge = screen.getByRole("combobox", { name: "Judge calls" });
+    expect(within(judge).getAllByRole("option")[0]).toHaveTextContent("Default (on this Mac)");
+
+    choose(fallback, "coreweave");
+    // Unset jobs name the default they will follow before it is saved.
+    expect(within(judge).getAllByRole("option")[0]).toHaveTextContent("Default (Fake Sandboxes)");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    flush();
+
+    await waitFor(() => expect(actions.saveExecutionSettings).toHaveBeenCalledOnce());
+    expect(actions.saveExecutionSettings).toHaveBeenCalledWith({ changes: [{ kind: "default", provider: "coreweave" }] });
+  });
+
+  it("a_default_on_an_uninstalled_provider_is_kept_and_says_so", async () => {
+    const settings = fixtureExecution();
+    settings.default = "gone";
+    renderScreen(settings);
+    const fallback = await screen.findByRole("combobox", { name: "Where jobs run by default" });
+    expect(fallback).toHaveValue("gone");
+    expect(within(fallback).getAllByRole("option").map((option) => option.textContent)).toEqual(["On this Mac", "Fake Sandboxes", "gone (not installed)"]);
+  });
+
+  it("a_provider_set_up_in_the_config_file_can_be_chosen_and_checked", async () => {
+    const settings = fixtureExecution();
+    settings.providers.push({ name: "byhand", title: "byhand", version: null, needsKey: false, installed: false, configured: true });
+    const actions = renderScreen(settings);
+    const judge = await screen.findByRole("combobox", { name: "Judge calls" });
+    expect(within(judge).getAllByRole("option").map((option) => option.textContent)).toEqual(["Default (on this Mac)", "On this Mac", "Fake Sandboxes", "byhand"]);
+    expect(within(screen.getByRole("combobox", { name: "Where jobs run by default" })).getAllByRole("option").map((option) => option.textContent)).toContain("byhand");
+    choose(judge, "byhand");
+    expect(judge.closest(".pt-field")).not.toHaveTextContent("not installed");
+
+    const providers = screen.getByRole("region", { name: "Providers" });
+    const row = within(providers).getByText("byhand").closest("li")!;
+    expect(row).toHaveTextContent("Set up in the config file");
+    expect(row).not.toHaveTextContent("Not installed");
+    fireEvent.click(within(row).getByRole("button", { name: "Check byhand" }));
+    flush();
+    expect(actions.checkExecutionProvider).toHaveBeenCalledExactlyOnceWith({ provider: "byhand" });
+    expect(await within(row).findByText("Ready.")).toBeInTheDocument();
+  });
+
   it("searching_golem_image_shows_only_golems_image_fields", async () => {
     renderScreen();
     input(await screen.findByRole("searchbox", { name: "Search settings" }), "climber image");
@@ -146,7 +195,7 @@ describe("the Settings screen", () => {
     expect(screen.getByRole("textbox", { name: "Image for draft and judge calls" })).toHaveValue("registry.example/calls:1");
     expect(screen.queryAllByRole("combobox")).toEqual([]);
     expect(screen.queryByRole("group", { name: "Reviewer" })).toBeNull();
-    expect(screen.getByText("2 of 9 settings")).toBeInTheDocument();
+    expect(screen.getByText("2 of 10 settings")).toBeInTheDocument();
   });
 
   it("set_key_sends_the_key_once_and_clears_the_field", async () => {
@@ -244,8 +293,10 @@ describe("the Settings screen", () => {
 describe("executionFields", () => {
   it("makes a group per product with a choice per job and a text field per setting", () => {
     const fields = executionFields(fixtureExecution());
-    expect(fields.map((field) => field.title)).toEqual(["Prompting Time", "Reviewer", "Climber"]);
-    const climber = fields[2]!;
+    expect(fields.map((field) => field.title)).toEqual(["Where jobs run by default", "Prompting Time", "Reviewer", "Climber"]);
+    const fallback = fields[0]!;
+    expect(fallback.kind === "choice" && [fallback.path, fallback.options]).toEqual([["default"], ["local", "coreweave"]]);
+    const climber = fields[3]!;
     expect(climber.kind).toBe("group");
     if (climber.kind !== "group") return;
     expect(climber.fields.map((field) => [field.kind, field.path, field.title])).toEqual([
