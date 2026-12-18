@@ -3276,6 +3276,7 @@ dependencies = [
  "eevee-sandbox",
  "jsonschema 0.33.0",
  "notify",
+ "prompting-time-plugin",
  "proptest",
  "rustix",
  "serde",
@@ -3288,6 +3289,17 @@ dependencies = [
  "time",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "prompting-time-plugin"
+version = "0.1.0"
+dependencies = [
+ "jsonschema 0.33.0",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]
