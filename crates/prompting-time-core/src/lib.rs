@@ -4,6 +4,7 @@ pub mod context_budget;
 pub mod context_compaction;
 pub mod domain;
 pub mod error;
+pub mod execution;
 pub mod handoff;
 mod owned_process;
 pub mod plugins;

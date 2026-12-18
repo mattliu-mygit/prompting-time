@@ -38,6 +38,11 @@ import {
   stopPlugin,
   startPlugin,
   readPluginLog,
+  loadExecutionSettings,
+  saveExecutionSettings,
+  installExecutionProvider,
+  checkExecutionProvider,
+  setExecutionProviderKey,
   respondToApproval,
   steerRun,
   submitMessage,
@@ -54,6 +59,31 @@ const invokeMock = vi.mocked(invoke);
 const listenMock = vi.mocked(listen);
 
 describe("desktop bridge", () => {
+  it("calls the execution commands by their wire names", async () => {
+    for (let call = 0; call < 5; call += 1) invokeMock.mockResolvedValueOnce(undefined);
+    await loadExecutionSettings();
+    await saveExecutionSettings({ changes: [
+      { kind: "job", product: "whooper", job: "review", provider: "coreweave" },
+      { kind: "golemImage", image: "calls", value: null },
+    ] });
+    await installExecutionProvider({ source: { kind: "archive", path: "/tmp/fake.tar.gz", sha256: "a".repeat(64) } });
+    await checkExecutionProvider({ provider: "coreweave" });
+    await setExecutionProviderKey({ provider: "coreweave", key: "fixture-key" });
+
+    expect(invokeMock.mock.calls).toEqual([
+      ["load_execution_settings"],
+      ["save_execution_settings", { request: { changes: [
+        { kind: "job", product: "whooper", job: "review", provider: "coreweave" },
+        { kind: "golemImage", image: "calls", value: null },
+      ] } }],
+      ["install_execution_provider", { request: {
+        source: { kind: "archive", path: "/tmp/fake.tar.gz", sha256: "a".repeat(64) },
+      } }],
+      ["check_execution_provider", { request: { provider: "coreweave" } }],
+      ["set_execution_provider_key", { request: { provider: "coreweave", key: "fixture-key" } }],
+    ]);
+  });
+
   it.each([200000, 300000, 400000, 500000] as const)("saves the %i-token context budget", async (tokens) => {
     invokeMock.mockResolvedValueOnce(undefined);
     await setContextBudget({ conversationId: "fixture", preference: { kind: "tokens", tokens } });

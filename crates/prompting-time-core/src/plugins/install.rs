@@ -104,49 +104,17 @@ pub(crate) async fn prepare(
 ) -> Result<Prepared, PluginError> {
     let staging = config.plugins_dir.join(STAGING_DIR);
     match source {
-        PluginSource::Release { url, sha256 } => {
-            let sha256 = checked_sha256(&sha256)?;
-            if !url.starts_with("https://") {
-                return Err(PluginError::InvalidRequest(
-                    "A release archive's URL must start with https://.".to_owned(),
-                ));
-            }
-            let work = work_folder(&staging)?;
-            let archive = work.0.join("archive");
-            download(
-                &config.downloader,
-                &url,
-                &archive,
-                &staging,
-                quitting.clone(),
-            )
-            .await?;
-            let (folder, manifest, settings_schema) =
-                unpack(&archive, &sha256, &work.0, &staging, quitting).await?;
+        PluginSource::Release { .. } | PluginSource::Archive { .. } => {
+            let unpacked = fetch_and_unpack(&config.downloader, &staging, source, quitting).await?;
+            let (manifest, settings_schema) = manifest::load(&unpacked.folder)?;
             Ok(Prepared {
                 installed: Installed {
-                    source: PluginSource::Release { url, sha256 },
-                    folder,
+                    source: unpacked.source,
+                    folder: unpacked.folder,
                     manifest,
                     settings_schema,
                 },
-                _work: Some(work),
-            })
-        }
-        PluginSource::Archive { path, sha256 } => {
-            let sha256 = checked_sha256(&sha256)?;
-            absolute(&path)?;
-            let work = work_folder(&staging)?;
-            let (folder, manifest, settings_schema) =
-                unpack(&path, &sha256, &work.0, &staging, quitting).await?;
-            Ok(Prepared {
-                installed: Installed {
-                    source: PluginSource::Archive { path, sha256 },
-                    folder,
-                    manifest,
-                    settings_schema,
-                },
-                _work: Some(work),
+                _work: Some(unpacked.work),
             })
         }
         PluginSource::Folder { path } => {
@@ -213,6 +181,61 @@ pub(crate) fn commit(plugins_dir: &Path, prepared: Prepared) -> Result<Installed
             source,
         })?;
     Ok(installed)
+}
+
+/// A release archive fetched, checked against its SHA-256, and unpacked into a work folder of the
+/// staging folder, which is deleted when this is dropped.
+pub(crate) struct Unpacked {
+    /// The source with its SHA-256 as PT checked it: lowercase, without spaces.
+    pub(crate) source: PluginSource,
+    /// The one folder the archive holds.
+    pub(crate) folder: PathBuf,
+    work: WorkFolder,
+}
+
+/// Downloads a release with `downloader` or reads an archive on this Mac, checks its SHA-256, and
+/// unpacks it into a new work folder of `staging`, refusing an archive that doesn't hold exactly
+/// one folder or unpacks to more than PT installs. A folder source is refused: it has nothing to
+/// fetch or check.
+pub(crate) async fn fetch_and_unpack(
+    downloader: &Path,
+    staging: &Path,
+    source: PluginSource,
+    quitting: watch::Receiver<bool>,
+) -> Result<Unpacked, PluginError> {
+    match source {
+        PluginSource::Release { url, sha256 } => {
+            let sha256 = checked_sha256(&sha256)?;
+            if !url.starts_with("https://") {
+                return Err(PluginError::InvalidRequest(
+                    "A release archive's URL must start with https://.".to_owned(),
+                ));
+            }
+            let work = work_folder(staging)?;
+            let archive = work.0.join("archive");
+            download(downloader, &url, &archive, staging, quitting.clone()).await?;
+            let folder = unpack(&archive, &sha256, &work.0, staging, quitting).await?;
+            Ok(Unpacked {
+                source: PluginSource::Release { url, sha256 },
+                folder,
+                work,
+            })
+        }
+        PluginSource::Archive { path, sha256 } => {
+            let sha256 = checked_sha256(&sha256)?;
+            absolute(&path)?;
+            let work = work_folder(staging)?;
+            let folder = unpack(&path, &sha256, &work.0, staging, quitting).await?;
+            Ok(Unpacked {
+                source: PluginSource::Archive { path, sha256 },
+                folder,
+                work,
+            })
+        }
+        PluginSource::Folder { .. } => Err(PluginError::InvalidRequest(
+            "Install from a release URL or an archive file, each with its SHA-256.".to_owned(),
+        )),
+    }
 }
 
 fn checked_sha256(sha256: &str) -> Result<String, PluginError> {
@@ -285,14 +308,14 @@ async fn download(
     }
 }
 
-/// Checks the archive's SHA-256, unpacks it into `work`, and checks the plugin it holds.
+/// Checks the archive's SHA-256, unpacks it into `work`, and returns the one folder it holds.
 async fn unpack(
     archive: &Path,
     expected: &str,
     work: &Path,
     staging: &Path,
     quitting: watch::Receiver<bool>,
-) -> Result<(PathBuf, Manifest, String), PluginError> {
+) -> Result<PathBuf, PluginError> {
     let hashed = archive.to_path_buf();
     let actual = tokio::task::spawn_blocking(move || sha256_file(&hashed))
         .await
@@ -327,9 +350,7 @@ async fn unpack(
         )));
     }
     check_unpacked_size(&target, MAX_UNPACKED_BYTES, MAX_UNPACKED_ENTRIES)?;
-    let folder = single_folder(&target)?;
-    let (manifest, settings_schema) = manifest::load(&folder)?;
-    Ok((folder, manifest, settings_schema))
+    single_folder(&target)
 }
 
 /// Refuses an unpacked archive that holds more than `max_bytes` in its files or more than

@@ -16,6 +16,11 @@ use prompting_time_core::domain::{
     RollupStatus as CoreRollupStatus, RunId, RunStatus as CoreRunStatus, TimelineEventId,
     TimelineEventKind as CoreTimelineEventKind,
 };
+use prompting_time_core::execution::{
+    ExecutionError, ExecutionSettings as CoreExecutionSettings,
+    ExecutionSettingsChange as CoreExecutionSettingsChange, GolemImage as CoreGolemImage,
+    ProviderEntry as CoreProviderEntry, SettingChange as CoreSettingChange,
+};
 use prompting_time_core::handoff::HandoffError;
 use prompting_time_core::plugins::{
     ACTION_OUTPUT_LIMIT, ActionOutput as CoreActionOutput, ActionRequest as CoreActionRequest,
@@ -563,6 +568,69 @@ pub async fn read_plugin_log(
     Ok(state.plugins()?.read_log(&request.plugin)?.into())
 }
 
+/// Where agent work runs, as eevee's config and providers folder say now.
+#[tauri::command]
+#[specta::specta]
+pub async fn load_execution_settings(
+    state: State<'_, Arc<AppState>>,
+) -> Result<ExecutionSettings, CommandError> {
+    Ok(state.execution()?.load_settings()?.into())
+}
+
+/// Makes every change or none, keeping the config's comments and the keys the screen doesn't
+/// know, and returns the settings as saved.
+#[tauri::command]
+#[specta::specta]
+pub async fn save_execution_settings(
+    state: State<'_, Arc<AppState>>,
+    request: SaveExecutionSettingsRequest,
+) -> Result<ExecutionSettings, CommandError> {
+    Ok(state
+        .execution()?
+        .save_settings(&request.into())
+        .await?
+        .into())
+}
+
+/// Installs a provider in place of any of the same name and names its command in the config.
+/// Nothing changes when the download, checksum, archive, or manifest fails.
+#[tauri::command]
+#[specta::specta]
+pub async fn install_execution_provider(
+    state: State<'_, Arc<AppState>>,
+    request: InstallExecutionProviderRequest,
+) -> Result<ExecutionProvider, CommandError> {
+    Ok(state
+        .execution()?
+        .install_provider(request.source.into())
+        .await?
+        .into())
+}
+
+/// Runs the provider's `check`; its reason comes back as the error when it fails, and a provider
+/// that doesn't answer within 30 seconds is stopped.
+#[tauri::command]
+#[specta::specta]
+pub async fn check_execution_provider(
+    state: State<'_, Arc<AppState>>,
+    request: ExecutionProviderRequest,
+) -> Result<(), CommandError> {
+    Ok(state.execution()?.check_provider(&request.provider).await?)
+}
+
+/// Sends the key once to the provider's `set-key` on its stdin. Prompting Time keeps no copy.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_execution_provider_key(
+    state: State<'_, Arc<AppState>>,
+    request: SetExecutionProviderKeyRequest,
+) -> Result<(), CommandError> {
+    Ok(state
+        .execution()?
+        .set_provider_key(&request.provider, &request.key)
+        .await?)
+}
+
 /// Shows the background agents' status in the menu bar extra as the window's sidebar shows it, or
 /// removes the extra when the request says not to show it.
 #[tauri::command]
@@ -616,6 +684,11 @@ pub fn binding_builder() -> tauri_specta::Builder<tauri::Wry> {
             stop_plugin,
             start_plugin,
             read_plugin_log,
+            load_execution_settings,
+            save_execution_settings,
+            install_execution_provider,
+            check_execution_provider,
+            set_execution_provider_key,
             update_menu_bar,
         ])
         .typ::<AppEvent>()
@@ -1286,6 +1359,57 @@ mod tests {
             serde_json::json!({
                 "model": "fixture-model", "supportedEfforts": ["high"], "configuredEffort": null
             })
+        );
+    }
+
+    #[test]
+    fn execution_errors_read_as_sentences_and_a_key_request_hides_its_key() {
+        let error = CommandError::from(ExecutionError::NoAnswer {
+            provider: "Fake Cloud".to_owned(),
+            limit: prompting_time_core::execution::CHECK_LIMIT,
+        });
+        assert_eq!(error.code, "execution-no-answer");
+        assert_eq!(error.message, "Fake Cloud didn't answer within 30 seconds.");
+        let error = CommandError::from(ExecutionError::Failed {
+            provider: "Fake Cloud".to_owned(),
+            command: "set-key",
+            reason: "the key ••• was refused".to_owned(),
+        });
+        assert_eq!(error.code, "execution-provider-failed");
+        assert_eq!(
+            error.message,
+            "Fake Cloud's set-key failed: the key ••• was refused."
+        );
+
+        let request: SetExecutionProviderKeyRequest = serde_json::from_value(serde_json::json!({
+            "provider": "fake", "key": "secret-789"
+        }))
+        .unwrap();
+        assert_eq!(request.key, "secret-789");
+        assert!(!format!("{request:?}").contains("secret-789"));
+
+        let change: SaveExecutionSettingsRequest = serde_json::from_value(serde_json::json!({
+            "changes": [
+                { "kind": "default", "provider": null },
+                { "kind": "job", "product": "golem", "job": "draft_calls", "provider": "fake" },
+                { "kind": "golemImage", "image": "tools", "value": "registry.example/t:1" },
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            CoreExecutionSettingsChange::from(change).changes,
+            [
+                CoreSettingChange::Default(None),
+                CoreSettingChange::Job {
+                    product: "golem".to_owned(),
+                    job: "draft_calls".to_owned(),
+                    provider: Some("fake".to_owned()),
+                },
+                CoreSettingChange::GolemImage {
+                    image: CoreGolemImage::Tools,
+                    value: Some("registry.example/t:1".to_owned()),
+                },
+            ]
         );
     }
 

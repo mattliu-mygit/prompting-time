@@ -74,6 +74,25 @@ export const commands = {
 	startPlugin: (request: PluginNameRequest) => typedError<PluginSnapshot, CommandError>(__TAURI_INVOKE("start_plugin", { request })),
 	/**  The end of what a plugin's start command printed since Prompting Time last started it. */
 	readPluginLog: (request: PluginNameRequest) => typedError<PluginLog, CommandError>(__TAURI_INVOKE("read_plugin_log", { request })),
+	/**  Where agent work runs, as eevee's config and providers folder say now. */
+	loadExecutionSettings: () => typedError<ExecutionSettings, CommandError>(__TAURI_INVOKE("load_execution_settings")),
+	/**
+	 *  Makes every change or none, keeping the config's comments and the keys the screen doesn't
+	 *  know, and returns the settings as saved.
+	 */
+	saveExecutionSettings: (request: SaveExecutionSettingsRequest) => typedError<ExecutionSettings, CommandError>(__TAURI_INVOKE("save_execution_settings", { request })),
+	/**
+	 *  Installs a provider in place of any of the same name and names its command in the config.
+	 *  Nothing changes when the download, checksum, archive, or manifest fails.
+	 */
+	installExecutionProvider: (request: InstallExecutionProviderRequest) => typedError<ExecutionProvider, CommandError>(__TAURI_INVOKE("install_execution_provider", { request })),
+	/**
+	 *  Runs the provider's `check`; its reason comes back as the error when it fails, and a provider
+	 *  that doesn't answer within 30 seconds is stopped.
+	 */
+	checkExecutionProvider: (request: ExecutionProviderRequest) => typedError<null, CommandError>(__TAURI_INVOKE("check_execution_provider", { request })),
+	/**  Sends the key once to the provider's `set-key` on its stdin. Prompting Time keeps no copy. */
+	setExecutionProviderKey: (request: SetExecutionProviderKeyRequest) => typedError<null, CommandError>(__TAURI_INVOKE("set_execution_provider_key", { request })),
 	/**
 	 *  Shows the background agents' status in the menu bar extra as the window's sidebar shows it, or
 	 *  removes the extra when the request says not to show it.
@@ -283,6 +302,55 @@ export type EventDetailSnapshot = {
 	truncated: boolean,
 };
 
+export type ExecutionJob = {
+	/**  The product's table in the config, such as "whooper". */
+	product: string,
+	/**  The job's key in it, such as "review". */
+	job: string,
+	/**  What the screen calls it, such as "Reviews". */
+	label: string,
+	/**  The provider the job's own key names, "local" included; null falls back to the defaults. */
+	provider: string | null,
+	/**  False for a job its product runs only locally for now. */
+	editable: boolean,
+};
+
+export type ExecutionProvider = {
+	name: string,
+	/**  The manifest's title; the name for a provider that isn't installed. */
+	title: string,
+	/**  Null for a provider that isn't installed. */
+	version: string | null,
+	needsKey: boolean,
+	/**  False for a provider the config names that isn't installed. */
+	installed: boolean,
+};
+
+/**  Names the provider to check. */
+export type ExecutionProviderRequest = {
+	provider: string,
+};
+
+/**  One change; null removes the key, so a job falls back to the defaults. */
+export type ExecutionSettingChange = { kind: "default"; provider: string | null } | 
+/**  Only a job whose `editable` is true. */
+{ kind: "job"; product: string; job: string; provider: string | null } | 
+/**  A blank image removes it too. */
+{ kind: "golemImage"; image: GolemImageKind; value: string | null };
+
+/**
+ *  Where agent work runs: the jobs of the products that read eevee's config and the providers
+ *  they can run on.
+ */
+export type ExecutionSettings = {
+	/**  The provider a job runs on when nothing else names one; null runs it locally. */
+	default: string | null,
+	jobs: ExecutionJob[],
+	golemImages: GolemImages,
+	/**  The installed providers and any the config names that aren't installed, by name. */
+	providers: ExecutionProvider[],
+};
+
 export type FileChange = {
 	path: string,
 	change: FileChangeKind,
@@ -293,6 +361,15 @@ export type FileChangeKind = { kind: "add" } | { kind: "delete" } | { kind: "upd
 export type FileSystemAccess = "read" | "write" | "deny";
 
 export type FileSystemPath = { type: "path"; path: string } | { type: "glob_pattern"; pattern: string } | { type: "special"; value: SpecialPath };
+
+export type GolemImageKind = "calls" | "tools";
+
+export type GolemImages = {
+	/**  The image for Golem's draft and judge calls on a provider. */
+	callsImage: string | null,
+	/**  The image for Golem's tool-using calls on a provider. */
+	toolsImage: string | null,
+};
 
 export type InspectProjectRequest = {
 	path: string,
@@ -311,6 +388,10 @@ export type InspectorSnapshot = {
 	routing: RoutingSnapshot | null,
 	handoff: string | null,
 	activeDescendantCount: number,
+};
+
+export type InstallExecutionProviderRequest = {
+	source: ProviderSource,
 };
 
 export type InstallPluginRequest = {
@@ -592,6 +673,12 @@ export type ProviderRank = {
 	stableOrder: number,
 };
 
+/**
+ *  Where a provider comes from: a release archive over HTTPS or an archive file on this Mac,
+ *  each refused unless its SHA-256 (64 hexadecimal digits) matches. Paths are absolute.
+ */
+export type ProviderSource = { kind: "release"; url: string; sha256: string } | { kind: "archive"; path: string; sha256: string };
+
 export type ProviderUnavailability = "notInstalled" | "unsupportedVersion" | "unauthenticated" | "unhealthy" | "quotaBlocked";
 
 export type RebuildWorktreeRequest = {
@@ -676,6 +763,11 @@ export type RunAuditSummarySnapshot = {
 
 export type RunStatus = "queued" | "running" | "waiting" | "completed" | "interrupted" | "failed";
 
+/**  The changes one save makes, all or none. */
+export type SaveExecutionSettingsRequest = {
+	changes: ExecutionSettingChange[],
+};
+
 export type SavePluginSettingsRequest = {
 	plugin: string,
 	/**  The settings to change, as JSON object text. */
@@ -685,6 +777,15 @@ export type SavePluginSettingsRequest = {
 export type SetContextBudgetRequest = {
 	conversationId: string,
 	preference: ContextBudget,
+};
+
+/**
+ *  A provider's API key, which Prompting Time sends once to the provider's `set-key` and never
+ *  keeps. Its Debug output leaves the key out.
+ */
+export type SetExecutionProviderKeyRequest = {
+	provider: string,
+	key: string,
 };
 
 export type SetThinkingPreferenceRequest = {
