@@ -6,6 +6,9 @@ edition.workspace = true
 [dependencies]
 async-trait.workspace = true
 base64 = "0.22"
+# Where jobs run and which providers are installed. A git dependency pinned by rev; bump the rev to
+# take a new eevee.
+eevee-sandbox = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "c21dd10305476d5e5237ddbf9f8ae74509699784" }
 # File-system events for plugin state folders (FSEvents on macOS).
 notify = "=8.2.2"
 serde.workspace = true
@@ -16,6 +19,8 @@ sha2 = "0.10"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "migrate", "macros", "uuid", "time"] }
 thiserror.workspace = true
 time = "0.3"
+# Lists the [providers.<name>] tables of the eevee config, which eevee-sandbox's Document doesn't.
+toml = { version = "1.2.3", default-features = false, features = ["std", "parse"] }
 tokio.workspace = true
 uuid.workspace = true
 

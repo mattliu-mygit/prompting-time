@@ -8,6 +8,7 @@ use std::time::Duration;
 use prompting_time_core::ai_config::AiConfig;
 use prompting_time_core::app::{ConversationOverview, PromptingTime};
 use prompting_time_core::domain::{ConversationId, RollupStatus};
+use prompting_time_core::execution::{Execution, ExecutionPaths};
 use prompting_time_core::plugins::{PluginHost, PluginHostConfig};
 use prompting_time_core::providers::claude::ClaudeAdapter;
 use prompting_time_core::providers::codex::CodexAdapter;
@@ -76,6 +77,8 @@ pub enum StateError {
     Unavailable,
     #[error("plugins are unavailable")]
     PluginsUnavailable,
+    #[error("execution settings are unavailable")]
+    ExecutionUnavailable,
 }
 
 pub struct AppState {
@@ -88,6 +91,8 @@ pub struct AppState {
     focused: AtomicBool,
     notifications: Mutex<NotificationTracker>,
     plugins: Option<PluginHost>,
+    /// Where agent work runs; None without an absolute HOME.
+    execution: Option<Execution>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -206,6 +211,7 @@ impl AppState {
             focused: AtomicBool::new(true),
             notifications: Mutex::new(NotificationTracker::new(Arc::new(NoopNotifier))),
             plugins,
+            execution: execution(),
         })
     }
 
@@ -239,6 +245,7 @@ impl AppState {
                 focused: AtomicBool::new(true),
                 notifications: Mutex::new(NotificationTracker::new(notifier)),
                 plugins,
+                execution: execution(),
             }),
             Err(diagnostic) => Self::failed(diagnostic, plugins),
         }
@@ -367,6 +374,12 @@ impl AppState {
 
     pub fn plugins(&self) -> Result<&PluginHost, StateError> {
         self.plugins.as_ref().ok_or(StateError::PluginsUnavailable)
+    }
+
+    pub fn execution(&self) -> Result<&Execution, StateError> {
+        self.execution
+            .as_ref()
+            .ok_or(StateError::ExecutionUnavailable)
     }
 
     pub fn providers(&self) -> &[ProviderDiagnostic] {
@@ -598,6 +611,11 @@ impl AppState {
         };
         tokio::join!(service_shutdown, plugin_shutdown);
     }
+}
+
+/// Reads and changes eevee's config and providers where Golem and Whooper read them.
+fn execution() -> Option<Execution> {
+    ExecutionPaths::from_environment().map(Execution::new)
 }
 
 async fn recover_or_shutdown<F, S>(recovery: F, deadline: Duration, shutdown: S) -> bool
@@ -1214,6 +1232,7 @@ mod tests {
             focused: AtomicBool::new(false),
             notifications: Mutex::new(NotificationTracker::new(notifier.clone())),
             plugins: None,
+            execution: None,
         };
 
         state.resync_notifications(&service, false).await;

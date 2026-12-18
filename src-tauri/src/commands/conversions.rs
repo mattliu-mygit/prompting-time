@@ -922,6 +922,12 @@ impl From<StateError> for CommandError {
                     "Resolve any startup diagnostic and restart Prompting Time.".to_owned(),
                 ),
             },
+            StateError::ExecutionUnavailable => Self {
+                code: "execution-unavailable",
+                message: "Prompting Time can't find eevee's config: HOME isn't an absolute path."
+                    .to_owned(),
+                action: None,
+            },
         }
     }
 }
@@ -1282,4 +1288,141 @@ fn handoff_error(_: HandoffError) -> CommandError {
         message: "A bounded provider handoff could not be prepared.".to_owned(),
         action: Some("Shorten the request or conversation objective, then retry.".to_owned()),
     }
+}
+
+impl From<CoreExecutionSettings> for ExecutionSettings {
+    fn from(settings: CoreExecutionSettings) -> Self {
+        Self {
+            default: settings.default,
+            jobs: settings
+                .jobs
+                .into_iter()
+                .map(|job| ExecutionJob {
+                    product: job.product,
+                    job: job.job,
+                    label: job.label,
+                    provider: job.provider,
+                    editable: job.editable,
+                })
+                .collect(),
+            golem_images: GolemImages {
+                calls_image: settings.golem_images.calls_image,
+                tools_image: settings.golem_images.tools_image,
+            },
+            providers: settings.providers.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<CoreProviderEntry> for ExecutionProvider {
+    fn from(provider: CoreProviderEntry) -> Self {
+        Self {
+            name: provider.name,
+            title: provider.title,
+            version: provider.version,
+            needs_key: provider.needs_key,
+            installed: provider.installed,
+        }
+    }
+}
+
+impl From<SaveExecutionSettingsRequest> for CoreExecutionSettingsChange {
+    fn from(request: SaveExecutionSettingsRequest) -> Self {
+        Self {
+            changes: request
+                .changes
+                .into_iter()
+                .map(|change| match change {
+                    ExecutionSettingChange::Default { provider } => {
+                        CoreSettingChange::Default(provider)
+                    }
+                    ExecutionSettingChange::Job {
+                        product,
+                        job,
+                        provider,
+                    } => CoreSettingChange::Job {
+                        product,
+                        job,
+                        provider,
+                    },
+                    ExecutionSettingChange::GolemImage { image, value } => {
+                        CoreSettingChange::GolemImage {
+                            image: match image {
+                                GolemImageKind::Calls => CoreGolemImage::Calls,
+                                GolemImageKind::Tools => CoreGolemImage::Tools,
+                            },
+                            value,
+                        }
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
+impl From<ProviderSource> for CorePluginSource {
+    fn from(source: ProviderSource) -> Self {
+        match source {
+            ProviderSource::Release { url, sha256 } => Self::Release { url, sha256 },
+            ProviderSource::Archive { path, sha256 } => Self::Archive {
+                path: PathBuf::from(path),
+                sha256,
+            },
+        }
+    }
+}
+
+impl From<ExecutionError> for CommandError {
+    fn from(error: ExecutionError) -> Self {
+        let (code, action) = match &error {
+            ExecutionError::Invalid(_) => ("execution-invalid-request", None),
+            ExecutionError::Config(_) => (
+                "execution-config-error",
+                Some("Fix the eevee config file, then try again."),
+            ),
+            ExecutionError::Download(_) => (
+                "execution-download-failed",
+                Some("Check the release URL and the network, then retry."),
+            ),
+            ExecutionError::ChecksumMismatch { .. } => (
+                "execution-checksum-mismatch",
+                Some("Check the SHA-256 published with the release."),
+            ),
+            ExecutionError::Archive(_) => ("execution-archive-invalid", None),
+            ExecutionError::Manifest(_) => ("execution-manifest-invalid", None),
+            ExecutionError::NotInstalled(_) => (
+                "execution-not-installed",
+                Some("Install the provider, or choose another for its jobs."),
+            ),
+            ExecutionError::NoAnswer { .. } => ("execution-no-answer", None),
+            ExecutionError::Failed { .. } => ("execution-provider-failed", None),
+            ExecutionError::Quitting => ("shutting-down", None),
+            ExecutionError::Io { .. } => ("execution-io-error", None),
+        };
+        let message = match error {
+            ExecutionError::ChecksumMismatch { expected, actual } => format!(
+                "The archive's SHA-256 is {actual}, not the expected {expected}, so nothing was installed."
+            ),
+            ExecutionError::Io { context, source } => format!("Prompting Time {context}: {source}"),
+            other => sentence(&other.to_string()),
+        };
+        Self {
+            code,
+            message,
+            action: action.map(str::to_owned),
+        }
+    }
+}
+
+/// `text` with a capital first letter and a closing period, as the window shows messages.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    let mut sentence: String = chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default();
+    if !sentence.ends_with(['.', '!', '?']) {
+        sentence.push('.');
+    }
+    sentence
 }

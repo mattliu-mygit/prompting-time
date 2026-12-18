@@ -54,6 +54,12 @@ import type {
   PluginSnapshot,
   SavePluginSettingsRequest,
   UpdateMenuBarRequest,
+  ExecutionSettings,
+  SaveExecutionSettingsRequest,
+  InstallExecutionProviderRequest,
+  ExecutionProvider,
+  ExecutionProviderRequest,
+  SetExecutionProviderKeyRequest,
 } from "./types";
 
 const APP_EVENT_NAME = "prompting-time://app-event";
@@ -290,6 +296,30 @@ export function startPlugin(request: PluginNameRequest): Promise<PluginSnapshot>
 
 export function readPluginLog(request: PluginNameRequest): Promise<PluginLog> {
   return call("read_plugin_log", { request });
+}
+
+/** Where agent work runs, as eevee's config and providers folder say now. */
+export function loadExecutionSettings(): Promise<ExecutionSettings> {
+  return call("load_execution_settings");
+}
+
+/** Makes every change or none, and returns the settings as saved. */
+export function saveExecutionSettings(request: SaveExecutionSettingsRequest): Promise<ExecutionSettings> {
+  return call("save_execution_settings", { request });
+}
+
+export function installExecutionProvider(request: InstallExecutionProviderRequest): Promise<ExecutionProvider> {
+  return call("install_execution_provider", { request });
+}
+
+/** Resolves when the provider's check passes; rejects with its reason, or after 30 seconds without an answer. */
+export function checkExecutionProvider(request: ExecutionProviderRequest): Promise<void> {
+  return call("check_execution_provider", { request });
+}
+
+/** Sends the key once to the provider's set-key; Prompting Time keeps no copy, so clear the field after. */
+export function setExecutionProviderKey(request: SetExecutionProviderKeyRequest): Promise<void> {
+  return call("set_execution_provider_key", { request });
 }
 
 export async function listenToAppEvents(handler: (event: AppEvent) => void): Promise<() => void> {

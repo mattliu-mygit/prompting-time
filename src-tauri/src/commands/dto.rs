@@ -1198,3 +1198,131 @@ pub enum MenuBarCommand {
     /// The first item under Needs you.
     OpenNeedsYou,
 }
+
+/// Where agent work runs: the jobs of the products that read eevee's config and the providers
+/// they can run on.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionSettings {
+    /// The provider a job runs on when nothing else names one; null runs it locally.
+    pub default: Option<String>,
+    pub jobs: Vec<ExecutionJob>,
+    pub golem_images: GolemImages,
+    /// The installed providers and any the config names that aren't installed, by name.
+    pub providers: Vec<ExecutionProvider>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionJob {
+    /// The product's table in the config, such as "whooper".
+    pub product: String,
+    /// The job's key in it, such as "review".
+    pub job: String,
+    /// What the screen calls it, such as "Reviews".
+    pub label: String,
+    /// The provider the job's own key names, "local" included; null falls back to the defaults.
+    pub provider: Option<String>,
+    /// False for a job its product runs only locally for now.
+    pub editable: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GolemImages {
+    /// The image for Golem's draft and judge calls on a provider.
+    pub calls_image: Option<String>,
+    /// The image for Golem's tool-using calls on a provider.
+    pub tools_image: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionProvider {
+    pub name: String,
+    /// The manifest's title; the name for a provider that isn't installed.
+    pub title: String,
+    /// Null for a provider that isn't installed.
+    pub version: Option<String>,
+    pub needs_key: bool,
+    /// False for a provider the config names that isn't installed.
+    pub installed: bool,
+}
+
+/// The changes one save makes, all or none.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveExecutionSettingsRequest {
+    pub changes: Vec<ExecutionSettingChange>,
+}
+
+/// One change; null removes the key, so a job falls back to the defaults.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
+pub enum ExecutionSettingChange {
+    Default {
+        provider: Option<String>,
+    },
+    /// Only a job whose `editable` is true.
+    Job {
+        product: String,
+        job: String,
+        provider: Option<String>,
+    },
+    /// A blank image removes it too.
+    GolemImage {
+        image: GolemImageKind,
+        value: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum GolemImageKind {
+    Calls,
+    Tools,
+}
+
+/// Where a provider comes from: a release archive over HTTPS or an archive file on this Mac,
+/// each refused unless its SHA-256 (64 hexadecimal digits) matches. Paths are absolute.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ProviderSource {
+    Release { url: String, sha256: String },
+    Archive { path: String, sha256: String },
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallExecutionProviderRequest {
+    pub source: ProviderSource,
+}
+
+/// Names the provider to check.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionProviderRequest {
+    pub provider: String,
+}
+
+/// A provider's API key, which Prompting Time sends once to the provider's `set-key` and never
+/// keeps. Its Debug output leaves the key out.
+#[derive(Clone, Deserialize, Eq, PartialEq, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetExecutionProviderKeyRequest {
+    pub provider: String,
+    pub key: String,
+}
+
+impl std::fmt::Debug for SetExecutionProviderKeyRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SetExecutionProviderKeyRequest")
+            .field("provider", &self.provider)
+            .field("key", &"•••")
+            .finish()
+    }
+}
