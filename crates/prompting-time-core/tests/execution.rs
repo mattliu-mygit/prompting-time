@@ -768,6 +768,44 @@ async fn saving_a_job_on_an_installed_provider_without_a_table_writes_its_comman
 }
 
 #[tokio::test]
+async fn a_change_the_config_refuses_is_a_save_error_and_writes_nothing() {
+    let fixture = Fixture::new();
+    // A table with an empty name passes the check that a provider is configured, so eevee's
+    // config is what refuses the empty name.
+    let original = "[providers.\"\"]\ncommand = \"/somewhere/fake\"\n\n[whooper]\nfoo = 1\n";
+    fs::write(fixture.config(), original).unwrap();
+    let execution = fixture.execution();
+    let products = products();
+
+    for change in [
+        job_change("whooper", "review", Some("")),
+        job_change("whooper", "review", Some("  ")),
+        SettingChange::Default(Some(String::new())),
+    ] {
+        let described = format!("{change:?}");
+        let error = execution
+            .save_settings(
+                &products,
+                &ExecutionSettingsChange {
+                    changes: vec![text_change("golem", "calls_image", Some("x")), change],
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, ExecutionError::Invalid(_)),
+            "{described}: {error:?}"
+        );
+        assert!(error.to_string().contains("empty"), "{described}: {error}");
+        assert_eq!(
+            fs::read_to_string(fixture.config()).unwrap(),
+            original,
+            "{described}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn check_passes_the_options_the_provider_reads_from_its_config_table() {
     let fixture = Fixture::new();
     let arguments = fixture.path("arguments");

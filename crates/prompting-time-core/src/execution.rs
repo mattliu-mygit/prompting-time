@@ -657,13 +657,14 @@ impl Execution {
 }
 
 /// The products to list: each table once, the first product that claims it, and never eevee's own
-/// `providers` table.
+/// `providers` table or `default` key, which eevee refuses as a product's table.
 fn listed(products: &[ExecutionProduct]) -> Vec<&ExecutionProduct> {
     let mut seen = std::collections::HashSet::new();
     products
         .iter()
         .filter(|product| {
             product.execution.section != PROVIDERS
+                && product.execution.section != "default"
                 && seen.insert(product.execution.section.as_str())
         })
         .collect()

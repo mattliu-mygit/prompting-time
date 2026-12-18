@@ -187,6 +187,9 @@ fn the_manifest_schema_agrees_with_what_prompting_time_reads() {
         ("the providers table as an execution section", |m| {
             m["execution"]["section"] = "providers".into()
         }),
+        ("the default key as an execution section", |m| {
+            m["execution"]["section"] = "default".into()
+        }),
         ("no execution jobs", |m| m["execution"]["jobs"] = json!([])),
         ("a kebab-case job key", |m| {
             m["execution"]["jobs"][0]["key"] = "draft-calls".into()

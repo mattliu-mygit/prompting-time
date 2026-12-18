@@ -984,7 +984,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 [[package]]
 name = "eevee-sandbox"
 version = "0.1.0"
-source = "git+https://github.com/mattliu-mygit/rust-eevee?rev=c21dd10305476d5e5237ddbf9f8ae74509699784#c21dd10305476d5e5237ddbf9f8ae74509699784"
+source = "git+https://github.com/mattliu-mygit/rust-eevee?rev=5cd835139cd9fa5d8f1f74bf1d827504cc49c331#5cd835139cd9fa5d8f1f74bf1d827504cc49c331"
 dependencies = [
  "base64 0.23.1",
  "jsonschema 0.65.0",
