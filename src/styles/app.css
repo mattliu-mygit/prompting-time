@@ -863,16 +863,6 @@ body {
   font-size: var(--s-size-xs);
 }
 
-.composer .sc-composer-toolbar select {
-  block-size: var(--s-control-height-sm);
-  padding: 0 var(--s-space-4);
-  border: var(--s-input-border-width) var(--s-border-style) var(--s-border-strong);
-  border-radius: var(--s-radius-input);
-  background: var(--s-background);
-  color: var(--s-text);
-  font: inherit;
-  font-size: var(--s-size-sm);
-}
 
 .thinking-decision,
 .composer-explanation,
@@ -1195,6 +1185,7 @@ body {
 .settings-search {
   display: grid;
   gap: var(--s-space-8);
+  scroll-margin-block-start: var(--s-space-16);
 }
 
 .settings-group,
@@ -1430,16 +1421,19 @@ body {
   opacity: 0;
 }
 
-/* What a row action did, at the bottom of the window. */
+/*
+ * What a row action did, or how a confirmed action is going, at the top right under the header.
+ * At the bottom it covered the composer's Send and Interrupt and the settings' Save while it stayed up.
+ */
 .app-notice {
   position: fixed;
-  inset-block-end: var(--s-space-16);
+  inset-block-start: calc(var(--s-space-48) + var(--s-space-16));
   inset-inline-end: var(--s-space-16);
   z-index: var(--s-overlay-z-index);
   display: flex;
   align-items: center;
   gap: var(--s-space-12);
-  max-inline-size: 32rem;
+  max-inline-size: min(32rem, calc(100vw - var(--s-space-32)));
   padding: var(--s-space-8) var(--s-space-8) var(--s-space-8) var(--s-space-12);
   border: var(--s-border-thin) var(--s-border-style) var(--s-border-strong);
   background: var(--s-surface-elevated);

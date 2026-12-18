@@ -163,7 +163,6 @@ export function Inspector(props: InspectorProps) {
 
   return (
     <div class="inspector-content">
-      <Diagnostics conversationId={conversationId} actions={props.actions} />
       <Show when={snapshot()} fallback={<Show when={error()} fallback={<p role="status">Loading inspector…</p>}><p role="alert" class="inline-error">{error()}</p></Show>}>
         {(current) => (
           <>
@@ -260,6 +259,8 @@ export function Inspector(props: InspectorProps) {
           </>
         )}
       </Show>
+      {/* Last and folded: Refresh inspector, first, refreshes the sections above, not these. */}
+      <Diagnostics conversationId={conversationId} actions={props.actions} />
     </div>
   );
 }

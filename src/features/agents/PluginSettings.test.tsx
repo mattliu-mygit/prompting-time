@@ -203,6 +203,21 @@ describe("a background agent's settings", () => {
     expect([...stop.querySelectorAll(".pt-field-label mark")].map((mark) => mark.textContent)).toEqual(["review"]);
   });
 
+  it("typing a search brings the search box to the top, so its matches show under it, not below the window", async () => {
+    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+    try {
+      renderSettings(fixturePlugin({ settingsSchema: searchSchema }), searchSettings);
+      const search = await screen.findByRole("searchbox", { name: "Search settings" });
+      input(search, "review");
+      expect(scrolled.mock.contexts.at(-1)).toBe(search.closest(".settings-search"));
+      expect(scrolled.mock.calls.at(-1)).toEqual([{ block: "start" }]);
+      scrolled.mockClear();
+      input(search, "");
+      expect(scrolled).not.toHaveBeenCalled();
+    } finally {
+      scrolled.mockRestore();
+    }
+  });
   it("marks the search's words in a text field's label and hint", async () => {
     renderSettings(fixturePlugin({ settingsSchema: searchSchema }), searchSettings);
     input(await screen.findByRole("searchbox", { name: "Search settings" }), "start");

@@ -343,63 +343,72 @@ export function Composer(props: ComposerProps) {
             <Show when={props.conversation.capabilities.canRoute}>
               <label class="composer-provider">
                 <span class="pt-visually-hidden">Provider</span>
-                <select
-                  ref={providerSelect}
-                  value={choice()}
-                  disabled={submitting() || descendantOnlyActive() || interruptionPending()}
-                  onChange={(event) => selectProvider(event.currentTarget.value as ProviderChoice)}
-                >
-                  <option value="auto">Auto · {profileNames[props.routingProfile]}</option>
-                  <For each={props.providers}>
-                    {(provider) => (
-                      <option value={provider.id} disabled={!provider.available}>
-                        {providerNames[provider.id]}{provider.available ? "" : ` — ${provider.diagnostic ?? "Unavailable"}`}
-                      </option>
-                    )}
-                  </For>
-                </select>
+                <span class="pt-select">
+                  <select
+                    class="pt-select-input"
+                    ref={providerSelect}
+                    value={choice()}
+                    disabled={submitting() || descendantOnlyActive() || interruptionPending()}
+                    onChange={(event) => selectProvider(event.currentTarget.value as ProviderChoice)}
+                  >
+                    <option value="auto">Auto · {profileNames[props.routingProfile]}</option>
+                    <For each={props.providers}>
+                      {(provider) => (
+                        <option value={provider.id} disabled={!provider.available}>
+                          {providerNames[provider.id]}{provider.available ? "" : ` — ${provider.diagnostic ?? "Unavailable"}`}
+                        </option>
+                      )}
+                    </For>
+                  </select>
+                </span>
               </label>
             </Show>
             <label class="composer-thinking">
               <span>{active() ? "Thinking · Next turn" : "Thinking"}</span>
-              <select
-                aria-label="Thinking"
-                aria-describedby={helpId}
-                value={thinkingValue()}
-                disabled={submitting() || thinkingSave()?.pending}
-                onChange={(event) => {
-                  setError(null);
-                  const value = event.currentTarget.value;
-                  const preference: ThinkingPreference = value.startsWith("manual:")
-                    ? { kind: "manual", level: value.slice(7) }
-                    : { kind: value as "auto" | "providerDefault" };
-                  void store.setThinkingPreference(conversationId, preference);
-                }}
-              >
-                <option value="auto">Auto</option>
-                <option value="providerDefault">Provider default</option>
-                <For each={effortChoices()}>{(level) => <option value={`manual:${level}`}>{effortName(level)}</option>}</For>
-                <Show when={savedLevel() && !effortChoices().includes(savedLevel()!)}>
-                  <option value={`manual:${savedLevel()}`}>{effortName(savedLevel()!)} (saved)</option>
-                </Show>
-              </select>
+              <span class="pt-select">
+                <select
+                  class="pt-select-input"
+                  aria-label="Thinking"
+                  aria-describedby={helpId}
+                  value={thinkingValue()}
+                  disabled={submitting() || thinkingSave()?.pending}
+                  onChange={(event) => {
+                    setError(null);
+                    const value = event.currentTarget.value;
+                    const preference: ThinkingPreference = value.startsWith("manual:")
+                      ? { kind: "manual", level: value.slice(7) }
+                      : { kind: value as "auto" | "providerDefault" };
+                    void store.setThinkingPreference(conversationId, preference);
+                  }}
+                >
+                  <option value="auto">Auto</option>
+                  <option value="providerDefault">Provider default</option>
+                  <For each={effortChoices()}>{(level) => <option value={`manual:${level}`}>{effortName(level)}</option>}</For>
+                  <Show when={savedLevel() && !effortChoices().includes(savedLevel()!)}>
+                    <option value={`manual:${savedLevel()}`}>{effortName(savedLevel()!)} (saved)</option>
+                  </Show>
+                </select>
+              </span>
             </label>
             <label class="composer-context-budget">
               <span>{active() ? "Context budget · Next turn" : "Context budget"}</span>
-              <select
-                aria-label="Context budget"
-                aria-describedby={helpId}
-                value={contextBudget().kind === "tokens" ? String((contextBudget() as { tokens: number }).tokens) : "providerDefault"}
-                disabled={submitting() || contextBudgetSave()?.pending}
-                onChange={(event) => {
-                  setError(null);
-                  const value = event.currentTarget.value;
-                  void store.setContextBudget(conversationId, value === "providerDefault" ? { kind: "providerDefault" } : { kind: "tokens", tokens: Number(value) });
-                }}
-              >
-                <For each={CONTEXT_BUDGETS}>{(tokens) => <option value={String(tokens)}>{tokens / 1000}k</option>}</For>
-                <option value="providerDefault">Provider default</option>
-              </select>
+              <span class="pt-select">
+                <select
+                  class="pt-select-input"
+                  aria-label="Context budget"
+                  aria-describedby={helpId}
+                  value={contextBudget().kind === "tokens" ? String((contextBudget() as { tokens: number }).tokens) : "providerDefault"}
+                  disabled={submitting() || contextBudgetSave()?.pending}
+                  onChange={(event) => {
+                    setError(null);
+                    const value = event.currentTarget.value;
+                    void store.setContextBudget(conversationId, value === "providerDefault" ? { kind: "providerDefault" } : { kind: "tokens", tokens: Number(value) });
+                  }}
+                >
+                  <For each={CONTEXT_BUDGETS}>{(tokens) => <option value={String(tokens)}>{tokens / 1000}k</option>}</For>
+                  <option value="providerDefault">Provider default</option>
+                </select>
+              </span>
             </label>
             <IconButton class="composer-help" label="Composer help" aria-expanded={helpOpen() ? "true" : "false"} aria-controls={helpId} onClick={() => setHelpOpen((open) => !open)}>
               <HelpIcon />
