@@ -190,21 +190,25 @@ const api: AppApi = {
 const fixtureExecution: ExecutionSettings = {
   default: null,
   products: [
-    { section: "prompting-time", title: "Prompting Time", jobs: [{ key: "chats", label: "Chats", provider: null, editable: false }], settings: [] },
+    { section: "prompting-time", title: "Prompting Time", default: null, jobs: [{ key: "chats", label: "Chats", provider: null, editable: false }], settings: [], sharesWith: null },
     {
       section: "whooper",
       title: "Whooper",
+      default: null,
       jobs: [
         { key: "review", label: "Reviews", provider: "local", editable: true },
         { key: "ask", label: "Asks", provider: null, editable: false },
       ],
       settings: [],
+      sharesWith: null,
     },
     {
       section: "golem",
       title: "Golem",
+      default: null,
       jobs: [{ key: "draft_calls", label: "Draft calls", provider: "fake", editable: true }],
       settings: [{ key: "calls_image", label: "Image for draft and judge calls", value: "registry.example/calls:1" }],
+      sharesWith: null,
     },
   ],
   providers: [{ name: "fake", title: "Fake Sandboxes", version: "0.1.0", needsKey: true, installed: true, configured: false, runsOtherProgram: false }],

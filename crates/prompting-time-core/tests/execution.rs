@@ -340,22 +340,38 @@ fn a_job_left_on_an_uninstalled_provider_shows_as_not_installed() {
 fn only_the_products_given_are_listed_and_a_section_once() {
     let fixture = Fixture::new();
     let mut given = products();
-    // A second plugin claiming a table already listed is left out rather than shown twice.
+    // A second plugin claiming a table already listed is shown, holding no jobs of its own and
+    // naming the product its jobs are listed under, rather than shown twice or dropped quietly.
     given.push(ExecutionProduct {
         title: "Impostor".to_owned(),
         execution: ExecutionConfig {
             section: "whooper".to_owned(),
             jobs: vec![job("review", "Other reviews", false)],
-            settings: Vec::new(),
+            settings: vec![ExecutionSetting {
+                key: "image".to_owned(),
+                label: "Image".to_owned(),
+            }],
         },
     });
     let settings = fixture.execution().load_settings(&given).unwrap();
     let titles: Vec<_> = settings
         .products
         .iter()
-        .map(|product| product.title.as_str())
+        .map(|product| (product.title.as_str(), product.shares_with.as_deref()))
         .collect();
-    assert_eq!(titles, ["Prompting Time", "Reviewer", "Climber"]);
+    assert_eq!(
+        titles,
+        [
+            ("Prompting Time", None),
+            ("Reviewer", None),
+            ("Climber", None),
+            ("Impostor", Some("Reviewer")),
+        ]
+    );
+    let impostor = settings.products.last().unwrap();
+    assert_eq!(impostor.section, "whooper");
+    assert!(impostor.jobs.is_empty() && impostor.settings.is_empty());
+    assert_eq!(find_job(&settings, "whooper", "review").label, "Reviews");
 
     let settings = fixture
         .execution()
@@ -870,6 +886,94 @@ async fn saving_changes_only_declared_editable_jobs_and_settings() {
     let saved = fs::read_to_string(fixture.config()).unwrap();
     assert!(saved.contains("foo = 1"), "{saved}");
     assert!(saved.contains("# reviews go local for now"), "{saved}");
+}
+
+fn product_default_change(section: &str, provider: Option<&str>) -> SettingChange {
+    SettingChange::ProductDefault {
+        section: section.to_owned(),
+        provider: provider.map(str::to_owned),
+    }
+}
+
+fn product_default(settings: &ExecutionSettings, section: &str) -> Option<String> {
+    settings
+        .products
+        .iter()
+        .find(|product| product.section == section)
+        .unwrap_or_else(|| panic!("{section} is listed"))
+        .default
+        .clone()
+}
+
+#[tokio::test]
+async fn saving_a_products_default_sets_and_clears_its_key() {
+    let fixture = Fixture::new();
+    fixture.installed(QUIET);
+    let original =
+        "[providers.fake]\ncommand = \"/somewhere/fake\"\n\n[whooper]\n# mine\nfoo = 1\n";
+    fs::write(fixture.config(), original).unwrap();
+    let execution = fixture.execution();
+    let products = products();
+
+    let settings = execution
+        .save_settings(
+            &products,
+            &ExecutionSettingsChange {
+                changes: vec![product_default_change("whooper", Some(" fake "))],
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        product_default(&settings, "whooper").as_deref(),
+        Some("fake")
+    );
+    let saved = fs::read_to_string(fixture.config()).unwrap();
+    assert!(
+        saved.contains("[whooper]\n# mine\nfoo = 1\ndefault = \"fake\"\n"),
+        "{saved}"
+    );
+
+    let refused = [
+        // Prompting Time's chats run only on this Mac, so its default has nothing to send.
+        product_default_change("prompting-time", Some("local")),
+        product_default_change("monopole", Some("local")),
+        product_default_change("golem", Some("nowhere")),
+        product_default_change("golem", Some("fake\nlocal")),
+    ];
+    for change in refused {
+        let described = format!("{change:?}");
+        let error = execution
+            .save_settings(
+                &products,
+                &ExecutionSettingsChange {
+                    changes: vec![change],
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, ExecutionError::Invalid(_)),
+            "{described}: {error:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(fixture.config()).unwrap(),
+            saved,
+            "{described}"
+        );
+    }
+
+    let settings = execution
+        .save_settings(
+            &products,
+            &ExecutionSettingsChange {
+                changes: vec![product_default_change("whooper", None)],
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(product_default(&settings, "whooper"), None);
+    assert_eq!(fs::read_to_string(fixture.config()).unwrap(), original);
 }
 
 #[tokio::test]

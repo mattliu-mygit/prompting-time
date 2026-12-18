@@ -761,7 +761,7 @@ describe("menu bar", () => {
     const { api, choose } = menuBarApi();
     vi.mocked(api.loadExecutionSettings).mockResolvedValue({
       default: null,
-      products: [{ section: "prompting-time", title: "Prompting Time", default: null, jobs: [{ key: "chats", label: "Chats", provider: null, editable: false }], settings: [] }],
+      products: [{ section: "prompting-time", title: "Prompting Time", default: null, jobs: [{ key: "chats", label: "Chats", provider: null, editable: false }], settings: [], sharesWith: null }],
       providers: [],
     });
     renderApp(api);

@@ -134,11 +134,15 @@ title and writes the plugin's table in eevee's config, `~/.config/eevee/config.t
 }
 ```
 
-`section` is the table the plugin reads. Each job is a key in it whose value names `local` or a
+`section` is the table the plugin reads; it can't be `providers` or `default`, which are eevee's
+own, or `prompting-time`, which is Prompting Time's. A plugin whose `section` an earlier plugin
+already claims shows no jobs of its own: the screen notes that it uses the same section and that
+its jobs are listed under the other plugin. Each job is a key in it whose value names `local` or a
 provider, which the screen lets the user choose among `local`, the installed providers, and those
 the config file sets up by hand with a `[providers.<name>] command`; a `local_only` job shows as
 local and can't change. A job the plugin's table leaves unset follows the table's own `default`,
-then the top-level `default`, which the screen sets too. Each setting is a text key in the same
+then the top-level `default`; the screen sets both, the table's as "Default for <title>" when the
+plugin has a job that can change. Each setting is a text key in the same
 table, such as an image. Saving keeps the config's comments and every key the screen doesn't show,
 and the plugin reads the config itself when a job starts, refusing a provider the config has no
 `[providers.<name>]` table for.

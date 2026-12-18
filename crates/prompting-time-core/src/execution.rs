@@ -153,7 +153,8 @@ pub fn products<'a>(manifests: impl IntoIterator<Item = &'a Manifest>) -> Vec<Ex
 pub struct ExecutionSettings {
     /// The top-level `default`: the provider a job runs on when nothing else names one.
     pub default: Option<String>,
-    /// Each product's jobs and settings, in the order given, each table once.
+    /// Each product's jobs and settings, in the order given, each table's under the first product
+    /// that claims it.
     pub products: Vec<ProductSettings>,
     /// The installed providers and any the config names that aren't installed, by name.
     pub providers: Vec<ProviderEntry>,
@@ -169,6 +170,9 @@ pub struct ProductSettings {
     pub default: Option<String>,
     pub jobs: Vec<JobSetting>,
     pub settings: Vec<TextSetting>,
+    /// For a product whose table an earlier product claims too, that product's title: the table's
+    /// jobs and settings are listed under it, so this one lists none.
+    pub shares_with: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -225,6 +229,12 @@ pub enum SettingChange {
     Job {
         section: String,
         job: String,
+        provider: Option<String>,
+    },
+    /// Sets the `default` of a product with an editable job, which its unset jobs run on before
+    /// the top-level one, or removes it for None.
+    ProductDefault {
+        section: String,
         provider: Option<String>,
     },
     /// Sets a declared text setting, or removes it for None or a blank value.
@@ -351,10 +361,20 @@ impl Execution {
             .into_iter()
             .map(|provider| (provider.name.clone(), entry(provider, &document)))
             .collect();
-        let products: Vec<ProductSettings> = listed(products)
+        let products: Vec<ProductSettings> = owners(products)
             .into_iter()
-            .map(|product| {
+            .map(|(product, shares_with)| {
                 let section = &product.execution.section;
+                if let Some(owner) = shares_with {
+                    return ProductSettings {
+                        section: section.clone(),
+                        title: product.title.clone(),
+                        default: None,
+                        jobs: Vec::new(),
+                        settings: Vec::new(),
+                        shares_with: Some(owner.to_owned()),
+                    };
+                }
                 ProductSettings {
                     section: section.clone(),
                     title: product.title.clone(),
@@ -380,6 +400,7 @@ impl Execution {
                             value: document.setting(section, &setting.key),
                         })
                         .collect(),
+                    shares_with: None,
                 }
             })
             .collect();
@@ -421,8 +442,8 @@ impl Execution {
         })
     }
 
-    /// Makes every change or, when any is refused, none: only `default` and the editable jobs and
-    /// settings `products` declare change. A job or the default may name `local`, an installed
+    /// Makes every change or, when any is refused, none: only `default`, the editable jobs and
+    /// settings `products` declare, and the `default` of a product with an editable job change. A job or the default may name `local`, an installed
     /// provider, or one the config has a `[providers.<name>]` table for. An installed provider
     /// without a table gets one naming the command in its manifest, which eevee needs to run it.
     pub async fn save_settings(
@@ -507,6 +528,24 @@ impl Execution {
                     let value = provider(&key, value)?;
                     document
                         .set_job(section, job, value.as_deref())
+                        .map_err(invalid)?;
+                }
+                SettingChange::ProductDefault {
+                    section,
+                    provider: value,
+                } => {
+                    let key = format!("{section}.default");
+                    let editable = product(section).is_some_and(|product| {
+                        product.execution.jobs.iter().any(|job| !job.local_only)
+                    });
+                    if !editable {
+                        return Err(ExecutionError::Invalid(format!(
+                            "{key} isn't a default the Settings screen sets."
+                        )));
+                    }
+                    let value = provider(&key, value)?;
+                    document
+                        .set_job(section, "default", value.as_deref())
                         .map_err(invalid)?;
                 }
                 SettingChange::Setting {
@@ -822,12 +861,32 @@ impl Execution {
     }
 }
 
-/// The products to list: each table once, the first product that claims it.
+/// The products whose jobs and settings are listed and saved: each table once, the first product
+/// that claims it.
 fn listed(products: &[ExecutionProduct]) -> Vec<&ExecutionProduct> {
-    let mut seen = std::collections::HashSet::new();
+    owners(products)
+        .into_iter()
+        .filter(|(_, shares_with)| shares_with.is_none())
+        .map(|(product, _)| product)
+        .collect()
+}
+
+/// Each product with the title of the first product that claims its table, when that is an
+/// earlier one.
+fn owners(products: &[ExecutionProduct]) -> Vec<(&ExecutionProduct, Option<&str>)> {
+    let mut first: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
     products
         .iter()
-        .filter(|product| seen.insert(product.execution.section.as_str()))
+        .map(|product| {
+            let owner = match first.entry(product.execution.section.as_str()) {
+                std::collections::hash_map::Entry::Occupied(owner) => Some(*owner.get()),
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(product.title.as_str());
+                    None
+                }
+            };
+            (product, owner)
+        })
         .collect()
 }
 
