@@ -318,6 +318,8 @@ export type ExecutionProductSettings = {
 	section: string,
 	/**  What the screen calls the product: Prompting Time, or a plugin's title. */
 	title: string,
+	/**  The table's own "default": the provider its unset jobs run on before the top-level one. */
+	default: string | null,
 	jobs: ExecutionJob[],
 	/**  The text settings the product declares, such as the image a job's environment starts from. */
 	settings: ExecutionTextSetting[],

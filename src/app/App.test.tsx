@@ -761,7 +761,7 @@ describe("menu bar", () => {
     const { api, choose } = menuBarApi();
     vi.mocked(api.loadExecutionSettings).mockResolvedValue({
       default: null,
-      products: [{ section: "prompting-time", title: "Prompting Time", jobs: [{ key: "chats", label: "Chats", provider: null, editable: false }], settings: [] }],
+      products: [{ section: "prompting-time", title: "Prompting Time", default: null, jobs: [{ key: "chats", label: "Chats", provider: null, editable: false }], settings: [] }],
       providers: [],
     });
     renderApp(api);
@@ -777,6 +777,24 @@ describe("menu bar", () => {
     await settle();
     expect(screen.queryByRole("main", { name: "Settings" })).toBeNull();
     expect(screen.getByRole("heading", { level: 1, name: "Auth refactor" })).toBeInTheDocument();
+  });
+
+  it("leaves the Settings screen for a chat created while it shows", async () => {
+    const { api, choose } = menuBarApi();
+    vi.mocked(api.loadExecutionSettings).mockResolvedValue({ default: null, products: [], providers: [] });
+    renderApp(api);
+    await screen.findByText("Can't review · Docker isn't running");
+    choose({ kind: "openSettings" });
+    expect(screen.getByRole("main", { name: "Settings" })).toBeInTheDocument();
+
+    click(screen.getByRole("button", { name: "New chat" }));
+    const dialog = screen.getByRole("dialog", { name: "New chat" });
+    click(within(dialog).getByRole("button", { name: /^No folder/ }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+
+    expect(screen.queryByRole("main", { name: "Settings" })).toBeNull();
+    expect(screen.getByRole("main", { name: "Conversation workspace" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus());
   });
 
   it("turns the menu bar extra off and on from the palette, and remembers the choice", async () => {

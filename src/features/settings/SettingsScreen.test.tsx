@@ -12,10 +12,11 @@ function fixtureExecution(): ExecutionSettings {
   return {
     default: null,
     products: [
-      { section: "prompting-time", title: "Prompting Time", jobs: [{ key: "chats", label: "Chats", provider: null, editable: false }], settings: [] },
+      { section: "prompting-time", title: "Prompting Time", default: null, jobs: [{ key: "chats", label: "Chats", provider: null, editable: false }], settings: [] },
       {
         section: "whooper",
         title: "Reviewer",
+        default: null,
         jobs: [
           { key: "review", label: "Reviews", provider: "local", editable: true },
           { key: "ask", label: "Asks", provider: null, editable: false },
@@ -26,6 +27,7 @@ function fixtureExecution(): ExecutionSettings {
       {
         section: "golem",
         title: "Climber",
+        default: null,
         jobs: [
           { key: "draft_calls", label: "Draft calls", provider: "gone", editable: true },
           { key: "judge_calls", label: "Judge calls", provider: null, editable: true },
@@ -72,7 +74,7 @@ describe("the Settings screen", () => {
     const actions = renderScreen();
     const reviews = await screen.findByRole("combobox", { name: "Reviews" });
     expect(reviews).toHaveValue("local");
-    expect(within(reviews).getAllByRole("option").map((option) => option.textContent)).toEqual(["On this Mac", "Fake Sandboxes"]);
+    expect(within(reviews).getAllByRole("option").map((option) => option.textContent)).toEqual(["Default (on this Mac)", "On this Mac", "Fake Sandboxes"]);
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
 
     choose(reviews, "coreweave");
@@ -100,16 +102,37 @@ describe("the Settings screen", () => {
     renderScreen();
     const draft = await screen.findByRole("combobox", { name: "Draft calls" });
     expect(draft).toHaveValue("gone");
-    expect(within(draft).getAllByRole("option").map((option) => option.textContent)).toEqual(["On this Mac", "Fake Sandboxes", "gone (not installed)"]);
+    expect(within(draft).getAllByRole("option").map((option) => option.textContent)).toEqual(["Default (on this Mac)", "On this Mac", "Fake Sandboxes", "gone (not installed)"]);
     const judge = screen.getByRole("combobox", { name: "Judge calls" });
     expect(judge).toHaveValue("");
-    expect(within(judge).getAllByRole("option").map((option) => option.textContent)).toEqual(["Not set", "On this Mac", "Fake Sandboxes"]);
+    expect(within(judge).getAllByRole("option").map((option) => option.textContent)).toEqual(["Default (on this Mac)", "On this Mac", "Fake Sandboxes"]);
     expect(draft.closest(".pt-field")).toHaveTextContent("gone is not installed");
     // The providers list names it too, with no Check or key.
     const providers = screen.getByRole("region", { name: "Providers" });
     const row = within(providers).getByText("gone").closest("li")!;
     expect(row).toHaveTextContent("Not installed");
     expect(within(row).queryByRole("button", { name: /Check/ })).toBeNull();
+  });
+
+  it("an_unset_job_names_the_default_it_runs_on_and_a_job_can_go_back_to_it", async () => {
+    const settings = fixtureExecution();
+    settings.default = "coreweave";
+    settings.products[2]!.default = "gone";
+    const actions = renderScreen(settings);
+    // Reviews follow the top-level default; Climber's jobs follow Climber's own default first.
+    const reviews = await screen.findByRole("combobox", { name: "Reviews" });
+    expect(within(reviews).getAllByRole("option")[0]).toHaveTextContent("Default (Fake Sandboxes)");
+    const judge = screen.getByRole("combobox", { name: "Judge calls" });
+    expect(judge).toHaveValue("");
+    expect(within(judge).getAllByRole("option")[0]).toHaveTextContent("Default (gone, not installed)");
+
+    // Reviews are pinned to this Mac; choosing the default clears the key.
+    expect(reviews).toHaveValue("local");
+    choose(reviews, "");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    flush();
+    await waitFor(() => expect(actions.saveExecutionSettings).toHaveBeenCalledOnce());
+    expect(actions.saveExecutionSettings).toHaveBeenCalledWith({ changes: [{ kind: "job", section: "whooper", job: "review", provider: null }] });
   });
 
   it("searching_golem_image_shows_only_golems_image_fields", async () => {

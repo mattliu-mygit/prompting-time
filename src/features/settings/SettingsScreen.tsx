@@ -201,12 +201,16 @@ function FieldView(props: FieldProps & { field: SettingField }) {
       );
     }
     case "choice": {
-      const editable = () => jobAt(props.settings, field.path)?.job.editable ?? false;
-      const options = () => [
-        // An unset job shows as unset rather than as the first option, which would read as chosen.
-        ...(props.value(field) === "" ? [{ value: "", label: "Not set" }] : []),
-        ...field.options.map((option) => ({ value: option, label: providerLabel(props.settings, option) })),
-      ];
+      const located = () => jobAt(props.settings, field.path);
+      const editable = () => located()?.job.editable ?? false;
+      const options = () => {
+        const job = located();
+        return [
+          // An unset job follows its product's default, then the top-level one, then this Mac; choosing this clears the job's key.
+          ...(job?.job.editable ? [{ value: "", label: defaultLabel(props.settings, job.product.default ?? props.settings.default ?? LOCAL) }] : []),
+          ...field.options.map((option) => ({ value: option, label: providerLabel(props.settings, option) })),
+        ];
+      };
       return (
         <Select
           label={field.title}
@@ -240,6 +244,13 @@ function providerLabel(settings: ExecutionSettings, name: string): string {
   const provider = settings.providers.find((item) => item.name === name);
   if (!provider || !provider.installed) return `${name} (not installed)`;
   return provider.title;
+}
+
+/** The option for an unset job, naming where it runs: "Default (on this Mac)" or "Default (Fake Cloud)". */
+function defaultLabel(settings: ExecutionSettings, name: string): string {
+  if (name === LOCAL) return "Default (on this Mac)";
+  const provider = settings.providers.find((item) => item.name === name);
+  return provider?.installed ? `Default (${provider.title})` : `Default (${name}, not installed)`;
 }
 
 /** The installed providers and those the config names that aren't installed, and Install provider…. */
