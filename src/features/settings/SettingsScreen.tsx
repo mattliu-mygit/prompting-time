@@ -197,7 +197,7 @@ type FieldProps = {
   value: (field: LeafField) => string;
   onChange(field: LeafField, value: string): void;
   disabled: boolean;
-  /** The search's words, marked in the group titles this screen draws. */
+  /** The search's words, marked in each group's title and each field's label and hint. */
   words: readonly string[];
 };
 
@@ -239,8 +239,8 @@ function FieldView(props: FieldProps & { field: SettingField }) {
       };
       return (
         <Select
-          label={field.title}
-          hint={field.description ?? undefined}
+          label={<Highlight text={field.title} words={props.words} />}
+          hint={field.description ? <Highlight text={field.description} words={props.words} /> : undefined}
           options={options()}
           value={props.value(field)}
           disabled={props.disabled || !editable()}
@@ -251,7 +251,7 @@ function FieldView(props: FieldProps & { field: SettingField }) {
     case "text":
       return (
         <TextField
-          label={field.title}
+          label={<Highlight text={field.title} words={props.words} />}
           value={props.value(field)}
           spellcheck={false}
           autocomplete="off"

@@ -32,7 +32,7 @@ const searchSchema = JSON.stringify({
       type: "object",
       properties: {
         days: { title: "Days", type: "array", items: { enum: ["mon", "tue", "wed"] } },
-        start: { title: "Start", type: "string" },
+        start: { title: "Start", description: "The time of day rounds start, such as 10:00.", type: "string" },
       },
     },
     review: {
@@ -199,6 +199,19 @@ describe("a background agent's settings", () => {
     expect(screen.getByText("1 of 4 settings")).toBeInTheDocument();
     const review = screen.getByRole("group", { name: "Review" });
     expect(within(review).getByText("Review", { selector: "mark" })).toBeInTheDocument();
+    const stop = screen.getByRole("spinbutton", { name: "Stop a review after" }).closest(".pt-field")!;
+    expect([...stop.querySelectorAll(".pt-field-label mark")].map((mark) => mark.textContent)).toEqual(["review"]);
+  });
+
+  it("marks the search's words in a text field's label and hint", async () => {
+    renderSettings(fixturePlugin({ settingsSchema: searchSchema }), searchSettings);
+    input(await screen.findByRole("searchbox", { name: "Search settings" }), "start");
+    const start = screen.getByRole("textbox", { name: "Start" });
+    const marks = (selector: string) => [...start.closest(".pt-field")!.querySelectorAll(`${selector} mark`)].map((mark) => mark.textContent);
+    expect(marks(".pt-field-label")).toEqual(["Start"]);
+    expect(marks(".pt-field-hint")).toEqual(["start"]);
+    // The marks sit inside the label and hint, so the control's name and description stay their text.
+    expect(start).toHaveAccessibleDescription("The time of day rounds start, such as 10:00.");
   });
 
   it("an edit hidden by the search is still saved", async () => {
