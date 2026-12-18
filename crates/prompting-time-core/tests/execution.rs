@@ -208,13 +208,33 @@ fn a_job_left_on_an_uninstalled_provider_shows_as_not_installed() {
     fixture.installed(QUIET);
     fs::write(
         fixture.config(),
-        "default = \"local\"\n\n[providers.gone]\ncommand = \"/nowhere/gone\"\n\n[whooper]\nreview = \"gone\"\n\n[golem]\ndraft_calls = \"fake\"\ncalls_image = \"registry.example/golem-calls:1\"\n",
+        "default = \"local\"\n\n[providers.gone]\ncommand = \"/nowhere/gone\"\n\n[whooper]\nreview = \"gone\"\ndefault = \"elsewhere\"\n\n[golem]\ndraft_calls = \"fake\"\ncalls_image = \"registry.example/golem-calls:1\"\n",
     )
     .unwrap();
 
     let settings = fixture.execution().load_settings(&products()).unwrap();
 
     assert_eq!(settings.default.as_deref(), Some("local"));
+    // A product's own default, which its unset jobs run on before the top-level one.
+    let whooper = settings
+        .products
+        .iter()
+        .find(|product| product.section == "whooper")
+        .unwrap();
+    assert_eq!(whooper.default.as_deref(), Some("elsewhere"));
+    assert!(
+        settings
+            .products
+            .iter()
+            .filter(|product| product.section != "whooper")
+            .all(|product| product.default.is_none())
+    );
+    assert!(
+        settings
+            .providers
+            .iter()
+            .any(|provider| provider.name == "elsewhere" && !provider.installed)
+    );
     let review = find_job(&settings, "whooper", "review");
     assert_eq!(review.provider.as_deref(), Some("gone"));
     assert!(review.editable);
@@ -674,6 +694,77 @@ async fn saving_changes_only_declared_editable_jobs_and_settings() {
     let saved = fs::read_to_string(fixture.config()).unwrap();
     assert!(saved.contains("foo = 1"), "{saved}");
     assert!(saved.contains("# reviews go local for now"), "{saved}");
+}
+
+#[tokio::test]
+async fn saving_a_job_on_an_installed_provider_without_a_table_writes_its_command() {
+    let fixture = Fixture::new();
+    let folder = fixture.installed(QUIET);
+    // An install that swapped the folder in but couldn't write the config leaves no table.
+    fs::write(fixture.config(), "# mine\n[whooper]\nfoo = 1\n").unwrap();
+    let execution = fixture.execution();
+    let products = products();
+
+    execution
+        .save_settings(
+            &products,
+            &ExecutionSettingsChange {
+                changes: vec![job_change("whooper", "review", Some("fake"))],
+            },
+        )
+        .await
+        .unwrap();
+
+    // eevee finds the provider through the table Save wrote.
+    let config = eevee_sandbox::config::Config::load_from(&fixture.config()).unwrap();
+    let spec = config.provider_for("whooper", "review").unwrap().unwrap();
+    assert_eq!(spec.name, "fake");
+    let program = folder.join("bin/fake").canonicalize().unwrap();
+    assert_eq!(
+        spec.command
+            .iter()
+            .map(|word| Path::new(word).canonicalize().unwrap())
+            .collect::<Vec<_>>(),
+        vec![program]
+    );
+    let saved = fs::read_to_string(fixture.config()).unwrap();
+    assert!(saved.contains("# mine\n"), "{saved}");
+    assert!(saved.contains("foo = 1"), "{saved}");
+
+    // A table already there is left as it is.
+    fs::write(
+        fixture.config(),
+        "[providers.fake]\ncommand = \"/somewhere/fake\" # by hand\n",
+    )
+    .unwrap();
+    execution
+        .save_settings(
+            &products,
+            &ExecutionSettingsChange {
+                changes: vec![SettingChange::Default(Some("fake".to_owned()))],
+            },
+        )
+        .await
+        .unwrap();
+    let saved = fs::read_to_string(fixture.config()).unwrap();
+    assert!(
+        saved.contains("command = \"/somewhere/fake\" # by hand"),
+        "{saved}"
+    );
+
+    // A provider neither installed nor configured is refused by name, and nothing is written.
+    let error = execution
+        .save_settings(
+            &products,
+            &ExecutionSettingsChange {
+                changes: vec![job_change("whooper", "review", Some("nowhere"))],
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ExecutionError::Invalid(_)), "{error:?}");
+    assert!(error.to_string().contains("nowhere"), "{error}");
+    assert_eq!(fs::read_to_string(fixture.config()).unwrap(), saved);
 }
 
 #[tokio::test]

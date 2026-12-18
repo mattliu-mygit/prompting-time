@@ -218,10 +218,15 @@ export function App(props: { store: AppStore }) {
     setSidebarOpen(true);
   }
 
-  function selectConversation(id: string) {
+  /** Shows the selected chat in the workspace, in place of Settings or a plugin, with the sidebar unfolded. */
+  function showChat() {
     setSettingsOpen(false);
     setPluginView(null);
     setRailed(false);
+  }
+
+  function selectConversation(id: string) {
+    showChat();
     void store.selectConversation(id);
     if (window.matchMedia?.("(max-width: 46rem)").matches) setSidebarOpen(false);
   }
@@ -959,9 +964,7 @@ export function App(props: { store: AppStore }) {
             onCreate={(request) => store.createConversation(request)}
             onCreated={() => {
               setCreating(false);
-              // The new chat shows in place of a plugin, with the sidebar unfolded.
-              setPluginView(null);
-              setRailed(false);
+              showChat();
               focusCreatedComposer();
             }}
           />

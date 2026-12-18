@@ -1221,6 +1221,8 @@ pub struct ExecutionProductSettings {
     pub section: String,
     /// What the screen calls the product: Prompting Time, or a plugin's title.
     pub title: String,
+    /// The table's own "default": the provider its unset jobs run on before the top-level one.
+    pub default: Option<String>,
     pub jobs: Vec<ExecutionJob>,
     /// The text settings the product declares, such as the image a job's environment starts from.
     pub settings: Vec<ExecutionTextSetting>,

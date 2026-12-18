@@ -138,6 +138,8 @@ pub struct ProductSettings {
     pub section: String,
     /// What the screen calls the product: a plugin's title.
     pub title: String,
+    /// The table's own `default`: the provider its unset jobs run on before the top-level one.
+    pub default: Option<String>,
     pub jobs: Vec<JobSetting>,
     pub settings: Vec<TextSetting>,
 }
@@ -304,6 +306,7 @@ impl Execution {
                 ProductSettings {
                     section: section.clone(),
                     title: product.title.clone(),
+                    default: document.job(section, "default"),
                     jobs: product
                         .execution
                         .jobs
@@ -335,6 +338,11 @@ impl Execution {
             .chain(
                 products
                     .iter()
+                    .filter_map(|product| product.default.clone()),
+            )
+            .chain(
+                products
+                    .iter()
                     .flat_map(|product| &product.jobs)
                     .filter_map(|job| job.provider.clone()),
             )
@@ -359,7 +367,8 @@ impl Execution {
 
     /// Makes every change or, when any is refused, none: only `default` and the editable jobs and
     /// settings `products` declare change. A job or the default may name `local`, an installed
-    /// provider, or one the config has a `[providers.<name>]` table for.
+    /// provider, or one the config has a `[providers.<name>]` table for. An installed provider
+    /// without a table gets one naming the command in its manifest, which eevee needs to run it.
     pub async fn save_settings(
         &self,
         products: &[ExecutionProduct],
@@ -373,25 +382,31 @@ impl Execution {
                 .iter()
                 .find(|product| product.execution.section == section)
         };
-        let known: Vec<String> = installed::list(&self.paths.providers_dir)
-            .into_iter()
-            .map(|provider| provider.name)
-            .chain(provider_tables(&document))
-            .collect();
-        let provider = |key: &str,
-                        value: &Option<String>|
+        let installed = installed::list(&self.paths.providers_dir);
+        let tables = provider_tables(&document);
+        // eevee finds a provider only through its `[providers.<name>]` table, so a job set to an
+        // installed provider without one, as an install that couldn't write the config leaves,
+        // gets the command the provider's manifest names, as an install writes it.
+        let mut commands: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut provider = |key: &str,
+                            value: &Option<String>|
          -> Result<Option<String>, ExecutionError> {
             let Some(value) = value else {
                 return Ok(None);
             };
             plain(key, value)?;
             let value = value.trim();
-            if value == LOCAL || known.iter().any(|name| name == value) {
-                Ok(Some(value.to_owned()))
-            } else {
-                Err(ExecutionError::Invalid(format!(
+            if value == LOCAL || tables.iter().any(|name| name == value) {
+                return Ok(Some(value.to_owned()));
+            }
+            match installed.iter().find(|provider| provider.name == value) {
+                Some(provider) => {
+                    commands.insert(provider.name.clone(), provider.command.clone());
+                    Ok(Some(value.to_owned()))
+                }
+                None => Err(ExecutionError::Invalid(format!(
                     "{key} can't run on {value}: no provider by that name is installed or in the config."
-                )))
+                ))),
             }
         };
         for change in &change.changes {
@@ -456,6 +471,11 @@ impl Execution {
                         .map_err(invalid)?;
                 }
             }
+        }
+        for (name, command) in &commands {
+            document
+                .set_provider_command(name, command)
+                .map_err(invalid)?;
         }
         document
             .save(&self.paths.config)

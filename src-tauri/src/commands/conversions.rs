@@ -1300,6 +1300,7 @@ impl From<CoreExecutionSettings> for ExecutionSettings {
                 .map(|product| ExecutionProductSettings {
                     section: product.section,
                     title: product.title,
+                    default: product.default,
                     jobs: product
                         .jobs
                         .into_iter()
