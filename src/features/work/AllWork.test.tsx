@@ -68,6 +68,7 @@ function renderWork(options: Options = {}) {
     <AllWork
       selectedEntry={options.selectedEntry ?? null}
       query={query()}
+      nothingNeedsYou={false}
       pluginWork={options.pluginWork ?? NO_STATUS_V2_WORK}
       actionTitle={(_plugin, action) => `${action[0]!.toUpperCase()}${action.slice(1)}`}
       onOpenEntry={onOpenEntry}

@@ -20,6 +20,8 @@ type Props = {
   selectedEntry: string | null;
   /** What the sidebar's search holds; while it has words, searchWork's results replace the sections. */
   query: string;
+  /** Whether nothing needs you, whatever the filters show; then the list starts with a quiet "Nothing needs you" in Needs you's place. */
+  nothingNeedsYou: boolean;
   onSelect(id: string): void;
   /**
    * What plugins that print status format 2 add: their blockers and the items of their Needs you
@@ -184,7 +186,7 @@ function readOpenSections(): Record<string, boolean> {
  * with its name and count, stays on screen. The open sections share the space above the folded
  * ones, each scrolling on its own, and the folded ones stack at the bottom; a heading opens its
  * section into that space or folds it back into the stack. "Needs you", shown only while something
- * needs you, is one list in Command-J's order: the blockers of the plugins that print status format
+ * needs you (else a quiet "Nothing needs you" line takes its place), is one list in Command-J's order: the blockers of the plugins that print status format
  * 2, the items of their groups marked `needs_you`, each saying why it needs you and its plugin's
  * name, and the roots waiting on you. Chips above it choose all, the chats, or one plugin's, and
  * every row's ⋯ menu has Hide, after an item's or blocker's actions; the hidden entries wait in a
@@ -653,6 +655,9 @@ export function AllWork(props: Props) {
       </Show>
       <Show when={!searching()}>
         <div class="work-open">
+          <Show when={props.nothingNeedsYou && !sections().some((section) => section.key === "needs-you")}>
+            <p class="work-empty work-quiet">Nothing needs you</p>
+          </Show>
           <For each={openList()} keyed={(section) => section.key}>
             {(section) => {
               const labelId = createUniqueId();

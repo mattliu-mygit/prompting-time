@@ -16,9 +16,9 @@ type Props = {
 };
 
 /**
- * A background agent's Settings tab: what it is and where it came from, whether its process runs
- * and who started it, the programs it needs, and its settings in a form drawn from its settings
- * schema. The form refuses a number outside its schema's range; the plugin checks the rest and
+ * A background agent's Settings tab: first its settings in a form drawn from its settings schema,
+ * then what it is and where it came from, whether its process runs and who started it, and the
+ * programs it needs. The form refuses a number outside its schema's range; the plugin checks the rest and
  * saves the settings, and a refusal shows the plugin's own words. A search box above the fields
  * narrows them; fields it hides keep their edits, and Save sends them. A number out of range that the
  * search hides shows its title and reason under the search, with a Show button that clears the search
@@ -35,12 +35,6 @@ export function PluginSettings(props: Props) {
   const [saveError, setSaveError] = createSignal<string | null>(null);
   const [savedNote, setSavedNote] = createSignal(false);
   const [query, setQuery] = createSignal("");
-  let searchBox: HTMLDivElement | undefined;
-  /** The search sits under About, Process, and Programs; it moves to the top as the user types, so its matches show under it. */
-  function searchFor(value: string) {
-    setQuery(value);
-    if (value !== "") searchBox?.scrollIntoView({ block: "start" });
-  }
   let disposed = false;
 
   const changes = createMemo(() => changedSettings(fields(), saved(), draft()));
@@ -140,13 +134,6 @@ export function PluginSettings(props: Props) {
     <form ref={form} class="plugin-settings" aria-label={`${props.plugin.title} settings`} aria-busy={saving() ? "true" : "false"} novalidate onSubmit={(event) => void save(event)}>
       <div class="plugin-scroll">
         <div class="plugin-column">
-          <section class="plugin-section" aria-labelledby="plugin-about-heading">
-            <h3 id="plugin-about-heading" class="section-heading">About</h3>
-            <p>{props.plugin.description}</p>
-            <p class="plugin-meta">Version {props.plugin.version} · {sourceText(props.plugin.source)}</p>
-          </section>
-          <ProcessState plugin={props.plugin} status={props.status} />
-          <Programs plugin={props.plugin} />
           <section class="plugin-section" aria-labelledby="plugin-settings-heading">
             <h3 id="plugin-settings-heading" class="section-heading">Settings</h3>
             <Show when={editable()} fallback={<p class="plugin-note">{props.plugin.title} cannot print and save its settings, so they cannot be edited here.</p>}>
@@ -160,8 +147,8 @@ export function PluginSettings(props: Props) {
               </Show>
               <Show when={saved()} fallback={<Show when={!loadError()}><p role="status" class="plugin-note">Reading {props.plugin.title}'s settings…</p></Show>}>
                 <Show when={fields().length > 0} fallback={<p class="plugin-note">{props.plugin.title} describes no settings.</p>}>
-                  <div ref={searchBox} class="settings-search">
-                    <SettingsSearch value={query()} onInput={searchFor} count={search().count} total={search().total} />
+                  <div class="settings-search">
+                    <SettingsSearch value={query()} onInput={setQuery} count={search().count} total={search().total} />
                     <SettingsSearchNotes query={query()} count={search().count} hiddenEdits={hiddenEdits()} onClear={() => setQuery("")} />
                     <Show when={hiddenProblem()}>
                       {(problem) => (
@@ -179,6 +166,13 @@ export function PluginSettings(props: Props) {
               </Show>
             </Show>
           </section>
+          <section class="plugin-section" aria-labelledby="plugin-about-heading">
+            <h3 id="plugin-about-heading" class="section-heading">About</h3>
+            <p>{props.plugin.description}</p>
+            <p class="plugin-meta">Version {props.plugin.version} · {sourceText(props.plugin.source)}</p>
+          </section>
+          <ProcessState plugin={props.plugin} status={props.status} />
+          <Programs plugin={props.plugin} />
         </div>
       </div>
       <Show when={editable() && saved()}>

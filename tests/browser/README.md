@@ -80,7 +80,7 @@ focus staying on it.
 The sidebar ends with a small Plugins section: one row per installed plugin, with its name, its
 status words, and a ⋯ menu (Poll now, Pause or Resume, Stop or Start, Settings, Logs), then
 "Add plugin…", which opens the install menu. Use `?agents=none` for no plugin installed: the
-sidebar shows no Needs you, and the Plugins section shows only its heading and Add plugin, whose
+sidebar shows "Nothing needs you" in Needs you's place, and the Plugins section shows only its heading and Add plugin, whose
 release archive choice opens the install dialog on a synthetic archive (its install is refused to
 show the message) and whose folder choice a synthetic folder. The palette's "Add plugin" commands
 do the same.
@@ -160,7 +160,7 @@ runs Poll now. "Needs you" then lists six reviews ready to approve, three that n
 failed ones, each with that reason and "Whooper" on its gray line, and scrolls on its own;
 acme/widgets#106 says approve once CI passes, but its one finding is a question, so it needs a
 look. Reviewing, Waiting, and Done stay in Whooper's page; the chats are folded at the bottom.
-"Search work and chats" finds a review under Needs you by its title, its number ("#101"), its
+The sidebar's Search finds a review under Needs you by its title, its number ("#101"), its
 author ("@lin-w"), or its repo's short name. Each review's ⋯ menu runs Retry, Skip,
 or Remove with `--item <run>`; a notice names what ran. Drag the sidebar's right edge to resize
 it; the width stays after a reload.

@@ -264,6 +264,17 @@ describe("All work and ⌘J", () => {
     await waitFor(() => expect(JSON.parse(window.localStorage.getItem("prompting-time.needs-you-hidden")!)).toEqual([{ key: "gone", plugin: null, version: "" }]));
   });
 
+  it("drops the Nothing needs you line while something needs you, and while the status filter hides what does", async () => {
+    const waiting = createdConversation({ id: "first", title: "Evaluation rows", provider: "codex", runStatus: "waiting", rollupStatus: "needsAttention", currentRunId: "run-first" });
+    const { store } = renderApp(createApi({ listConversations: vi.fn().mockResolvedValue({ items: [waiting], nextCursor: null }) }));
+    await screen.findByRole("tree", { name: "Needs you" });
+    expect(screen.queryByText("Nothing needs you")).toBeNull();
+    store.setStatusFilter("completed");
+    flush();
+    expect(screen.queryByRole("tree", { name: "Needs you" })).toBeNull();
+    expect(screen.queryByText("Nothing needs you")).toBeNull();
+  });
+
   it("does nothing on ⌘J when nothing waits on you", async () => {
     const { store } = renderApp(createApi());
     await screen.findByRole("treeitem", { name: /Auth refactor/ });
@@ -466,8 +477,12 @@ describe("the Plugins section", () => {
     expect(list.closest(".work-section-body")).not.toBeNull();
     expect(plugins.closest(".all-work")).toBeNull();
     expect(screen.getByRole("searchbox", { name: "Search work and chats" }).closest(".all-work")).toBeNull();
-    // Nothing needs you, so there is no Needs you.
+    // Nothing needs you, so there is no Needs you; a quiet line at the top of the list says so.
     expect(screen.queryByRole("button", { name: /^Needs you/ })).not.toBeInTheDocument();
+    const quiet = screen.getByText("Nothing needs you");
+    expect(quiet.closest(".all-work")).not.toBeNull();
+    expect(quiet.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole("searchbox", { name: "Search work and chats" })).toHaveAttribute("placeholder", "Search");
     expect(await axeViolations()).toEqual([]);
   });
 
@@ -777,6 +792,66 @@ describe("menu bar", () => {
     await settle();
     expect(screen.queryByRole("main", { name: "Settings" })).toBeNull();
     expect(screen.getByRole("heading", { level: 1, name: "Auth refactor" })).toBeInTheDocument();
+  });
+
+  it("closes the Settings screen with Close or Escape, back to the chat it opened over", async () => {
+    const { api, choose } = menuBarApi();
+    vi.mocked(api.loadExecutionSettings).mockResolvedValue({ default: null, products: [], providers: [] });
+    renderApp(api);
+    await screen.findByText("Can't review · Docker isn't running");
+    click(screen.getByRole("treeitem", { name: /Auth refactor/ }));
+    await settle();
+
+    choose({ kind: "openSettings" });
+    expect(screen.getByRole("main", { name: "Settings" })).toBeInTheDocument();
+    click(within(screen.getByRole("banner")).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("main", { name: "Settings" })).toBeNull();
+    expect(screen.getByRole("heading", { level: 1, name: "Auth refactor" })).toBeInTheDocument();
+    expect(within(screen.getByRole("banner")).queryByRole("button", { name: "Close" })).toBeNull();
+
+    choose({ kind: "openSettings" });
+    expect(screen.getByRole("main", { name: "Settings" })).toBeInTheDocument();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    flush();
+    expect(screen.queryByRole("main", { name: "Settings" })).toBeNull();
+    expect(screen.getByRole("heading", { level: 1, name: "Auth refactor" })).toBeInTheDocument();
+  });
+
+  it("closes the Settings screen back to the plugin page it opened over, with the sidebar folded as it was", async () => {
+    const { api, choose } = menuBarApi();
+    vi.mocked(api.loadExecutionSettings).mockResolvedValue({ default: null, products: [], providers: [] });
+    renderApp(api);
+    await screen.findByText("Can't review · Docker isn't running");
+    choose({ kind: "openAgent", plugin: "whooper" });
+    expect(screen.getByRole("main", { name: "Plugin" })).toBeInTheDocument();
+    expect(rail()).not.toBeNull();
+
+    choose({ kind: "openSettings" });
+    expect(screen.getByRole("main", { name: "Settings" })).toBeInTheDocument();
+    expect(rail()).toBeNull();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    flush();
+    expect(screen.getByRole("main", { name: "Plugin" })).toBeInTheDocument();
+    expect(document.querySelector("iframe.plugin-frame")).not.toBeNull();
+    expect(rail()).not.toBeNull();
+  });
+
+  it("leaves Escape in the Settings screen's search to the search while it has words", async () => {
+    const { api, choose } = menuBarApi();
+    vi.mocked(api.loadExecutionSettings).mockResolvedValue({ default: null, products: [], providers: [] });
+    renderApp(api);
+    await screen.findByText("Can't review · Docker isn't running");
+    choose({ kind: "openSettings" });
+    const search = await screen.findByRole("searchbox", { name: "Search settings" });
+    fireEvent.input(search, { target: { value: "chats" } });
+    flush();
+    fireEvent.keyDown(search, { key: "Escape" });
+    flush();
+    expect(screen.getByRole("main", { name: "Settings" })).toBeInTheDocument();
+    expect(search).toHaveValue("");
+    fireEvent.keyDown(search, { key: "Escape" });
+    flush();
+    expect(screen.queryByRole("main", { name: "Settings" })).toBeNull();
   });
 
   it("leaves the Settings screen for a chat created while it shows", async () => {
@@ -1646,9 +1721,28 @@ describe("App", () => {
     expect(screen.getByRole("complementary", { name: "All work" })).toBeVisible();
     expect(screen.getByRole("main", { name: "Conversation workspace" })).toBeVisible();
     expect(screen.getByRole("complementary", { name: "Inspector" })).toBeVisible();
-    expect(screen.getByText("1 queued")).toBeVisible();
+    expect(screen.getByRole("button", { name: "1 message queued" })).toBeVisible();
     expect(await screen.findByText("Codex 0.144.1")).toBeVisible();
     expect(screen.getByText(/Claude unavailable/)).toBeVisible();
+  });
+
+  it("says what is queued under the search, and opens the chat that holds it", async () => {
+    const queued = (id: string, title: string) => createdConversation({ id, title, provider: "codex", runStatus: "queued", rollupStatus: "active", currentRunId: `run-${id}` });
+    const idle = createdConversation({ id: "idle", title: "Idle chat", provider: "codex", runStatus: "completed", rollupStatus: "completed", currentRunId: "run-idle" });
+    const { store } = renderApp(createApi({ listConversations: vi.fn().mockResolvedValue({ items: [idle, queued("q1", "First queued"), queued("q2", "Second queued")], nextCursor: null }) }));
+    await screen.findByRole("treeitem", { name: /Idle chat/ });
+    expect(store.getSnapshot().selectedConversationId).toBe("idle");
+    const label = screen.getByRole("button", { name: "2 messages queued" });
+    click(label);
+    await settle();
+    expect(store.getSnapshot().selectedConversationId).toBe("q1");
+    // Again: the next chat with a queued message, then back to the first.
+    click(label);
+    await settle();
+    expect(store.getSnapshot().selectedConversationId).toBe("q2");
+    click(label);
+    await settle();
+    expect(store.getSnapshot().selectedConversationId).toBe("q1");
   });
 
   it("reads its store once, even when the prop is written as a call", async () => {

@@ -8,8 +8,8 @@ export function checkReadability({ inspectorOpen = false } = {}) {
   const visible = (element: HTMLElement) => element.getClientRects().length > 0
     && getComputedStyle(element).visibility !== "hidden";
   const px = (element: HTMLElement) => Number.parseFloat(getComputedStyle(element).fontSize);
-  const input = required(".message-field textarea");
-  const assistant = required(".timeline-message.assistant .pt-markdown");
+  const input = required(".composer .sc-composer-field");
+  const assistant = required('.sc-message[data-role="assistant"] .pt-markdown');
   const row = required('[role="treeitem"]');
   const composer = required(".composer").getBoundingClientRect();
   const inspector = document.querySelector<HTMLElement>(".inspector-pane");
@@ -31,9 +31,14 @@ export function checkReadability({ inspectorOpen = false } = {}) {
     .map((element) => ({ tag: element.tagName, className: element.className, size: px(element) }));
   const offSizeFields = [...document.querySelectorAll<HTMLElement>(".pt-button, .pt-input")].filter((element) => visible(element) && px(element) !== 14)
     .map((element) => ({ tag: element.tagName, className: element.className, size: px(element) }));
+  // The composer keeps solid-ditto's own chat values: its text colour (--sc-text) and its 1.5 line height.
+  const probe = input.parentElement!.appendChild(document.createElement("span"));
+  probe.style.color = "var(--sc-text)";
+  const chatTextColor = getComputedStyle(probe).color;
+  probe.remove();
   const measurements = {
     inputSize: px(input), replySize: px(assistant), sidebarSize: px(required('[role="treeitem"] .pt-list-row-title')), codeSize: px(required(".pt-code-block pre")),
-    inputColor: getComputedStyle(input).color, foregroundColor: getComputedStyle(document.body).color,
+    inputColor: getComputedStyle(input).color, chatTextColor,
     inputLineHeight: getComputedStyle(input).lineHeight, replyLineHeight: getComputedStyle(assistant).lineHeight,
     labelWidths, inspectorOverflow: inspector ? inspector.scrollWidth > inspector.clientWidth : false,
     rowHeight: row.getBoundingClientRect().height, inspectorOpen: inspector !== null,
@@ -47,8 +52,9 @@ export function checkReadability({ inspectorOpen = false } = {}) {
   if (measurements.sidebarSize !== 14) failures.push("sidebar labels must be 14px");
   if (labelWidths.some((width) => width < 120)) failures.push("sidebar names are crowded by metadata");
   if (measurements.inspectorOverflow) failures.push("inspector content overflows horizontally");
-  if (measurements.inputLineHeight !== "26px" || measurements.replyLineHeight !== "26px") failures.push("chat and input line height must be 1.625");
-  if (measurements.inputColor !== measurements.foregroundColor) failures.push("typed text must use normal foreground");
+  if (measurements.replyLineHeight !== "26px") failures.push("chat line height must be 1.625");
+  if (measurements.inputLineHeight !== "24px") failures.push("input line height must be solid-ditto's 1.5");
+  if (measurements.inputColor !== measurements.chatTextColor) failures.push("typed text must use solid-ditto's chat text colour");
   if (measurements.rowHeight < 36) failures.push("tree rows must be at least 36px");
   if (measurements.inspectorOpen !== inspectorOpen) failures.push("unexpected inspector visibility");
   if (smallText.length) failures.push("visible text below 12px");

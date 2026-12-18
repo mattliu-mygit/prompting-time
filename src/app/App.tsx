@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, Match, onSettled, Show, Switch, untrack } from "solid-js";
-import { applyTheme, CloseIcon, CommandPalette, ConfirmDialog, ContrastIcon, EllipsisIcon, FilterIcon, IconButton, Menu, PanelRightIcon, PlusIcon, SearchIcon, StatusDot, type Status, type ThemeMode } from "solid-ditto";
+import { applyTheme, Button, CloseIcon, CommandPalette, ConfirmDialog, ContrastIcon, EllipsisIcon, FilterIcon, IconButton, Menu, PanelRightIcon, PlusIcon, SearchIcon, StatusDot, type Status, type ThemeMode } from "solid-ditto";
 import type { ArchivedConversation, MenuBarCommand, PluginSnapshot, PluginSource } from "../bridge/types";
 import { ACTIONS, messageOf, runPluginAction } from "../features/agents/actions";
 import { AgentScreen } from "../features/agents/AgentScreen";
@@ -24,7 +24,7 @@ import { bulkSummary, inFilter, isHidden, keepHidden, narrowWork, needsYouEntrie
 import { BulkBar } from "../features/work/BulkBar";
 import { NewConversationDialog } from "./NewConversationDialog";
 import { readSidebarWidth, SidebarResizer } from "./SidebarResizer";
-import { createSnapshot, selectVisibleConversations, type AppSnapshot, type AppStore, type StatusFilter } from "./store";
+import { createSnapshot, selectQueuedConversations, selectVisibleConversations, type AppSnapshot, type AppStore, type StatusFilter } from "./store";
 import { readThemeChoice, saveThemeChoice, SYSTEM_DARK, type ThemeChoice } from "./theme";
 import { providerNames } from "../bridge/providerNames";
 
@@ -105,6 +105,8 @@ export function App(props: { store: AppStore }) {
   const [pluginView, setPluginView] = createSignal<PluginView | null>(null);
   // Whether the workspace shows the Settings screen, which the app menu's Settings… (⌘,) opens.
   const [settingsOpen, setSettingsOpen] = createSignal(false);
+  // What the workspace showed when Settings opened, which Close and Escape go back to.
+  let beforeSettings: { pluginView: PluginView | null; railed: boolean } = { pluginView: null, railed: false };
   const [installTarget, setInstallTarget] = createSignal<{ kind: InstallKind; path: string } | null>(null);
   // The control that runs for each agent, the last one's failure, and the agent Stop asks about.
   const [agentPending, setAgentPending] = createSignal<Readonly<Record<string, AgentAction>>>({});
@@ -250,9 +252,28 @@ export function App(props: { store: AppStore }) {
 
   /** The app menu's Settings… (⌘,) and the palette's Settings: where agent work runs, in the workspace. */
   function openSettings() {
+    if (!settingsOpen()) beforeSettings = { pluginView: pluginView(), railed: railed() };
     setPluginView(null);
     setRailed(false);
     setSettingsOpen(true);
+  }
+
+  /** Settings' Close and Escape: back to the chat or plugin it opened over, with the sidebar as it was. */
+  function closeSettings() {
+    setSettingsOpen(false);
+    setPluginView(beforeSettings.pluginView);
+    setRailed(beforeSettings.railed);
+  }
+
+  /** The root chats whose message waits for its turn, in list order. */
+  const queuedChats = () => selectQueuedConversations(snapshot());
+  /** "1 message queued" under the search: a click opens the next chat holding one, after the selected chat, round to the first. */
+  const queuedLabel = () => `${queuedChats().length} ${queuedChats().length === 1 ? "message" : "messages"} queued`;
+  function openNextQueued() {
+    const chats = queuedChats();
+    const index = chats.findIndex(({ id }) => id === selectedId());
+    const next = chats[(index + 1) % chats.length];
+    if (next) selectConversation(next.id);
   }
 
   const openPlugin = (name: string, tab: AgentTab = "logs") => showPlugin({ kind: "agent", plugin: name, tab });
@@ -536,12 +557,22 @@ export function App(props: { store: AppStore }) {
       }
     };
     window.addEventListener("keydown", onKeyDown);
+    // Escape closes Settings unless something inside used it first, as the settings search does
+    // while it has words, or a dialog, menu, or the palette holds the focus.
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || !settingsOpen() || paletteOpen() || lifecycleModalOpen() || overlay()) return;
+      if (event.target instanceof Element && event.target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return;
+      event.preventDefault();
+      closeSettings();
+    };
+    window.addEventListener("keydown", onEscape);
     const stopMenuBar = store.onMenuBarCommand(runMenuBarCommand);
     return () => {
       clearTimeout(noticeTimer);
       query?.removeEventListener("change", updateNarrow);
       darkQuery?.removeEventListener("change", updateSystemDark);
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onEscape);
       stopMenuBar();
     };
   });
@@ -696,6 +727,9 @@ export function App(props: { store: AppStore }) {
                 />
               )}
             </Show>
+            <Show when={settingsOpen()}>
+              <Button onClick={closeSettings}>Close</Button>
+            </Show>
             <Show when={!settingsOpen() && !selectedPlugin() && selected()?.capabilities.canArchive}>
               <Menu
                 label="More"
@@ -749,7 +783,7 @@ export function App(props: { store: AppStore }) {
                 <input
                   type="search"
                   class="pt-input"
-                  placeholder="Search work and chats"
+                  placeholder="Search"
                   aria-label="Search work and chats"
                   value={query()}
                   onInput={(event) => setQuery(event.currentTarget.value)}
@@ -764,9 +798,12 @@ export function App(props: { store: AppStore }) {
                 onSelect={(value) => store.setStatusFilter(value as StatusFilter)}
               />
             </div>
-            <Show when={snapshot().queuedCount > 0}><p class="queue-count">{snapshot().queuedCount} queued</p></Show>
+            <Show when={queuedChats().length > 0}>
+              <button type="button" class="queue-count" onClick={openNextQueued}>{queuedLabel()}</button>
+            </Show>
             <AllWork
               query={query()}
+              nothingNeedsYou={unhidden().length === 0}
               selectedEntry={pluginView() ? currentKey() : null}
               pluginWork={sidebarPluginWork()}
               actionTitle={(plugin, action) => pluginNamed(plugin)?.actions.find((item) => item.name === action)?.title ?? action}

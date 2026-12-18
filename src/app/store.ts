@@ -188,7 +188,6 @@ export type AppSnapshot = Readonly<{
   selectedPath: SelectedPath | null;
   selectedConversationId: string | null;
   statusFilter: StatusFilter;
-  queuedCount: number;
   lastSequence: string | null;
   conversationVersions: Readonly<Record<string, number>>;
   draftsById: Readonly<Record<string, Readonly<{ text: string }>>>;
@@ -261,7 +260,6 @@ const emptySnapshot: AppSnapshot = freezeSnapshot({
   selectedPath: null,
   selectedConversationId: null,
   statusFilter: "all",
-  queuedCount: 0,
   lastSequence: null,
   conversationVersions: {},
   draftsById: {},
@@ -627,7 +625,6 @@ export function createAppStore(api: AppApi): AppStore {
       executionOwners,
       selectedConversationId,
       selectedPath: selectedConversationId === snapshot.selectedConversationId ? snapshot.selectedPath : null,
-      queuedCount: countQueued(normalized),
       conversationVersions,
     });
     pruneNavigation();
@@ -724,7 +721,6 @@ export function createAppStore(api: AppApi): AppStore {
       conversationIds: conversation.parentId === null
         ? [conversation.id, ...snapshot.conversationIds.filter(id => id !== conversation.id)] : snapshot.conversationIds,
       selectedConversationId: snapshot.selectedConversationId ?? conversation.id,
-      queuedCount: countQueued(conversationsById),
       conversationVersions: {
         ...snapshot.conversationVersions,
         [conversation.id]: (snapshot.conversationVersions[conversation.id] ?? 0) + 1,
@@ -765,7 +761,6 @@ export function createAppStore(api: AppApi): AppStore {
       ...snapshot, conversationsById, conversationIds, childPagesById, executionOwners, expandedById, conversationVersions,
       selectedConversationId: selectionRemoved ? conversationIds[0] ?? null : snapshot.selectedConversationId,
       selectedPath: selectionRemoved ? null : snapshot.selectedPath,
-      queuedCount: countQueued(conversationsById),
     });
   }
 
@@ -1230,15 +1225,6 @@ function parseSequence(sequence: string | null): bigint | null {
   }
 }
 
-function countQueued(
-  conversations: Readonly<Record<string, ConversationSummary>>,
-): number {
-  return Object.values(conversations).filter(
-    (conversation) => !conversation.archived && conversation.parentId === null
-      && effectiveConversationStatus(conversation) === "queued",
-  ).length;
-}
-
 function freezeSnapshot(snapshot: AppSnapshot): AppSnapshot {
   return Object.freeze({
     ...snapshot,
@@ -1272,6 +1258,15 @@ export function effectiveConversationStatus(
     case "completed": return "completed";
     default: return conversation.runStatus ?? "idle";
   }
+}
+
+/** The root chats whose message waits for its turn to start, in list order, whatever the status filter shows. */
+export function selectQueuedConversations(snapshot: AppSnapshot): ConversationSummary[] {
+  return snapshot.conversationIds.flatMap((id) => {
+    const conversation = snapshot.conversationsById[id];
+    return conversation && !conversation.archived && conversation.parentId === null
+      && effectiveConversationStatus(conversation) === "queued" ? [conversation] : [];
+  });
 }
 
 export function selectVisibleConversations(snapshot: AppSnapshot): ConversationSummary[] {
