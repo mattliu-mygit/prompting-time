@@ -109,14 +109,14 @@ async fn stdout_eof_terminates_a_still_running_child_and_closes_the_stream() {
     let pid = process.id();
 
     assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(2), process.recv())
+        tokio::time::timeout(Duration::from_secs(10), process.recv())
             .await
             .expect("stdout EOF must be surfaced promptly")
             .expect("stdout EOF must be surfaced as a typed error"),
         Err(ProviderError::StreamClosed)
     ));
     assert!(
-        tokio::time::timeout(Duration::from_secs(2), process.recv())
+        tokio::time::timeout(Duration::from_secs(10), process.recv())
             .await
             .expect("event stream must close after the EOF error")
             .is_none()

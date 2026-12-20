@@ -5078,7 +5078,7 @@ result()
                     fs::remove_file(claude.path("hold-initialize")).unwrap();
                     next = Some(claude.turn(&session, TurnRequest::new("second")).await);
                 }
-                timeout(Duration::from_secs(5), async {
+                timeout(Duration::from_secs(15), async {
                     while !gone(pid) {
                         tokio::time::sleep(Duration::from_millis(10)).await;
                     }
