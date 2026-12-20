@@ -1,15 +1,22 @@
 //! Claude chats on eevee's `Session` (`engine.claude = "eevee"` in config.json): the provider
 //! trait `claude.rs` implements, with eevee speaking Claude's protocol.
 //!
-//! - A session is an `eevee::session::Session` at level `ask` with the user's settings,
-//!   partial messages, and Claude's settings reported each turn, so a turn reports the model and
-//!   effort Claude applied as the native adapter does. `start_session` takes the id eevee chose;
-//!   `resume_session` resumes a Claude session id, whichever engine started it.
+//! - A session is an `eevee::session::Session` at level `ask` with `settings: none`, partial
+//!   messages, and Claude's settings reported each turn. `settings: none` starts Claude with the
+//!   native adapter's flags (`--setting-sources=`, `--strict-mcp-config`, and an empty
+//!   `--mcp-config`), so neither engine loads the user's settings files, hooks, plugins, or MCP
+//!   servers. A turn reports the model and effort Claude applied as the native adapter does.
+//!   `start_session` takes the id eevee chose; `resume_session` resumes a Claude session id,
+//!   whichever engine started it.
 //! - A turn's `TurnRequest` becomes eevee's `TurnOptions` (effort, context budget). eevee
 //!   refuses an effort Claude doesn't apply before the turn's message; on Auto the bridge asks
 //!   again once with the effort Claude reported, so Auto still shows a capped effort.
 //! - eevee's errors: a refusal before the message, a missing CLI, or a CLI too old is
 //!   `NotDispatched`; every other error is `MayHaveDispatched`, so the runtime never retries it.
+//! - A turn's start waits for Claude as long as the native adapter does (its
+//!   `OPERATION_TIMEOUT`, 30 s), Auto's second start included: past it the start fails
+//!   `claude-initialize-timeout` and the session stops, killing Claude. eevee's own wait for
+//!   each answer (180 s) is for the user's MCP servers, which `settings: none` doesn't load.
 //! - eevee's blocking `Turn` runs on a blocking thread of its own, which forwards its events
 //!   and takes answers and interrupts through a channel, since a `Turn` can't be shared.
 //! - A stop (the turn's owner dropped or shut down, a cancelled start, an interrupt Claude
@@ -21,10 +28,10 @@
 //! (`docs/superpowers/specs/2026-12-19-chats-on-eevee-design.md`).
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc as std_mpsc};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use eevee::error::{Error as EeveeError, Kind};
@@ -40,7 +47,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use super::claude::{ClaudeAdapter, MAX_IDENTITIES, MAX_TEXT_BYTES, operations};
+use super::claude::{ClaudeAdapter, MAX_IDENTITIES, MAX_TEXT_BYTES, OPERATION_TIMEOUT, operations};
 use super::process::{EVENT_CHANNEL_CAPACITY, MAX_LINE_BYTES};
 use super::{
     ApprovalRequestDetails, ApprovalResponse, NativeAgentStatus, NativeChildStatus,
@@ -60,6 +67,34 @@ const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(20);
 /// Where a request's scope is when Claude names no file, as `claude.rs` says it.
 const WORKSPACE_SCOPE: &str = "Current Claude session workspace";
+
+/// How long eevee's transcripts are kept: long enough to look into a turn that went wrong.
+pub const TRANSCRIPT_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Removes the session folders in `transcripts` (eevee writes one per session) last changed
+/// more than `older_than` ago. Prompting Time runs it as it opens, before any session, so no open
+/// session's folder goes. Only then: an app left open for weeks keeps that time's transcripts
+/// until it opens again; run it on the archived-worktree sweep too if that grows large.
+pub fn remove_old_transcripts(transcripts: &Path, older_than: Duration) {
+    let Ok(entries) = std::fs::read_dir(transcripts) else {
+        return;
+    };
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        // A `DirEntry`'s metadata doesn't follow a link, so only eevee's folders go.
+        let old = entry.metadata().is_ok_and(|metadata| {
+            metadata.is_dir()
+                && metadata
+                    .modified()
+                    .ok()
+                    .and_then(|changed| now.duration_since(changed).ok())
+                    .is_some_and(|age| age > older_than)
+        });
+        if old {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
 
 /// Claude's chats on eevee. Cloning shares its sessions.
 #[derive(Clone)]
@@ -236,7 +271,7 @@ impl EeveeClaudeAdapter {
             },
             profile: Profile {
                 level: Level::Ask,
-                settings: Settings::User,
+                settings: Settings::None,
                 folders: Vec::new(),
                 network: true,
                 web: true,
@@ -569,8 +604,11 @@ impl ProviderAdapter for EeveeClaudeAdapter {
             // Claude has the message: from now on the session is opened again by resuming it.
             sent.dispatched.store(true, Ordering::Release);
             Ok::<_, ProviderError>((turn, thinking(&eevee_session)))
-        })
-        .await;
+        });
+        // Returning unanswered stops the session (`Starting`), killing the Claude that is late.
+        let started = timeout(OPERATION_TIMEOUT, started)
+            .await
+            .map_err(|_| protocol_error("initialize-timeout"))?;
         starting.answered = true;
         let (turn, thinking) = started.map_err(|_| protocol_error("start-worker-stopped"))??;
         let generation = Uuid::now_v7().to_string();
@@ -1319,5 +1357,47 @@ fn unsupported_thinking() -> ProviderError {
 fn unsupported_context_budget() -> ProviderError {
     ProviderError::NotDispatched {
         category: ProviderErrorCategory::UnsupportedContextBudget,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{self, File};
+    use std::time::{Duration, SystemTime};
+
+    use super::remove_old_transcripts;
+
+    #[test]
+    fn old_transcripts_go_and_recent_ones_stay() {
+        let transcripts = tempfile::tempdir().unwrap();
+        let week = Duration::from_secs(7 * 24 * 60 * 60);
+        for (name, age) in [("claude-old", week * 2), ("claude-recent", week / 7)] {
+            let folder = transcripts.path().join(name);
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("stream.jsonl"), "{}").unwrap();
+            File::open(&folder)
+                .unwrap()
+                .set_modified(SystemTime::now() - age)
+                .unwrap();
+        }
+        // An old file, not a session's folder, stays; a missing transcripts folder is no error.
+        let note = transcripts.path().join("note");
+        fs::write(&note, "").unwrap();
+        File::options()
+            .write(true)
+            .open(&note)
+            .unwrap()
+            .set_modified(SystemTime::now() - week * 2)
+            .unwrap();
+        remove_old_transcripts(&transcripts.path().join("missing"), week);
+
+        remove_old_transcripts(transcripts.path(), week);
+
+        let mut left: Vec<_> = fs::read_dir(transcripts.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["claude-recent", "note"]);
     }
 }

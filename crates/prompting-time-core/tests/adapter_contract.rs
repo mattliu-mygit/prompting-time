@@ -4211,14 +4211,116 @@ mod claude_engines {
             ] {
                 assert!(args.contains(&flag), "{engine:?}: {args:?}");
             }
-            // Decided difference: eevee's chats load the user's Claude settings
-            // (`settings: user`); the native adapter loads none.
-            assert_eq!(
-                args.contains(&"--setting-sources="),
-                engine == Engine::Native,
-                "{args:?}"
-            );
         }
+    }
+
+    /// The flags that say which settings Claude loads, each with its JSON value.
+    fn settings_flags(args: &Value) -> Vec<(String, Value)> {
+        let args: Vec<&str> = args
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| arg.as_str().unwrap())
+            .collect();
+        let mut flags = Vec::new();
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
+            if arg.starts_with("--setting-sources") || arg == "--strict-mcp-config" {
+                flags.push((arg.to_owned(), Value::Null));
+            } else if ["--mcp-config", "--settings"].contains(&arg) {
+                let value = serde_json::from_str(args.next().unwrap()).unwrap();
+                flags.push((arg.to_owned(), value));
+            }
+        }
+        flags
+    }
+
+    /// Both engines start Claude with its settings off, by the same flags: no settings files, so
+    /// no hooks or plugins, and no MCP servers. A context budget adds only its own `--settings`.
+    #[tokio::test]
+    async fn claude_starts_with_the_same_settings_on_both_engines() {
+        let budget = ContextBudget::Tokens { tokens: 300_000 };
+        let mut started = Vec::new();
+        for engine in ENGINES {
+            let claude = Claude::new(engine, "result()");
+            // The native adapter sets a budget only on the Claude versions it was checked on.
+            if engine == Engine::Native {
+                claude.write("version", "2.1.286 (Claude Code)");
+            }
+            let session = claude.session().await;
+            for request in [
+                TurnRequest::new("Go"),
+                TurnRequest::new("Go").with_context_budget(budget),
+            ] {
+                let mut turn = claude.turn(&session, request).await;
+                collect(&mut turn).await;
+                started.push((engine, settings_flags(&claude.read("args"))));
+            }
+        }
+        let off = vec![
+            ("--setting-sources=".to_owned(), Value::Null),
+            ("--strict-mcp-config".to_owned(), Value::Null),
+            ("--mcp-config".to_owned(), json!({"mcpServers": {}})),
+        ];
+        let mut budgeted = off.clone();
+        budgeted.push((
+            "--settings".to_owned(),
+            json!({"autoCompactEnabled": true, "autoCompactWindow": 300_000, "env": {
+                "DISABLE_COMPACT": "0", "DISABLE_AUTO_COMPACT": "0",
+                "CLAUDE_CODE_AUTO_COMPACT_WINDOW": ""}}),
+        ));
+        assert_eq!(
+            started,
+            [
+                (Engine::Native, off.clone()),
+                (Engine::Native, budgeted.clone()),
+                (Engine::Eevee, off),
+                (Engine::Eevee, budgeted),
+            ]
+        );
+    }
+
+    /// A turn's start waits 30 s for Claude to initialize on both engines, then fails, its Claude
+    /// killed; the session's next turn starts.
+    #[tokio::test]
+    async fn a_start_claude_never_answers_fails_after_30_seconds() {
+        let wait = |engine| async move {
+            let claude = Claude::new(engine, "result()");
+            claude.write("hold-initialize", "");
+            let session = claude.session().await;
+            let began = std::time::Instant::now();
+            let error = claude
+                .adapter
+                .start_turn(&session, TurnRequest::new("first"))
+                .await
+                .unwrap_err();
+            let waited = began.elapsed();
+            assert_eq!(
+                error,
+                ProviderError::Protocol {
+                    category: "claude-initialize-timeout".into()
+                },
+                "{engine:?}"
+            );
+            assert!(
+                (Duration::from_secs(30)..Duration::from_secs(40)).contains(&waited),
+                "{engine:?}: {waited:?}"
+            );
+            let pid = claude.read("pid").as_u64().unwrap();
+            timeout(Duration::from_secs(5), async {
+                while !gone(pid) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{engine:?}: Claude still runs"));
+            fs::remove_file(claude.path("hold-initialize")).unwrap();
+            let mut turn = claude.turn(&session, TurnRequest::new("second")).await;
+            collect(&mut turn).await;
+            assert_eq!(claude.lines("prompts"), [json!("second")], "{engine:?}");
+        };
+        // Side by side, so the test takes 30 s, not a minute.
+        tokio::join!(wait(Engine::Native), wait(Engine::Eevee));
     }
 
     #[tokio::test]

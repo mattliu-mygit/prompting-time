@@ -15,7 +15,7 @@
 - PT's runtime, store, router, handoff, workspace, thinking (Auto), and UI events don't change, except to call the bridge.
 - `[engine] <cli> = "eevee" | "native"`, default `native` until the task that switches it sets `eevee`.
 - eevee: no async runtime, no new dependency without the 7-day rule; AGENTS.md's porting and fail-closed rules hold.
-- PT chats use `settings: user` on every CLI; Codex chats keep threads across app restarts.
+- Each CLI's settings as its native adapter runs it: Claude `settings: none` (`--setting-sources=`, an empty `--strict-mcp-config`); Devin and Codex `settings: user` (the user's own config), so Codex chats keep threads across app restarts.
 - Devin steer in PT stays refused (PT's rule).
 - Before each push: the repo's gates and a Whooper review on CoreWeave (`review-local --swarm 2`); PT installs per AGENTS.md with a database backup.
 

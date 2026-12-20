@@ -58,9 +58,14 @@ From the gap list (2026-12-19), each an eevee change with its own tests:
   engines; a difference is a bug in the bridge or eevee, or a decision written down here.
 - **Behavior eevee adds, decided now:**
   - CLI version floors: kept (a too-old CLI is refused with the version found; Matt's CLIs pass).
-  - Workdir config refusals apply only to `settings: none`; PT's chats run with the user's
-    settings, so project folders with `.codex/` or `.devin/` keep working.
-  - Codex chats use `settings: user`, so threads persist across app restarts as today.
+  - Settings per CLI, as each native adapter runs it: Claude's chats use `settings: none`, the
+    native adapter's `--setting-sources=` with an empty `--strict-mcp-config`, so Claude loads
+    no settings files, hooks, plugins, or MCP servers. Devin's (`devin acp`) and Codex's
+    (`codex app-server`) native adapters run with the user's own config, so theirs use
+    `settings: user`, which also keeps Codex threads across app restarts as today.
+  - Workdir config refusals don't touch PT's chats: eevee refuses `.codex/` and `.devin/` only
+    with `settings: none`, which Codex and Devin chats don't use, and a Claude session with
+    settings off loads no project settings, so it starts in any folder.
 - Each stage: TDD, PT's gates, a Whooper review on CoreWeave, then install with a database backup
   per PT's AGENTS.md.
 
@@ -70,10 +75,6 @@ Claude's chats switched first (`engine.claude` in config.json; `providers/eevee.
 adapter contract tests (`adapter_contract.rs`'s `claude_engines`) run every Claude contract on
 both engines; these differences are decided, and each is asserted where a test covers it:
 
-- **The user's Claude settings load.** eevee's chats run with `settings: user`, as every PT chat
-  does on eevee, so Claude loads the user's settings, rules, hooks, and MCP servers; the native
-  adapter loads none (`--setting-sources=`, an empty `--strict-mcp-config`). Allow rules there
-  mean fewer approval prompts.
 - **Auto's capped effort.** The native adapter starts Claude with the effort Auto chose and
   reports the effort Claude applied (a model or organization cap). eevee refuses a turn whose
   effort Claude doesn't apply before its message, so the bridge starts the turn once more with
@@ -91,15 +92,21 @@ both engines; these differences are decided, and each is asserted where a test c
   (`Event::Raw`) and ignores the rest, as eevee's events do. Like the native adapter, it fails a
   turn whose message contradicts its streamed text, or that passes the native bounds on a
   turn's message, tool, and task ids (1024 each) and text (8 MiB).
-- **A slow start.** A turn's start waits up to eevee's 180 s for Claude's `initialize` (the user's
-  MCP servers load first); the native adapter waits 30 s. Until Claude has the message, the
-  turn can be cancelled (its Claude killed, no message sent) but not interrupted.
+- **Auto's second start shares the wait.** A turn's start waits 30 s for Claude to initialize,
+  report its settings, and take the message, as the native adapter does (its
+  `OPERATION_TIMEOUT`); past it the start fails `claude-initialize-timeout`, its Claude killed.
+  When Auto starts Claude again with a capped effort, both starts share the 30 s. Until Claude has
+  the message, the turn can be cancelled (its Claude killed, no message sent) but not interrupted.
 - **Questions** show the header "Question" and no option descriptions, which eevee's events don't
   carry. Multi-select questions stay declined.
 - **Message ids.** Streamed text is keyed by Claude's message id, not message id and block; the
   text is the same.
-- **Transcripts.** eevee writes each session's transcript to `eevee-transcripts/` in Application
-  Support; the native adapter keeps none. Nothing removes them yet.
+- **Transcripts.** eevee writes each session's transcript (every line to and from Claude, its
+  events, and Claude's stderr) to a folder of its own in `eevee-transcripts/` in Application
+  Support; the native adapter keeps none, and nothing reads them but a person debugging the
+  bridge. As Prompting Time opens, it removes the folders last changed over a week ago
+  (`remove_old_transcripts`), as it removes archived chats' worktrees by age when it opens.
+  Chats are archived, never deleted, so there is no deletion to remove them with.
 
 A stop kills Claude at once on both engines: eevee's session is stopped (`Session::stop`), and
 the chat's next turn opens it again under its id, resuming it once a message reached Claude.

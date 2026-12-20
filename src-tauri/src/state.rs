@@ -13,7 +13,9 @@ use prompting_time_core::plugins::{PluginHost, PluginHostConfig};
 use prompting_time_core::providers::claude::ClaudeAdapter;
 use prompting_time_core::providers::codex::CodexAdapter;
 use prompting_time_core::providers::devin::DevinAdapter;
-use prompting_time_core::providers::eevee::EeveeClaudeAdapter;
+use prompting_time_core::providers::eevee::{
+    EeveeClaudeAdapter, TRANSCRIPT_RETENTION, remove_old_transcripts,
+};
 use prompting_time_core::providers::{
     ApprovalResponse, ProviderAdapter, ProviderCapabilities, ProviderError, ProviderErrorCategory,
     ProviderHealth, ProviderId, ProviderInstallation, ProviderSession, ProviderTurn, ResumeSession,
@@ -31,7 +33,8 @@ use crate::commands::{APP_EVENT_NAME, AppEvent};
 
 const DATABASE_FILE: &str = "prompting-time.sqlite3";
 const PLUGINS_DIR: &str = "plugins";
-/// Where eevee writes the transcripts of Claude's chats when they run on it.
+/// Where eevee writes the transcripts of Claude's chats when they run on it, a week's worth
+/// (`remove_old_transcripts` as Prompting Time opens).
 const EEVEE_TRANSCRIPTS_DIR: &str = "eevee-transcripts";
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const STARTUP_RECOVERY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -341,10 +344,12 @@ impl AppState {
         let (claude_adapter, claude) = match config.engine(ProviderId::Claude) {
             Engine::Native => claude_provider(PathBuf::from("claude"), claude_model).await,
             Engine::Eevee => {
+                let transcripts = app_data_dir.join(EEVEE_TRANSCRIPTS_DIR);
+                remove_old_transcripts(&transcripts, TRANSCRIPT_RETENTION);
                 provider_with(Arc::new(EeveeClaudeAdapter::new(
                     PathBuf::from("claude"),
                     claude_model,
-                    app_data_dir.join(EEVEE_TRANSCRIPTS_DIR),
+                    transcripts,
                 )))
                 .await
             }

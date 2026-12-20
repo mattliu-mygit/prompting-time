@@ -43,7 +43,9 @@ const MAX_SESSION_BINDINGS: usize = 4096;
 // Each retained input is limited to 64 KiB by protocol.rs: at most 8 MiB pending per turn.
 // Answered entries retain only identities; original payloads are released at response reservation.
 const MAX_CONTROLS: usize = 128;
-const OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a turn's start waits for Claude to initialize, report its settings, and take the
+/// message (the eevee bridge's start waits as long), and how long each later write may take.
+pub(crate) const OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
 const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_MODELS: usize = 256;
 
