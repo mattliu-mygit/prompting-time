@@ -1,5 +1,26 @@
 # Prompting Time
 
+## Checks before pushing
+
+Run these from the repository root; pnpm is not on PATH, so the frontend tools run from
+`node_modules/.bin`. The Rust tests run in parallel: each test owns its store and processes, and a
+test that needs a fixed order waits on files or barriers rather than on a timer.
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --all-features --no-fail-fast
+export PATH="$PWD/node_modules/.bin:$PATH"
+vitest run
+tsc -b
+tsc --project tests/browser/tsconfig.json
+eslint . --max-warnings=0 --ignore-pattern '.agents/**'
+vite build
+bash scripts/privacy-scan.test.sh
+bash scripts/privacy-scan.sh
+node scripts/check-browser.js   # the browser checks in the installed Google Chrome
+```
+
 ## Install a new build on Matt's Mac
 
 The installed app is `~/Applications/Prompting Time.app` (not `/Applications`). pnpm is not on

@@ -49,7 +49,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
       - name: Test Rust
-        run: cargo test --workspace --all-features --no-fail-fast -- --test-threads=1
+        run: cargo test --workspace --all-features --no-fail-fast
 
       - name: Lint frontend
         run: pnpm lint
@@ -62,6 +62,9 @@ jobs:
 
       - name: Build frontend
         run: pnpm build
+
+      - name: Browser checks
+        run: pnpm check:browser
 
       - name: Test privacy scanner
         run: bash scripts/privacy-scan.test.sh
