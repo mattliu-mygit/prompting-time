@@ -106,10 +106,14 @@ impl Binding {
         let _ = tokio::task::spawn_blocking(move || binding.halt_blocking()).await;
     }
 
-    /// [`Binding::halt_blocking`] on a thread of its own, for a drop, which can't wait.
-    fn halt_soon(self: &Arc<Self>) {
-        let binding = Arc::clone(self);
-        std::thread::spawn(move || binding.halt_blocking());
+    /// [`Binding::halt_blocking`] on a thread of its own, for a drop, which can't wait. The
+    /// session is taken at once, so a turn started right after opens a new one.
+    fn halt_soon(&self) {
+        if let Some(session) = self.session.lock().unwrap().take() {
+            std::thread::spawn(move || {
+                let _ = session.stop();
+            });
+        }
     }
 }
 

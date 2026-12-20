@@ -4882,12 +4882,16 @@ result()
                 });
                 wait_for(claude.path("initialize.ready")).await;
                 let pid = claude.read("pid").as_u64().unwrap();
+                let mut next = None;
                 if shutdown {
                     claude.adapter.shutdown().await.unwrap();
                     assert!(starting.await.unwrap().is_err(), "{engine:?}");
                 } else {
                     starting.abort();
                     let _ = starting.await;
+                    // A turn started right after the cancelled one starts.
+                    fs::remove_file(claude.path("hold-initialize")).unwrap();
+                    next = Some(claude.turn(&session, TurnRequest::new("second")).await);
                 }
                 timeout(Duration::from_secs(5), async {
                     while !gone(pid) {
@@ -4897,12 +4901,10 @@ result()
                 .await
                 .unwrap_or_else(|_| panic!("{engine:?}: Claude still runs"));
                 claude.write("initialize.release", "");
-                assert!(claude.lines("prompts").is_empty(), "{engine:?}");
-                if shutdown {
+                let Some(mut turn) = next else {
+                    assert!(claude.lines("prompts").is_empty(), "{engine:?}");
                     continue;
-                }
-                fs::remove_file(claude.path("hold-initialize")).unwrap();
-                let mut turn = claude.turn(&session, TurnRequest::new("second")).await;
+                };
                 collect(&mut turn).await;
                 assert_eq!(claude.lines("prompts"), [json!("second")], "{engine:?}");
                 assert!(
