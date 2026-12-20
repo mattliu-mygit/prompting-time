@@ -1148,6 +1148,49 @@ mod advisory_tests {
         }
     }
 
+    /// Each advisory must name this turn's session and carry a usable uuid. claude_adapter's
+    /// `native_system_advisories_require_matching_identity` runs one of these through Claude.
+    #[test]
+    fn native_advisories_require_matching_identity() {
+        let commands_changed = json!({"type":"system", "subtype":"commands_changed",
+            "session_id":"session", "uuid":"commands", "commands":[]});
+        for notice in notices().into_iter().chain([commands_changed]) {
+            assert!(
+                Protocol::new("session".into())
+                    .normalize(notice.clone())
+                    .is_ok()
+            );
+            for (key, value, error) in [
+                ("session_id", None, "invalid-identity"),
+                (
+                    "session_id",
+                    Some(json!("wrong-session")),
+                    "session-mismatch",
+                ),
+                ("session_id", Some(Value::Null), "invalid-identity"),
+                ("uuid", None, "invalid-identity"),
+                ("uuid", Some(json!("")), "invalid-identity"),
+                ("uuid", Some(json!("invalid\nidentity")), "invalid-identity"),
+            ] {
+                let mut invalid = notice.clone();
+                match &value {
+                    Some(value) => invalid[key] = value.clone(),
+                    None => {
+                        invalid.as_object_mut().unwrap().remove(key);
+                    }
+                }
+                assert_eq!(
+                    Protocol::new("session".into())
+                        .normalize(invalid)
+                        .unwrap_err(),
+                    protocol_error(error),
+                    "{}: {key} = {value:?}",
+                    notice["subtype"]
+                );
+            }
+        }
+    }
+
     #[test]
     fn native_advisories_reject_missing_or_malformed_payload_fields() {
         let required = [

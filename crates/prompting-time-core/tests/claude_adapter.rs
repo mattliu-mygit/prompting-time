@@ -1688,35 +1688,36 @@ async fn native_system_advisories_do_not_hide_missing_or_failed_results() {
     }
 }
 
+/// End to end, an advisory naming another session, or without a usable uuid, fails the turn and
+/// Claude is stopped. protocol.rs's `native_advisories_require_matching_identity` checks every
+/// advisory against each way its identity can be wrong.
 #[tokio::test]
 async fn native_system_advisories_require_matching_identity() {
-    for advisory in native_system_advisories() {
-        for patch in [
-            "notice.pop('session_id')",
+    let advisory = &native_system_advisories()[0];
+    for (patch, category) in [
+        (
             "notice['session_id']='wrong-session'",
-            "notice['session_id']=None",
-            "notice.pop('uuid')",
-            "notice['uuid']=''",
-            "notice['uuid']='invalid\\nidentity'",
-        ] {
-            let fixture = Fixture::new(&format!(
-                "notice=json.loads({:?})\nnotice.update(type='system',session_id=session,uuid='notice-1')\n{patch}\nemit(notice)\nresult()",
-                advisory.to_string()
-            ));
-            let session = fixture.session().await;
-            let mut turn = fixture
-                .adapter
-                .start_turn(&session, TurnRequest::new("invented"))
-                .await
-                .unwrap();
-            let events = collect(&mut turn).await;
-            turn.shutdown().await.unwrap();
-            assert!(
-                matches!(events.as_slice(), [Ok(ProviderEvent::TurnStarted { .. }), Err(ProviderError::Protocol { category })] if category == "claude-invalid-identity" || category == "claude-session-mismatch"),
-                "{advisory}, {patch}: {events:?}"
-            );
-            reaped(fixture.read("pid").as_u64().unwrap()).await;
-        }
+            "claude-session-mismatch",
+        ),
+        ("notice.pop('uuid')", "claude-invalid-identity"),
+    ] {
+        let fixture = Fixture::new(&format!(
+            "notice=json.loads({:?})\nnotice.update(type='system',session_id=session,uuid='notice-1')\n{patch}\nemit(notice)\nresult()",
+            advisory.to_string()
+        ));
+        let session = fixture.session().await;
+        let mut turn = fixture
+            .adapter
+            .start_turn(&session, TurnRequest::new("invented"))
+            .await
+            .unwrap();
+        let events = collect(&mut turn).await;
+        turn.shutdown().await.unwrap();
+        assert!(
+            matches!(events.as_slice(), [Ok(ProviderEvent::TurnStarted { .. }), Err(ProviderError::Protocol { category: actual })] if actual == category),
+            "{patch}: {events:?}"
+        );
+        reaped(fixture.read("pid").as_u64().unwrap()).await;
     }
 }
 
