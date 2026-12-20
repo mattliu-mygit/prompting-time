@@ -104,8 +104,8 @@ both engines; these differences are decided, and each is asserted where a test c
 - **Transcripts.** eevee writes each session's transcript (every line to and from Claude, its
   events, and Claude's stderr) to a folder of its own in `eevee-transcripts/` in Application
   Support; the native adapter keeps none, and nothing reads them but a person debugging the
-  bridge. As Prompting Time opens, it removes the folders last changed over a week ago
-  (`remove_old_transcripts`), as it removes archived chats' worktrees by age when it opens.
+  bridge. As Prompting Time opens, it removes the folders whose files last changed over a week
+  ago (`remove_old_transcripts`), as it removes archived chats' worktrees by age when it opens.
   Chats are archived, never deleted, so there is no deletion to remove them with.
 
 A stop kills Claude at once on both engines: eevee's session is stopped (`Session::stop`), and

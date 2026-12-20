@@ -71,27 +71,34 @@ const WORKSPACE_SCOPE: &str = "Current Claude session workspace";
 /// How long eevee's transcripts are kept: long enough to look into a turn that went wrong.
 pub const TRANSCRIPT_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-/// Removes the session folders in `transcripts` (eevee writes one per session) last changed
-/// more than `older_than` ago. Prompting Time runs it as it opens, before any session, so no open
-/// session's folder goes. Only then: an app left open for weeks keeps that time's transcripts
+/// Removes the session folders in `transcripts` (eevee writes one per session) whose files last
+/// changed more than `older_than` ago. A folder's own time is when its files were made, since
+/// each turn only appends, so a folder's age is its newest file's. Prompting Time runs it as it
+/// opens, before any session, so no open session's folder goes. Only then: an app left open for weeks keeps that time's transcripts
 /// until it opens again; run it on the archived-worktree sweep too if that grows large.
 pub fn remove_old_transcripts(transcripts: &Path, older_than: Duration) {
     let Ok(entries) = std::fs::read_dir(transcripts) else {
         return;
     };
-    let now = SystemTime::now();
+    let Some(cutoff) = SystemTime::now().checked_sub(older_than) else {
+        return;
+    };
+    let changed = |entry: &std::fs::DirEntry| entry.metadata().and_then(|meta| meta.modified());
     for entry in entries.flatten() {
-        // A `DirEntry`'s metadata doesn't follow a link, so only eevee's folders go.
-        let old = entry.metadata().is_ok_and(|metadata| {
-            metadata.is_dir()
-                && metadata
-                    .modified()
-                    .ok()
-                    .and_then(|changed| now.duration_since(changed).ok())
-                    .is_some_and(|age| age > older_than)
-        });
+        // A `DirEntry`'s file type doesn't follow a link, so only eevee's folders go.
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(files) = std::fs::read_dir(&path) else {
+            continue;
+        };
+        // Kept when any time can't be read.
+        let old = std::iter::once(changed(&entry))
+            .chain(files.map(|file| file.and_then(|file| changed(&file))))
+            .all(|time| time.is_ok_and(|time| time < cutoff));
         if old {
-            let _ = std::fs::remove_dir_all(entry.path());
+            let _ = std::fs::remove_dir_all(path);
         }
     }
 }
@@ -1371,14 +1378,23 @@ mod tests {
     fn old_transcripts_go_and_recent_ones_stay() {
         let transcripts = tempfile::tempdir().unwrap();
         let week = Duration::from_secs(7 * 24 * 60 * 60);
-        for (name, age) in [("claude-old", week * 2), ("claude-recent", week / 7)] {
-            let folder = transcripts.path().join(name);
-            fs::create_dir(&folder).unwrap();
-            fs::write(folder.join("stream.jsonl"), "{}").unwrap();
-            File::open(&folder)
+        let set_age = |path: &std::path::Path, age| {
+            File::open(path)
                 .unwrap()
                 .set_modified(SystemTime::now() - age)
                 .unwrap();
+        };
+        // Folder age, then its file's: a turn appending to an old session's file keeps it.
+        for (name, folder_age, file_age) in [
+            ("claude-old", week * 2, week * 2),
+            ("claude-recent", week / 7, week / 7),
+            ("claude-used-lately", week * 2, week / 7),
+        ] {
+            let folder = transcripts.path().join(name);
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("stream.jsonl"), "{}").unwrap();
+            set_age(&folder.join("stream.jsonl"), file_age);
+            set_age(&folder, folder_age);
         }
         // An old file, not a session's folder, stays; a missing transcripts folder is no error.
         let note = transcripts.path().join("note");
@@ -1398,6 +1414,6 @@ mod tests {
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
         left.sort();
-        assert_eq!(left, ["claude-recent", "note"]);
+        assert_eq!(left, ["claude-recent", "claude-used-lately", "note"]);
     }
 }
