@@ -1580,10 +1580,7 @@ mod tests {
         ProviderCapabilities, ProviderCapability, ProviderEvent, ProviderSession, ProviderTurn,
         ProviderTurnOwner, ResumeSession, StartSession, TurnRequest,
     };
-    use crate::store::{
-        MAX_OBJECTIVE_BYTES, NewSubmission, PreparedSubmission,
-        install_conversation_persistence_barrier,
-    };
+    use crate::store::{MAX_OBJECTIVE_BYTES, NewSubmission, PreparedSubmission};
 
     use super::*;
 
@@ -3414,6 +3411,7 @@ mod tests {
         run_git(&repository, &["add", "tracked.txt"]);
         run_git(&repository, &["commit", "-m", "initial"]);
         let store = Store::open_in_memory().await.unwrap();
+        let barrier = store.install_conversation_persistence_barrier();
         let app_data = temp.path().join("app-data");
         let app = Arc::new(
             PromptingTime::new(
@@ -3424,7 +3422,6 @@ mod tests {
             )
             .unwrap(),
         );
-        let barrier = install_conversation_persistence_barrier();
         let task_app = Arc::clone(&app);
         let task_repository = repository.clone();
         let create = tokio::spawn(async move {

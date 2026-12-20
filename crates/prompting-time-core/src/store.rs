@@ -19,7 +19,7 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 #[cfg(test)]
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use crate::context_budget::{ContextBudget, ContextBudgetError};
 use crate::domain::{
@@ -80,47 +80,21 @@ pub(crate) const MAX_CONSTRAINT_BYTES_TOTAL: usize = 16 * 1024;
 const MAX_CONSTRAINTS_JSON_BYTES: usize = 24 * 1024;
 static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
+/// Pauses one `create_conversation` on this store inside its transaction, so a test can
+/// cancel it there. The barrier lives on the store, not in a static, so a chat in another
+/// test of the same binary never takes it and waits forever.
 #[cfg(test)]
 pub(crate) struct ConversationPersistenceBarrier {
     pub(crate) transaction_started: tokio::sync::Barrier,
     pub(crate) continue_persistence: tokio::sync::Barrier,
 }
 
-#[cfg(test)]
-fn conversation_persistence_barrier() -> &'static Mutex<Option<Arc<ConversationPersistenceBarrier>>>
-{
-    static BARRIER: OnceLock<Mutex<Option<Arc<ConversationPersistenceBarrier>>>> = OnceLock::new();
-    BARRIER.get_or_init(|| Mutex::new(None))
-}
-
-#[cfg(test)]
-pub(crate) fn install_conversation_persistence_barrier() -> Arc<ConversationPersistenceBarrier> {
-    let barrier = Arc::new(ConversationPersistenceBarrier {
-        transaction_started: tokio::sync::Barrier::new(2),
-        continue_persistence: tokio::sync::Barrier::new(2),
-    });
-    *conversation_persistence_barrier()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&barrier));
-    barrier
-}
-
-#[cfg(test)]
-async fn coordinate_conversation_persistence() {
-    let barrier = conversation_persistence_barrier()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .take();
-    if let Some(barrier) = barrier {
-        barrier.transaction_started.wait().await;
-        barrier.continue_persistence.wait().await;
-    }
-}
-
 #[derive(Clone)]
 pub struct Store {
     pool: SqlitePool,
     changes: broadcast::Sender<StoreChange>,
+    #[cfg(test)]
+    conversation_persistence_barrier: Arc<Mutex<Option<Arc<ConversationPersistenceBarrier>>>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1061,8 +1035,47 @@ impl Store {
             .connect_with(options)
             .await?;
         MIGRATOR.run(&pool).await?;
+        Ok(Self::from_pool(pool))
+    }
+
+    fn from_pool(pool: SqlitePool) -> Self {
         let (changes, _) = broadcast::channel(STORE_CHANGE_CHANNEL_CAPACITY);
-        Ok(Self { pool, changes })
+        Self {
+            pool,
+            changes,
+            #[cfg(test)]
+            conversation_persistence_barrier: Arc::default(),
+        }
+    }
+
+    /// Makes the next `create_conversation` on this store, or on a clone of it, wait at
+    /// the barrier after its first insert.
+    #[cfg(test)]
+    pub(crate) fn install_conversation_persistence_barrier(
+        &self,
+    ) -> Arc<ConversationPersistenceBarrier> {
+        let barrier = Arc::new(ConversationPersistenceBarrier {
+            transaction_started: tokio::sync::Barrier::new(2),
+            continue_persistence: tokio::sync::Barrier::new(2),
+        });
+        *self
+            .conversation_persistence_barrier
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&barrier));
+        barrier
+    }
+
+    #[cfg(test)]
+    async fn coordinate_conversation_persistence(&self) {
+        let barrier = self
+            .conversation_persistence_barrier
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(barrier) = barrier {
+            barrier.transaction_started.wait().await;
+            barrier.continue_persistence.wait().await;
+        }
     }
 
     pub fn subscribe_changes(&self) -> broadcast::Receiver<StoreChange> {
@@ -1153,7 +1166,7 @@ impl Store {
         .execute(&mut *transaction)
         .await?;
         #[cfg(test)]
-        coordinate_conversation_persistence().await;
+        self.coordinate_conversation_persistence().await;
         sqlx::query(
             "INSERT INTO workspaces \
              (id, conversation_id, project_root, execution_path, owned_worktree, \
@@ -8179,7 +8192,6 @@ mod tests {
 
     use sqlx::sqlite::SqlitePoolOptions;
     use sqlx::{AssertSqlSafe, SqlitePool};
-    use tokio::sync::broadcast;
 
     use crate::domain::{
         AgentId, ApprovalId, ApprovalResolution, ConversationId, MessageId, MessageRole,
@@ -8196,8 +8208,7 @@ mod tests {
         MAX_NATIVE_AGENT_ID_BYTES, MAX_OBJECTIVE_BYTES, MAX_RUN_AUDIT_HANDOFF_BYTES,
         MAX_STAGED_EVENT_BYTES, MAX_STAGED_EVENT_ROWS, MIGRATOR, NativeChildTurn, NewConversation,
         NewFallbackAttempt, NewSubmission, PreparedSubmission, ProviderEventRecord,
-        STAGED_OVERFLOW_CONTENT, STORE_CHANGE_CHANNEL_CAPACITY, Store, StoreError,
-        dispatch_lease_is_protected, provider_label,
+        STAGED_OVERFLOW_CONTENT, Store, StoreError, dispatch_lease_is_protected, provider_label,
     };
 
     #[test]
@@ -11602,8 +11613,7 @@ mod tests {
 
         MIGRATOR.run_to(3, &pool).await.unwrap();
         MIGRATOR.run(&pool).await.unwrap();
-        let (changes, _) = broadcast::channel(STORE_CHANGE_CHANNEL_CAPACITY);
-        let store = Store { pool, changes };
+        let store = Store::from_pool(pool);
 
         let pending = store.load_approval(run_id, "pending-v2").await.unwrap();
         assert_eq!(pending.status, crate::domain::ApprovalStatus::Pending);
@@ -11731,8 +11741,7 @@ mod tests {
         .await
         .unwrap();
         MIGRATOR.run(&pool).await.unwrap();
-        let (changes, _) = broadcast::channel(STORE_CHANGE_CHANNEL_CAPACITY);
-        let store = Store { pool, changes };
+        let store = Store::from_pool(pool);
         let timeline = store
             .load_recent_timeline(conversation_id, None, 20)
             .await
