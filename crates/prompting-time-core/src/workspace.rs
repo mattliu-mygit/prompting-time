@@ -338,6 +338,9 @@ pub enum WorkspaceError {
 pub struct WorkspaceManager {
     app_data_dir: PathBuf,
     owned_processes: OwnedProcessRegistry,
+    /// The limit for `git worktree add`, which runs the repository's post-checkout hook:
+    /// `GIT_COMMAND_TIMEOUT` unless a test shortens it.
+    worktree_add_timeout: Duration,
     #[cfg(test)]
     removal_coordination: Option<Arc<RemovalCoordination>>,
 }
@@ -508,9 +511,16 @@ impl WorkspaceManager {
         Self {
             owned_processes: process_registry(&app_data_dir),
             app_data_dir,
+            worktree_add_timeout: GIT_COMMAND_TIMEOUT,
             #[cfg(test)]
             removal_coordination: None,
         }
+    }
+
+    #[cfg(test)]
+    fn with_worktree_add_timeout(mut self, limit: Duration) -> Self {
+        self.worktree_add_timeout = limit;
+        self
     }
 
     pub fn owned_processes(&self) -> OwnedProcessRegistry {
@@ -873,6 +883,7 @@ impl WorkspaceManager {
     ) -> Result<PreparedWorkspace, WorkspaceError> {
         let (result_sender, result_receiver) = oneshot::channel();
         let (acknowledgment_sender, acknowledgment_receiver) = oneshot::channel();
+        let worktree_add_timeout = self.worktree_add_timeout;
         let delivery = tokio::spawn(async move {
             let _lifecycle_reservation = lifecycle_reservation;
             let result = create_owned_worktree(
@@ -880,6 +891,7 @@ impl WorkspaceManager {
                 ownership,
                 create_base_reference,
                 create_branch,
+                worktree_add_timeout,
             )
             .await;
             match result {
@@ -1432,6 +1444,7 @@ async fn create_owned_worktree(
     ownership: OwnedWorktree,
     create_base_reference: bool,
     create_branch: bool,
+    worktree_add_timeout: Duration,
 ) -> Result<OwnedWorktree, WorkspaceError> {
     if create_base_reference {
         run_git(
@@ -1459,10 +1472,11 @@ async fn create_owned_worktree(
     } else {
         &["worktree", "add", &path_argument, &ownership.branch]
     };
-    if let Err(error) = run_git(
+    if let Err(error) = git_output_within(
         &ownership.project_root,
         arguments,
         "create isolated worktree",
+        worktree_add_timeout,
     )
     .await
     {
@@ -2348,15 +2362,20 @@ async fn git_output(
     args: &[&str],
     operation: &'static str,
 ) -> Result<std::process::Output, WorkspaceError> {
+    git_output_within(directory, args, operation, GIT_COMMAND_TIMEOUT).await
+}
+
+async fn git_output_within(
+    directory: &Path,
+    args: &[&str],
+    operation: &'static str,
+    limit: Duration,
+) -> Result<std::process::Output, WorkspaceError> {
     let mut command = Command::new("git");
     command.arg("-C").arg(directory).args(args);
-    let output = command_output_bounded(
-        &mut command,
-        operation,
-        MAX_GIT_COMMAND_OUTPUT_BYTES,
-        GIT_COMMAND_TIMEOUT,
-    )
-    .await?;
+    let output =
+        command_output_bounded(&mut command, operation, MAX_GIT_COMMAND_OUTPUT_BYTES, limit)
+            .await?;
     if !output.status.success() {
         return Err(WorkspaceError::GitCommandFailed {
             operation,
@@ -2832,15 +2851,23 @@ mod tests {
     #[tokio::test]
     async fn timed_out_git_hook_cannot_mutate_after_workspace_rollback() {
         let repo = TestRepository::new().await;
+        let started = repo._temp.path().join("hook-started");
+        let hook_pid = repo._temp.path().join("hook.pid");
         let marker = repo._temp.path().join("late-hook-mutation");
         let hook = repo.path().join(".git/hooks/post-checkout");
         std::fs::write(
             &hook,
-            format!("#!/bin/sh\nsleep 12\n: > '{}'\n", marker.display()),
+            format!(
+                "#!/bin/sh\necho $$ > '{}'\n: > '{}'\nsleep 60\n: > '{}'\n",
+                hook_pid.display(),
+                started.display(),
+                marker.display()
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let manager = WorkspaceManager::new(repo.app_data_dir());
+        let manager = WorkspaceManager::new(repo.app_data_dir())
+            .with_worktree_add_timeout(Duration::from_secs(3));
         let result = manager
             .prepare(WorkspaceRequest::isolated(repo.path()))
             .await;
@@ -2848,8 +2875,9 @@ mod tests {
             result,
             Err(WorkspaceError::GitCommandTimedOut { .. })
         ));
-        assert!(!marker.exists());
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(started.exists(), "the hook ran when git timed out");
+        // The hook's sleep outlasts the wait, so only the timeout's cleanup can end it.
+        assert_process_was_reaped(&hook_pid).await;
         assert!(
             !marker.exists(),
             "hook mutated after timeout and rollback returned"
@@ -2859,22 +2887,30 @@ mod tests {
     #[tokio::test]
     async fn cancelled_bounded_git_command_stops_owned_descendants() {
         let temp = tempdir().unwrap();
-        let marker = temp.path().join("cancelled-mutation");
+        let descendant = temp.path().join("descendant.pid");
         let ready = temp.path().join("ready");
         let task = tokio::spawn({
-            let marker = marker.clone();
+            let descendant = descendant.clone();
             let ready = ready.clone();
             async move {
                 let mut command = Command::new("/bin/sh");
                 command
-                    .args(["-c", "(sleep 0.5; : > \"$MARKER\") & : > \"$READY\"; wait"])
-                    .env("MARKER", marker)
+                    .args([
+                        "-c",
+                        "sleep 60 & echo $! > \"$DESCENDANT\"; : > \"$READY\"; wait",
+                    ])
+                    .env("DESCENDANT", descendant)
                     .env("READY", ready);
-                command_output_bounded(&mut command, "cancel fixture", 1024, Duration::from_secs(5))
-                    .await
+                command_output_bounded(
+                    &mut command,
+                    "cancel fixture",
+                    1024,
+                    Duration::from_secs(60),
+                )
+                .await
             }
         });
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(Duration::from_secs(10), async {
             while !ready.exists() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
@@ -2883,16 +2919,13 @@ mod tests {
         .unwrap();
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
-        tokio::time::sleep(Duration::from_millis(700)).await;
-        assert!(
-            !marker.exists(),
-            "descendant mutated after command cancellation"
-        );
+        // The sleep outlasts the wait, so only the cancelled command's cleanup can end it.
+        assert_process_was_reaped(&descendant).await;
     }
 
     async fn assert_process_was_reaped(pid_path: &Path) {
         let pid = std::fs::read_to_string(pid_path).unwrap().trim().to_owned();
-        tokio::time::timeout(Duration::from_secs(1), async {
+        tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 if !StdCommand::new("/bin/kill")
                     .args(["-0", &pid])
@@ -2903,7 +2936,7 @@ mod tests {
                 {
                     break;
                 }
-                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
@@ -4812,6 +4845,7 @@ mod tests {
             },
             true,
             true,
+            GIT_COMMAND_TIMEOUT,
         )
         .await
         .unwrap();

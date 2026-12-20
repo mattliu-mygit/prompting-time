@@ -107,6 +107,7 @@ pub fn remove_old_transcripts(transcripts: &Path, older_than: Duration) {
 #[derive(Clone)]
 pub struct EeveeClaudeAdapter {
     inner: Arc<Inner>,
+    start_timeout: Duration,
 }
 
 struct Inner {
@@ -251,7 +252,14 @@ impl EeveeClaudeAdapter {
                 sessions: Mutex::new(HashMap::new()),
                 stopped: AtomicBool::new(false),
             }),
+            start_timeout: OPERATION_TIMEOUT,
         }
+    }
+
+    /// How long a turn's start waits for Claude, `OPERATION_TIMEOUT` unless tests shorten it.
+    pub fn with_start_timeout(mut self, limit: Duration) -> Self {
+        self.start_timeout = limit;
+        self
     }
 
     fn spec(&self, workspace: PathBuf) -> RunSpec {
@@ -613,7 +621,7 @@ impl ProviderAdapter for EeveeClaudeAdapter {
             Ok::<_, ProviderError>((turn, thinking(&eevee_session)))
         });
         // Returning unanswered stops the session (`Starting`), killing the Claude that is late.
-        let started = timeout(OPERATION_TIMEOUT, started)
+        let started = timeout(self.start_timeout, started)
             .await
             .map_err(|_| protocol_error("initialize-timeout"))?;
         starting.answered = true;
@@ -1372,7 +1380,20 @@ mod tests {
     use std::fs::{self, File};
     use std::time::{Duration, SystemTime};
 
-    use super::remove_old_transcripts;
+    use super::{ClaudeAdapter, EeveeClaudeAdapter, OPERATION_TIMEOUT, remove_old_transcripts};
+
+    /// A turn's start waits 30 s for Claude on both engines unless a test shortens it.
+    #[test]
+    fn a_start_waits_30_seconds_on_both_engines() {
+        let binary = std::path::PathBuf::from("claude");
+        assert_eq!(OPERATION_TIMEOUT, Duration::from_secs(30));
+        assert_eq!(
+            ClaudeAdapter::new(binary.clone()).start_timeout,
+            OPERATION_TIMEOUT
+        );
+        let eevee = EeveeClaudeAdapter::new(binary, None, std::path::PathBuf::from("transcripts"));
+        assert_eq!(eevee.start_timeout, OPERATION_TIMEOUT);
+    }
 
     #[test]
     fn old_transcripts_go_and_recent_ones_stay() {

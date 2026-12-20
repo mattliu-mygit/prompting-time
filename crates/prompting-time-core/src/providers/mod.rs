@@ -626,10 +626,19 @@ pub async fn discover_provider(
     binary: &str,
     id: ProviderId,
 ) -> Result<ProviderInstallation, ProviderError> {
+    discover_provider_within(binary, id, Duration::from_secs(5)).await
+}
+
+/// `discover_provider` with the version command's limit, five seconds there, which tests shorten.
+async fn discover_provider_within(
+    binary: &str,
+    id: ProviderId,
+    limit: Duration,
+) -> Result<ProviderInstallation, ProviderError> {
     let mut command = provider_command(binary);
     command.arg("--version").kill_on_drop(true);
 
-    let output = timeout(Duration::from_secs(5), command.output())
+    let output = timeout(limit, command.output())
         .await
         .map_err(|_| ProviderError::TimedOut {
             binary: binary.to_owned(),
@@ -775,19 +784,21 @@ mod tests {
         fs::create_dir_all(&directory).expect("test directory should be created");
         fs::write(
             &binary,
-            format!("#!/bin/sh\nsleep 6\ntouch '{}'\n", marker.display()),
+            format!("#!/bin/sh\nsleep 1\ntouch '{}'\n", marker.display()),
         )
         .expect("test provider should be written");
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))
             .expect("test provider should be executable");
 
-        let result = discover_provider(
+        let result = discover_provider_within(
             binary.to_str().expect("test path should be UTF-8"),
             ProviderId::Codex,
+            Duration::from_millis(300),
         )
         .await;
 
         assert!(matches!(result, Err(ProviderError::TimedOut { .. })));
+        // A provider left running would touch the marker a second after it started.
         tokio::time::sleep(Duration::from_secs(2)).await;
         let process_continued = marker.exists();
         fs::remove_dir_all(directory).expect("test directory should be removed");

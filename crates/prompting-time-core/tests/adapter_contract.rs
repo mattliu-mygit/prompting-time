@@ -443,10 +443,10 @@ sleep 30
     let (_directory, binary) = fake_codex(&script);
 
     let result = tokio::time::timeout(
-        std::time::Duration::from_secs(8),
+        std::time::Duration::from_secs(15),
         CodexAdapter::connect_with_initialization_timeout(
             binary,
-            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(2),
         ),
     )
     .await
@@ -1655,7 +1655,9 @@ sleep 30
 #[tokio::test]
 async fn cancelling_codex_turn_start_interrupts_the_native_turn() {
     let marker_directory = tempfile::tempdir().unwrap();
+    let request_read = marker_directory.path().join("turn-start-read");
     let marker = marker_directory.path().join("interrupted");
+    let request_read_text = request_read.to_string_lossy();
     let marker_text = marker.to_string_lossy();
     let extract_id = response_id_shell("request_id");
     let script = format!(
@@ -1668,7 +1670,13 @@ IFS= read -r line
 {extract_id}
 printf '{{"id":%s,"result":{{"thread":{{"id":"thread-7","sessionId":"session-3"}}}}}}\n' "$request_id"
 IFS= read -r line
+printf '%s' "$line" | grep -q '"method":"turn/start"'
+: > '{request_read_text}'
 printf '{{"method":"turn/started","params":{{"threadId":"thread-7","turn":{{"id":"turn-cancelled","items":[],"status":"inProgress"}}}}}}\n'
+IFS= read -r line
+printf '%s' "$line" | grep -q '"method":"thread/start"'
+{extract_id}
+printf '{{"id":%s,"result":{{"thread":{{"id":"thread-barrier","sessionId":"session-barrier"}}}}}}\n' "$request_id"
 IFS= read -r line
 printf '%s' "$line" | grep -q '"method":"turn/interrupt"'
 printf '%s' "$line" | grep -q '"turnId":"turn-cancelled"'
@@ -1682,15 +1690,28 @@ sleep 30
     let adapter = CodexAdapter::connect(binary).await.unwrap();
     let session = adapter.start_session(start_request()).await.unwrap();
     let adapter_for_turn = adapter.clone();
-    let turn = tokio::spawn(async move {
+    let mut turn = tokio::spawn(async move {
         adapter_for_turn
             .start_turn(&session, TurnRequest::new("cancel this start"))
             .await
     });
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while !request_read.exists() {
+            tokio::select! {
+                result = &mut turn => panic!("turn completed before cancellation: {result:?}"),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(10)) => {}
+            }
+        }
+    })
+    .await
+    .expect("fixture never observed turn/start");
+    // The barrier's answer follows turn/started on the same stream, so once it arrives the
+    // adapter has read the native turn's id: the start is cancelled after the announcement.
+    let _barrier_session = adapter.start_session(start_request()).await.unwrap();
     turn.abort();
+    let _ = turn.await;
 
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while !marker.exists() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
@@ -1747,7 +1768,7 @@ sleep 30
             .start_turn(&session, TurnRequest::new("cancel before ID"))
             .await
     });
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while !request_read.exists() {
             tokio::select! {
                 result = &mut start => panic!("turn completed before cancellation gate: {result:?}"),
@@ -1763,7 +1784,7 @@ sleep 30
     let _ = start.await;
     fs::write(release_announcement, b"release").unwrap();
 
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while !marker.exists() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
@@ -1774,6 +1795,11 @@ sleep 30
 
 #[tokio::test]
 async fn cancelling_turn_start_with_only_a_late_response_terminates_the_connection() {
+    let marker_directory = tempfile::tempdir().unwrap();
+    let request_read = marker_directory.path().join("turn-start-read");
+    let release_response = marker_directory.path().join("release-turn-response");
+    let request_read_text = request_read.to_string_lossy();
+    let release_response_text = release_response.to_string_lossy();
     let extract_id = response_id_shell("request_id");
     let script = format!(
         r#"
@@ -1785,9 +1811,16 @@ IFS= read -r line
 {extract_id}
 printf '{{"id":%s,"result":{{"thread":{{"id":"thread-response-only","sessionId":"session-response-only"}}}}}}\n' "$request_id"
 IFS= read -r line
+printf '%s' "$line" | grep -q '"method":"turn/start"'
 {extract_id}
-sleep 1
-printf '{{"id":%s,"result":{{"turn":{{"id":"turn-response-only","items":[],"status":"inProgress"}}}}}}\n' "$request_id"
+turn_request_id="$request_id"
+: > '{request_read_text}'
+IFS= read -r line
+printf '%s' "$line" | grep -q '"method":"thread/start"'
+{extract_id}
+printf '{{"id":%s,"result":{{"thread":{{"id":"thread-barrier","sessionId":"session-barrier"}}}}}}\n' "$request_id"
+while [ ! -e '{release_response_text}' ]; do sleep 0.01; done
+printf '{{"id":%s,"result":{{"turn":{{"id":"turn-response-only","items":[],"status":"inProgress"}}}}}}\n' "$turn_request_id"
 sleep 30
 "#
     );
@@ -1795,14 +1828,27 @@ sleep 30
     let adapter = CodexAdapter::connect(binary).await.unwrap();
     let session = adapter.start_session(start_request()).await.unwrap();
     let turn_adapter = adapter.clone();
-    let start = tokio::spawn(async move {
+    let mut start = tokio::spawn(async move {
         turn_adapter
             .start_turn(&session, TurnRequest::new("cancel before response"))
             .await
     });
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while !request_read.exists() {
+            tokio::select! {
+                result = &mut start => panic!("turn completed before cancellation: {result:?}"),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(10)) => {}
+            }
+        }
+    })
+    .await
+    .expect("fixture never observed turn/start");
+    // Completing a later request proves the dispatcher advanced turn/start to awaiting-response.
+    let _barrier_session = adapter.start_session(start_request()).await.unwrap();
     start.abort();
     let _ = start.await;
+    // The turn's id arrives only in the late response, after the start was cancelled.
+    fs::write(release_response, b"release").unwrap();
 
     wait_for_unavailable(&adapter).await;
 }
@@ -2015,7 +2061,7 @@ sleep 30
 }
 
 async fn wait_for_unavailable(adapter: &CodexAdapter) {
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             if matches!(
                 adapter.health().await.unwrap(),
@@ -4280,17 +4326,43 @@ mod claude_engines {
         );
     }
 
-    /// A turn's start waits 30 s for Claude to initialize on both engines, then fails, its Claude
-    /// killed; the session's next turn starts.
+    /// The adapter for `engine` and a clone of it, sharing its sessions, whose turn start waits
+    /// `limit` for Claude rather than `OPERATION_TIMEOUT`'s 30 s.
+    fn adapters_with_start_timeout(
+        engine: Engine,
+        folder: &Path,
+        limit: Duration,
+    ) -> (Arc<dyn ProviderAdapter>, Arc<dyn ProviderAdapter>) {
+        let binary = folder.join("claude");
+        match engine {
+            Engine::Native => {
+                let adapter = ClaudeAdapter::new(binary);
+                let quick = adapter.clone().with_start_timeout(limit);
+                (Arc::new(adapter), Arc::new(quick))
+            }
+            Engine::Eevee => {
+                let adapter = EeveeClaudeAdapter::new(binary, None, folder.join("transcripts"));
+                let quick = adapter.clone().with_start_timeout(limit);
+                (Arc::new(adapter), Arc::new(quick))
+            }
+        }
+    }
+
+    /// A turn's start waits its limit (30 s in the app) for Claude to initialize on both engines,
+    /// then fails, its Claude killed; the session's next turn starts. The limit is shortened to 3 s
+    /// here, which still leaves the stand-in time to start and hold `initialize` on a loaded Mac.
     #[tokio::test]
-    async fn a_start_claude_never_answers_fails_after_30_seconds() {
+    async fn a_start_claude_never_answers_fails_after_its_limit() {
+        const LIMIT: Duration = Duration::from_secs(3);
         let wait = |engine| async move {
-            let claude = Claude::new(engine, "result()");
+            let mut claude = Claude::new(engine, "result()");
+            let (adapter, quick) =
+                adapters_with_start_timeout(engine, claude.directory.path(), LIMIT);
+            claude.adapter = adapter;
             claude.write("hold-initialize", "");
             let session = claude.session().await;
             let began = std::time::Instant::now();
-            let error = claude
-                .adapter
+            let error = quick
                 .start_turn(&session, TurnRequest::new("first"))
                 .await
                 .unwrap_err();
@@ -4303,11 +4375,15 @@ mod claude_engines {
                 "{engine:?}"
             );
             assert!(
-                (Duration::from_secs(30)..Duration::from_secs(40)).contains(&waited),
+                (LIMIT..LIMIT + Duration::from_secs(10)).contains(&waited),
                 "{engine:?}: {waited:?}"
             );
+            assert!(
+                claude.path("initialize.ready").exists(),
+                "{engine:?}: Claude was holding initialize"
+            );
             let pid = claude.read("pid").as_u64().unwrap();
-            timeout(Duration::from_secs(5), async {
+            timeout(Duration::from_secs(10), async {
                 while !gone(pid) {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
@@ -4319,7 +4395,6 @@ mod claude_engines {
             collect(&mut turn).await;
             assert_eq!(claude.lines("prompts"), [json!("second")], "{engine:?}");
         };
-        // Side by side, so the test takes 30 s, not a minute.
         tokio::join!(wait(Engine::Native), wait(Engine::Eevee));
     }
 

@@ -52,6 +52,7 @@ const MAX_MODELS: usize = 256;
 #[derive(Clone)]
 pub struct ClaudeAdapter {
     inner: Arc<AdapterInner>,
+    pub(super) start_timeout: Duration,
 }
 
 struct AdapterInner {
@@ -84,6 +85,7 @@ struct TurnState {
     terminal: watch::Sender<Option<Result<(), ProviderError>>>,
     controls: Mutex<HashMap<String, PendingControl>>,
     interrupt_sent: AtomicBool,
+    start_timeout: Duration,
 }
 
 impl TurnState {
@@ -156,7 +158,14 @@ impl ClaudeAdapter {
                 sessions: Mutex::new(HashMap::new()),
                 stopped: AtomicBool::new(false),
             }),
+            start_timeout: OPERATION_TIMEOUT,
         }
+    }
+
+    /// How long a turn's start waits for Claude, `OPERATION_TIMEOUT` unless tests shorten it.
+    pub fn with_start_timeout(mut self, limit: Duration) -> Self {
+        self.start_timeout = limit;
+        self
     }
 
     fn bind(
@@ -453,6 +462,7 @@ impl ProviderAdapter for ClaudeAdapter {
                 terminal,
                 controls: Mutex::new(HashMap::new()),
                 interrupt_sent: AtomicBool::new(false),
+                start_timeout: self.start_timeout,
             });
             let worker = tokio::spawn(run_turn(
                 process,
@@ -782,7 +792,7 @@ async fn run_turn(
     let mut stop = state.stop.subscribe();
     let mut ready = Some(ready);
     let run = async {
-        let deadline = Instant::now() + OPERATION_TIMEOUT;
+        let deadline = Instant::now() + state.start_timeout;
         let init_id = format!("initialize:{}", state.generation);
         write(&state.sender, &json!({"type":"control_request","request_id":init_id,"request":{"subtype":"initialize","hooks":null,"forwardSubagentText":true}}), deadline).await?;
         let models = loop {
