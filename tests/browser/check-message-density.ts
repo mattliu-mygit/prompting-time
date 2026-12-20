@@ -26,7 +26,9 @@ export function measureMessageDensity() {
 export function checkMessageDensity() {
   const result = measureMessageDensity();
   const failures: string[] = [];
-  if (result.userHeight > 84) failures.push("short user message too tall");
+  // 76px today: 8px padding, the 30px header, a 4px gap, one 26px line, and 8px padding. 80 allows
+  // for font rounding but not the last paragraph's 12px margin coming back.
+  if (result.userHeight > 80) failures.push("short user message too tall");
   if (result.assistantHeight > 76) failures.push("short assistant message too tall");
   if (result.lifecycleHeight > 28) failures.push("ordinary lifecycle needs one compact line");
   if (result.messageFont !== "16px" || result.messageLineHeight !== "26px") failures.push("message readability changed");

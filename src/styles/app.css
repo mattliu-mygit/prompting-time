@@ -717,6 +717,12 @@ button.queue-count:hover {
   line-height: var(--s-leading-relaxed);
 }
 
+/* solid-ditto's `.pt-markdown :is(p, …)` margin comes after its `> :last-child` rule at the same
+ * specificity, so a message's last paragraph kept 12px below it. */
+.pt-markdown > :last-child:is(p, ul, ol, blockquote, .pt-code-block, .pt-markdown-table) {
+  margin-block-end: 0;
+}
+
 .timeline-activity {
   color: var(--s-text-muted);
   font-size: var(--s-size-sm);
@@ -753,6 +759,14 @@ button.queue-count:hover {
 
 .entry-actions {
   margin-block-start: var(--s-space-4);
+}
+
+/* Show details keeps solid-ditto's 12px link but gets a 30px target, like every control. The
+ * negative margin keeps the row 24px tall, so the extra 3px on each side lies in the space around
+ * it rather than adding height. */
+.timeline-region .sc-step-toggle {
+  min-block-size: var(--s-control-height-sm);
+  margin-block: calc((24px - var(--s-control-height-sm)) / 2);
 }
 
 /* A 30px target, like every control, though it reads as a link. */

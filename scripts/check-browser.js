@@ -8,16 +8,7 @@ import { createServer } from "vite";
 /** Checks that fail on main today: the one failure each reports, and why. Any other failure still
  * fails the run, and so does a check here that passes again, so its entry is removed rather than
  * left to hide a later regression. */
-const knownFailures = {
-  "checkToolOperations()": {
-    failures: ["detail controls need 30px targets"],
-    reason: "Show details is 24px since solid-chat-ui drew tool activity; the design spec wants 30px",
-  },
-  "checkMessageDensity()": {
-    failures: ["short user message too tall"],
-    reason: "a short user message is 88px since solid-chat-ui drew messages; the check allows 84px",
-  },
-};
+const knownFailures = {};
 
 const openChats = (page) => page.getByRole("button", { name: /^Chats · no folder/ }).click();
 const showInspector = (page) => page.getByRole("button", { name: "Show inspector" }).click();
