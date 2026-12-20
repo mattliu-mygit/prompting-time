@@ -201,9 +201,3 @@ fn a_status_keeps_50_items_and_fits_the_schema() {
     assert!(bare.get("agent").is_none() && bare.get("paused").is_none());
     assert!(schema.is_valid(&bare), "{bare}");
 }
-
-#[test]
-fn the_manifest_schema_is_bundled() {
-    let schema = validator(schemas::MANIFEST);
-    assert!(!schema.is_valid(&serde_json::json!({ "name": "rotom" })));
-}

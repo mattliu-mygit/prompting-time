@@ -1,18 +1,14 @@
 // The schemas in docs/ that plugins write to: the manifest's, which must accept what Prompting Time
 // reads and refuse what it refuses where a schema can say so, and status format 2's, which must
-// accept the fields Prompting Time ignores.
-
-use std::path::Path;
+// accept the fields Prompting Time ignores. Each is read as prompting-time-plugin bundles it for
+// plugins' own tests.
 
 use prompting_time_core::plugins::Manifest;
+use prompting_time_plugin::schemas;
 use serde_json::{Value, json};
 
-fn validator(name: &str) -> jsonschema::Validator {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs")
-        .join(name);
-    let schema: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    jsonschema::validator_for(&schema).unwrap()
+fn validator(schema: &str) -> jsonschema::Validator {
+    jsonschema::validator_for(&serde_json::from_str(schema).unwrap()).unwrap()
 }
 
 fn manifest() -> Value {
@@ -56,7 +52,7 @@ fn manifest() -> Value {
 
 #[test]
 fn the_manifest_schema_agrees_with_what_prompting_time_reads() {
-    let schema = validator("prompting-time-plugin.schema.json");
+    let schema = validator(schemas::MANIFEST);
     let parses = |value: &Value| Manifest::parse(&serde_json::to_vec(value).unwrap()).is_ok();
     let valid = manifest();
     assert!(schema.is_valid(&valid));
@@ -229,7 +225,7 @@ fn the_manifest_schema_agrees_with_what_prompting_time_reads() {
 
 #[test]
 fn the_status_schema_accepts_the_fields_prompting_time_ignores() {
-    let schema = validator("plugin-status-v2.schema.json");
+    let schema = validator(schemas::STATUS_V2);
     let status = json!({
         "format": 2,
         "agent": { "words": "Polling every 10 min", "dot": "running", "since": "10:00" },
