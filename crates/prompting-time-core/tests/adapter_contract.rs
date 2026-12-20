@@ -314,10 +314,10 @@ async fn native_child_cleanup_fixture(drop_owner: bool, root_completed: bool) {
             r#"
 printf '%s\n' '{{"id":"child-control","method":"item/commandExecution/requestApproval","params":{{"threadId":"child","turnId":"child-turn","itemId":"synthetic","startedAtMs":1}}}}'
 IFS= read -r line
-printf '%s' "$line" | grep -q '"error"' || exit 3
-printf '%s' "$line" | grep -q '"id":"child-control"' || exit 4
+expect_line '"error"' || exit 3
+expect_line '"id":"child-control"' || exit 4
 IFS= read -r line
-printf '%s' "$line" | grep -q '"threadId":"root"' || exit 5
+expect_line '"threadId":"root"' || exit 5
 {extract_id}
 printf '{{"id":%s,"result":{{}}}}\n' "$request_id"
 printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"root","turn":{{"id":"root-turn","status":"interrupted"}}}}}}'
@@ -494,6 +494,12 @@ read_fixture_line() {
   done
   return 1
 }
+# Fails the script unless the line read last contains $1, without starting grep: a fixture
+# under load must still answer within the adapter's 1 s for an interrupt.
+expect_line() {
+  case "$line" in *"$1"*) return 0 ;; esac
+  return 1
+}
 "#;
     let script = script
         .replace("IFS= read -r line", "read_fixture_line")
@@ -512,8 +518,10 @@ read_fixture_line() {
     (directory, binary)
 }
 
+/// Shell that sets `variable` to the line's request id: the digits after its first `"id":`, the
+/// top-level id since serde_json writes keys in order. It uses no subprocess, as `expect_line`.
 fn response_id_shell(variable: &str) -> String {
-    format!("{variable}=$(printf '%s' \"${{line}}\" | sed -E 's/.*\\\"id\\\":([0-9]+).*/\\1/')")
+    format!("{variable}=${{line#*\\\"id\\\":}}; {variable}=${{{variable}%%[!0-9]*}}")
 }
 
 #[tokio::test]
@@ -523,18 +531,18 @@ async fn codex_adapter_handshakes_and_uses_explicit_safe_session_policy() {
         r#"
 [ "$1" = "app-server" ]
 IFS= read -r line
-printf '%s' "$line" | grep -q '"method":"initialize"'
-printf '%s' "$line" | grep -q '"name":"prompting_time"'
-printf '%s' "$line" | grep -q '"title":"Prompting Time"'
+expect_line '"method":"initialize"'
+expect_line '"name":"prompting_time"'
+expect_line '"title":"Prompting Time"'
 {extract_id}
 printf '{{"id":%s,"result":{{"userAgent":"codex-cli 0.test","platformFamily":"unix","platformOs":"macos","codexHome":"/invented/codex-home"}}}}\n' "$request_id"
 IFS= read -r line
-printf '%s' "$line" | grep -q '"method":"initialized"'
+expect_line '"method":"initialized"'
 IFS= read -r line
-printf '%s' "$line" | grep -q '"method":"thread/start"'
-printf '%s' "$line" | grep -q '"cwd":"/tmp/invented-project"'
-printf '%s' "$line" | grep -q '"approvalPolicy":"on-request"'
-printf '%s' "$line" | grep -q '"sandbox":"workspace-write"'
+expect_line '"method":"thread/start"'
+expect_line '"cwd":"/tmp/invented-project"'
+expect_line '"approvalPolicy":"on-request"'
+expect_line '"sandbox":"workspace-write"'
 {extract_id}
 printf '{{"id":%s,"result":{{"thread":{{"id":"thread-7","sessionId":"session-3"}}}}}}\n' "$request_id"
 sleep 30
@@ -708,8 +716,8 @@ printf '{{"method":"turn/started","params":{{"threadId":"thread-opposite-id","tu
 printf '{{"id":%s,"method":"item/commandExecution/requestApproval","params":{{"threadId":"thread-opposite-id","turnId":"turn-opposite-id","itemId":"command-opposite-id","startedAtMs":1,"command":"printf invented","cwd":"/invented/project"}}}}\n' "$request_id"
 printf '{{"id":%s,"result":{{"turn":{{"id":"turn-opposite-id","items":[],"status":"inProgress"}}}}}}\n' "$request_id"
 IFS= read -r line
-printf '%s' "$line" | grep -q "\"id\":$request_id"
-printf '%s' "$line" | grep -q '"decision":"decline"'
+expect_line "\"id\":$request_id"
+expect_line '"decision":"decline"'
 printf '{{"method":"turn/completed","params":{{"threadId":"thread-opposite-id","turn":{{"id":"turn-opposite-id","items":[],"status":"completed"}}}}}}\n'
 sleep 30
 "#
@@ -781,8 +789,8 @@ IFS= read -r line
 {extract_id}
 printf '{{"id":%s,"result":{{"thread":{{"id":"thread-b","sessionId":"session-b"}}}}}}\n' "$request_id"
 IFS= read -r line
-printf '%s' "$line" | grep -q '"id":"approval-a"'
-printf '%s' "$line" | grep -q '"decision":"accept"'
+expect_line '"id":"approval-a"'
+expect_line '"decision":"accept"'
 printf '{{"method":"turn/completed","params":{{"threadId":"thread-a","turn":{{"id":"turn-a","items":[],"status":"completed"}}}}}}\n'
 sleep 30
 "#
@@ -904,8 +912,8 @@ printf '{{"id":%s,"result":{{"turn":{{"id":"turn-new","items":[],"status":"inPro
 printf '{{"method":"turn/completed","params":{{"threadId":"thread-7","turn":{{"id":"turn-old","items":[],"status":"completed"}}}}}}\n'
 printf '{{"method":"item/commandExecution/requestApproval","id":"approval-old","params":{{"threadId":"thread-7","turnId":"turn-old","itemId":"command-old"}}}}\n'
 IFS= read -r line
-printf '%s' "$line" | grep -q '"id":"approval-old"'
-printf '%s' "$line" | grep -q '"code":-32003'
+expect_line '"id":"approval-old"'
+expect_line '"code":-32003'
 printf '{{"method":"item/agentMessage/delta","params":{{"threadId":"thread-7","turnId":"turn-new","itemId":"message-new","delta":"NEW"}}}}\n'
 printf '{{"method":"turn/completed","params":{{"threadId":"thread-7","turn":{{"id":"turn-new","items":[],"status":"completed"}}}}}}\n'
 sleep 30
@@ -992,8 +1000,8 @@ printf '{{"method":"item/started","params":{{"threadId":"invented-root","turnId"
 printf '{{"method":"item/completed","params":{{"threadId":"invented-root","turnId":"invented-turn","item":{{"type":"subAgentActivity","id":"invented-activity","agentThreadId":"invented-child","agentPath":"invented/path","kind":"started"}}}}}}\n'
 printf '{{"method":"turn/completed","params":{{"threadId":"invented-root","turn":{{"id":"invented-turn","status":"completed"}}}}}}\n'
 IFS= read -r line
-printf '%s' "$line" | grep -q '"method":"thread/read"' || exit 3
-printf '%s' "$line" | grep -q '"includeTurns":false' || exit 4
+expect_line '"method":"thread/read"' || exit 3
+expect_line '"includeTurns":false' || exit 4
 {extract_id}
 printf '{{"id":%s,"result":{{"thread":{{"id":"invented-child","parentThreadId":"invented-root","source":{{"subAgent":{{"thread_spawn":{{"parent_thread_id":"invented-root","depth":1,"agent_path":"invented/path"}}}}}}}}}}}}\n' "$request_id"
 sleep 30
@@ -1075,7 +1083,7 @@ printf '{{"id":%s,"result":{{"turn":{{"id":"invented-turn"}}}}}}\n' "$request_id
         script.push_str(&format!("printf '%s\\n' '{message}'\n"));
     }
     for result in metadata {
-        script.push_str(&format!("IFS= read -r line\nprintf '%s' \"$line\" | grep -q '\"includeTurns\":false' || exit 3\n{extract_id}\nprintf '{{\"id\":%s,\"result\":{result}}}\\n' \"$request_id\"\n"));
+        script.push_str(&format!("IFS= read -r line\nexpect_line '\"includeTurns\":false' || exit 3\n{extract_id}\nprintf '{{\"id\":%s,\"result\":{result}}}\\n' \"$request_id\"\n"));
     }
     script.push_str("sleep 30\n");
     let (_directory, binary) = fake_codex(&script);
@@ -1418,13 +1426,13 @@ printf '{{"method":"item/started","params":{{"threadId":"thread-7","turnId":"tur
 printf '{{"method":"item/commandExecution/requestApproval","id":"approval-5","params":{{"threadId":"thread-7","turnId":"turn-9","itemId":"command-item-3","startedAtMs":1002,"command":"printf READY","cwd":"/invented/project","reason":"Run the invented command."}}}}\n'
 printf '{{"method":"future/inventedNotification","params":{{"threadId":"thread-7","turnId":"turn-9"}}}}\n'
 IFS= read -r line
-printf '%s' "$line" | grep -q '"id":"approval-5"'
-printf '%s' "$line" | grep -q '"decision":"accept"'
+expect_line '"id":"approval-5"'
+expect_line '"decision":"accept"'
 printf '{{"method":"item/tool/requestUserInput","id":"input-6","params":{{"threadId":"thread-7","turnId":"turn-9","itemId":"input-item-6","autoResolutionMs":5000,"questions":[{{"id":"question-a","header":"Choice","question":"Which invented option?","options":[{{"label":"Alpha","description":"First invented option"}}],"isOther":true,"isSecret":false}},{{"id":"question-b","header":"Token","question":"Supply an invented token?","options":null,"isOther":false,"isSecret":true}}]}}}}\n'
 IFS= read -r line
-printf '%s' "$line" | grep -q '"id":"input-6"'
-printf '%s' "$line" | grep -q '"question-a":{{"answers":\["alpha"\]}}'
-printf '%s' "$line" | grep -q '"question-b":{{"answers":\["invented-token","second"\]}}'
+expect_line '"id":"input-6"'
+expect_line '"question-a":{{"answers":["alpha"]}}'
+expect_line '"question-b":{{"answers":["invented-token","second"]}}'
 printf '{{"method":"item/completed","params":{{"threadId":"thread-7","turnId":"turn-9","item":{{"type":"commandExecution","id":"command-item-3","command":"printf READY","cwd":"/invented/project","status":"completed","aggregatedOutput":"READY","exitCode":0,"durationMs":12}}}}}}\n'
 printf '{{"method":"item/completed","params":{{"threadId":"thread-7","turnId":"turn-9","item":{{"type":"reasoning","id":"reasoning-item","content":"PRIVATE_REASONING_MARKER"}}}}}}\n'
 printf '{{"method":"turn/completed","params":{{"threadId":"thread-7","turn":{{"id":"turn-9","items":[],"status":"completed"}}}}}}\n'
@@ -1592,10 +1600,10 @@ IFS= read -r line
 printf '{{"id":%s,"result":{{"userAgent":"codex-cli 0.test","platformFamily":"unix","platformOs":"macos","codexHome":"/invented/codex-home"}}}}\n' "$request_id"
 IFS= read -r line
 IFS= read -r line
-printf '%s' "$line" | grep -q '"method":"thread/resume"'
-printf '%s' "$line" | grep -q '"threadId":"thread-existing"'
-printf '%s' "$line" | grep -q '"approvalPolicy":"on-request"'
-printf '%s' "$line" | grep -q '"sandbox":"workspace-write"'
+expect_line '"method":"thread/resume"'
+expect_line '"threadId":"thread-existing"'
+expect_line '"approvalPolicy":"on-request"'
+expect_line '"sandbox":"workspace-write"'
 {extract_id}
 printf '{{"id":%s,"result":{{"thread":{{"id":"thread-existing","sessionId":"session-existing"}}}}}}\n' "$request_id"
 IFS= read -r line
@@ -1603,13 +1611,13 @@ IFS= read -r line
 printf '{{"method":"turn/started","params":{{"threadId":"thread-existing","turn":{{"id":"turn-active","items":[],"status":"inProgress"}}}}}}\n'
 printf '{{"id":%s,"result":{{"turn":{{"id":"turn-active","items":[],"status":"inProgress"}}}}}}\n' "$request_id"
 IFS= read -r line
-printf '%s' "$line" | grep -q '"method":"turn/steer"'
-printf '%s' "$line" | grep -q '"expectedTurnId":"turn-active"'
+expect_line '"method":"turn/steer"'
+expect_line '"expectedTurnId":"turn-active"'
 {extract_id}
 printf '{{"id":%s,"result":{{"turnId":"turn-active"}}}}\n' "$request_id"
 IFS= read -r line
-printf '%s' "$line" | grep -q '"method":"turn/interrupt"'
-printf '%s' "$line" | grep -q '"turnId":"turn-active"'
+expect_line '"method":"turn/interrupt"'
+expect_line '"turnId":"turn-active"'
 {extract_id}
 printf '{{"id":%s,"result":{{}}}}\n' "$request_id"
 printf '{{"method":"turn/completed","params":{{"threadId":"thread-existing","turn":{{"id":"turn-active","items":[],"status":"interrupted"}}}}}}\n'
@@ -1670,16 +1678,16 @@ IFS= read -r line
 {extract_id}
 printf '{{"id":%s,"result":{{"thread":{{"id":"thread-7","sessionId":"session-3"}}}}}}\n' "$request_id"
 IFS= read -r line
-printf '%s' "$line" | grep -q '"method":"turn/start"'
+expect_line '"method":"turn/start"'
 : > '{request_read_text}'
 printf '{{"method":"turn/started","params":{{"threadId":"thread-7","turn":{{"id":"turn-cancelled","items":[],"status":"inProgress"}}}}}}\n'
 IFS= read -r line
-printf '%s' "$line" | grep -q '"method":"thread/start"'
+expect_line '"method":"thread/start"'
 {extract_id}
 printf '{{"id":%s,"result":{{"thread":{{"id":"thread-barrier","sessionId":"session-barrier"}}}}}}\n' "$request_id"
 IFS= read -r line
-printf '%s' "$line" | grep -q '"method":"turn/interrupt"'
-printf '%s' "$line" | grep -q '"turnId":"turn-cancelled"'
+expect_line '"method":"turn/interrupt"'
+expect_line '"turnId":"turn-cancelled"'
 {extract_id}
 : > '{marker_text}'
 printf '{{"id":%s,"result":{{}}}}\n' "$request_id"
@@ -1742,17 +1750,17 @@ IFS= read -r line
 {extract_id}
 printf '{{"id":%s,"result":{{"thread":{{"id":"thread-late-id","sessionId":"session-late-id"}}}}}}\n' "$request_id"
 IFS= read -r line
-printf '%s' "$line" | grep -q '"method":"turn/start"'
+expect_line '"method":"turn/start"'
 : > '{request_read_text}'
 IFS= read -r line
-printf '%s' "$line" | grep -q '"method":"thread/start"'
+expect_line '"method":"thread/start"'
 {extract_id}
 printf '{{"id":%s,"result":{{"thread":{{"id":"thread-barrier","sessionId":"session-barrier"}}}}}}\n' "$request_id"
 while [ ! -e '{release_announcement_text}' ]; do sleep 0.01; done
 printf '{{"method":"turn/started","params":{{"threadId":"thread-late-id","turn":{{"id":"turn-late-id","items":[],"status":"inProgress"}}}}}}\n'
 IFS= read -r line
-printf '%s' "$line" | grep -q '"method":"turn/interrupt"'
-printf '%s' "$line" | grep -q '"turnId":"turn-late-id"'
+expect_line '"method":"turn/interrupt"'
+expect_line '"turnId":"turn-late-id"'
 {extract_id}
 : > '{marker_text}'
 printf '{{"id":%s,"result":{{}}}}\n' "$request_id"
@@ -1811,12 +1819,12 @@ IFS= read -r line
 {extract_id}
 printf '{{"id":%s,"result":{{"thread":{{"id":"thread-response-only","sessionId":"session-response-only"}}}}}}\n' "$request_id"
 IFS= read -r line
-printf '%s' "$line" | grep -q '"method":"turn/start"'
+expect_line '"method":"turn/start"'
 {extract_id}
 turn_request_id="$request_id"
 : > '{request_read_text}'
 IFS= read -r line
-printf '%s' "$line" | grep -q '"method":"thread/start"'
+expect_line '"method":"thread/start"'
 {extract_id}
 printf '{{"id":%s,"result":{{"thread":{{"id":"thread-barrier","sessionId":"session-barrier"}}}}}}\n' "$request_id"
 while [ ! -e '{release_response_text}' ]; do sleep 0.01; done
@@ -1870,7 +1878,7 @@ IFS= read -r line
 printf '{{"method":"turn/started","params":{{"threadId":"thread-no-ack","turn":{{"id":"turn-no-ack","items":[],"status":"inProgress"}}}}}}\n'
 printf '{{"id":%s,"result":{{"turn":{{"id":"turn-no-ack","items":[],"status":"inProgress"}}}}}}\n' "$request_id"
 IFS= read -r line
-printf '%s' "$line" | grep -q '"method":"turn/interrupt"'
+expect_line '"method":"turn/interrupt"'
 sleep 30
 "#
     );
@@ -2095,8 +2103,8 @@ printf '{{"method":"item/agentMessage/delta","params":{{"threadId":"thread-early
 printf '{{"id":"approval-early","method":"item/commandExecution/requestApproval","params":{{"threadId":"thread-early","turnId":"turn-early","itemId":"command-early","startedAtMs":1,"reason":"fixture"}}}}\n'
 printf '{{"id":%s,"result":{{"turn":{{"id":"turn-early","items":[],"status":"inProgress"}}}}}}\n' "$request_id"
 IFS= read -r line
-printf '%s' "$line" | grep -q '"id":"approval-early"'
-printf '%s' "$line" | grep -q '"decision":"accept"'
+expect_line '"id":"approval-early"'
+expect_line '"decision":"accept"'
 printf '{{"method":"turn/completed","params":{{"threadId":"thread-early","turn":{{"id":"turn-early","items":[],"status":"completed"}}}}}}\n'
 sleep 30
 "#
@@ -2189,7 +2197,7 @@ printf '{{"id":"approval-early-terminal","method":"item/commandExecution/request
 printf '{{"method":"turn/completed","params":{{"threadId":"thread-early-terminal","turn":{{"id":"turn-early-terminal","items":[],"status":"completed"}}}}}}\n'
 printf '{{"id":%s,"result":{{"turn":{{"id":"turn-early-terminal","items":[],"status":"completed"}}}}}}\n' "$request_id"
 IFS= read -r line
-printf '%s' "$line" | grep -q '"id":"approval-early-terminal"'
+expect_line '"id":"approval-early-terminal"'
 sleep 30
 "#
     );
@@ -2476,14 +2484,14 @@ printf '{{"method":"turn/started","params":{{"threadId":"thread-7","turn":{{"id"
 printf '{{"id":%s,"result":{{"turn":{{"id":"turn-9","items":[],"status":"inProgress"}}}}}}\n' "$request_id"
 printf '{{"method":"item/permissions/requestApproval","id":"permission-6","params":{{"threadId":"thread-7","turnId":"turn-9","itemId":"permission-item-1","startedAtMs":1000,"cwd":"/invented/project","reason":"Allow one host","permissions":{{"network":{{"enabled":true}}}}}}}}\n'
 IFS= read -r line
-printf '%s' "$line" | grep -q '"id":"permission-6"'
-printf '%s' "$line" | grep -q '"permissions":{{"network":{{"enabled":true}}}}'
-if printf '%s' "$line" | grep -q 'danger'; then exit 71; fi
+expect_line '"id":"permission-6"'
+expect_line '"permissions":{{"network":{{"enabled":true}}}}'
+if expect_line 'danger'; then exit 71; fi
 printf '{{"method":"item/permissions/requestApproval","id":"permission-7","params":{{"threadId":"thread-7","turnId":"turn-9","itemId":"permission-item-2","startedAtMs":1001,"cwd":"/invented/project","reason":"Allow one host again","permissions":{{"network":{{"enabled":true}}}}}}}}\n'
 IFS= read -r line
-printf '%s' "$line" | grep -q '"id":"permission-7"'
-printf '%s' "$line" | grep -q '"permissions":{{}}'
-if printf '%s' "$line" | grep -q 'enabled'; then exit 72; fi
+expect_line '"id":"permission-7"'
+expect_line '"permissions":{{}}'
+if expect_line 'enabled'; then exit 72; fi
 printf '{{"method":"turn/completed","params":{{"threadId":"thread-7","turn":{{"id":"turn-9","items":[],"status":"completed"}}}}}}\n'
 sleep 30
 "#
@@ -2551,7 +2559,7 @@ printf '{{"id":%s,"result":{{"turn":{{"id":"turn-file","items":[],"status":"inPr
 printf '{{"method":"item/started","params":{{"threadId":"thread-file","turnId":"turn-file","startedAtMs":1000,"item":{{"type":"fileChange","id":"file-item","status":"inProgress","changes":[{{"path":"/invented/project/old.txt","kind":{{"type":"update","move_path":"/invented/project/new.txt"}},"diff":"PRIVATE PATCH BODY"}}]}}}}}}\n'
 printf '{{"method":"item/fileChange/requestApproval","id":"file-approval","params":{{"threadId":"thread-file","turnId":"turn-file","itemId":"file-item","startedAtMs":1001,"grantRoot":"/invented/project","reason":"Move the invented file"}}}}\n'
 IFS= read -r line
-printf '%s' "$line" | grep -q '"id":"file-approval"'
+expect_line '"id":"file-approval"'
 printf '{{"method":"turn/completed","params":{{"threadId":"thread-file","turn":{{"id":"turn-file","items":[],"status":"completed"}}}}}}\n'
 sleep 30
 "#
@@ -2615,8 +2623,8 @@ IFS= read -r line
 printf '{{"method":"turn/started","params":{{"threadId":"thread-stale-interrupt","turn":{{"id":"turn-current","items":[],"status":"inProgress"}}}}}}\n'
 printf '{{"id":%s,"result":{{"turn":{{"id":"turn-current","items":[],"status":"inProgress"}}}}}}\n' "$request_id"
 IFS= read -r line
-printf '%s' "$line" | grep -q '"method":"turn/interrupt"'
-printf '%s' "$line" | grep -q '"turnId":"turn-current"'
+expect_line '"method":"turn/interrupt"'
+expect_line '"turnId":"turn-current"'
 {extract_id}
 printf '{{"id":%s,"result":{{}}}}\n' "$request_id"
 sleep 30
@@ -2663,8 +2671,8 @@ printf '{{"id":"approval-too-late","method":"item/fileChange/requestApproval","p
 printf '{{"method":"turn/completed","params":{{"threadId":"thread-sealed","turn":{{"id":"turn-sealed","items":[],"status":"completed"}}}}}}\n'
 printf '{{"id":%s,"result":{{"turn":{{"id":"turn-sealed","items":[],"status":"completed"}}}}}}\n' "$request_id"
 IFS= read -r line
-printf '%s' "$line" | grep -q '"id":"approval-too-late"'
-printf '%s' "$line" | grep -q '"error"'
+expect_line '"id":"approval-too-late"'
+expect_line '"error"'
 sleep 30
 "#
     );
@@ -2752,16 +2760,16 @@ printf '{{"method":"turn/started","params":{{"threadId":"thread-cancel-requests"
 printf '{{"id":%s,"result":{{"turn":{{"id":"turn-cancel-requests","items":[],"status":"inProgress"}}}}}}\n' "$request_id"
 printf '{{"id":"approval-before","method":"item/commandExecution/requestApproval","params":{{"threadId":"thread-cancel-requests","turnId":"turn-cancel-requests","itemId":"command-before","startedAtMs":1000,"command":"printf before","cwd":"/invented/project"}}}}\n'
 IFS= read -r line
-printf '%s' "$line" | grep -q '"method":"turn/interrupt"'
+expect_line '"method":"turn/interrupt"'
 {extract_id}
 printf '{{"id":"approval-after","method":"item/commandExecution/requestApproval","params":{{"threadId":"thread-cancel-requests","turnId":"turn-cancel-requests","itemId":"command-after","startedAtMs":1001,"command":"printf after","cwd":"/invented/project"}}}}\n'
 IFS= read -r line
-printf '%s' "$line" | grep -q '"id":"approval-after"'
-printf '%s' "$line" | grep -q '"error"'
+expect_line '"id":"approval-after"'
+expect_line '"error"'
 printf '{{"id":%s,"result":{{}}}}\n' "$request_id"
 IFS= read -r line
-printf '%s' "$line" | grep -q '"id":"approval-before"'
-printf '%s' "$line" | grep -q '"error"'
+expect_line '"id":"approval-before"'
+expect_line '"error"'
 sleep 30
 "#
     );
@@ -2815,7 +2823,7 @@ IFS= read -r line
 printf '{{"method":"turn/started","params":{{"threadId":"thread-coalesce","turn":{{"id":"turn-coalesce","items":[],"status":"inProgress"}}}}}}\n'
 printf '{{"id":%s,"result":{{"turn":{{"id":"turn-coalesce","items":[],"status":"inProgress"}}}}}}\n' "$request_id"
 IFS= read -r line
-printf '%s' "$line" | grep -q '"method":"turn/interrupt"'
+expect_line '"method":"turn/interrupt"'
 {extract_id}
 sleep 0.2
 printf '{{"id":%s,"result":{{}}}}\n' "$request_id"
@@ -2863,7 +2871,7 @@ IFS= read -r line
 printf '{{"method":"turn/started","params":{{"threadId":"thread-complete-race","turn":{{"id":"turn-complete-race","items":[],"status":"inProgress"}}}}}}\n'
 printf '{{"id":%s,"result":{{"turn":{{"id":"turn-complete-race","items":[],"status":"inProgress"}}}}}}\n' "$request_id"
 IFS= read -r line
-printf '%s' "$line" | grep -q '"method":"turn/interrupt"'
+expect_line '"method":"turn/interrupt"'
 {extract_id}
 printf '{{"method":"turn/completed","params":{{"threadId":"thread-complete-race","turn":{{"id":"turn-complete-race","items":[],"status":"completed"}}}}}}\n'
 sleep 0.05
@@ -2920,7 +2928,7 @@ IFS= read -r line
 printf '{{"method":"turn/started","params":{{"threadId":"thread-drop-interrupt","turn":{{"id":"turn-drop-interrupt","items":[],"status":"inProgress"}}}}}}\n'
 printf '{{"id":%s,"result":{{"turn":{{"id":"turn-drop-interrupt","items":[],"status":"inProgress"}}}}}}\n' "$request_id"
 IFS= read -r line
-printf '%s' "$line" | grep -q '"method":"turn/interrupt"'
+expect_line '"method":"turn/interrupt"'
 {extract_id}
 : > '{admitted_text}'
 while [ ! -e '{release_text}' ]; do sleep 0.01; done
@@ -2995,7 +3003,7 @@ while [ "$i" -lt 128 ]; do
 done
 : > '{full_text}'
 IFS= read -r line
-printf '%s' "$line" | grep -q '"method":"turn/interrupt"'
+expect_line '"method":"turn/interrupt"'
 {extract_id}
 printf '{{"id":%s,"result":{{}}}}\n' "$request_id"
 sleep 30
@@ -3084,7 +3092,7 @@ printf '{{"method":"turn/started","params":{{"threadId":"thread-ready-drop","tur
 printf '{{"id":%s,"result":{{"turn":{{"id":"turn-ready-drop","items":[],"status":"inProgress"}}}}}}\n' "$turn_request_id"
 : > '{response_sent_text}'
 IFS= read -r line
-printf '%s' "$line" | grep -q '"method":"turn/interrupt"'
+expect_line '"method":"turn/interrupt"'
 {extract_id}
 printf '{{"id":%s,"result":{{}}}}\n' "$request_id"
 : > '{interrupted_text}'
@@ -3150,8 +3158,8 @@ printf '{{"method":"turn/started","params":{{"threadId":"thread-malformed","turn
 printf '{{"id":%s,"result":{{"turn":{{"id":"turn-malformed","items":[],"status":"inProgress"}}}}}}\n' "$request_id"
 printf '{{"id":"approval-malformed","method":"item/commandExecution/requestApproval","params":{{"threadId":"thread-malformed","turnId":"turn-malformed","itemId":"command-malformed","startedAtMs":1000,"command":42,"cwd":"/invented/project"}}}}\n'
 IFS= read -r line
-printf '%s' "$line" | grep -q '"id":"approval-malformed"'
-printf '%s' "$line" | grep -q '"code":-32602'
+expect_line '"id":"approval-malformed"'
+expect_line '"code":-32602'
 : > '{marker_text}'
 sleep 30
 "#
@@ -3195,8 +3203,8 @@ printf '{{"method":"turn/started","params":{{"threadId":"thread-unseen-file","tu
 printf '{{"id":%s,"result":{{"turn":{{"id":"turn-unseen-file","items":[],"status":"inProgress"}}}}}}\n' "$request_id"
 printf '{{"id":"file-unseen","method":"item/fileChange/requestApproval","params":{{"threadId":"thread-unseen-file","turnId":"turn-unseen-file","itemId":"never-seen","startedAtMs":1000,"grantRoot":"/invented/project"}}}}\n'
 IFS= read -r line
-printf '%s' "$line" | grep -q '"id":"file-unseen"'
-printf '%s' "$line" | grep -q '"code":-32602'
+expect_line '"id":"file-unseen"'
+expect_line '"code":-32602'
 sleep 30
 "#
     );
@@ -3245,8 +3253,8 @@ printf '{{"id":%s,"result":{{"turn":{{"id":"turn-invalid-ids","items":[],"status
             "printf '%s\\n' '{{\"method\":\"item/commandExecution/requestApproval\"{id_fragment},\"params\":{{\"threadId\":\"thread-invalid-ids\",\"turnId\":\"turn-invalid-ids\",\"itemId\":\"command-invalid\",\"startedAtMs\":1}}}}'\n"
         ));
         script.push_str("IFS= read -r line\n");
-        script.push_str("printf '%s' \"$line\" | grep -q '\"id\":null'\n");
-        script.push_str("printf '%s' \"$line\" | grep -q '\"code\":-32600'\n");
+        script.push_str("expect_line '\"id\":null'\n");
+        script.push_str("expect_line '\"code\":-32600'\n");
     }
     script.push_str("printf '%s\\n' '{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-invalid-ids\",\"turn\":{\"id\":\"turn-invalid-ids\",\"items\":[],\"status\":\"completed\"}}}'\n");
     script.push_str("sleep 30\n");
@@ -3290,8 +3298,8 @@ printf '{{"method":"turn/started","params":{{"threadId":"thread-hidden-permissio
 printf '{{"id":%s,"result":{{"turn":{{"id":"turn-hidden-permission","items":[],"status":"inProgress"}}}}}}\n' "$request_id"
 printf '{{"id":"permission-hidden","method":"item/permissions/requestApproval","params":{{"threadId":"thread-hidden-permission","turnId":"turn-hidden-permission","itemId":"permission-hidden","startedAtMs":1,"cwd":"/invented/project","permissions":{{"network":{{"enabled":true,"hidden":true}}}}}}}}\n'
 IFS= read -r line
-printf '%s' "$line" | grep -q '"id":"permission-hidden"'
-printf '%s' "$line" | grep -q '"code":-32602'
+expect_line '"id":"permission-hidden"'
+expect_line '"code":-32602'
 sleep 30
 "#
     );
@@ -3328,8 +3336,8 @@ printf '{{"id":%s,"result":{{"turn":{{"id":"turn-required-fields","items":[],"st
 printf '{{"method":"item/started","params":{{"threadId":"thread-required-fields","turnId":"turn-required-fields","startedAtMs":1,"item":{{"type":"fileChange","id":"file-required","status":"inProgress","changes":[{{"path":"/invented/project/file.txt","kind":{{"type":"add"}},"diff":""}}]}}}}}}\n'
 check_rejection() {{
   IFS= read -r line
-  printf '%s' "$line" | grep -q "\"id\":\"$1\""
-  printf '%s' "$line" | grep -q '"code":-32602'
+  expect_line "\"id\":\"$1\""
+  expect_line '"code":-32602'
 }}
 printf '{{"id":"missing-item","method":"item/commandExecution/requestApproval","params":{{"threadId":"thread-required-fields","turnId":"turn-required-fields","startedAtMs":1}}}}\n'
 check_rejection missing-item
@@ -3560,8 +3568,8 @@ printf '{{"method":"turn/started","params":{{"threadId":"thread-duplicate-done",
 printf '{{"id":%s,"result":{{"turn":{{"id":"turn-duplicate-done","items":[],"status":"inProgress"}}}}}}\n' "$request_id"
 printf '{{"id":"duplicate-done","method":"item/commandExecution/requestApproval","params":{{"threadId":"thread-duplicate-done","turnId":"turn-duplicate-done","itemId":"command-1","startedAtMs":1}}}}\n'
 IFS= read -r line
-printf '%s' "$line" | grep -q '"id":"duplicate-done"'
-printf '%s' "$line" | grep -q '"result"'
+expect_line '"id":"duplicate-done"'
+expect_line '"result"'
 printf '{{"id":"duplicate-done","method":"item/commandExecution/requestApproval","params":{{"threadId":"thread-duplicate-done","turnId":"turn-duplicate-done","itemId":"command-2","startedAtMs":2}}}}\n'
 sleep 30
 "#
@@ -3612,8 +3620,8 @@ while [ "$i" -lt 128 ]; do
 done
 printf '{{"id":"approval-full","method":"item/commandExecution/requestApproval","params":{{"threadId":"thread-provisional-full","turnId":"turn-provisional-full","itemId":"command-full","startedAtMs":1}}}}\n'
 IFS= read -r line
-printf '%s' "$line" | grep -q '"id":"approval-full"'
-printf '%s' "$line" | grep -q '"code":-32001'
+expect_line '"id":"approval-full"'
+expect_line '"code":-32001'
 printf '{{"id":%s,"result":{{"turn":{{"id":"turn-provisional-full","items":[],"status":"inProgress"}}}}}}\n' "$turn_request_id"
 printf '{{"method":"turn/completed","params":{{"threadId":"thread-provisional-full","turn":{{"id":"turn-provisional-full","items":[],"status":"completed"}}}}}}\n'
 sleep 30
@@ -3710,8 +3718,8 @@ printf '{{"method":"turn/started","params":{{"threadId":"thread-7","turn":{{"id"
 printf '{{"id":%s,"result":{{"turn":{{"id":"turn-9","items":[],"status":"inProgress"}}}}}}\n' "$request_id"
 printf '{{"method":"future/requestApproval","id":"unknown-request-1","params":{{"threadId":"thread-7","turnId":"turn-9"}}}}\n'
 IFS= read -r line
-printf '%s' "$line" | grep -q '"id":"unknown-request-1"'
-printf '%s' "$line" | grep -q '"code":-32601'
+expect_line '"id":"unknown-request-1"'
+expect_line '"code":-32601'
 sleep 30
 "#
     );
@@ -3746,12 +3754,12 @@ IFS= read -r line
 {extract_id}
 printf '{{"method":"item/commandExecution/requestApproval","id":"missing-owner","params":{{"itemId":"command-missing"}}}}\n'
 IFS= read -r line
-printf '%s' "$line" | grep -q '"id":"missing-owner"'
-printf '%s' "$line" | grep -q '"code":-32602'
+expect_line '"id":"missing-owner"'
+expect_line '"code":-32602'
 printf '{{"method":"item/fileChange/requestApproval","id":"inactive-owner","params":{{"threadId":"thread-inactive","turnId":"turn-inactive","itemId":"file-inactive"}}}}\n'
 IFS= read -r line
-printf '%s' "$line" | grep -q '"id":"inactive-owner"'
-printf '%s' "$line" | grep -q '"code":-32003'
+expect_line '"id":"inactive-owner"'
+expect_line '"code":-32003'
 printf '{{"id":%s,"result":{{"thread":{{"id":"thread-after-rejection","sessionId":"session-after-rejection"}}}}}}\n' "$request_id"
 sleep 30
 "#
@@ -3819,7 +3827,7 @@ while [ "$i" -lt 300 ]; do
   i=$((i + 1))
 done
 while IFS= read -r line; do
-  if printf '%s' "$line" | grep -q '"method":"thread/start"'; then
+  if expect_line '"method":"thread/start"'; then
     {extract_id}
     printf '{{"id":%s,"result":{{"thread":{{"id":"thread-responsive","sessionId":"session-responsive"}}}}}}\n' "$request_id"
     break
