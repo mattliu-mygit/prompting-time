@@ -4,7 +4,7 @@ use serde_json::Value;
 use crate::tool_operation::{MAX_OPERATION_BYTES, ToolOperation, ToolOperationStatus};
 
 /// Optional display retention must never become a provider execution limit.
-pub(super) fn retain(mut operation: ToolOperation, limit: usize) -> ToolOperation {
+pub(crate) fn retain(mut operation: ToolOperation, limit: usize) -> ToolOperation {
     let mut remaining = limit;
     for field in std::iter::once(&mut operation.title).chain(
         [
@@ -48,7 +48,7 @@ fn append(target: &mut String, value: &str, truncated: &mut bool) {
     target.push_str(&value[..end]);
 }
 
-pub(super) fn input(name: &str, value: &Value) -> ToolOperation {
+pub(crate) fn input(name: &str, value: &Value) -> ToolOperation {
     let mut operation = ToolOperation::new(name, ToolOperationStatus::Running);
     let (action, target) = match name {
         "Bash" => ("Run", "command"),
@@ -97,7 +97,7 @@ pub(super) fn input(name: &str, value: &Value) -> ToolOperation {
     operation.bounded()
 }
 
-pub(super) fn result(name: &str, block: &Value) -> ToolOperation {
+pub(crate) fn result(name: &str, block: &Value) -> ToolOperation {
     let status = match block.get("is_error") {
         Some(Value::Bool(true)) => ToolOperationStatus::Failed,
         Some(Value::Bool(false)) | None => ToolOperationStatus::Succeeded,

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use prompting_time_core::ai_config::AiConfig;
+use prompting_time_core::ai_config::{AiConfig, Engine};
 use prompting_time_core::app::{ConversationOverview, PromptingTime};
 use prompting_time_core::domain::{ConversationId, RollupStatus};
 use prompting_time_core::execution::{Execution, ExecutionPaths};
@@ -13,6 +13,7 @@ use prompting_time_core::plugins::{PluginHost, PluginHostConfig};
 use prompting_time_core::providers::claude::ClaudeAdapter;
 use prompting_time_core::providers::codex::CodexAdapter;
 use prompting_time_core::providers::devin::DevinAdapter;
+use prompting_time_core::providers::eevee::EeveeClaudeAdapter;
 use prompting_time_core::providers::{
     ApprovalResponse, ProviderAdapter, ProviderCapabilities, ProviderError, ProviderErrorCategory,
     ProviderHealth, ProviderId, ProviderInstallation, ProviderSession, ProviderTurn, ResumeSession,
@@ -30,6 +31,8 @@ use crate::commands::{APP_EVENT_NAME, AppEvent};
 
 const DATABASE_FILE: &str = "prompting-time.sqlite3";
 const PLUGINS_DIR: &str = "plugins";
+/// Where eevee writes the transcripts of Claude's chats when they run on it.
+const EEVEE_TRANSCRIPTS_DIR: &str = "eevee-transcripts";
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const STARTUP_RECOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 const STALE_RECOVERY_INTERVAL: Duration = Duration::from_secs(120);
@@ -334,11 +337,18 @@ impl AppState {
             },
             Err(diagnostic) => diagnostic.clone(),
         };
-        let (claude_adapter, claude) = claude_provider(
-            PathBuf::from("claude"),
-            config.model(ProviderId::Claude).map(str::to_owned),
-        )
-        .await;
+        let claude_model = config.model(ProviderId::Claude).map(str::to_owned);
+        let (claude_adapter, claude) = match config.engine(ProviderId::Claude) {
+            Engine::Native => claude_provider(PathBuf::from("claude"), claude_model).await,
+            Engine::Eevee => {
+                provider_with(Arc::new(EeveeClaudeAdapter::new(
+                    PathBuf::from("claude"),
+                    claude_model,
+                    app_data_dir.join(EEVEE_TRANSCRIPTS_DIR),
+                )))
+                .await
+            }
+        };
         adapters.push(claude_adapter);
         let (devin_adapter, devin) = devin_provider(
             PathBuf::from("devin"),
@@ -854,7 +864,13 @@ async fn claude_provider(
     binary: PathBuf,
     model: Option<String>,
 ) -> (Arc<dyn ProviderAdapter>, ProviderDiagnostic) {
-    let adapter = ClaudeAdapter::with_model(binary, model);
+    provider_with(Arc::new(ClaudeAdapter::with_model(binary, model))).await
+}
+
+/// Claude's provider on `adapter`, either engine's, by its health.
+async fn provider_with(
+    adapter: Arc<dyn ProviderAdapter>,
+) -> (Arc<dyn ProviderAdapter>, ProviderDiagnostic) {
     let health = adapter.health().await;
     if let Ok(ProviderHealth::Healthy { version }) = &health {
         let diagnostic = available_diagnostic(
@@ -866,7 +882,7 @@ async fn claude_provider(
             },
             adapter.capabilities(),
         );
-        return (Arc::new(adapter), diagnostic);
+        return (adapter, diagnostic);
     }
     let category = match &health {
         Ok(ProviderHealth::Unavailable { category }) => category.as_str(),

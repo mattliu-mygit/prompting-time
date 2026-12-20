@@ -2785,6 +2785,141 @@ mod tests {
         second.shutdown().await.unwrap();
     }
 
+    /// Review Focus 5: Prompting Time restarting while a Claude turn runs recovers the same way
+    /// on both engines: the turn is interrupted, never sent again, and the next turn resumes
+    /// the same Claude session.
+    #[tokio::test]
+    async fn restart_mid_claude_turn_recovers_alike_on_both_engines() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use crate::providers::claude::ClaudeAdapter;
+        use crate::providers::eevee::EeveeClaudeAdapter;
+
+        const STAND_IN: &str = include_str!("../tests/fixtures/claude_stand_in.py");
+        const BODY: &str = "assistant([{'type':'text','text':'INVENTED-ANSWER'}])\nresult()";
+        for eevee in [false, true] {
+            let temporary = tempdir().unwrap();
+            let folder = temporary.path().to_path_buf();
+            std::fs::create_dir(folder.join("work")).unwrap();
+            let binary = folder.join("claude");
+            std::fs::write(&binary, format!("{STAND_IN}\n{BODY}\n")).unwrap();
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::write(folder.join("hold-prompt"), "").unwrap();
+            let adapter = || -> Arc<dyn ProviderAdapter> {
+                if eevee {
+                    Arc::new(EeveeClaudeAdapter::new(
+                        binary.clone(),
+                        None,
+                        folder.join("transcripts"),
+                    ))
+                } else {
+                    Arc::new(ClaudeAdapter::new(binary.clone()))
+                }
+            };
+            let prompts = || {
+                std::fs::read_to_string(folder.join("prompts"))
+                    .unwrap_or_default()
+                    .lines()
+                    .count()
+            };
+            let store = Store::open_in_memory().await.unwrap();
+            let workspace = WorkspaceManager::new(folder.join("work"));
+            let first = PromptingTime::new(
+                store.clone(),
+                Router::default(),
+                workspace.clone(),
+                vec![adapter()],
+            )
+            .unwrap();
+            let conversation = first
+                .create_conversation(ConversationRequest::projectless("Restart"))
+                .await
+                .unwrap();
+            let request = |content: &str| SubmitRequest {
+                context_budget: None,
+                thinking: None,
+                command_id: uuid::Uuid::now_v7().to_string(),
+                conversation_id: conversation.id,
+                content: content.to_owned(),
+                provider_override: Some(ProviderId::Claude),
+            };
+            let run_id = first
+                .submit(request("Remember"))
+                .await
+                .unwrap()
+                .handle
+                .run_id();
+            // Claude has the message when Prompting Time stops.
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while !folder.join("prompt.ready").exists() {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let native = store
+                .load_provider_session(conversation.id, ProviderId::Claude)
+                .await
+                .unwrap()
+                .unwrap();
+            first.supervisor.crash_for_test().await;
+
+            let second = PromptingTime::new(
+                store.clone(),
+                Router::default(),
+                workspace.clone(),
+                vec![adapter()],
+            )
+            .unwrap();
+            assert_eq!(
+                second.reconcile_startup().await.unwrap(),
+                0,
+                "eevee {eevee}"
+            );
+            store.expire_dispatch_lease_for_test(run_id).await.unwrap();
+            assert_eq!(
+                second.reconcile_abandoned_dispatches().await.unwrap(),
+                1,
+                "eevee {eevee}"
+            );
+            let run = store.load_run(run_id).await.unwrap();
+            assert_eq!(run.status, RunStatus::Interrupted, "eevee {eevee}");
+            assert_eq!(
+                run.dispatch_certainty,
+                Some(DispatchCertainty::MayHaveDispatched)
+            );
+            assert_eq!(prompts(), 1, "eevee {eevee}: the turn was sent again");
+            std::fs::write(folder.join("prompt.release"), "").unwrap();
+            drop(first);
+
+            let next = second.submit(request("Recall")).await.unwrap();
+            assert_eq!(
+                tokio::time::timeout(std::time::Duration::from_secs(10), next.handle.wait())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                RunStatus::Completed,
+                "eevee {eevee}"
+            );
+            assert_eq!(
+                store
+                    .load_provider_session(conversation.id, ProviderId::Claude)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                native
+            );
+            let args = std::fs::read_to_string(folder.join("args")).unwrap();
+            assert!(
+                args.contains(&format!("--resume={}", native.native_id)),
+                "eevee {eevee}: {args}"
+            );
+            assert_eq!(prompts(), 2);
+            second.shutdown().await.unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn stale_dispatch_claim_is_interrupted_without_provider_redispatch() {
         let temporary = tempdir().unwrap();

@@ -7,6 +7,8 @@
 
 mod protocol;
 
+pub(crate) use protocol::operations;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;

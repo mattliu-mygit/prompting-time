@@ -24,6 +24,7 @@ pub mod claude;
 pub mod codex;
 mod command;
 pub mod devin;
+pub mod eevee;
 pub mod process;
 
 pub(crate) use command::child_path;

@@ -7,7 +7,7 @@ use crate::context_compaction::{CompactionObservation, CompactionPhase};
 use crate::domain::MutationState;
 use crate::tool_operation::{MAX_OPERATION_TITLE_BYTES, ToolOperation};
 #[path = "operations.rs"]
-mod operations;
+pub(crate) mod operations;
 use crate::providers::{
     ApprovalRequestDetails, ApprovalResponse, FileChangeApprovalDetail, FileChangeKind,
     NativeAgentStatus, NativeChildStatus, ProviderError, ProviderEvent, UserInputOption,

@@ -64,6 +64,41 @@ From the gap list (2026-12-19), each an eevee change with its own tests:
 - Each stage: TDD, PT's gates, a Whooper review on CoreWeave, then install with a database backup
   per PT's AGENTS.md.
 
+## Claude on eevee: what differs from the native adapter
+
+Claude's chats switched first (`engine.claude` in config.json; `providers/eevee.rs`). The
+adapter contract tests (`adapter_contract.rs`'s `claude_engines`) run every Claude contract on
+both engines; these differences are decided, and each is asserted where a test covers it:
+
+- **The user's Claude settings load.** eevee's chats run with `settings: user`, as every PT chat
+  does on eevee, so Claude loads the user's settings, rules, hooks, and MCP servers; the native
+  adapter loads none (`--setting-sources=`, an empty `--strict-mcp-config`). Allow rules there
+  mean fewer approval prompts.
+- **Auto's capped effort.** The native adapter starts Claude with the effort Auto chose and
+  reports the effort Claude applied (a model or organization cap). eevee refuses a turn whose
+  effort Claude doesn't apply before its message, so the bridge starts the turn once more with
+  the effort `claude_settings()` reported. The chat shows the same applied effort; Claude starts
+  twice for that turn. Manual effort Claude caps is refused, as before.
+- **Context budget by Claude's settings, not its version.** The native adapter sets a budget only
+  on the Claude versions it was checked on (2.1.205, 2.1.286); eevee runs Claude 2.1.314 and up
+  (its version floor, so an older Claude is refused when the chat's session opens) and refuses a
+  budget Claude's settings readback doesn't apply.
+- **Settings Claude doesn't say.** A turn with no effort or budget of its own runs when Claude's
+  settings can't be read, and reports no thinking configuration; the native adapter refuses it.
+- **Lines eevee doesn't read.** The native adapter fails a turn on a Claude line outside its list;
+  the bridge reads sub-agent tasks and compaction states from what eevee keeps as it came
+  (`Event::Raw`) and ignores the rest, as eevee's events do.
+- **Questions** show the header "Question" and no option descriptions, which eevee's events don't
+  carry. Multi-select questions stay declined.
+- **Message ids.** Streamed text is keyed by Claude's message id, not message id and block; the
+  text is the same.
+- **Transcripts.** eevee writes each session's transcript to `eevee-transcripts/` in Application
+  Support; the native adapter keeps none. Nothing removes them yet.
+
+Errors map to dispatch certainty as before: what eevee refuses before the message, a missing
+Claude, or one too old is `NotDispatched`; everything else, including a failure to resume,
+is `MayHaveDispatched`, so the runtime never sends the turn again or to a fallback.
+
 ## Not in scope
 
 Running PT's chats in the cloud (possible later with eevee's provider sessions, but PT's chats

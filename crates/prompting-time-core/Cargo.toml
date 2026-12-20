@@ -8,7 +8,10 @@ async-trait.workspace = true
 base64 = "0.22"
 # Where jobs run and which providers are installed. A git dependency pinned by rev; bump the rev to
 # take a new eevee.
-eevee-sandbox = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "61431cbe71c9407fd7046c90b3531f3d0cba6da3" }
+eevee-sandbox = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "852213bd073bf43c86ba416b0f90ec7db7350df5" }
+# eevee's agent layer, which runs Claude chats when config.json's `engine.claude` is "eevee"
+# (providers/eevee.rs). Same rev as eevee-sandbox.
+eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "852213bd073bf43c86ba416b0f90ec7db7350df5" }
 # File-system events for plugin state folders (FSEvents on macOS).
 notify = "=8.2.2"
 # The plugin side of the contract; PT applies its run lock rule from here, so both sides share it.

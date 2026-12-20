@@ -31,6 +31,7 @@ struct FakeAdapter {
     script: Script,
     calls: Arc<Mutex<Vec<String>>>,
     owner_shutdowns: Arc<AtomicUsize>,
+    turns: AtomicUsize,
 }
 
 struct TrackingTurnOwner(Arc<AtomicUsize>);
@@ -49,7 +50,12 @@ impl FakeAdapter {
             script,
             calls: Arc::new(Mutex::new(Vec::new())),
             owner_shutdowns: Arc::new(AtomicUsize::new(0)),
+            turns: AtomicUsize::new(0),
         }
+    }
+
+    fn turns(&self) -> usize {
+        self.turns.load(Ordering::SeqCst)
     }
 
     fn calls(&self) -> Vec<String> {
@@ -107,6 +113,7 @@ impl ProviderAdapter for FakeAdapter {
         _session: &ProviderSession,
         _request: TurnRequest,
     ) -> Result<ProviderTurn, ProviderError> {
+        self.turns.fetch_add(1, Ordering::SeqCst);
         let (sender, receiver) = mpsc::channel(8);
         let script = self.script;
         tokio::spawn(async move {
@@ -3984,4 +3991,886 @@ async fn live_codex_smoke_uses_an_empty_temporary_git_repository() {
 
     assert!(assistant.contains("READY"));
     assert!(completed);
+}
+
+// Claude's contracts, on both engines: Prompting Time's own adapter and eevee's Session
+// (`engine.claude` in config.json). A difference between them is a bug in the bridge, or one the
+// chats-on-eevee design writes down; each such assertion names it.
+mod claude_engines {
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use prompting_time_core::app::{ConversationRequest, PromptingTime, SubmitRequest};
+    use prompting_time_core::context_budget::ContextBudget;
+    use prompting_time_core::context_compaction::CompactionPhase;
+    use prompting_time_core::domain::{ConversationId, MutationState, RunStatus};
+    use prompting_time_core::providers::claude::ClaudeAdapter;
+    use prompting_time_core::providers::eevee::EeveeClaudeAdapter;
+    use prompting_time_core::providers::{
+        ApprovalRequestDetails, ApprovalResponse, DispatchCertainty, NativeAgentStatus,
+        ProviderAdapter, ProviderError, ProviderErrorCategory, ProviderEvent, ProviderId,
+        ProviderSession, ProviderTurn, ResumeSession, StartSession, TurnRequest,
+    };
+    use prompting_time_core::router::Router;
+    use prompting_time_core::store::Store;
+    use prompting_time_core::thinking::{ThinkingDecision, ThinkingPreference};
+    use prompting_time_core::workspace::WorkspaceManager;
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
+    use tokio::time::timeout;
+
+    const STAND_IN: &str = include_str!("fixtures/claude_stand_in.py");
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Engine {
+        Native,
+        Eevee,
+    }
+
+    const ENGINES: [Engine; 2] = [Engine::Native, Engine::Eevee];
+
+    /// A stand-in `claude` in a folder of its own, with the workspace beside it.
+    struct Claude {
+        directory: TempDir,
+        adapter: Arc<dyn ProviderAdapter>,
+        conversation: ConversationId,
+    }
+
+    impl Claude {
+        fn new(engine: Engine, body: &str) -> Self {
+            let directory = tempfile::tempdir().unwrap();
+            fs::create_dir(directory.path().join("work")).unwrap();
+            let binary = directory.path().join("claude");
+            fs::write(&binary, format!("{STAND_IN}\n{body}\n")).unwrap();
+            fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+            let adapter = adapter(engine, directory.path());
+            Self {
+                directory,
+                adapter,
+                conversation: ConversationId::new(),
+            }
+        }
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.directory.path().join(name)
+        }
+
+        fn write(&self, name: &str, value: impl AsRef<[u8]>) {
+            fs::write(self.path(name), value).unwrap();
+        }
+
+        fn read(&self, name: &str) -> Value {
+            serde_json::from_slice(&fs::read(self.path(name)).unwrap()).unwrap()
+        }
+
+        /// Each line the stand-in appended to `name`.
+        fn lines(&self, name: &str) -> Vec<Value> {
+            fs::read_to_string(self.path(name))
+                .unwrap_or_default()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        }
+
+        async fn session(&self) -> ProviderSession {
+            self.adapter
+                .start_session(StartSession {
+                    context_budget: ContextBudget::provider_default(),
+                    conversation_id: self.conversation,
+                    working_directory: self.path("work"),
+                })
+                .await
+                .unwrap()
+        }
+
+        async fn resume_on(
+            &self,
+            adapter: &dyn ProviderAdapter,
+            native_id: &str,
+        ) -> Result<ProviderSession, ProviderError> {
+            adapter
+                .resume_session(
+                    native_id,
+                    ResumeSession {
+                        context_budget: ContextBudget::provider_default(),
+                        conversation_id: self.conversation,
+                        working_directory: self.path("work"),
+                    },
+                )
+                .await
+        }
+
+        async fn turn(&self, session: &ProviderSession, request: TurnRequest) -> ProviderTurn {
+            self.adapter.start_turn(session, request).await.unwrap()
+        }
+    }
+
+    fn adapter(engine: Engine, folder: &Path) -> Arc<dyn ProviderAdapter> {
+        let binary = folder.join("claude");
+        match engine {
+            Engine::Native => Arc::new(ClaudeAdapter::new(binary)),
+            Engine::Eevee => Arc::new(EeveeClaudeAdapter::new(
+                binary,
+                None,
+                folder.join("transcripts"),
+            )),
+        }
+    }
+
+    async fn next(turn: &mut ProviderTurn) -> Result<ProviderEvent, ProviderError> {
+        timeout(Duration::from_secs(10), turn.recv())
+            .await
+            .expect("bounded event wait")
+            .expect("event")
+    }
+
+    /// The turn's events through its end, then its owner shut down.
+    async fn collect(turn: &mut ProviderTurn) -> Vec<Result<ProviderEvent, ProviderError>> {
+        let mut events = Vec::new();
+        while let Some(value) = timeout(Duration::from_secs(10), turn.recv()).await.unwrap() {
+            events.push(value);
+        }
+        turn.shutdown().await.unwrap();
+        events
+    }
+
+    fn ok(events: &[Result<ProviderEvent, ProviderError>]) -> Vec<ProviderEvent> {
+        events
+            .iter()
+            .filter_map(|event| event.clone().ok())
+            .collect()
+    }
+
+    fn text(events: &[ProviderEvent]) -> String {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                ProviderEvent::AssistantMessageDelta { content, .. } => Some(content.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn thinking(preference: ThinkingPreference) -> TurnRequest {
+        TurnRequest::new("Review this code")
+            .with_thinking(ThinkingDecision::resolve(preference, "Review this code").unwrap())
+    }
+
+    fn manual(level: &str) -> ThinkingPreference {
+        ThinkingPreference::Manual {
+            level: level.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn claude_turn_streams_text_ends_once_and_reports_applied_thinking() {
+        for engine in ENGINES {
+            let claude = Claude::new(
+                engine,
+                "assistant([{'type':'text','text':'INVENTED-ANSWER'}])\nresult()",
+            );
+            let session = claude.session().await;
+            let mut turn = claude.turn(&session, TurnRequest::new("Hello?")).await;
+            let configuration = turn.thinking().cloned().unwrap();
+            assert_eq!(configuration.model, "invented-model", "{engine:?}");
+            assert_eq!(configuration.configured_effort.as_deref(), Some("high"));
+            assert_eq!(
+                configuration.supported_efforts,
+                ["low", "medium", "high", "xhigh", "max"]
+            );
+            let events = collect(&mut turn).await;
+            assert!(events.iter().all(Result::is_ok), "{engine:?}: {events:?}");
+            let events = ok(&events);
+            assert!(
+                matches!(events.first(), Some(ProviderEvent::TurnStarted { .. })),
+                "{engine:?}: {events:?}"
+            );
+            assert_eq!(events.last(), Some(&ProviderEvent::TurnCompleted));
+            assert_eq!(events.iter().filter(|event| event.is_terminal()).count(), 1);
+            assert_eq!(text(&events), "INVENTED-ANSWER", "{engine:?}");
+            let prompt = claude.read("prompt");
+            assert_eq!(prompt["message"]["content"], "Hello?");
+            assert_eq!(prompt["session_id"], session.native_id);
+            let args = claude.read("args");
+            let args: Vec<&str> = args
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|arg| arg.as_str().unwrap())
+                .collect();
+            assert!(args.contains(&format!("--session-id={}", session.native_id).as_str()));
+            for flag in [
+                "--print",
+                "--include-partial-messages",
+                "--permission-prompt-tool",
+                "stdio",
+            ] {
+                assert!(args.contains(&flag), "{engine:?}: {args:?}");
+            }
+            // Decided difference: eevee's chats load the user's Claude settings
+            // (`settings: user`); the native adapter loads none.
+            assert_eq!(
+                args.contains(&"--setting-sources="),
+                engine == Engine::Native,
+                "{args:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn claude_approval_carries_its_details_and_the_answer_reaches_claude() {
+        for engine in ENGINES {
+            for (response, behavior) in [
+                (ApprovalResponse::Approved, "allow"),
+                (ApprovalResponse::Denied, "deny"),
+            ] {
+                let claude = Claude::new(
+                    engine,
+                    "permission()\nrecord('answer', answer_to('request-1'))\nresult()",
+                );
+                let session = claude.session().await;
+                let mut turn = claude.turn(&session, TurnRequest::new("Write it")).await;
+                let request_id = loop {
+                    match next(&mut turn).await.unwrap() {
+                        ProviderEvent::ApprovalRequested {
+                            request_id,
+                            operation,
+                            scope,
+                            details,
+                        } => {
+                            assert_eq!(operation, "Write", "{engine:?}");
+                            assert_eq!(scope, "invented.txt");
+                            let Some(ApprovalRequestDetails::FileChange { changes, .. }) = details
+                            else {
+                                panic!("{engine:?}: no file change detail");
+                            };
+                            assert_eq!(changes[0].path, "invented.txt");
+                            break request_id;
+                        }
+                        _ => continue,
+                    }
+                };
+                let wrong = claude
+                    .adapter
+                    .respond(&session, "invented-request", ApprovalResponse::Approved)
+                    .await
+                    .unwrap_err();
+                assert_eq!(wrong.dispatch_certainty(), DispatchCertainty::NotDispatched);
+                claude
+                    .adapter
+                    .respond(&session, &request_id, response.clone())
+                    .await
+                    .unwrap();
+                // A request is answered once.
+                assert!(
+                    claude
+                        .adapter
+                        .respond(&session, &request_id, response)
+                        .await
+                        .is_err()
+                );
+                let events = ok(&collect(&mut turn).await);
+                assert_eq!(events.last(), Some(&ProviderEvent::TurnCompleted));
+                let answer = claude.read("answer");
+                assert_eq!(answer["response"]["behavior"], behavior, "{engine:?}");
+                if behavior == "allow" {
+                    assert_eq!(
+                        answer["response"]["updatedInput"]["file_path"],
+                        "invented.txt"
+                    );
+                }
+            }
+        }
+    }
+
+    const QUESTION: &str = r#"
+emit(dict(type='control_request', request_id='question-1', request=dict(subtype='can_use_tool',
+     tool_name='AskUserQuestion', tool_use_id='tool-question-1', input={'questions':[
+     {'question':'Which color?','header':'Color','multiSelect':MULTI,
+      'options':[{'label':'RED','description':'warm'},{'label':'GREEN','description':'calm'}]}]})))
+record('answer', answer_to('question-1'))
+result()
+"#;
+
+    #[tokio::test]
+    async fn claude_questions_are_answered_by_question_and_multi_select_is_declined() {
+        for engine in ENGINES {
+            let claude = Claude::new(engine, &QUESTION.replace("MULTI", "False"));
+            let session = claude.session().await;
+            let mut turn = claude.turn(&session, TurnRequest::new("Ask me")).await;
+            let (request_id, questions) = loop {
+                if let ProviderEvent::UserInputRequested {
+                    request_id,
+                    questions,
+                    ..
+                } = next(&mut turn).await.unwrap()
+                {
+                    break (request_id, questions);
+                }
+            };
+            assert_eq!(questions.len(), 1);
+            assert_eq!(questions[0].question, "Which color?");
+            let labels: Vec<_> = questions[0]
+                .options
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|option| option.label.as_str())
+                .collect();
+            assert_eq!(labels, ["RED", "GREEN"]);
+            claude
+                .adapter
+                .respond(
+                    &session,
+                    &request_id,
+                    ApprovalResponse::Answers(BTreeMap::from([(
+                        questions[0].id.clone(),
+                        vec!["GREEN".to_owned()],
+                    )])),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                ok(&collect(&mut turn).await).last(),
+                Some(&ProviderEvent::TurnCompleted)
+            );
+            assert_eq!(
+                claude.read("answer")["response"]["updatedInput"]["answers"],
+                json!({"Which color?": "GREEN"}),
+                "{engine:?}"
+            );
+
+            // A multi-select question is declined at once; the chat never sees it.
+            let claude = Claude::new(engine, &QUESTION.replace("MULTI", "True"));
+            let session = claude.session().await;
+            let mut turn = claude.turn(&session, TurnRequest::new("Ask me")).await;
+            let events = ok(&collect(&mut turn).await);
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, ProviderEvent::UserInputRequested { .. })),
+                "{engine:?}: {events:?}"
+            );
+            assert_eq!(events.last(), Some(&ProviderEvent::TurnCompleted));
+            assert_eq!(
+                claude.read("answer")["response"]["behavior"],
+                "deny",
+                "{engine:?}"
+            );
+        }
+    }
+
+    const CONTINUITY: &str = r#"
+if any(arg.startswith('--resume=') for arg in sys.argv):
+    assistant([{'type':'text','text':(root / 'context').read_text()}])
+else:
+    (root / 'context').write_text('INVENTED-CONTINUITY')
+    assistant([{'type':'text','text':'STORED'}])
+result()
+"#;
+
+    /// Review Focus 1: a chat started on one engine resumes the same Claude session on the other.
+    #[tokio::test]
+    async fn claude_session_resumes_across_engines_and_restarts() {
+        for first in ENGINES {
+            for second in ENGINES {
+                let claude = Claude::new(first, CONTINUITY);
+                let session = claude.session().await;
+                let mut turn = claude.turn(&session, TurnRequest::new("Remember")).await;
+                assert_eq!(text(&ok(&collect(&mut turn).await)), "STORED");
+                assert!(
+                    claude.lines("argvs")[0]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!(format!("--session-id={}", session.native_id)))
+                );
+
+                // The app restarts on `second`: a new adapter resumes the stored id.
+                let restarted = adapter(second, claude.directory.path());
+                let resumed = claude
+                    .resume_on(restarted.as_ref(), &session.native_id)
+                    .await
+                    .unwrap();
+                assert_eq!(resumed, session, "{first:?} then {second:?}");
+                let mut turn = restarted
+                    .start_turn(&resumed, TurnRequest::new("Recall"))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    text(&ok(&collect(&mut turn).await)),
+                    "INVENTED-CONTINUITY",
+                    "{first:?} then {second:?}"
+                );
+                assert!(
+                    claude
+                        .read("args")
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!(format!("--resume={}", session.native_id))),
+                    "{first:?} then {second:?}"
+                );
+                assert_eq!(claude.read("prompt")["session_id"], session.native_id);
+            }
+        }
+    }
+
+    /// Review Focus 1, in the app: the engine changes between app runs (config.json is read at
+    /// start), and the chat's next turn resumes its stored Claude session.
+    #[tokio::test]
+    async fn switching_engines_between_app_runs_resumes_the_chats_claude_session() {
+        for first in ENGINES {
+            for second in ENGINES {
+                let claude = Claude::new(first, CONTINUITY);
+                let database = claude.path("app.sqlite");
+                let app = |engine: Engine, store: Store| {
+                    PromptingTime::new(
+                        store,
+                        Router::default(),
+                        WorkspaceManager::new(claude.path("work")),
+                        vec![adapter(engine, claude.directory.path())],
+                    )
+                    .unwrap()
+                };
+                let store = Store::open(&database).await.unwrap();
+                let running = app(first, store.clone());
+                let conversation = running
+                    .create_conversation(ConversationRequest::projectless("Switch"))
+                    .await
+                    .unwrap();
+                let mut request = submit(conversation.id, "Remember");
+                request.provider_override = Some(ProviderId::Claude);
+                let submission = running.submit(request).await.unwrap();
+                let outcome = submission.handle.wait();
+                assert_eq!(
+                    timeout(Duration::from_secs(10), outcome)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .status,
+                    RunStatus::Completed
+                );
+                let native = store
+                    .load_provider_session(conversation.id, ProviderId::Claude)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                running.shutdown().await.unwrap();
+                drop(running);
+                drop(store);
+
+                let store = Store::open(&database).await.unwrap();
+                let running = app(second, store.clone());
+                assert_eq!(running.reconcile_startup().await.unwrap(), 0);
+                let mut request = submit(conversation.id, "Recall");
+                request.provider_override = Some(ProviderId::Claude);
+                let submission = running.submit(request).await.unwrap();
+                let outcome = submission.handle.wait();
+                assert_eq!(
+                    timeout(Duration::from_secs(10), outcome)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .status,
+                    RunStatus::Completed,
+                    "{first:?} then {second:?}"
+                );
+                assert_eq!(
+                    store
+                        .load_provider_session(conversation.id, ProviderId::Claude)
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                    native
+                );
+                assert!(
+                    claude
+                        .read("args")
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!(format!("--resume={}", native.native_id))),
+                    "{first:?} then {second:?}"
+                );
+                let timeline = running
+                    .load_timeline_snapshot(conversation.id, None, 80)
+                    .await
+                    .unwrap();
+                assert!(
+                    timeline
+                        .events
+                        .items
+                        .iter()
+                        .any(|record| record.event.content == "INVENTED-CONTINUITY"),
+                    "{first:?} then {second:?}"
+                );
+                running.shutdown().await.unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn claude_interrupt_ends_the_turn_interrupted() {
+        for engine in ENGINES {
+            let claude = Claude::new(engine, "wait_for_interrupt()");
+            let session = claude.session().await;
+            let mut turn = claude
+                .turn(&session, TurnRequest::new("Take it slow"))
+                .await;
+            let ProviderEvent::TurnStarted { native_turn_id } = next(&mut turn).await.unwrap()
+            else {
+                panic!("{engine:?}: the turn's first event names it");
+            };
+            let stale = claude
+                .adapter
+                .interrupt(&session, "invented-turn")
+                .await
+                .unwrap_err();
+            assert_eq!(stale.dispatch_certainty(), DispatchCertainty::NotDispatched);
+            claude
+                .adapter
+                .interrupt(&session, &native_turn_id)
+                .await
+                .unwrap();
+            let events = ok(&collect(&mut turn).await);
+            assert_eq!(
+                events.last(),
+                Some(&ProviderEvent::Interrupted),
+                "{engine:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn claude_effort_claude_caps_is_refused_on_manual_and_reported_on_auto() {
+        for engine in ENGINES {
+            let claude = Claude::new(engine, "result()");
+            claude.write(
+                "thinking-metadata",
+                json!({"applied": {"model": "invented-model", "effort": "medium"}}).to_string(),
+            );
+            let session = claude.session().await;
+            let error = claude
+                .adapter
+                .start_turn(&session, thinking(manual("high")))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error,
+                ProviderError::NotDispatched {
+                    category: ProviderErrorCategory::UnsupportedThinking
+                },
+                "{engine:?}"
+            );
+            assert!(claude.lines("prompts").is_empty(), "{engine:?}");
+
+            let mut turn = claude
+                .turn(&session, thinking(ThinkingPreference::Auto))
+                .await;
+            assert_eq!(
+                turn.thinking().unwrap().configured_effort.as_deref(),
+                Some("medium"),
+                "{engine:?}"
+            );
+            collect(&mut turn).await;
+            assert_eq!(claude.lines("prompts").len(), 1);
+            // Decided difference: the native adapter starts Claude with the effort Auto chose
+            // and Claude caps it; eevee refuses that before the message, so the bridge asks
+            // again with the effort Claude applies.
+            assert_eq!(
+                claude.read("effort-env"),
+                match engine {
+                    Engine::Native => json!("high"),
+                    Engine::Eevee => json!("medium"),
+                }
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn claude_context_budget_runs_only_when_claudes_settings_apply_it() {
+        let budget = ContextBudget::Tokens { tokens: 300_000 };
+        for engine in ENGINES {
+            let claude = Claude::new(engine, "result()");
+            // Decided difference: the native adapter sets a budget only on the Claude versions
+            // its settings were checked on; eevee on any it runs, by Claude's settings readback.
+            if engine == Engine::Native {
+                claude.write("version", "2.1.286 (Claude Code)");
+            }
+            let session = claude.session().await;
+            let mut turn = claude
+                .turn(&session, TurnRequest::new("Go").with_context_budget(budget))
+                .await;
+            collect(&mut turn).await;
+            assert_eq!(
+                claude.read("compaction-env"),
+                json!({"DISABLE_COMPACT":"0","DISABLE_AUTO_COMPACT":"0","CLAUDE_CODE_AUTO_COMPACT_WINDOW":""}),
+                "{engine:?}"
+            );
+            // Settings that don't apply it refuse the turn before its message.
+            claude.write(
+                "thinking-metadata",
+                json!({"effective": {"autoCompactEnabled": false}}).to_string(),
+            );
+            let error = claude
+                .adapter
+                .start_turn(&session, TurnRequest::new("Go").with_context_budget(budget))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error,
+                ProviderError::NotDispatched {
+                    category: ProviderErrorCategory::UnsupportedContextBudget
+                },
+                "{engine:?}"
+            );
+            assert_eq!(claude.lines("prompts").len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn claude_compaction_keeps_its_native_session_and_boundary() {
+        for engine in ENGINES {
+            let claude = Claude::new(
+                engine,
+                r#"
+system('status', status='compacting', uuid='status-1')
+system('compact_boundary', uuid='boundary-1', compact_metadata={'trigger':'auto','pre_tokens':1})
+system('status', status=None, uuid='status-2')
+result()
+"#,
+            );
+            let session = claude.session().await;
+            let mut turn = claude.turn(&session, TurnRequest::new("Go")).await;
+            let phases: Vec<_> = ok(&collect(&mut turn).await)
+                .into_iter()
+                .filter_map(|event| match event {
+                    ProviderEvent::Compaction { observation } => {
+                        assert_eq!(observation.native_session_id, session.native_id);
+                        Some(observation.phase)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                phases,
+                [
+                    CompactionPhase::Started,
+                    CompactionPhase::Completed {
+                        boundary_id: "boundary-1".into()
+                    },
+                    CompactionPhase::Cleared,
+                ],
+                "{engine:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn claude_sub_agents_and_file_changes_keep_their_native_ids() {
+        for engine in ENGINES {
+            let claude = Claude::new(
+                engine,
+                r#"
+assistant([{'type':'tool_use','id':'agent-1','name':'Agent','input':{'description':'Invented','prompt':'Go'}}])
+task('task_started', 'task-1', 'agent-1', description='Invented')
+assistant([{'type':'tool_use','id':'write-1','name':'Write','input':{'file_path':'invented.txt','content':'x'}}], parent='agent-1', mid='message-2')
+tool_result('write-1', parent='agent-1')
+task('task_notification', 'task-1', 'agent-1', status='completed', summary='done', output_file='')
+tool_result('agent-1')
+assistant([{'type':'text','text':'Done.'}], mid='message-3')
+result()
+"#,
+            );
+            let session = claude.session().await;
+            let mut turn = claude.turn(&session, TurnRequest::new("Go")).await;
+            let events = collect(&mut turn).await;
+            assert!(events.iter().all(Result::is_ok), "{engine:?}: {events:?}");
+            let events = ok(&events);
+            let children: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    ProviderEvent::ChildAgentActivity {
+                        native_item_id,
+                        parent_native_thread_id,
+                        child_statuses,
+                        ..
+                    } => Some((
+                        native_item_id.clone(),
+                        parent_native_thread_id.clone(),
+                        child_statuses[0].native_thread_id.clone(),
+                        child_statuses[0].status.clone(),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                children,
+                [
+                    (
+                        "agent-1".to_owned(),
+                        session.native_id.clone(),
+                        "task-1".to_owned(),
+                        NativeAgentStatus::Running
+                    ),
+                    (
+                        "agent-1".to_owned(),
+                        session.native_id.clone(),
+                        "task-1".to_owned(),
+                        NativeAgentStatus::Completed
+                    ),
+                ],
+                "{engine:?}"
+            );
+            let write = events
+                .iter()
+                .rev()
+                .find_map(|event| match event {
+                    ProviderEvent::NativeItemActivity {
+                        native_item_id,
+                        native_agent_id,
+                        mutation,
+                        ..
+                    } if native_item_id == "write-1" => Some((native_agent_id.clone(), *mutation)),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(
+                write,
+                (Some("task-1".to_owned()), MutationState::Observed),
+                "{engine:?}"
+            );
+            assert!(events.contains(&ProviderEvent::MutationEvidence {
+                mutation: MutationState::Observed
+            }));
+            assert_eq!(text(&events), "Done.");
+            assert_eq!(events.last(), Some(&ProviderEvent::TurnCompleted));
+        }
+    }
+
+    /// Review Focus 2, at the adapter: what fails after Claude may have the message is
+    /// `MayHaveDispatched`; a refusal before it is `NotDispatched`.
+    #[tokio::test]
+    async fn claude_failures_say_whether_claude_may_have_the_message() {
+        for engine in ENGINES {
+            let claude = Claude::new(engine, "sys.exit(1)");
+            let session = claude.session().await;
+            let mut turn = claude.turn(&session, TurnRequest::new("Go")).await;
+            let events = collect(&mut turn).await;
+            let error = events
+                .iter()
+                .find_map(|event| event.as_ref().err())
+                .unwrap_or_else(|| panic!("{engine:?}: {events:?}"));
+            assert_eq!(
+                error.dispatch_certainty(),
+                DispatchCertainty::MayHaveDispatched,
+                "{engine:?}"
+            );
+            assert_eq!(claude.lines("prompts").len(), 1);
+
+            // A session Claude doesn't have fails, saying so, as one that may have run.
+            let claude = Claude::new(engine, "result()");
+            claude.write("missing-resume", "");
+            let session = claude
+                .resume_on(
+                    claude.adapter.as_ref(),
+                    "00000000-0000-4000-8000-000000000000",
+                )
+                .await
+                .unwrap();
+            let error = claude
+                .adapter
+                .start_turn(&session, TurnRequest::new("Go"))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error,
+                ProviderError::Protocol {
+                    category: "claude-native-session-missing-start-new-conversation".into()
+                },
+                "{engine:?}"
+            );
+            assert_eq!(
+                error.dispatch_certainty(),
+                DispatchCertainty::MayHaveDispatched
+            );
+        }
+    }
+
+    fn submit(conversation: ConversationId, content: &str) -> SubmitRequest {
+        SubmitRequest {
+            context_budget: None,
+            thinking: None,
+            command_id: uuid::Uuid::now_v7().to_string(),
+            conversation_id: conversation,
+            content: content.into(),
+            provider_override: None,
+        }
+    }
+
+    /// Review Focus 2, in the app: a Claude turn that failed after its message is never sent
+    /// again, to Claude or to a fallback provider; one refused before it falls back.
+    #[tokio::test]
+    async fn a_claude_turn_that_failed_after_dispatch_is_never_retried() {
+        for engine in ENGINES {
+            for (body, dispatched) in [("sys.exit(1)", true), ("result()", false)] {
+                let claude = Claude::new(engine, body);
+                let mut request = submit(ConversationId::new(), "Go");
+                if !dispatched {
+                    // Claude caps the effort the chat asks for: refused before its message.
+                    claude.write(
+                        "thinking-metadata",
+                        json!({"applied": {"model": "invented-model", "effort": "medium"}})
+                            .to_string(),
+                    );
+                    request.thinking = Some(manual("high"));
+                }
+                let codex = Arc::new(super::FakeAdapter::new(super::Script::Approval));
+                let store = Store::open_in_memory().await.unwrap();
+                let app = PromptingTime::new(
+                    store.clone(),
+                    Router::with_default_provider(Some(ProviderId::Claude)),
+                    WorkspaceManager::new(claude.path("work")),
+                    vec![Arc::clone(&claude.adapter), codex.clone()],
+                )
+                .unwrap();
+                let conversation = app
+                    .create_conversation(ConversationRequest::projectless("Dispatch"))
+                    .await
+                    .unwrap();
+                let outcome = timeout(
+                    Duration::from_secs(20),
+                    app.submit(SubmitRequest {
+                        conversation_id: conversation.id,
+                        ..request
+                    })
+                    .await
+                    .unwrap()
+                    .handle
+                    .wait(),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                let run = store.load_run(outcome.primary_run_id).await.unwrap();
+                if dispatched {
+                    assert_eq!(outcome.status, RunStatus::Failed, "{engine:?}");
+                    assert!(outcome.fallback_run_id.is_none(), "{engine:?}");
+                    assert_eq!(
+                        run.dispatch_certainty,
+                        Some(DispatchCertainty::MayHaveDispatched)
+                    );
+                    assert_eq!(claude.lines("prompts").len(), 1, "{engine:?}");
+                    assert_eq!(codex.turns(), 0, "{engine:?}");
+                } else {
+                    assert!(outcome.fallback_run_id.is_some(), "{engine:?}: {outcome:?}");
+                    assert!(claude.lines("prompts").is_empty(), "{engine:?}");
+                    assert_eq!(codex.turns(), 1, "{engine:?}");
+                }
+                app.shutdown().await.unwrap();
+            }
+        }
+    }
 }
