@@ -4012,8 +4012,8 @@ mod claude_engines {
     use prompting_time_core::providers::eevee::EeveeClaudeAdapter;
     use prompting_time_core::providers::{
         ApprovalRequestDetails, ApprovalResponse, DispatchCertainty, NativeAgentStatus,
-        ProviderAdapter, ProviderError, ProviderErrorCategory, ProviderEvent, ProviderId,
-        ProviderSession, ProviderTurn, ResumeSession, StartSession, TurnRequest,
+        ProviderAdapter, ProviderError, ProviderErrorCategory, ProviderEvent, ProviderHealth,
+        ProviderId, ProviderSession, ProviderTurn, ResumeSession, StartSession, TurnRequest,
     };
     use prompting_time_core::router::Router;
     use prompting_time_core::store::Store;
@@ -4796,6 +4796,211 @@ result()
                 error.dispatch_certainty(),
                 DispatchCertainty::MayHaveDispatched
             );
+        }
+    }
+
+    fn gone(pid: u64) -> bool {
+        // Signal 0 checks that the process exists; a zombie counts as gone once reaped.
+        !std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    async fn wait_for(path: PathBuf) {
+        timeout(Duration::from_secs(10), async {
+            while !path.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    /// A stop kills a Claude that ignores its turn's end, within the runtime's 2 s for a turn's
+    /// shutdown, and the next turn starts at once and resumes the session.
+    #[tokio::test]
+    async fn stopping_a_turn_kills_claude_and_the_next_turn_resumes() {
+        for engine in ENGINES {
+            let claude = Claude::new(engine, "time.sleep(120)");
+            let session = claude.session().await;
+            let mut turn = claude.turn(&session, TurnRequest::new("first")).await;
+            assert!(matches!(
+                next(&mut turn).await,
+                Ok(ProviderEvent::TurnStarted { .. })
+            ));
+            let pid = claude.read("pid").as_u64().unwrap();
+            let since = std::time::Instant::now();
+            turn.shutdown().await.unwrap();
+            assert!(
+                since.elapsed() < Duration::from_secs(2),
+                "{engine:?}: {:?}",
+                since.elapsed()
+            );
+            assert!(gone(pid), "{engine:?}: Claude still runs");
+            drop(turn);
+
+            fs::write(claude.path("claude"), format!("{STAND_IN}\nresult()\n")).unwrap();
+            let since = std::time::Instant::now();
+            let mut turn = claude.turn(&session, TurnRequest::new("second")).await;
+            assert!(since.elapsed() < Duration::from_secs(5), "{engine:?}");
+            assert_eq!(
+                ok(&collect(&mut turn).await).last(),
+                Some(&ProviderEvent::TurnCompleted),
+                "{engine:?}"
+            );
+            assert!(
+                claude
+                    .read("args")
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(format!("--resume={}", session.native_id))),
+                "{engine:?}"
+            );
+        }
+    }
+
+    /// A start cancelled, or stopped by the adapter's shutdown, before Claude has the message
+    /// sends it none; the session's next turn opens it again under its id.
+    #[tokio::test]
+    async fn a_start_stopped_before_the_message_sends_none() {
+        for engine in ENGINES {
+            for shutdown in [false, true] {
+                let claude = Claude::new(engine, "result()");
+                claude.write("hold-initialize", "");
+                let session = claude.session().await;
+                let adapter = Arc::clone(&claude.adapter);
+                let starting = tokio::spawn({
+                    let session = session.clone();
+                    async move {
+                        adapter
+                            .start_turn(&session, TurnRequest::new("first"))
+                            .await
+                    }
+                });
+                wait_for(claude.path("initialize.ready")).await;
+                let pid = claude.read("pid").as_u64().unwrap();
+                if shutdown {
+                    claude.adapter.shutdown().await.unwrap();
+                    assert!(starting.await.unwrap().is_err(), "{engine:?}");
+                } else {
+                    starting.abort();
+                    let _ = starting.await;
+                }
+                timeout(Duration::from_secs(5), async {
+                    while !gone(pid) {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("{engine:?}: Claude still runs"));
+                claude.write("initialize.release", "");
+                assert!(claude.lines("prompts").is_empty(), "{engine:?}");
+                if shutdown {
+                    continue;
+                }
+                fs::remove_file(claude.path("hold-initialize")).unwrap();
+                let mut turn = claude.turn(&session, TurnRequest::new("second")).await;
+                collect(&mut turn).await;
+                assert_eq!(claude.lines("prompts"), [json!("second")], "{engine:?}");
+                assert!(
+                    claude
+                        .read("args")
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!(format!("--session-id={}", session.native_id))),
+                    "{engine:?}: {:?}",
+                    claude.read("args")
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_message_that_contradicts_its_streamed_text_fails_the_turn() {
+        for engine in ENGINES {
+            let claude = Claude::new(
+                engine,
+                r#"
+emit(dict(type='stream_event', session_id=session, parent_tool_use_id=None, event=dict(type='message_start', message=dict(id='message-1'))))
+emit(dict(type='stream_event', session_id=session, parent_tool_use_id=None, event=dict(type='content_block_start', index=0, content_block=dict(type='text', text=''))))
+emit(dict(type='stream_event', session_id=session, parent_tool_use_id=None, event=dict(type='content_block_delta', index=0, delta=dict(type='text_delta', text='WRONG'))))
+assistant([{'type':'text','text':'RIGHT ANSWER'}])
+result()
+"#,
+            );
+            let session = claude.session().await;
+            let mut turn = claude.turn(&session, TurnRequest::new("Hello")).await;
+            let events = collect(&mut turn).await;
+            assert!(
+                matches!(events.last(), Some(Err(ProviderError::Protocol { .. }))),
+                "{engine:?}: {events:?}"
+            );
+            assert!(!ok(&events).contains(&ProviderEvent::TurnCompleted));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_resume_that_crashes_for_another_reason_isnt_a_missing_session() {
+        for engine in ENGINES {
+            let claude = Claude::new(engine, "result()");
+            let crash = "if any(arg.startswith('--resume=') for arg in sys.argv):\n    print('thread panic at invented-hook', file=sys.stderr, flush=True)\n    sys.exit(3)\n";
+            let script = STAND_IN.replace(
+                "record('pid', os.getpid())\n",
+                &format!("{crash}record('pid', os.getpid())\n"),
+            );
+            fs::write(claude.path("claude"), format!("{script}\nresult()\n")).unwrap();
+            let session = claude
+                .resume_on(
+                    claude.adapter.as_ref(),
+                    "00000000-0000-4000-8000-000000000000",
+                )
+                .await
+                .unwrap();
+            let error = match claude
+                .adapter
+                .start_turn(&session, TurnRequest::new("Go"))
+                .await
+            {
+                Err(error) => error,
+                Ok(mut turn) => collect(&mut turn)
+                    .await
+                    .into_iter()
+                    .find_map(Result::err)
+                    .unwrap(),
+            };
+            assert_ne!(
+                error,
+                ProviderError::Protocol {
+                    category: "claude-native-session-missing-start-new-conversation".into()
+                },
+                "{engine:?}"
+            );
+            assert_eq!(
+                error.dispatch_certainty(),
+                DispatchCertainty::MayHaveDispatched
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn health_names_a_claude_older_than_the_engine_runs() {
+        for engine in ENGINES {
+            let claude = Claude::new(engine, "result()");
+            claude.write("version", "2.1.286 (Claude Code)");
+            let health = claude.adapter.health().await.unwrap();
+            match engine {
+                Engine::Native => assert!(matches!(health, ProviderHealth::Healthy { .. })),
+                Engine::Eevee => assert_eq!(
+                    health,
+                    ProviderHealth::Unavailable {
+                        category: prompting_time_core::providers::eevee::EEVEE_VERSION_CATEGORY
+                            .into()
+                    }
+                ),
+            }
         }
     }
 

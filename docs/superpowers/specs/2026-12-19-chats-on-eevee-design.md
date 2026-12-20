@@ -84,16 +84,25 @@ both engines; these differences are decided, and each is asserted where a test c
   (its version floor, so an older Claude is refused when the chat's session opens) and refuses a
   budget Claude's settings readback doesn't apply.
 - **Settings Claude doesn't say.** A turn with no effort or budget of its own runs when Claude's
-  settings can't be read, and reports no thinking configuration; the native adapter refuses it.
+  settings can't be read, or say a model or effort list Prompting Time can't show, and reports
+  no thinking configuration; the native adapter refuses it.
 - **Lines eevee doesn't read.** The native adapter fails a turn on a Claude line outside its list;
   the bridge reads sub-agent tasks and compaction states from what eevee keeps as it came
-  (`Event::Raw`) and ignores the rest, as eevee's events do.
+  (`Event::Raw`) and ignores the rest, as eevee's events do. Like the native adapter, it fails a
+  turn whose message contradicts its streamed text, or that passes the native bounds on a
+  turn's message, tool, and task ids (1024 each) and text (8 MiB).
+- **A slow start.** A turn's start waits up to eevee's 180 s for Claude's `initialize` (the user's
+  MCP servers load first); the native adapter waits 30 s. Until Claude has the message, the
+  turn can be cancelled (its Claude killed, no message sent) but not interrupted.
 - **Questions** show the header "Question" and no option descriptions, which eevee's events don't
   carry. Multi-select questions stay declined.
 - **Message ids.** Streamed text is keyed by Claude's message id, not message id and block; the
   text is the same.
 - **Transcripts.** eevee writes each session's transcript to `eevee-transcripts/` in Application
   Support; the native adapter keeps none. Nothing removes them yet.
+
+A stop kills Claude at once on both engines: eevee's session is stopped (`Session::stop`), and
+the chat's next turn opens it again under its id, resuming it once a message reached Claude.
 
 Errors map to dispatch certainty as before: what eevee refuses before the message, a missing
 Claude, or one too old is `NotDispatched`; everything else, including a failure to resume,

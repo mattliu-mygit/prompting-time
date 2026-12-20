@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # A stand-in `claude` that both of Prompting Time's Claude engines run (the native adapter and
 # eevee's Session): Claude's stdio protocol, invented data only. A test appends the turn's body,
-# which runs once the prompt is read. Files beside the script steer it: `version`, `auth`,
-# `thinking-metadata`, `missing-resume`, `hold-prompt`.
+# which runs once the prompt is read. Files beside the script steer it: `version`,
+# `thinking-metadata`, `missing-resume`, `hold-initialize`, `hold-prompt`.
 import json, os, pathlib, sys, time
 root = pathlib.Path(__file__).parent
 def emit(value):
@@ -60,7 +60,10 @@ append('argvs', sys.argv[1:])
 if (root / 'missing-resume').exists() and any(arg.startswith('--resume=') for arg in sys.argv):
     print('No conversation found with session ID: invented', file=sys.stderr, flush=True)
     sys.exit(1)
+record('pid', os.getpid())
 initialize = receive()
+if (root / 'hold-initialize').exists():
+    barrier('initialize')
 models = [{'value':'default','resolvedModel':'invented-model','supportsEffort':True,'supportedEffortLevels':['low','medium','high','xhigh','max']}]
 metadata = json.loads((root / 'thinking-metadata').read_text()) if (root / 'thinking-metadata').exists() else {}
 emit({'type':'control_response','response':{'subtype':'success','request_id':initialize['request_id'],'response':{'models':metadata.get('models', models), 'account':'MUST-NOT-RETAIN'}}})

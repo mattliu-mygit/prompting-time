@@ -7,7 +7,7 @@
 
 mod protocol;
 
-pub(crate) use protocol::operations;
+pub(crate) use protocol::{MAX_IDENTITIES, MAX_TEXT_BYTES, operations};
 
 use std::collections::HashMap;
 use std::path::PathBuf;

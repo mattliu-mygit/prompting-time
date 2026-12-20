@@ -12,6 +12,10 @@
 //!   `NotDispatched`; every other error is `MayHaveDispatched`, so the runtime never retries it.
 //! - eevee's blocking `Turn` runs on a blocking thread of its own, which forwards its events
 //!   and takes answers and interrupts through a channel, since a `Turn` can't be shared.
+//! - A stop (the turn's owner dropped or shut down, a cancelled start, an interrupt Claude
+//!   doesn't honor in time, the adapter's shutdown) stops the eevee session, which kills
+//!   Claude at once, as the native adapter kills its process; the next turn opens the session
+//!   again under its id, resuming it once a message reached Claude.
 //!
 //! Where this differs from `claude.rs` is written in the chats-on-eevee design
 //! (`docs/superpowers/specs/2026-12-19-chats-on-eevee-design.md`).
@@ -19,12 +23,13 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc as std_mpsc};
+use std::sync::{Arc, Mutex, Weak, mpsc as std_mpsc};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use eevee::error::{Error as EeveeError, Kind};
 use eevee::events::{EndReason, Event, StepStatus, ToolCall};
+use eevee::registry::Cli;
 use eevee::session::{Answer, Session, Turn, TurnOptions};
 use eevee::spec::{
     Additions, Agent, ClaudeOptions, Effort, Level, Login, Placement, Profile, RunSpec, Settings,
@@ -35,7 +40,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use super::claude::{ClaudeAdapter, operations};
+use super::claude::{ClaudeAdapter, MAX_IDENTITIES, MAX_TEXT_BYTES, operations};
 use super::process::{EVENT_CHANNEL_CAPACITY, MAX_LINE_BYTES};
 use super::{
     ApprovalRequestDetails, ApprovalResponse, NativeAgentStatus, NativeChildStatus,
@@ -72,16 +77,45 @@ struct Inner {
 }
 
 struct Binding {
+    native_id: String,
     conversation: ConversationId,
     workspace: PathBuf,
-    session: Arc<Session>,
+    /// eevee's session; None once a stop ended it, until the next turn opens it again.
+    session: Mutex<Option<Arc<Session>>>,
+    /// Whether Claude may have the session saved: it was resumed, or a turn's message went to
+    /// it. Opened again, it then resumes the session; else it opens it under its id again.
+    dispatched: AtomicBool,
     /// Set while a turn starts, so a second start on the session is refused.
     starting: AtomicBool,
     active: Mutex<Option<Arc<Active>>>,
 }
 
+impl Binding {
+    /// Stops Claude now, whatever it is doing, and waits until it has: eevee kills it, giving
+    /// it 2 s to exit. For a blocking thread.
+    fn halt_blocking(&self) {
+        let session = self.session.lock().unwrap().take();
+        if let Some(session) = session {
+            let _ = session.stop();
+        }
+    }
+
+    /// [`Binding::halt_blocking`], awaited.
+    async fn halt(self: &Arc<Self>) {
+        let binding = Arc::clone(self);
+        let _ = tokio::task::spawn_blocking(move || binding.halt_blocking()).await;
+    }
+
+    /// [`Binding::halt_blocking`] on a thread of its own, for a drop, which can't wait.
+    fn halt_soon(self: &Arc<Self>) {
+        let binding = Arc::clone(self);
+        std::thread::spawn(move || binding.halt_blocking());
+    }
+}
+
 /// A running turn: its thread, and what the adapter's calls send it.
 struct Active {
+    binding: Weak<Binding>,
     generation: String,
     commands: std_mpsc::Sender<Command>,
     stop: Arc<AtomicBool>,
@@ -96,9 +130,14 @@ impl Active {
         !self.stop.load(Ordering::Acquire) && self.terminal.borrow().is_none()
     }
 
-    /// Stops the turn (eevee interrupts it and stops its Claude) and waits for its thread.
+    /// Stops the turn, its Claude killed unless the turn has ended, and waits for its thread.
     async fn stop(&self) {
         self.stop.store(true, Ordering::Release);
+        if self.terminal.borrow().is_none()
+            && let Some(binding) = self.binding.upgrade()
+        {
+            binding.halt().await;
+        }
         if let Some(worker) = self.worker.lock().await.take() {
             let _ = worker.await;
         }
@@ -126,6 +165,11 @@ struct TurnOwner(Arc<Active>);
 impl Drop for TurnOwner {
     fn drop(&mut self) {
         self.0.stop.store(true, Ordering::Release);
+        if self.0.terminal.borrow().is_none()
+            && let Some(binding) = self.0.binding.upgrade()
+        {
+            binding.halt_soon();
+        }
     }
 }
 
@@ -143,6 +187,7 @@ impl Drop for Inner {
             if let Some(active) = binding.active.lock().unwrap().as_ref() {
                 active.stop.store(true, Ordering::Release);
             }
+            binding.halt_soon();
         }
     }
 }
@@ -251,14 +296,8 @@ impl EeveeClaudeAdapter {
                 "session-binding-capacity-create-new-adapter",
             ));
         }
-        let spec = self.spec(workspace.clone());
-        let session = tokio::task::spawn_blocking(move || match resume {
-            Some(id) => Session::resume(&spec, &id),
-            None => Session::start(&spec),
-        })
-        .await
-        .map_err(|_| protocol_error("session-start-stopped"))?
-        .map_err(|error| start_error(&error))?;
+        let dispatched = resume.is_some();
+        let session = self.open(workspace.clone(), resume, dispatched).await?;
         let id = session.id().to_owned();
         let mut sessions = self.inner.sessions.lock().unwrap();
         if self.inner.stopped.load(Ordering::Acquire) {
@@ -276,9 +315,11 @@ impl EeveeClaudeAdapter {
                 sessions.insert(
                     id.clone(),
                     Arc::new(Binding {
+                        native_id: id.clone(),
                         conversation,
                         workspace,
-                        session: Arc::new(session),
+                        session: Mutex::new(Some(Arc::new(session))),
+                        dispatched: AtomicBool::new(dispatched),
                         starting: AtomicBool::new(false),
                         active: Mutex::new(None),
                     }),
@@ -286,6 +327,44 @@ impl EeveeClaudeAdapter {
             }
         }
         Ok(claude_session(id))
+    }
+
+    /// Opens an eevee session in `workspace`: resuming `id` when Claude may have it saved
+    /// (`dispatched`), else a new one, under `id` when given.
+    async fn open(
+        &self,
+        workspace: PathBuf,
+        id: Option<String>,
+        dispatched: bool,
+    ) -> Result<Session, ProviderError> {
+        let mut spec = self.spec(workspace);
+        if !dispatched && let Agent::Claude { options, .. } = &mut spec.agent {
+            options.session_id = id.clone();
+        }
+        tokio::task::spawn_blocking(move || match id {
+            Some(id) if dispatched => Session::resume(&spec, &id),
+            _ => Session::start(&spec),
+        })
+        .await
+        .map_err(|_| protocol_error("session-start-stopped"))?
+        .map_err(|error| start_error(&error))
+    }
+
+    /// The binding's eevee session, opened again under its id when a stop ended it.
+    async fn session_of(&self, binding: &Binding) -> Result<Arc<Session>, ProviderError> {
+        if let Some(session) = binding.session.lock().unwrap().clone() {
+            return Ok(session);
+        }
+        let session = Arc::new(
+            self.open(
+                binding.workspace.clone(),
+                Some(binding.native_id.clone()),
+                binding.dispatched.load(Ordering::Acquire),
+            )
+            .await?,
+        );
+        *binding.session.lock().unwrap() = Some(Arc::clone(&session));
+        Ok(session)
     }
 
     fn binding(&self, session: &ProviderSession) -> Result<Arc<Binding>, ProviderError> {
@@ -318,23 +397,30 @@ impl EeveeClaudeAdapter {
         Ok(active)
     }
 
-    fn active_turns(&self) -> Vec<Arc<Active>> {
+    fn bindings(&self) -> Vec<Arc<Binding>> {
         self.inner
             .sessions
             .lock()
             .unwrap()
             .values()
-            .filter_map(|binding| binding.active.lock().unwrap().clone())
+            .cloned()
             .collect()
     }
 }
 
-/// Clears a binding's `starting` mark however the start ends, its future dropped included.
-struct Starting<'a>(&'a AtomicBool);
+/// Clears a binding's `starting` mark however the start ends. A start whose future is dropped
+/// before eevee answered stops the session, so Claude, still starting, gets no message.
+struct Starting {
+    binding: Arc<Binding>,
+    answered: bool,
+}
 
-impl Drop for Starting<'_> {
+impl Drop for Starting {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        if !self.answered {
+            self.binding.halt_soon();
+        }
+        self.binding.starting.store(false, Ordering::Release);
     }
 }
 
@@ -355,10 +441,21 @@ impl ProviderAdapter for EeveeClaudeAdapter {
         .into()
     }
 
-    /// The native adapter's check (version and login); eevee refuses a Claude older than it
-    /// runs when the session starts.
+    /// The native adapter's check (version and login), with eevee's own version floor.
     async fn health(&self) -> Result<ProviderHealth, ProviderError> {
-        ClaudeAdapter::new(self.inner.binary.clone()).health().await
+        let health = ClaudeAdapter::new(self.inner.binary.clone())
+            .health()
+            .await?;
+        Ok(match health {
+            ProviderHealth::Healthy { version }
+                if !at_least(&version, Cli::Claude.minimum_version()) =>
+            {
+                ProviderHealth::Unavailable {
+                    category: EEVEE_VERSION_CATEGORY.into(),
+                }
+            }
+            health => health,
+        })
     }
 
     async fn start_session(&self, request: StartSession) -> Result<ProviderSession, ProviderError> {
@@ -411,7 +508,10 @@ impl ProviderAdapter for EeveeClaudeAdapter {
                 .transpose()?,
             context_budget: request.context_budget.requested_tokens(),
         };
-        if request.prompt.len() > MAX_LINE_BYTES {
+        // The line eevee writes Claude, as the native adapter bounds it.
+        let line = json!({"type":"user", "message":{"role":"user", "content":request.prompt},
+            "parent_tool_use_id":null, "session_id":session.native_id});
+        if serde_json::to_vec(&line).map_err(|_| rejected())?.len() > MAX_LINE_BYTES {
             return Err(rejected());
         }
         let binding = self.binding(session)?;
@@ -425,16 +525,21 @@ impl ProviderAdapter for EeveeClaudeAdapter {
         {
             return Err(rejected());
         }
-        let _starting = Starting(&binding.starting);
+        let mut starting = Starting {
+            binding: Arc::clone(&binding),
+            answered: true,
+        };
         let previous = binding.active.lock().unwrap().take();
         if let Some(previous) = previous {
             previous.stop().await;
         }
-        let eevee_session = Arc::clone(&binding.session);
+        let eevee_session = self.session_of(&binding).await?;
         let prompt = request.prompt;
-        // Dropping this future leaves the blocking start running; the turn it returns is then
-        // dropped, which interrupts it.
-        let (turn, thinking) = tokio::task::spawn_blocking(move || {
+        let sent = Arc::clone(&binding);
+        // From here a dropped future stops the session (`Starting`), which ends the start
+        // before Claude has the message, or kills Claude once it has.
+        starting.answered = false;
+        let started = tokio::task::spawn_blocking(move || {
             let turn = match eevee_session.turn_with(&prompt, &options) {
                 // Auto shows the effort Claude applies, capped or not: ask once more with it.
                 Err(error) if error.kind == Kind::Refused && auto => {
@@ -457,10 +562,13 @@ impl ProviderAdapter for EeveeClaudeAdapter {
                 }
                 result => result.map_err(|error| turn_error(&error, options)),
             }?;
+            // Claude has the message: from now on the session is opened again by resuming it.
+            sent.dispatched.store(true, Ordering::Release);
             Ok::<_, ProviderError>((turn, thinking(&eevee_session)))
         })
-        .await
-        .map_err(|_| protocol_error("start-worker-stopped"))??;
+        .await;
+        starting.answered = true;
+        let (turn, thinking) = started.map_err(|_| protocol_error("start-worker-stopped"))??;
         let generation = Uuid::now_v7().to_string();
         let (events, receiver) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
         let (commands, inbox) = std_mpsc::channel();
@@ -475,8 +583,11 @@ impl ProviderAdapter for EeveeClaudeAdapter {
             stop: Arc::clone(&stop),
             pending: Arc::clone(&pending),
             mapper: Mapper::new(generation.clone(), session.native_id.clone()),
+            binding: Arc::downgrade(&binding),
+            failed: false,
         };
         let active = Arc::new(Active {
+            binding: Arc::downgrade(&binding),
             generation,
             commands,
             stop,
@@ -487,7 +598,7 @@ impl ProviderAdapter for EeveeClaudeAdapter {
         });
         *binding.active.lock().unwrap() = Some(Arc::clone(&active));
         if self.inner.stopped.load(Ordering::Acquire) {
-            active.stop.store(true, Ordering::Release);
+            active.stop().await;
         }
         let turn = ProviderTurn::new(receiver, TurnOwner(active));
         Ok(match thinking {
@@ -564,23 +675,48 @@ impl ProviderAdapter for EeveeClaudeAdapter {
         result
     }
 
+    /// Stops every session, a turn still starting included, and waits for each turn's thread.
     async fn shutdown(&self) -> Result<(), ProviderError> {
         self.inner.stopped.store(true, Ordering::Release);
-        let active = self.active_turns();
-        for turn in &active {
-            turn.stop.store(true, Ordering::Release);
+        let bindings = self.bindings();
+        for binding in &bindings {
+            if let Some(active) = binding.active.lock().unwrap().as_ref() {
+                active.stop.store(true, Ordering::Release);
+            }
         }
-        for turn in active {
-            turn.stop().await;
+        for binding in bindings {
+            binding.halt().await;
+            let active = binding.active.lock().unwrap().clone();
+            if let Some(active) = active {
+                active.stop().await;
+            }
         }
         Ok(())
     }
 
     fn force_shutdown(&self) {
         self.inner.stopped.store(true, Ordering::Release);
-        for active in self.active_turns() {
-            active.stop.store(true, Ordering::Release);
+        for binding in self.bindings() {
+            if let Some(active) = binding.active.lock().unwrap().as_ref() {
+                active.stop.store(true, Ordering::Release);
+            }
+            binding.halt_soon();
         }
+    }
+}
+
+/// What `health` reports for a Claude older than eevee runs
+/// (`eevee::registry::Cli::minimum_version`).
+pub const EEVEE_VERSION_CATEGORY: &str = "claude-older-than-eevee-runs";
+
+/// Whether the dotted version `version` is at least `minimum`, part by part.
+fn at_least(version: &str, minimum: &str) -> bool {
+    let parts = |text: &str| -> Option<Vec<u64>> {
+        text.split('.').map(|part| part.parse().ok()).collect()
+    };
+    match (parts(version), parts(minimum)) {
+        (Some(version), Some(minimum)) => version >= minimum,
+        _ => false,
     }
 }
 
@@ -645,13 +781,23 @@ fn turn_error(error: &EeveeError, options: TurnOptions) -> ProviderError {
         {
             unsupported_context_budget()
         }
-        Kind::Refused if options.effort.is_some() => unsupported_thinking(),
+        Kind::Refused if options.effort.is_some() && error.message.contains("effort") => {
+            unsupported_thinking()
+        }
         Kind::Refused => rejected(),
         Kind::CliMissing => ProviderError::NotDispatched {
             category: ProviderErrorCategory::NotInstalled,
         },
         Kind::CliVersion => rejected(),
-        _ if error.message.contains("couldn't resume the session") => {
+        // What Claude says on stderr when it has no such session, as the native adapter reads it.
+        _ if [
+            "no conversation found",
+            "no session found",
+            "session not found",
+        ]
+        .iter()
+        .any(|missing| error.message.to_lowercase().contains(missing)) =>
+        {
             protocol_error("native-session-missing-start-new-conversation")
         }
         kind => protocol_error(&format!("eevee-{kind}")),
@@ -700,6 +846,10 @@ struct Pump {
     stop: Arc<AtomicBool>,
     pending: Arc<Mutex<HashMap<String, Pending>>>,
     mapper: Mapper,
+    binding: Weak<Binding>,
+    /// Set once the turn failed on something Claude said: its Claude was stopped, and the
+    /// rest of its events go nowhere.
+    failed: bool,
 }
 
 impl Pump {
@@ -733,7 +883,27 @@ impl Pump {
                 Err(std_mpsc::RecvTimeoutError::Disconnected) => break,
             };
             let ending = matches!(event, Event::TurnEnded { .. });
-            let mut mapped = self.mapper.map(event, None);
+            if self.failed {
+                ended = ending;
+                if ending {
+                    let _ = self.turn.wait();
+                }
+                continue;
+            }
+            let mut mapped = match self.mapper.map(event, None) {
+                Ok(events) => events.into_iter().map(Ok).collect::<Vec<_>>(),
+                // As the native adapter fails a turn on a stream it can't read: the turn ends
+                // with the error, its Claude stopped.
+                Err(error) => {
+                    self.failed = true;
+                    self.terminal.send_replace(Some(Err(error.clone())));
+                    self.send(Err(error));
+                    if let Some(binding) = self.binding.upgrade() {
+                        binding.halt_blocking();
+                    }
+                    continue;
+                }
+            };
             if ending {
                 ended = true;
                 let result = match self.turn.wait() {
@@ -762,7 +932,7 @@ impl Pump {
                 self.send(event);
             }
         }
-        if !ended {
+        if !ended && !self.failed {
             let error = ProviderError::StreamClosed;
             self.terminal.send_replace(Some(Err(error.clone())));
             self.send(Err(error));
@@ -799,8 +969,9 @@ struct Mapper {
     generation: String,
     session: String,
     started: bool,
-    /// Each message's text the runtime has had so far.
+    /// Each message's text the runtime has had so far, and their bytes together.
     texts: HashMap<String, String>,
+    text_bytes: usize,
     tools: HashMap<String, Tool>,
     /// The sub-agent call each sub-agent call was made in, None for the session's own.
     agent_parent: HashMap<String, Option<String>>,
@@ -817,6 +988,7 @@ impl Mapper {
             session,
             started: false,
             texts: HashMap::new(),
+            text_bytes: 0,
             tools: HashMap::new(),
             agent_parent: HashMap::new(),
             tasks: HashMap::new(),
@@ -824,12 +996,14 @@ impl Mapper {
         }
     }
 
-    /// `event`'s events for the runtime; `owner` is the sub-agent call it came from.
+    /// `event`'s events for the runtime; `owner` is the sub-agent call it came from. Fails, as
+    /// the native adapter does, on a message's text that contradicts what was streamed, and
+    /// past the native adapter's bounds on a turn's ids and text.
     fn map(
         &mut self,
         event: Event,
         owner: Option<&str>,
-    ) -> Vec<Result<ProviderEvent, ProviderError>> {
+    ) -> Result<Vec<ProviderEvent>, ProviderError> {
         let mut events = Vec::new();
         match event {
             Event::TurnStarted { .. } if !self.started => {
@@ -840,25 +1014,24 @@ impl Mapper {
             }
             // A sub-agent's text isn't the chat's, as the native adapter leaves it out.
             Event::MessageDelta { message_id, text } if owner.is_none() => {
-                self.texts
-                    .entry(message_id.clone())
-                    .or_default()
-                    .push_str(&text);
+                self.text(&message_id, &text)?;
                 events.push(ProviderEvent::AssistantMessageDelta {
                     native_item_id: message_id,
                     content: text,
                 });
             }
             Event::Message { message_id, text } if owner.is_none() => {
-                let sent = self.texts.entry(message_id.clone()).or_default();
-                if let Some(rest) = text.strip_prefix(sent.as_str())
-                    && !rest.is_empty()
-                {
+                let sent = self.texts.get(&message_id).map_or("", String::as_str);
+                let rest = text
+                    .strip_prefix(sent)
+                    .ok_or_else(|| protocol_error("unmapped-streamed-text-frame"))?
+                    .to_owned();
+                if !rest.is_empty() {
+                    self.text(&message_id, &rest)?;
                     events.push(ProviderEvent::AssistantMessageDelta {
                         native_item_id: message_id,
-                        content: rest.to_owned(),
+                        content: rest,
                     });
-                    *sent = text;
                 }
             }
             Event::ToolStep {
@@ -874,7 +1047,7 @@ impl Mapper {
                 status,
                 !files_changed.is_empty(),
                 owner,
-            ),
+            )?,
             Event::SubAgent {
                 agent_id,
                 status,
@@ -884,12 +1057,12 @@ impl Mapper {
                 self.agent_parent
                     .entry(agent_id.clone())
                     .or_insert_with(|| owner.map(str::to_owned));
-                self.tool(&mut events, agent_id, call, status, false, owner);
+                self.tool(&mut events, agent_id, call, status, false, owner)?;
             }
             Event::SubAgentEvent { agent_id, event } => {
                 return self.map(*event, Some(&agent_id));
             }
-            Event::Raw { value, .. } => self.raw(&mut events, &value, owner),
+            Event::Raw { value, .. } => self.raw(&mut events, &value, owner)?,
             Event::Status { text } if owner.is_none() && text == "compacting" => {
                 events.push(self.compaction(CompactionPhase::Started));
             }
@@ -975,7 +1148,7 @@ impl Mapper {
             // The turn's end is read from `Turn::wait`, by the turn's thread.
             _ => {}
         }
-        events.into_iter().map(Ok).collect()
+        Ok(events)
     }
 
     /// A tool call `call`, the step or sub-agent `id`, as the native adapter reports one.
@@ -987,7 +1160,10 @@ impl Mapper {
         status: StepStatus,
         changed_files: bool,
         owner: Option<&str>,
-    ) {
+    ) -> Result<(), ProviderError> {
+        if !self.tools.contains_key(&id) && self.tools.len() >= MAX_IDENTITIES {
+            return Err(protocol_error("tool-capacity-or-cycle"));
+        }
         let name = call.name.as_str();
         let started = operations::input(name, &call.input);
         let done = matches!(status, StepStatus::Completed | StepStatus::Failed);
@@ -1027,19 +1203,38 @@ impl Mapper {
             operation: Some(operation),
             mutation,
         });
+        Ok(())
+    }
+
+    /// Notes `text` more of message `id`'s, within the native adapter's bounds.
+    fn text(&mut self, id: &str, text: &str) -> Result<(), ProviderError> {
+        if !self.texts.contains_key(id) && self.texts.len() >= MAX_IDENTITIES {
+            return Err(protocol_error("text-identity-capacity"));
+        }
+        self.text_bytes += text.len();
+        if self.text_bytes > MAX_TEXT_BYTES {
+            return Err(protocol_error("text-capacity"));
+        }
+        self.texts.entry(id.to_owned()).or_default().push_str(text);
+        Ok(())
     }
 
     /// What eevee keeps as Claude wrote it: sub-agent tasks and compaction's other states.
-    fn raw(&mut self, events: &mut Vec<ProviderEvent>, value: &Value, owner: Option<&str>) {
+    fn raw(
+        &mut self,
+        events: &mut Vec<ProviderEvent>,
+        value: &Value,
+        owner: Option<&str>,
+    ) -> Result<(), ProviderError> {
         if value["type"] != "system" {
-            return;
+            return Ok(());
         }
         match value["subtype"].as_str() {
             Some(subtype @ ("task_started" | "task_notification")) => {
                 let (Some(task), Some(call)) =
                     (value["task_id"].as_str(), value["tool_use_id"].as_str())
                 else {
-                    return;
+                    return Ok(());
                 };
                 let status = if subtype == "task_started" {
                     NativeAgentStatus::Running
@@ -1048,9 +1243,12 @@ impl Mapper {
                         Some("completed") => NativeAgentStatus::Completed,
                         Some("failed") => NativeAgentStatus::Errored,
                         Some("stopped") => NativeAgentStatus::Interrupted,
-                        _ => return,
+                        _ => return Ok(()),
                     }
                 };
+                if !self.tasks.contains_key(call) && self.tasks.len() >= MAX_IDENTITIES {
+                    return Err(protocol_error("task-capacity"));
+                }
                 self.tasks.insert(call.to_owned(), task.to_owned());
                 let parent = self
                     .agent_parent
@@ -1072,7 +1270,7 @@ impl Mapper {
                     status: if terminal { "completed" } else { "inProgress" }.into(),
                 });
             }
-            Some("status") if owner.is_none() && value["status"].is_null() => {
+            Some("status") if owner.is_none() && value.get("status") == Some(&Value::Null) => {
                 events.push(self.compaction(if value["compact_result"] == "failed" {
                     CompactionPhase::Failed
                 } else {
@@ -1081,6 +1279,7 @@ impl Mapper {
             }
             _ => {}
         }
+        Ok(())
     }
 
     fn compaction(&self, phase: CompactionPhase) -> ProviderEvent {

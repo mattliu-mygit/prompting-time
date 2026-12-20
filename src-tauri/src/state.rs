@@ -894,6 +894,11 @@ async fn provider_with(
             "Claude Code requires major 2, version 2.1.205 or newer.",
             "Update to a supported Claude Code version, then restart Prompting Time.",
         ),
+        prompting_time_core::providers::eevee::EEVEE_VERSION_CATEGORY => (
+            true,
+            "Claude Code is older than the eevee engine runs.",
+            "Update Claude Code (`claude update`), or set engine.claude to \"native\" in config.json, then restart Prompting Time.",
+        ),
         "claude-login-required-run-claude-auth-login" => (
             true,
             "Claude Code is installed but is not authenticated.",

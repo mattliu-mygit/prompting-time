@@ -14,8 +14,8 @@ use crate::providers::{
     UserInputQuestion,
 };
 
-const MAX_IDENTITIES: usize = 1024;
-const MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_IDENTITIES: usize = 1024;
+pub(crate) const MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_INPUT_BYTES: usize = 64 * 1024;
 
 pub(super) fn required_id<'a>(value: &'a Value, key: &str) -> Result<&'a str, ProviderError> {
