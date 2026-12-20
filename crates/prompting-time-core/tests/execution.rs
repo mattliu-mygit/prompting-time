@@ -446,11 +446,13 @@ async fn check_gives_initialize_and_check_each_the_contracts_limit() {
     // eevee gives each request its own limit, so neither counts against the other: a provider
     // that takes most of the limit for each works for jobs and passes Check.
     let fixture = Fixture::new();
-    fixture.installed(&slow_provider("1.4", &format!("sleep 1.4; {READY}")));
-    let execution = fixture.execution().with_check_limit(Duration::from_secs(2));
+    // Each delay leaves 2 s for the provider to start and answer on a loaded Mac, and together
+    // they pass the limit.
+    fixture.installed(&slow_provider("3", &format!("sleep 3; {READY}")));
+    let execution = fixture.execution().with_check_limit(Duration::from_secs(5));
     let started = Instant::now();
     execution.check_provider("fake").await.unwrap();
-    assert!(started.elapsed() >= Duration::from_millis(2800));
+    assert!(started.elapsed() >= Duration::from_secs(6));
 }
 
 #[tokio::test]

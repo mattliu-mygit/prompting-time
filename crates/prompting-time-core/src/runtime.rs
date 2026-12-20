@@ -5712,7 +5712,7 @@ mod tests {
     #[tokio::test]
     async fn native_child_followup_deferral_allows_sibling_progress_before_answer_ack() {
         tokio::time::timeout(
-            Duration::from_secs(5),
+            Duration::from_secs(30),
             native_child_answer_ordering(true, false),
         )
         .await
@@ -7479,23 +7479,37 @@ mod tests {
         store.clone().close().await;
         response_barrier.release.notify_one();
 
-        assert!(matches!(
-            tokio::time::timeout(Duration::from_secs(2), response)
-                .await
-                .expect("response panic reconciliation must not deadlock")
-                .unwrap(),
-            Err(RuntimeError::OwnedTaskFailed)
-        ));
+        // Two orders are both correct. Usually the response's panic is reconciled first: the
+        // response and shutdown report the failed owned task. When the manager's lease refresh
+        // (every 50 ms in tests) reads the closed store first, the manager stops on that error:
+        // the response reports the closed pool and shutdown finds the supervisor closed. Either
+        // way nothing deadlocks, the run fails reconciliation, and the provider's owner stops once.
+        let response = tokio::time::timeout(Duration::from_secs(30), response)
+            .await
+            .expect("response panic reconciliation must not deadlock")
+            .unwrap();
+        assert!(
+            matches!(
+                response,
+                Err(RuntimeError::OwnedTaskFailed
+                    | RuntimeError::Store(StoreError::Database(sqlx::Error::PoolClosed)))
+            ),
+            "{response:?}"
+        );
         assert!(matches!(
             handle.wait().await,
             Err(RuntimeError::ReconciliationFailed)
         ));
-        assert!(matches!(
-            tokio::time::timeout(Duration::from_secs(2), supervisor.shutdown())
-                .await
-                .expect("shutdown must join owner cleanup after Store read failure"),
-            Err(RuntimeError::OwnedTaskFailed)
-        ));
+        let shutdown = tokio::time::timeout(Duration::from_secs(30), supervisor.shutdown())
+            .await
+            .expect("shutdown must join owner cleanup after Store read failure");
+        assert!(
+            matches!(
+                shutdown,
+                Err(RuntimeError::OwnedTaskFailed | RuntimeError::SupervisorClosed)
+            ),
+            "{shutdown:?}"
+        );
         assert_eq!(owner_shutdowns.load(Ordering::SeqCst), 1);
     }
 

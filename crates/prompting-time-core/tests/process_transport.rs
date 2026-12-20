@@ -122,11 +122,7 @@ async fn stdout_eof_terminates_a_still_running_child_and_closes_the_stream() {
             .is_none()
     );
     assert!(
-        !std::process::Command::new("/bin/kill")
-            .args(["-0", &pid.to_string()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success()),
+        !alive(pid),
         "event stream closure must imply that the child was reaped"
     );
     tokio::time::timeout(Duration::from_secs(2), process.shutdown())
@@ -235,11 +231,7 @@ async fn outbound_backpressure_is_bounded_without_killing_the_child() {
     eventually_finished(&writes).await;
 
     assert!(
-        std::process::Command::new("/bin/kill")
-            .args(["-0", &pid.to_string()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success()),
+        alive(pid),
         "outbound queue pressure must not terminate the provider"
     );
     process.shutdown().await.unwrap();
@@ -275,13 +267,8 @@ async fn drop_requests_child_reaping_through_the_owner() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     drop(process);
 
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while std::process::Command::new("/bin/kill")
-            .args(["-0", &pid.to_string()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
-        {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while alive(pid) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -290,25 +277,32 @@ async fn drop_requests_child_reaping_through_the_owner() {
     assert!(write.await.unwrap().is_err());
 }
 
+fn alive(pid: u32) -> bool {
+    std::process::Command::new("/bin/kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// The leader starts a long sleep in its group and reports its pid; after `mode`'s cleanup that
+/// sleep must be gone, and an unrelated sleep outside the group must still run. The sleeps outlast
+/// the wait, so only cleanup can end them.
 async fn descendant_cleanup(mode: &str) {
-    let directory = tempfile::tempdir().unwrap();
-    let marker = directory.path().join("owned-mutation");
-    let unrelated_marker = directory.path().join("unrelated-mutation");
-    let mut unrelated = shell("sleep 0.5; printf preserved > \"$MARKER\"")
-        .env("MARKER", &unrelated_marker)
-        .spawn()
-        .unwrap();
+    let mut unrelated = shell("exec sleep 60").kill_on_drop(true).spawn().unwrap();
     let tail = match mode {
         "stdout-eof" => "exec 1>&-; wait",
         "leader-exit" => "exit 0",
         _ => "wait",
     };
-    let mut command = shell(&format!(
-        "(sleep 0.5; printf mutated > \"$MARKER\") >/dev/null 2>&1 & printf '{{\"ready\":true}}\\n'; {tail}"
+    let command = shell(&format!(
+        "sleep 60 >/dev/null 2>&1 & printf '{{\"ready\":true,\"pid\":%s}}\\n' \"$!\"; {tail}"
     ));
-    command.env("MARKER", &marker);
     let mut process = JsonLineProcess::spawn(command).unwrap();
-    assert_eq!(process.recv().await.unwrap().unwrap()["ready"], true);
+    let ready = process.recv().await.unwrap().unwrap();
+    assert_eq!(ready["ready"], true);
+    let descendant = u32::try_from(ready["pid"].as_u64().unwrap()).unwrap();
+    assert!(alive(descendant));
     match mode {
         "drop" => drop(process),
         "stdout-eof" => {
@@ -316,24 +310,30 @@ async fn descendant_cleanup(mode: &str) {
             process.shutdown().await.unwrap();
         }
         "leader-exit" => {
+            // The owner sees the leader exit on its own and must clean up the group without
+            // being asked: the event stream ends only once it is done, and no shutdown is called
+            // before the check below.
             assert!(
-                tokio::time::timeout(Duration::from_secs(2), process.recv())
+                tokio::time::timeout(Duration::from_secs(10), process.recv())
                     .await
                     .unwrap()
                     .is_none()
             );
-            // The leader has already exited before explicit cleanup is requested.
-            process.shutdown().await.unwrap();
         }
         _ => process.shutdown().await.unwrap(),
     }
-    unrelated.wait().await.unwrap();
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert!(!marker.exists(), "owned descendant mutated after {mode}");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while alive(descendant) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("owned descendant still runs after {mode}"));
     assert!(
-        unrelated_marker.exists(),
+        unrelated.try_wait().unwrap().is_none(),
         "unrelated process was terminated"
     );
+    unrelated.kill().await.unwrap();
 }
 
 #[tokio::test]

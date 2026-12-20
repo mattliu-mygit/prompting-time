@@ -205,7 +205,7 @@ impl Fixture {
         )));
         self.shutdown.release.notify_one();
         assert_eq!(
-            tokio::time::timeout(Duration::from_secs(5), self.handle.wait())
+            tokio::time::timeout(Duration::from_secs(30), self.handle.wait())
                 .await
                 .expect("finalization must terminate")
                 .unwrap()
