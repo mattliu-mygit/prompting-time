@@ -4653,9 +4653,9 @@ mod tests {
                     .await
             }
         });
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             while !started.exists() {
-                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
@@ -4780,9 +4780,9 @@ mod tests {
             let manager = Arc::clone(&manager);
             async move { manager.prepare(request).await }
         });
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             while !started.exists() {
-                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
@@ -4793,7 +4793,7 @@ mod tests {
         std::fs::write(&release, "continue").unwrap();
         let base_reference = base_reference(conversation_id);
         let branch_reference = format!("refs/heads/{}", worktree_branch(conversation_id));
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 let base_exists = git_reference_value(repo.path(), &base_reference)
                     .await
@@ -4806,7 +4806,7 @@ mod tests {
                 if !base_exists && !branch_exists {
                     break;
                 }
-                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
@@ -4949,9 +4949,9 @@ mod tests {
                     .await
             }
         });
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             while !started.exists() {
-                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await

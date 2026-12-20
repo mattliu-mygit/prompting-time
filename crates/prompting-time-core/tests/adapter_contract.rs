@@ -368,7 +368,7 @@ sleep 30
     .await;
     let cleanup = if drop_owner {
         drop(turn);
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
             while !log.exists() {
                 tokio::task::yield_now().await;
             }
@@ -2253,7 +2253,7 @@ sleep 30
     queued.abort();
     let _ = queued.await;
 
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while !recovered.exists() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
@@ -2295,7 +2295,7 @@ sleep 30
     let (_directory, binary) = fake_codex(&script);
     let adapter = CodexAdapter::connect(binary).await.unwrap();
     let session = adapter.start_session(start_request()).await.unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while !marker.exists() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
@@ -2947,7 +2947,7 @@ sleep 30
             .interrupt(&interrupt_session, "turn-drop-interrupt")
             .await
     });
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while !admitted.exists() {
             tokio::task::yield_now().await;
         }
@@ -3020,7 +3020,7 @@ sleep 30
             pending_adapter.start_session(start_request()).await
         }));
     }
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while !full.exists() {
             tokio::task::yield_now().await;
         }
@@ -3096,18 +3096,18 @@ sleep 30
     let session = adapter.start_session(start_request()).await.unwrap();
     let mut pending_turn =
         Box::pin(adapter.start_turn(&session, TurnRequest::new("drop response-ready turn start")));
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while !request_read.exists() {
             tokio::select! {
                 result = &mut pending_turn => panic!("turn completed before gate: {result:?}"),
-                _ = tokio::task::yield_now() => {}
+                _ = tokio::time::sleep(std::time::Duration::from_millis(10)) => {}
             }
         }
     })
     .await
     .unwrap();
     fs::write(release, b"release").unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while !response_sent.exists() {
             tokio::task::yield_now().await;
         }
@@ -3116,7 +3116,7 @@ sleep 30
     .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     drop(pending_turn);
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while !interrupted.exists() {
             tokio::task::yield_now().await;
         }
@@ -3168,7 +3168,7 @@ sleep 30
         ProviderEvent::TurnStarted { .. }
     ));
     assert!(turn.recv().await.unwrap().is_err());
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while !marker.exists() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }

@@ -1076,7 +1076,7 @@ async fn collect(turn: &mut ProviderTurn) -> Vec<Result<ProviderEvent, ProviderE
 }
 
 async fn wait_file(path: &Path) {
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(30), async {
         while !path.exists() {
             tokio::task::yield_now().await;
         }

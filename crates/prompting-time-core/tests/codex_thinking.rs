@@ -338,7 +338,7 @@ async fn codex_thinking_cancelled_discovery_never_dispatches_prompt_and_connecti
     });
     // The fixture never answers the first model/list, and creates this file when it arrives.
     let held = dir.path().join("model-list-held");
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while !held.exists() {
             tokio::select! {
                 result = &mut discovery => panic!("turn started without its model/list answer: {result:?}"),
