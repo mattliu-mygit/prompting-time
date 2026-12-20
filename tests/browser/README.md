@@ -6,6 +6,11 @@ not included in the production entry point. Type-check it with
 `pnpm exec tsc --project tests/browser/tsconfig.json`. Use an installed Playwright CLI or
 the Codex Playwright wrapper; no browser test runner dependency is required.
 
+`pnpm check:browser` (`scripts/check-browser.js`) runs the measuring checks below in the
+installed Google Chrome: it serves this fixture, does the clicks each one needs, such as opening
+Chats · no folder or the inspector, and fails if any check throws. Its `knownFailures` names the
+checks that fail on main today and why. The keyboard and focus walkthroughs below stay manual.
+
 Start `pnpm dev` from the repository root. Run the following from
 `output/playwright/` to contain generated artifacts:
 

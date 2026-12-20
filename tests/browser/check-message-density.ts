@@ -5,17 +5,17 @@ export function measureMessageDensity() {
     if (!element) throw new Error(`Missing ${selector}`);
     return element;
   };
-  const user = required(".timeline-message.user");
-  const assistant = required(".timeline-message.assistant");
+  const user = required(".sc-message[data-role=\"user\"]");
+  const assistant = required(".sc-message[data-role=\"assistant\"]");
   const lifecycle = required(".timeline-activity.lifecycle");
-  const copy = required(".timeline-message.user button");
+  const copy = required(".sc-message[data-role=\"user\"] button");
   return {
     userHeight: user.getBoundingClientRect().height,
     assistantHeight: assistant.getBoundingClientRect().height,
     lifecycleHeight: lifecycle.getBoundingClientRect().height,
     transcriptHeight: required(".timeline-list").getBoundingClientRect().height,
-    messageFont: getComputedStyle(required(".timeline-message .pt-markdown")).fontSize,
-    messageLineHeight: getComputedStyle(required(".timeline-message .pt-markdown")).lineHeight,
+    messageFont: getComputedStyle(required(".sc-message .pt-markdown")).fontSize,
+    messageLineHeight: getComputedStyle(required(".sc-message .pt-markdown")).lineHeight,
     copyWidth: copy.getBoundingClientRect().width,
     copyHeight: copy.getBoundingClientRect().height,
     copyInHeader: user.querySelector("header")?.contains(copy) ?? false,

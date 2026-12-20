@@ -8,7 +8,7 @@ export function checkToolOperations() {
   const row = (sequence: number) => required(`[data-timeline-id="conversation-0-operation-${sequence}"]`);
   const running = row(5);
   const failed = row(6);
-  const message = getComputedStyle(required(".timeline-message .pt-markdown"));
+  const message = getComputedStyle(required(".sc-message .pt-markdown"));
   const visibleButtons = [running, failed].flatMap(element => [...element.querySelectorAll<HTMLButtonElement>("button")]);
   // Every control, Show details too, is a 30px target: Sigil's small control height.
   const usable = (element: HTMLButtonElement) => element.getBoundingClientRect().height >= 29.5;
