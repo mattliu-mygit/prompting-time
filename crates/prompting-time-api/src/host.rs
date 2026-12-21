@@ -169,8 +169,11 @@ impl Host {
     /// Waits for the requests changing conversations that are running to finish, then holds the
     /// next ones until the returned hold is dropped. Running turns keep going and keep writing to
     /// the database, which `WriteHold::checkpoint` allows for. Plugins' requests and execution
-    /// settings aren't held: plugins don't run in the cloud instance yet, and execution settings
-    /// live outside the data folder.
+    /// settings aren't held, and plugins keep running: a snapshot can catch a plugin's state file
+    /// halfway through a write unless the plugin writes it whole (a temporary file renamed into
+    /// place), and between two files it writes together. Pause plugins here if a restored plugin
+    /// is ever found with torn state. Replacing the instance stops them first (the server's
+    /// `Upkeep::replace`).
     pub async fn hold_writes(&self) -> WriteHold {
         WriteHold {
             _changes: self.handler.hold_changes().await,

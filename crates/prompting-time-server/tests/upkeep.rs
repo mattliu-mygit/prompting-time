@@ -8,9 +8,10 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use prompting_time_api::{
-    ConversationWorkspaceRequest, CreateConversationRequest, Host, HostOptions, Request,
-    RoutingProfile,
+    ConversationWorkspaceRequest, CreateConversationRequest, Host, HostOptions,
+    InstallPluginRequest, PluginSource, Request, RoutingProfile,
 };
+use prompting_time_core::plugins::PluginProcess;
 use prompting_time_server::upkeep::{
     Successor, Upkeep, listen_for_upgrades, request_upgrade, sandbox_started,
 };
@@ -67,7 +68,7 @@ impl Instance {
         let host = Arc::new(
             Host::start(HostOptions {
                 data_dir: folder.path().join("data"),
-                plugin_state_dir: None,
+                plugin_state_dir: Some(folder.path().join("state")),
                 plugin_withheld_variables: &[],
                 max_root_runs: 5,
                 codex_signed_in: Some(false),
@@ -222,6 +223,100 @@ async fn a_failed_replacement_keeps_the_instance_and_tries_again_next_period() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!held.is_finished());
     instance.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_replacement_stops_the_plugins_and_a_failed_one_starts_them_again() {
+    let instance = Instance::start().await;
+    let plugin = instance.path("plugin");
+    fs::create_dir_all(plugin.join("bin")).unwrap();
+    fs::write(
+        plugin.join("prompting-time-plugin.json"),
+        json!({
+            "manifest_version": 1,
+            "name": "fixture-agent",
+            "title": "Fixture agent",
+            "version": "0.1.0",
+            "description": "An invented background agent.",
+            "start": ["bin/run"],
+            "prerequisites": [],
+            "page": { "entry": "page/index.html", "protocol": 2 },
+            "settings": "settings.json",
+            "actions": []
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(plugin.join("settings.json"), "{}").unwrap();
+    let run = plugin.join("bin/run");
+    // Each start adds a line to `starts`; pt-cloud's stand-in reads whether one runs as it replaces.
+    fs::write(
+        &run,
+        format!(
+            "#!/bin/sh
+echo started >> '{}'
+exec sleep 600
+",
+            instance.path("starts").display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&run, fs::Permissions::from_mode(0o755)).unwrap();
+    let install = Request::InstallPlugin(InstallPluginRequest {
+        source: PluginSource::Folder {
+            path: plugin.display().to_string(),
+        },
+    });
+    instance
+        .host
+        .handler()
+        .handle(install, &|_| {})
+        .await
+        .unwrap();
+    let starts = || {
+        fs::read_to_string(instance.path("starts"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    instance.appears("starts").await;
+    assert!(plugin_runs(&instance.host).await);
+
+    fs::write(instance.path("failures"), "1").unwrap();
+    let upkeep = instance.upkeep(UNIX_EPOCH, Duration::from_secs(2));
+    assert!(
+        upkeep
+            .replace(&instance.host, "example/server:2")
+            .await
+            .is_err()
+    );
+    assert!(
+        plugin_runs(&instance.host).await,
+        "a failed replacement starts it again"
+    );
+    tokio::time::timeout(WAIT, async {
+        while starts() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the plugin started again");
+
+    upkeep
+        .replace(&instance.host, "example/server:2")
+        .await
+        .unwrap();
+    assert!(
+        !plugin_runs(&instance.host).await,
+        "the successor runs its own"
+    );
+    assert_eq!(starts(), 2);
+    instance.host.shutdown().await;
+}
+
+async fn plugin_runs(host: &Host) -> bool {
+    let plugins = host.handler().plugins().unwrap().list().await;
+    matches!(plugins[0].process, PluginProcess::Started { .. })
 }
 
 #[tokio::test]

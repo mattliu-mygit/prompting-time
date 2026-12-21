@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use prompting_time_api::{Host, WriteHold};
+use prompting_time_core::plugins::PluginProcess;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -139,10 +140,23 @@ impl Upkeep {
     ///
     /// Slack's socket closes first, and reopens after a failure: Slack hands each event to one of
     /// an app's open sockets, so an event this instance took after the snapshot would be lost to
-    /// the successor, which catches up on the DM from the snapshot instead.
+    /// the successor, which catches up on the DM from the snapshot instead. The plugins this
+    /// instance started stop first too, and start again after a failure: the successor starts its
+    /// own from the snapshot, and two copies would run the same rounds at once.
     pub async fn replace(&self, host: &Host, image: &str) -> Result<Replaced, String> {
         if let Some(slack) = &self.slack {
             slack.close().await;
+        }
+        let plugins = host.handler().plugins().ok();
+        let mut stopped = Vec::new();
+        if let Some(plugins) = plugins {
+            for plugin in plugins.list().await {
+                if matches!(plugin.process, PluginProcess::Started { .. })
+                    && plugins.stop(&plugin.manifest.name).await.is_ok()
+                {
+                    stopped.push(plugin.manifest.name);
+                }
+            }
         }
         let replaced = async {
             let mut hold = host.hold_writes().await;
@@ -153,8 +167,15 @@ impl Upkeep {
             Ok(Replaced { successor, hold })
         }
         .await;
-        if let (Err(_), Some(slack)) = (&replaced, &self.slack) {
-            slack.reopen();
+        if replaced.is_err() {
+            if let Some(slack) = &self.slack {
+                slack.reopen();
+            }
+            if let Some(plugins) = plugins {
+                for name in &stopped {
+                    let _ = plugins.start(name).await;
+                }
+            }
         }
         replaced
     }
