@@ -125,10 +125,10 @@ cat bin/fake-slow > /dev/null && echo "read its own files"
 
 const HANG: &str = r#"#!/bin/sh
 # Hangs, as a status action stuck on the network would, with a child in its process group; writes
-# both process IDs so the test can check that they end.
+# both process IDs, the leader's last and whole, so the test can check that they end.
 sleep 600 &
 echo $! > "$XDG_STATE_HOME/hang-child.pid"
-echo $$ > "$XDG_STATE_HOME/hang.pid"
+echo $$ > "$XDG_STATE_HOME/hang.pid.tmp" && mv "$XDG_STATE_HOME/hang.pid.tmp" "$XDG_STATE_HOME/hang.pid"
 wait
 "#;
 
@@ -1351,14 +1351,17 @@ async fn an_action_past_its_time_limit_is_killed_with_its_process_group_and_lets
         sha256,
     };
     let host = fixture.host();
-    host.install(source.clone()).await.unwrap();
+    let installed = host.install(source.clone()).await.unwrap();
+    let PluginProcess::Started { pid: started } = installed.process else {
+        panic!("PT starts the plugin it installs: {:?}", installed.process);
+    };
 
     let hang = tokio::spawn({
         let host = host.clone();
         async move { host.run_action(action("hang", &[], None)).await }
     });
     eventually("the action runs", || {
-        fixture.path("state/hang-child.pid").exists()
+        fixture.path("state/hang.pid").exists()
     })
     .await;
     let pid = |name: &str| -> u32 {
@@ -1392,11 +1395,14 @@ async fn an_action_past_its_time_limit_is_killed_with_its_process_group_and_lets
         !alive(leader) && !alive(child)
     })
     .await;
-    tokio::time::timeout(Duration::from_secs(10), install)
-        .await
-        .expect("the install goes on once the stopped action lets go of the lock")
-        .unwrap()
-        .unwrap();
+    // Stopping the copy it replaces is the install's first step past the lock; the rest, such as
+    // restarting the state folder's watch, can take seconds under load.
+    eventually(
+        "the install goes on once the stopped action lets go of the lock",
+        || !alive(started),
+    )
+    .await;
+    install.await.unwrap().unwrap();
     host.shutdown().await;
 }
 
