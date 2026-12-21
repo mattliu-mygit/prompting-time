@@ -1,8 +1,8 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/dom";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BridgeError } from "../bridge/api";
-import type { AppEvent, ConversationSummary, ListChildConversationsRequest, LoadConversationRequest, MenuBarCommand, PluginActionRequest, TimelineItem } from "../bridge/types";
+import { BridgeError, type Routed } from "../bridge/api";
+import type { AppEvent, ConversationPage, ConversationSummary, ListChildConversationsRequest, LoadConversationRequest, MenuBarCommand, PluginActionRequest, TimelineItem } from "../bridge/types";
 import { axeViolations, render, settle } from "../test/render";
 import { App } from "./App";
 import { createAppStore, type AppApi, type AppStore } from "./store";
@@ -73,7 +73,7 @@ describe("conversation hierarchy", () => {
           { id: "codex", installed: true, available: true, version: "1", diagnostic: null, capabilities: ["steering", "interruption"] },
           { id: "claude", installed: true, available: true, version: "2", diagnostic: null, capabilities: ["interruption"] },
         ] }),
-        listConversations: vi.fn().mockResolvedValue({ items: [root], nextCursor: null }),
+        listConversations: vi.fn().mockResolvedValue({ items: [root], nextCursor: null, cloud: "off" as const }),
         loadConversation: vi.fn(async ({ conversationId }: LoadConversationRequest) => {
           const node = nodes.find(item => item.id === conversationId);
           if (!node) throw new Error("Conversation unavailable");
@@ -89,7 +89,7 @@ describe("conversation hierarchy", () => {
         }),
       }),
       listChildConversations: vi.fn(async ({ parentId }: ListChildConversationsRequest) => ({
-        items: nodes.filter(node => node.parentId === parentId), nextCursor: null,
+        items: nodes.filter(node => node.parentId === parentId), nextCursor: null, cloud: "off" as const,
       })),
       loadConversationPath: vi.fn(async ({ conversationId }: LoadConversationRequest) => ({
         items: nodes.slice(0, nodes.findIndex(node => node.id === conversationId) + 1),
@@ -144,7 +144,7 @@ describe("All work and ⌘J", () => {
     const first = createdConversation({ id: "first", title: "Evaluation rows", provider: "codex", runStatus: "waiting", rollupStatus: "needsAttention", currentRunId: "run-first" });
     const working = createdConversation({ id: "working", title: "Parser cleanup", provider: "claude", runStatus: "running", rollupStatus: "active", currentRunId: "run-working" });
     const second = createdConversation({ id: "second", title: "Tag names", projectRoot: "/tmp/other", provider: "codex", runStatus: "running", rollupStatus: "needsAttention", currentRunId: "run-second" });
-    return createApi({ listConversations: vi.fn().mockResolvedValue({ items: [working, first, second], nextCursor: null }) });
+    return createApi({ listConversations: vi.fn().mockResolvedValue({ items: [working, first, second], nextCursor: null, cloud: "off" as const }) });
   };
 
   it("lists roots waiting on you first under Needs you, then by project", async () => {
@@ -239,7 +239,7 @@ describe("All work and ⌘J", () => {
     const waiting = (newestPendingApprovalId: string) => createdConversation({
       id: "first", title: "Evaluation rows", provider: "codex", runStatus: "waiting", rollupStatus: "needsAttention", currentRunId: "run-first", newestPendingApprovalId,
     });
-    const list = vi.fn().mockResolvedValue({ items: [waiting("approval-1")], nextCursor: null });
+    const list = vi.fn().mockResolvedValue({ items: [waiting("approval-1")], nextCursor: null, cloud: "off" as const });
     const api = createApi({ listConversations: list, loadConversation: vi.fn().mockResolvedValue(waiting("approval-2")) });
     const { store } = renderApp(api);
     const needsYou = await screen.findByRole("tree", { name: "Needs you" });
@@ -258,7 +258,7 @@ describe("All work and ⌘J", () => {
   it("forgets a hidden chat once it no longer waits, so it shows the next time it waits", async () => {
     window.localStorage.setItem("prompting-time.needs-you-hidden", JSON.stringify([{ key: "first", plugin: null, version: "" }, { key: "gone", plugin: null, version: "" }]));
     const answered = createdConversation({ id: "first", title: "Evaluation rows", provider: "codex", runStatus: "completed", rollupStatus: "completed", currentRunId: "run-first" });
-    renderApp(createApi({ listConversations: vi.fn().mockResolvedValue({ items: [answered], nextCursor: null }) }));
+    renderApp(createApi({ listConversations: vi.fn().mockResolvedValue({ items: [answered], nextCursor: null, cloud: "off" as const }) }));
     await screen.findByRole("treeitem", { name: /^Evaluation rows/ });
     // A chat Prompting Time hasn't loaded can't be checked, so it stays hidden.
     await waitFor(() => expect(JSON.parse(window.localStorage.getItem("prompting-time.needs-you-hidden")!)).toEqual([{ key: "gone", plugin: null, version: "" }]));
@@ -266,7 +266,7 @@ describe("All work and ⌘J", () => {
 
   it("drops the Nothing needs you line while something needs you, and while the status filter hides what does", async () => {
     const waiting = createdConversation({ id: "first", title: "Evaluation rows", provider: "codex", runStatus: "waiting", rollupStatus: "needsAttention", currentRunId: "run-first" });
-    const { store } = renderApp(createApi({ listConversations: vi.fn().mockResolvedValue({ items: [waiting], nextCursor: null }) }));
+    const { store } = renderApp(createApi({ listConversations: vi.fn().mockResolvedValue({ items: [waiting], nextCursor: null, cloud: "off" as const }) }));
     await screen.findByRole("tree", { name: "Needs you" });
     expect(screen.queryByText("Nothing needs you")).toBeNull();
     store.setStatusFilter("completed");
@@ -343,15 +343,15 @@ describe("Whooper's reviews as status format 2 items", () => {
 
 describe("archived chats", () => {
   const archived = [
-    { id: "old-1", title: "Old refactor", projectRoot: "/projects/compiler", worktreeRemoved: false, worktreeKeptReason: "untracked files" },
-    { id: "old-2", title: "Gone worktree", projectRoot: "/projects/renderer", worktreeRemoved: true, worktreeKeptReason: null },
+    { instance: "local" as const, id: "old-1", title: "Old refactor", projectRoot: "/projects/compiler", worktreeRemoved: false, worktreeKeptReason: "untracked files" },
+    { instance: "local" as const, id: "old-2", title: "Gone worktree", projectRoot: "/projects/renderer", worktreeRemoved: true, worktreeKeptReason: null },
   ];
   /** An API whose archived list is `items`, whose loadConversation also finds the restored chats. */
   function archivedApi(overrides: Partial<AppApi> = {}) {
     const base = createApi();
     return createApi({
       listArchivedConversations: vi.fn().mockResolvedValue({ items: archived, nextCursor: null }),
-      loadConversation: vi.fn(async (request: LoadConversationRequest) => {
+      loadConversation: vi.fn(async (request: Routed<LoadConversationRequest>) => {
         const chat = archived.find(({ id }) => id === request.conversationId);
         return chat ? createdConversation({ id: chat.id, title: chat.title, projectRoot: chat.projectRoot }) : base.loadConversation(request);
       }),
@@ -373,7 +373,7 @@ describe("archived chats", () => {
 
     click(within(list).getByRole("button", { name: "Restore Gone worktree" }));
     await waitFor(() => expect(document.querySelector(".app-notice")).toHaveTextContent("Restored Gone worktree. Its worktree was removed while it was archived, so Prompting Time rebuilt it at the commit it started from."));
-    expect(restoreConversation).toHaveBeenCalledWith({ conversationId: "old-2" });
+    expect(restoreConversation).toHaveBeenCalledWith({ instance: "local", conversationId: "old-2" });
     expect(selectedRow()).toMatch(/^Gone worktree/);
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Gone worktree");
     expect(screen.getByRole("button", { name: "Archived · 1" })).toBeInTheDocument();
@@ -434,7 +434,7 @@ describe("archived chats", () => {
     click(await screen.findByRole("button", { name: "Archived · 1+" }));
     click(screen.getByRole("button", { name: "Load more archived chats" }));
     expect(await screen.findByRole("button", { name: "Archived · 2" })).toBeInTheDocument();
-    expect(listArchivedConversations).toHaveBeenLastCalledWith({ cursor: "next", limit: 50 });
+    expect(listArchivedConversations).toHaveBeenLastCalledWith({ instance: "local", cursor: "next", limit: 50 });
     expect(screen.queryByRole("button", { name: "Load more archived chats" })).not.toBeInTheDocument();
   });
 });
@@ -571,7 +571,7 @@ describe("the Plugins section", () => {
   it("names how many chats wait on you on the rail", async () => {
     const waiting = createdConversation({ id: "first", title: "Evaluation rows", provider: "codex", runStatus: "waiting", rollupStatus: "needsAttention", currentRunId: "run-first" });
     const { api } = agentsApi();
-    api.listConversations = vi.fn().mockResolvedValue({ items: [waiting], nextCursor: null });
+    api.listConversations = vi.fn().mockResolvedValue({ items: [waiting], nextCursor: null, cloud: "off" as const });
     renderApp(api);
     click(within(await screen.findByRole("region", { name: "Plugins" })).getByRole("button", { name: "Whooper" }));
     expect(screen.getByRole("button", { name: "All work · 1 waiting on you" })).toBeInTheDocument();
@@ -1045,7 +1045,7 @@ describe("status format 2", () => {
 
   it("filters Needs you to the chats or one plugin, remembered on this device, with Command-J and search keeping to the filter", async () => {
     const chat = createdConversation({ id: "first", title: "Evaluation rows", provider: "codex", runStatus: "waiting", rollupStatus: "needsAttention", currentRunId: "run-first" });
-    const conversations = { listConversations: vi.fn().mockResolvedValue({ items: [chat], nextCursor: null }) };
+    const conversations = { listConversations: vi.fn().mockResolvedValue({ items: [chat], nextCursor: null, cloud: "off" as const }) };
     const { api } = v2Api(undefined, conversations);
     const { store, unmount } = renderApp(api);
     await screen.findByRole("treeitem", { name: /^Codex is signed out/ });
@@ -1435,7 +1435,7 @@ describe("status format 2", () => {
     it("stays while the plugin's status can't be read, though a chat waits on you", async () => {
       const state: State = { items: [failed, review, running] };
       const chat = createdConversation({ id: "first", title: "Evaluation rows", provider: "codex", runStatus: "waiting", rollupStatus: "needsAttention", currentRunId: "run-first" });
-      const { api, emit } = changingApi(state, { listConversations: vi.fn().mockResolvedValue({ items: [chat], nextCursor: null }) });
+      const { api, emit } = changingApi(state, { listConversations: vi.fn().mockResolvedValue({ items: [chat], nextCursor: null, cloud: "off" as const }) });
       renderApp(api);
       const page = await openPage(/^Tighten upload retries/);
       state.broken = true;
@@ -1615,7 +1615,7 @@ describe("command palette", () => {
     createdConversation({ id: "a", title: "Alpha", projectRoot: "/projects/compiler" }),
     createdConversation({ id: "b", title: "Beta", projectRoot: "/projects/renderer" }),
   ]) {
-    const api = createApi({ listConversations: vi.fn().mockResolvedValue({ items, nextCursor: null }) });
+    const api = createApi({ listConversations: vi.fn().mockResolvedValue({ items, nextCursor: null, cloud: "off" as const }) });
     const view = renderApp(api);
     await screen.findByRole("treeitem", { name: /Alpha/ });
     return view;
@@ -1699,12 +1699,12 @@ describe("command palette", () => {
   });
 
   it("does not open while the workspace is loading", async () => {
-    let finish!: (value: { items: ConversationSummary[]; nextCursor: null }) => void;
-    renderApp(createApi({ listConversations: vi.fn(() => new Promise<{ items: ConversationSummary[]; nextCursor: null }>((resolve) => { finish = resolve; })) }));
+    let finish!: (value: ConversationPage) => void;
+    renderApp(createApi({ listConversations: vi.fn(() => new Promise<ConversationPage>((resolve) => { finish = resolve; })) }));
     press("k");
     await settle();
     expect(screen.queryByRole("combobox", { name: "Search conversations, work, and commands" })).not.toBeInTheDocument();
-    finish({ items: [createdConversation({ id: "a", title: "Alpha" })], nextCursor: null });
+    finish({ items: [createdConversation({ id: "a", title: "Alpha" })], nextCursor: null, cloud: "off" as const });
     await screen.findByRole("treeitem", { name: /Alpha/ });
     press("k");
     expect(await combobox()).toBeVisible();
@@ -1729,7 +1729,7 @@ describe("App", () => {
   it("says what is queued under the search, and opens the chat that holds it", async () => {
     const queued = (id: string, title: string) => createdConversation({ id, title, provider: "codex", runStatus: "queued", rollupStatus: "active", currentRunId: `run-${id}` });
     const idle = createdConversation({ id: "idle", title: "Idle chat", provider: "codex", runStatus: "completed", rollupStatus: "completed", currentRunId: "run-idle" });
-    const { store } = renderApp(createApi({ listConversations: vi.fn().mockResolvedValue({ items: [idle, queued("q1", "First queued"), queued("q2", "Second queued")], nextCursor: null }) }));
+    const { store } = renderApp(createApi({ listConversations: vi.fn().mockResolvedValue({ items: [idle, queued("q1", "First queued"), queued("q2", "Second queued")], nextCursor: null, cloud: "off" as const }) }));
     await screen.findByRole("treeitem", { name: /Idle chat/ });
     expect(store.getSnapshot().selectedConversationId).toBe("idle");
     const label = screen.getByRole("button", { name: "2 messages queued" });
@@ -1779,7 +1779,7 @@ describe("App", () => {
     const api = createApi();
     const other = createdConversation({ id: "c2", title: "Other conversation" });
     const initial = await api.listConversations({ cursor: null, limit: 40 });
-    api.listConversations = vi.fn().mockResolvedValue({ items: [...initial.items, other], nextCursor: null });
+    api.listConversations = vi.fn().mockResolvedValue({ items: [...initial.items, other], nextCursor: null, cloud: "off" as const });
     const { store } = renderApp(api);
     await screen.findByRole("treeitem", { name: /Auth refactor/ });
     expect(screen.getByRole("button", { name: "Show inspector" })).toHaveAttribute("aria-expanded", "false");
@@ -1798,7 +1798,7 @@ describe("App", () => {
   });
 
   it("shows a recoverable synchronization error", async () => {
-    renderApp(createApi({ listConversations: vi.fn().mockRejectedValueOnce(new Error("Bridge disconnected")).mockResolvedValue({ items: [], nextCursor: null }) }));
+    renderApp(createApi({ listConversations: vi.fn().mockRejectedValueOnce(new Error("Bridge disconnected")).mockResolvedValue({ items: [], nextCursor: null, cloud: "off" as const }) }));
     expect(await screen.findByText("Bridge disconnected")).toBeVisible();
     click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("No conversation selected")).toBeVisible();
@@ -1812,7 +1812,7 @@ describe("App", () => {
       }).mockResolvedValue({ providers: [] }),
       listConversations: vi.fn()
         .mockRejectedValueOnce(new BridgeError("startup-unavailable", "Application services are unavailable.", null))
-        .mockResolvedValue({ items: [], nextCursor: null }),
+        .mockResolvedValue({ items: [], nextCursor: null, cloud: "off" as const }),
     }));
     expect(await screen.findByText("Application services are unavailable.")).toBeVisible();
     expect(screen.getByText("Cannot open database")).toBeVisible();
@@ -1867,7 +1867,7 @@ describe("composer and drafts", () => {
   async function openDrafts(overrides: Partial<AppApi> = {}) {
     const conversations = [createdConversation({ id: "a", title: "Draft A" }), createdConversation({ id: "b", title: "Draft B" })];
     const api = createApi({
-      listConversations: vi.fn().mockResolvedValue({ items: conversations, nextCursor: null }),
+      listConversations: vi.fn().mockResolvedValue({ items: conversations, nextCursor: null, cloud: "off" as const }),
       loadConversation: vi.fn(async ({ conversationId }) => conversations.find(({ id }) => id === conversationId)!),
       ...overrides,
     });
@@ -1955,7 +1955,7 @@ describe("composer and drafts", () => {
     const api = createApi({ getBootstrap: vi.fn().mockResolvedValue({ providers: [
       { id: "codex", installed: true, available: true, version: "1", diagnostic: null, capabilities: ["interruption"] },
       { id: "claude", installed: true, available: true, version: "2", diagnostic: null, capabilities: ["interruption"] },
-    ] }), listConversations: vi.fn().mockResolvedValue({ items: [createdConversation({ id: "c1", title: "Auth refactor", hasChildren: true })], nextCursor: null }) });
+    ] }), listConversations: vi.fn().mockResolvedValue({ items: [createdConversation({ id: "c1", title: "Auth refactor", hasChildren: true })], nextCursor: null, cloud: "off" as const }) });
     const { store } = renderApp(api);
     const draft = "    indented code\n\nKeep **parent draft**\n";
     input(await screen.findByRole("textbox", { name: "Message" }), draft);
@@ -1989,7 +1989,7 @@ describe("composer and drafts", () => {
     expect(api.interruptRun).not.toHaveBeenCalled();
     fireEvent.keyDown(message, { key: "Escape" });
     flush();
-    await waitFor(() => expect(api.interruptRun).toHaveBeenCalledExactlyOnceWith({ conversationId: "c1", runId: "run-1" }));
+    await waitFor(() => expect(api.interruptRun).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "c1", runId: "run-1" }));
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   });
 
@@ -2039,12 +2039,13 @@ describe("creating and archiving", () => {
   }
 
   it("chooses a Git folder and creates an empty Best fit conversation from an empty install", async () => {
-    const { api, dialog, choose, store } = await openChooser({ listConversations: vi.fn().mockResolvedValue({ items: [], nextCursor: null }) });
+    const { api, dialog, choose, store } = await openChooser({ listConversations: vi.fn().mockResolvedValue({ items: [], nextCursor: null, cloud: "off" as const }) });
     expect(choose).toHaveFocus();
     expect(within(dialog).queryByLabelText("Title")).not.toBeInTheDocument();
     expect(dialog).toHaveAccessibleDescription("Where should the agent work?");
     click(choose);
     await waitFor(() => expect(api.createConversation).toHaveBeenCalledWith({
+      instance: "local",
       title: "synthetic-project", objective: "", constraints: [],
       workspace: { kind: "isolated", path: "/tmp/synthetic-project" }, routingProfile: "bestFit",
     }));
@@ -2061,7 +2062,7 @@ describe("creating and archiving", () => {
       createdConversation({ id: "c", title: "Gamma", projectRoot: "/projects/compiler" }),
       createdConversation({ id: "d", title: "Delta", projectRoot: null }),
     ];
-    const { api, dialog } = await openChooser({ listConversations: vi.fn().mockResolvedValue({ items, nextCursor: null }), inspectProject: vi.fn().mockResolvedValue({ isGit: true }) });
+    const { api, dialog } = await openChooser({ listConversations: vi.fn().mockResolvedValue({ items, nextCursor: null, cloud: "off" as const }), inspectProject: vi.fn().mockResolvedValue({ isGit: true }) });
     expect(within(dialog).getAllByRole("button").map((button) => button.textContent)).toEqual([
       "compiler/projects/compiler", "renderer/projects/renderer", "Another folder…", "No folder· for questions that don't need code", "Advanced", "Cancel",
     ]);
@@ -2069,6 +2070,7 @@ describe("creating and archiving", () => {
     expect(within(dialog).queryByLabelText("In a Git folder, work in")).not.toBeInTheDocument();
     click(within(dialog).getByRole("button", { name: /^renderer/ }));
     await waitFor(() => expect(api.createConversation).toHaveBeenCalledWith({
+      instance: "local",
       title: "renderer", objective: "", constraints: [], workspace: { kind: "isolated", path: "/projects/renderer" }, routingProfile: "bestFit",
     }));
     expect(api.pickProjectDirectory).not.toHaveBeenCalled();
@@ -2124,19 +2126,39 @@ describe("creating and archiving", () => {
     await waitFor(() => expect(api.createConversation).toHaveBeenCalledWith(expect.objectContaining({ title })));
   });
 
+  it("starts a chat on the cloud when Run tasks in the cloud is on, with no folder to pick there", async () => {
+    window.localStorage.setItem("prompting-time.run-in-cloud", "true");
+    const createConversation = vi.fn(async () => createdConversation({ id: "new-1", instance: "cloud" }));
+    renderApp(createApi({ listConversations: vi.fn().mockResolvedValue({ items: [], nextCursor: null, cloud: "connected" as const }), createConversation }));
+    click(await screen.findByRole("button", { name: "New chat" }));
+    const dialog = screen.getByRole("dialog", { name: "New chat" });
+    const where = within(dialog).getByRole("combobox", { name: "Where it runs" });
+    expect(where).toHaveValue("cloud");
+    expect(within(dialog).queryByRole("button", { name: "Another folder…" })).not.toBeInTheDocument();
+    click(within(dialog).getByRole("button", { name: /^No folder/ }));
+    await waitFor(() => expect(createConversation).toHaveBeenCalledWith(expect.objectContaining({ instance: "cloud", workspace: { kind: "projectless" } })));
+  });
+
+  it("asks nowhere about the cloud while none is set up", async () => {
+    window.localStorage.setItem("prompting-time.run-in-cloud", "true");
+    const { dialog } = await openChooser();
+    expect(within(dialog).queryByRole("combobox", { name: "Where it runs" })).not.toBeInTheDocument();
+    click(within(dialog).getByRole("button", { name: /^No folder/ }));
+  });
+
   it("creates without a folder and sends only the ordinary first message", async () => {
     const submitMessage = vi.fn().mockResolvedValue({});
     const { api, dialog } = await openChooser({ submitMessage });
     click(within(dialog).getByRole("button", { name: /^No folder/ }));
     await waitFor(() => expect(dialog).not.toBeInTheDocument());
-    expect(api.createConversation).toHaveBeenCalledWith({ title: "New chat", objective: "", constraints: [], workspace: { kind: "projectless" }, routingProfile: "bestFit" });
+    expect(api.createConversation).toHaveBeenCalledWith({ instance: "local", title: "New chat", objective: "", constraints: [], workspace: { kind: "projectless" }, routingProfile: "bestFit" });
     expect(api.pickProjectDirectory).not.toHaveBeenCalled();
     expect(api.inspectProject).not.toHaveBeenCalled();
     fireEvent.input(await screen.findByRole("textbox", { name: "Message" }), { target: { value: "Explain the synthetic project" } });
     flush();
     click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(submitMessage).toHaveBeenCalledWith({
-      conversationId: "new-1", text: "Explain the synthetic project", providerOverride: null, commandId: expect.any(String),
+      instance: "local", conversationId: "new-1", text: "Explain the synthetic project", providerOverride: null, commandId: expect.any(String),
       thinking: { kind: "auto" }, contextBudget: { kind: "tokens", tokens: 300000 },
     }));
   });
@@ -2238,7 +2260,7 @@ describe("creating and archiving", () => {
 
   it("keeps an existing conversation's Balanced routing after creating a Best fit one", async () => {
     const saved = createdConversation({ id: "saved", title: "Saved Balanced", routingProfile: "balanced" });
-    const { store, dialog } = await openChooser({ listConversations: vi.fn().mockResolvedValue({ items: [saved], nextCursor: null }) });
+    const { store, dialog } = await openChooser({ listConversations: vi.fn().mockResolvedValue({ items: [saved], nextCursor: null, cloud: "off" as const }) });
     click(within(dialog).getByRole("button", { name: /^No folder/ }));
     await waitFor(() => expect(dialog).not.toBeInTheDocument());
     expect(store.getSnapshot().conversationsById.saved!.routingProfile).toBe("balanced");
@@ -2257,7 +2279,7 @@ describe("creating and archiving", () => {
     expect(document.querySelector(".command-center")).toHaveAttribute("inert");
     expect(archiveConversation).not.toHaveBeenCalled();
     click(within(dialog).getByRole("button", { name: "Confirm archive" }));
-    await waitFor(() => expect(archiveConversation).toHaveBeenCalledWith({ conversationId: "c1" }));
+    await waitFor(() => expect(archiveConversation).toHaveBeenCalledWith({ instance: "local", conversationId: "c1" }));
     expect(await screen.findByText("No conversation selected")).toBeVisible();
   });
 
@@ -2326,7 +2348,7 @@ describe("palette and the composer", () => {
     createdConversation({ id: "a", title: "Alpha", projectRoot: "/projects/compiler" }),
     createdConversation({ id: "b", title: "Beta", projectRoot: "/projects/renderer" }),
   ]) {
-    const view = renderApp(createApi({ listConversations: vi.fn().mockResolvedValue({ items, nextCursor: null }) }));
+    const view = renderApp(createApi({ listConversations: vi.fn().mockResolvedValue({ items, nextCursor: null, cloud: "off" as const }) }));
     await screen.findByRole("button", { name: "New chat" });
     return view;
   }
@@ -2401,7 +2423,7 @@ describe("palette and the composer", () => {
 
 function createdConversation(overrides: Partial<ConversationSummary> = {}): ConversationSummary {
   return {
-    contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null, thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
+    instance: "local", updatedAt: "0", contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null, thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
     id: "new-1", title: "synthetic-project", routingProfile: "bestFit", workspaceId: "w-1",
     parentId: null, hasChildren: false, summary: null,
     capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, canRebuildWorktree: false, unavailableReason: null },
@@ -2442,9 +2464,9 @@ function createApi(overrides: Partial<AppApi> = {}): AppApi {
         },
       ],
     }),
-    listConversations: vi.fn().mockResolvedValue({ items: [root], nextCursor: null }),
+    listConversations: vi.fn().mockResolvedValue({ items: [root], nextCursor: null, cloud: "off" as const }),
     loadConversation: vi.fn(async ({ conversationId }) => conversationId === child.id ? child : root),
-    listChildConversations: vi.fn(async ({ parentId }) => ({ items: parentId === root.id ? [child] : [], nextCursor: null })),
+    listChildConversations: vi.fn(async ({ parentId }) => ({ items: parentId === root.id ? [child] : [], nextCursor: null, cloud: "off" as const })),
     loadConversationPath: vi.fn(async ({ conversationId }) => ({
       items: conversationId === child.id ? [root, child] : [root], truncated: false, ownerConversationId: root.id,
     })),

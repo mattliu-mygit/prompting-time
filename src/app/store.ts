@@ -1,5 +1,6 @@
 import { createSignal, onSettled, type Accessor } from "solid-js";
 import { PLUGIN_ACTION_OUTPUT_LIMIT } from "../bridge/types";
+import type { Routed } from "../bridge/api";
 import type {
   ArchivedConversationPage,
   ConversationPath,
@@ -9,11 +10,13 @@ import type {
   ApprovalPage,
   ApprovalQuestionPage,
   BootstrapSnapshot,
+  CloudStatus,
   ConversationPage,
   ConversationSummary,
   CreateConversationRequest,
   EventDetailSnapshot,
   InspectorSnapshot,
+  Instance,
   ProviderId,
   RunAuditDetailSnapshot,
   RunAuditPage,
@@ -65,32 +68,32 @@ export type StatusFilter = "all" | EffectiveStatus;
 export type AppApi = {
   getBootstrap(): Promise<BootstrapSnapshot>;
   listConversations(request: { cursor: string | null; limit: number }): Promise<ConversationPage>;
-  loadConversation(request: { conversationId: string }): Promise<ConversationSummary>;
-  listChildConversations(request: { parentId: string; cursor: string | null; limit: number }): Promise<ConversationPage>;
-  loadConversationPath(request: { conversationId: string }): Promise<ConversationPath>;
+  loadConversation(request: Routed<{ conversationId: string }>): Promise<ConversationSummary>;
+  listChildConversations(request: Routed<{ parentId: string; cursor: string | null; limit: number }>): Promise<ConversationPage>;
+  loadConversationPath(request: Routed<{ conversationId: string }>): Promise<ConversationPath>;
   listenToAppEvents(handler: (event: AppEvent) => void): Promise<() => void>;
-  loadTimeline(request: { conversationId: string; cursor: string | null; limit: number }): Promise<TimelinePage>;
-  loadDiagnostics(request: { conversationId: string; cursor: string | null; limit: number }): Promise<DiagnosticsPage>;
-  loadEventDetail(request: { eventId: string }): Promise<EventDetailSnapshot>;
-  loadApprovals(request: { conversationId: string; cursor: string | null; limit: number; kind: "pending" | "history" }): Promise<ApprovalPage>;
-  loadApprovalDetail(request: { approvalId: string }): Promise<ApprovalDetailSnapshot>;
-  loadApprovalQuestions(request: { approvalId: string; cursor: string | null; limit: number }): Promise<ApprovalQuestionPage>;
-  submitMessage(request: { conversationId: string; text: string; providerOverride: ProviderId | null; commandId: string; thinking: ThinkingPreference; contextBudget: ContextBudget }): Promise<SubmissionSnapshot>;
-  setThinkingPreference(request: { conversationId: string; preference: ThinkingPreference }): Promise<void>;
-  setContextBudget(request: { conversationId: string; preference: ContextBudget }): Promise<void>;
-  steerRun(request: { conversationId: string; runId: string; text: string }): Promise<void>;
-  respondToApproval(request: RespondToApprovalRequest): Promise<void>;
-  interruptRun(request: { conversationId: string; runId: string }): Promise<void>;
-  inspectWorkspace(request: { conversationId: string }): Promise<InspectorSnapshot>;
+  loadTimeline(request: Routed<{ conversationId: string; cursor: string | null; limit: number }>): Promise<TimelinePage>;
+  loadDiagnostics(request: Routed<{ conversationId: string; cursor: string | null; limit: number }>): Promise<DiagnosticsPage>;
+  loadEventDetail(request: Routed<{ eventId: string }>): Promise<EventDetailSnapshot>;
+  loadApprovals(request: Routed<{ conversationId: string; cursor: string | null; limit: number; kind: "pending" | "history" }>): Promise<ApprovalPage>;
+  loadApprovalDetail(request: Routed<{ approvalId: string }>): Promise<ApprovalDetailSnapshot>;
+  loadApprovalQuestions(request: Routed<{ approvalId: string; cursor: string | null; limit: number }>): Promise<ApprovalQuestionPage>;
+  submitMessage(request: Routed<{ conversationId: string; text: string; providerOverride: ProviderId | null; commandId: string; thinking: ThinkingPreference; contextBudget: ContextBudget }>): Promise<SubmissionSnapshot>;
+  setThinkingPreference(request: Routed<{ conversationId: string; preference: ThinkingPreference }>): Promise<void>;
+  setContextBudget(request: Routed<{ conversationId: string; preference: ContextBudget }>): Promise<void>;
+  steerRun(request: Routed<{ conversationId: string; runId: string; text: string }>): Promise<void>;
+  respondToApproval(request: Routed<RespondToApprovalRequest>): Promise<void>;
+  interruptRun(request: Routed<{ conversationId: string; runId: string }>): Promise<void>;
+  inspectWorkspace(request: Routed<{ conversationId: string }>): Promise<InspectorSnapshot>;
   inspectProject(request: { path: string }): Promise<ProjectPathSnapshot>;
   pickProjectDirectory(): Promise<string | null>;
-  createConversation(request: CreateConversationRequest): Promise<ConversationSummary>;
-  archiveConversation(request: { conversationId: string }): Promise<void>;
-  listArchivedConversations(request: { cursor: string | null; limit: number }): Promise<ArchivedConversationPage>;
-  restoreConversation(request: { conversationId: string }): Promise<RestoredConversation>;
-  rebuildWorktree(request: { conversationId: string }): Promise<RestoredWorktree>;
-  listRunAudits(request: { conversationId: string; cursor: string | null; limit: number }): Promise<RunAuditPage>;
-  loadRunAudit(request: { conversationId: string; runId: string }): Promise<RunAuditDetailSnapshot>;
+  createConversation(request: Routed<CreateConversationRequest>): Promise<ConversationSummary>;
+  archiveConversation(request: Routed<{ conversationId: string }>): Promise<void>;
+  listArchivedConversations(request: Routed<{ cursor: string | null; limit: number }>): Promise<ArchivedConversationPage>;
+  restoreConversation(request: Routed<{ conversationId: string }>): Promise<RestoredConversation>;
+  rebuildWorktree(request: Routed<{ conversationId: string }>): Promise<RestoredWorktree>;
+  listRunAudits(request: Routed<{ conversationId: string; cursor: string | null; limit: number }>): Promise<RunAuditPage>;
+  loadRunAudit(request: Routed<{ conversationId: string; runId: string }>): Promise<RunAuditDetailSnapshot>;
   listPlugins(): Promise<PluginSnapshot[]>;
   installPlugin(request: InstallPluginRequest): Promise<PluginSnapshot>;
   /** Runs a plugin's action; `onProgress` gets each step the action reports while it runs, such as "Committing fix 2 of 4". */
@@ -115,7 +118,10 @@ export type AppApi = {
   pickProviderArchive(): Promise<string | null>;
 };
 
-export type ConversationActions = Pick<
+/** `AppApi`'s calls without `instance`, which the store fills in from the conversation they name. */
+type Unrouted<T> = { [K in keyof T]: T[K] extends (request: Routed<infer R>) => infer O ? (request: R) => O : T[K] };
+
+export type ConversationActions = Unrouted<Pick<
   AppApi,
   | "loadTimeline"
   | "loadDiagnostics"
@@ -128,9 +134,9 @@ export type ConversationActions = Pick<
   | "respondToApproval"
   | "interruptRun"
   | "inspectWorkspace"
->;
+>>;
 
-export type AppActions = ConversationActions & Pick<AppApi, "listRunAudits" | "loadRunAudit">;
+export type AppActions = ConversationActions & Unrouted<Pick<AppApi, "listRunAudits" | "loadRunAudit">>;
 
 /** What a plugin's screens run: its actions, saving its settings, opening a URL or file its page may open, and starting it for its page. */
 export type PluginActions = Pick<AppApi, "pluginRequest" | "savePluginSettings" | "openUrl" | "openPluginFile" | "startPlugin">;
@@ -189,6 +195,8 @@ export type AppSnapshot = Readonly<{
   selectedConversationId: string | null;
   statusFilter: StatusFilter;
   lastSequence: string | null;
+  /** Whether the last list of chats included the cloud instance's, as the shell reported it. */
+  cloud: CloudStatus;
   conversationVersions: Readonly<Record<string, number>>;
   draftsById: Readonly<Record<string, Readonly<{ text: string }>>>;
   composerViewsById: Readonly<Record<string, ComposerView>>;
@@ -206,12 +214,13 @@ export type AppStore = {
   dispose(): void;
   loadChildPage(parentId: string, restart?: boolean): Promise<void>;
   toggleConversation(conversationId: string): void;
-  createConversation(request: CreateConversationRequest): Promise<void>;
+  /** Creates the chat on the instance the request names, where it runs. */
+  createConversation(request: Routed<CreateConversationRequest>): Promise<void>;
   archiveConversation(conversationId: string): Promise<void>;
-  /** A page of archived chats, most recently archived first. */
+  /** A page of archived chats, most recently archived first: the Mac's, then the cloud instance's while it is connected. */
   listArchivedConversations(cursor: string | null): Promise<ArchivedConversationPage>;
   /** Puts an archived chat back in the list, at its top, and says whether its worktree was removed while it was archived. */
-  restoreConversation(conversationId: string): Promise<RestoredConversation>;
+  restoreConversation(conversationId: string, instance: Instance): Promise<RestoredConversation>;
   /** Tries again to rebuild a restored chat's worktree, as the read-only composer's Try again does, then reads the chat again. */
   rebuildWorktree(conversationId: string): Promise<RestoredWorktree>;
   inspectProject(path: string): Promise<ProjectPathSnapshot>;
@@ -261,6 +270,7 @@ const emptySnapshot: AppSnapshot = freezeSnapshot({
   selectedConversationId: null,
   statusFilter: "all",
   lastSequence: null,
+  cloud: "off",
   conversationVersions: {},
   draftsById: {},
   composerViewsById: {},
@@ -283,7 +293,8 @@ export function createAppStore(api: AppApi): AppStore {
   let targetedRefreshScheduled = false;
   let targetedRefreshPromise: Promise<void> | null = null;
   const targetedConversationVersions = new Map<string, number>();
-  const pendingConversationRefreshes = new Set<string>();
+  // The chats to read again, each with the instance that owns it.
+  const pendingConversationRefreshes = new Map<string, Instance>();
   let childLoadPromise: Promise<void> | null = null;
   const pendingChildLoads = new Map<string, boolean>();
   const childGenerations = new Map<string, number>();
@@ -311,6 +322,16 @@ export function createAppStore(api: AppApi): AppStore {
   let menuBarWaiting: UpdateMenuBarRequest | null = null;
   let disposed = false;
   let unlisten: (() => void) | null = null;
+
+  /** The instance that owns a chat the store knows; one it doesn't know yet is the Mac's. */
+  function instanceOf(conversationId: string | null): Instance {
+    return (conversationId && snapshot.conversationsById[conversationId]?.instance) || "local";
+  }
+
+  /** `call` with `instance` filled in by `pick`, for the calls a screen makes without naming one. */
+  function routed<R extends { instance: Instance }, O>(call: (request: R) => O, pick: (request: Omit<R, "instance">) => Instance) {
+    return (request: Omit<R, "instance">) => call({ ...request, instance: pick(request) } as R);
+  }
 
   function publish(next: AppSnapshot) {
     if (next === snapshot) return;
@@ -359,7 +380,7 @@ export function createAppStore(api: AppApi): AppStore {
     }
     setSave(true, null);
     try {
-      await api.setThinkingPreference({ conversationId, preference });
+      await api.setThinkingPreference({ instance: conversation.instance, conversationId, preference });
       if (disposed) return;
       // Only patch the acknowledged preference into the current summary, never a captured run.
       const current = snapshot.conversationsById[conversationId];
@@ -388,7 +409,7 @@ export function createAppStore(api: AppApi): AppStore {
     }
     setSave(true, null);
     try {
-      await api.setContextBudget({ conversationId, preference });
+      await api.setContextBudget({ instance: conversation.instance, conversationId, preference });
       if (disposed) return;
       const current = snapshot.conversationsById[conversationId];
       if (current) {
@@ -418,8 +439,9 @@ export function createAppStore(api: AppApi): AppStore {
         contextBudget: Object.freeze({ ...conversation.contextBudget }) });
     setSubmission(conversationId, { pending: true, providerOverride, command, error: null });
     try {
-      if (runId) await api.steerRun({ conversationId, runId, text: draft.text });
+      if (runId) await api.steerRun({ instance: conversation.instance, conversationId, runId, text: draft.text });
       else if (command) await api.submitMessage({
+        instance: conversation.instance,
         conversationId,
         text: command.text,
         providerOverride: command.provider,
@@ -581,7 +603,7 @@ export function createAppStore(api: AppApi): AppStore {
     fullRefreshEpoch += 1;
     const epoch = fullRefreshEpoch;
     const revisionAtStart = eventRevision;
-    const [bootstrap, conversations] = await Promise.all([
+    const [bootstrap, listed] = await Promise.all([
       api.getBootstrap().then((bootstrap) => {
         // Startup diagnostics remain useful even if conversation loading fails.
         if (!disposed && epoch === fullRefreshEpoch && revisionAtStart === eventRevision) {
@@ -591,6 +613,7 @@ export function createAppStore(api: AppApi): AppStore {
       }),
       loadAllConversations(api),
     ]);
+    const { conversations, cloud } = listed;
     const activeConversations = conversations.filter(({ archived, parentId }) => !archived && parentId === null);
     if (disposed) return;
     if (revisionAtStart !== eventRevision) {
@@ -620,6 +643,7 @@ export function createAppStore(api: AppApi): AppStore {
       phase: "ready",
       error: null,
       bootstrap,
+      cloud,
       conversationsById: normalized,
       conversationIds,
       executionOwners,
@@ -660,12 +684,12 @@ export function createAppStore(api: AppApi): AppStore {
     return refreshPromise;
   }
 
-  function requestConversationRefresh(conversationId: string) {
+  function requestConversationRefresh(conversationId: string, instance = instanceOf(conversationId)) {
     targetedConversationVersions.set(
       conversationId,
       (targetedConversationVersions.get(conversationId) ?? 0) + 1,
     );
-    pendingConversationRefreshes.add(conversationId);
+    pendingConversationRefreshes.set(conversationId, instance);
     scheduleTargetedRefresh();
   }
 
@@ -684,14 +708,15 @@ export function createAppStore(api: AppApi): AppStore {
 
   async function drainTargetedRefreshes() {
     while (pendingConversationRefreshes.size > 0 && !disposed) {
-      const ids = [...pendingConversationRefreshes].slice(0, REFRESH_BATCH_SIZE);
+      const pending = [...pendingConversationRefreshes].slice(0, REFRESH_BATCH_SIZE);
+      const ids = pending.map(([id]) => id);
       const versions = new Map(ids.map((id) => [id, targetedConversationVersions.get(id) ?? 0]));
       ids.forEach((id) => pendingConversationRefreshes.delete(id));
       const epoch = fullRefreshEpoch;
       let refreshed: Array<{ id: string; conversation: ConversationSummary }>;
       try {
-        refreshed = await Promise.all(ids.map(async (id) => {
-          const conversation = await api.loadConversation({ conversationId: id });
+        refreshed = await Promise.all(pending.map(async ([id, instance]) => {
+          const conversation = await api.loadConversation({ instance, conversationId: id });
           return { id, conversation };
         }));
       } catch {
@@ -764,7 +789,7 @@ export function createAppStore(api: AppApi): AppStore {
     });
   }
 
-  async function createConversation(request: CreateConversationRequest) {
+  async function createConversation(request: Routed<CreateConversationRequest>) {
     const conversation = await api.createConversation(request);
     if (disposed) return;
     if (conversation.archived || conversation.parentId !== null) throw new Error("Prompting Time created an unavailable conversation.");
@@ -774,19 +799,20 @@ export function createAppStore(api: AppApi): AppStore {
 
   async function archiveConversation(conversationId: string) {
     if (!snapshot.conversationsById[conversationId]?.capabilities.canArchive) return;
-    await api.archiveConversation({ conversationId });
+    await api.archiveConversation({ instance: instanceOf(conversationId), conversationId });
     if (!disposed) removeConversation(conversationId);
   }
 
-  async function restoreConversation(conversationId: string) {
-    const restored = await api.restoreConversation({ conversationId });
-    if (!disposed) mergeConversation(await api.loadConversation({ conversationId }));
+  async function restoreConversation(conversationId: string, instance: Instance) {
+    const restored = await api.restoreConversation({ instance, conversationId });
+    if (!disposed) mergeConversation(await api.loadConversation({ instance, conversationId }));
     return restored;
   }
 
   async function rebuildWorktree(conversationId: string) {
-    const worktree = await api.rebuildWorktree({ conversationId });
-    if (!disposed) mergeConversation(await api.loadConversation({ conversationId }));
+    const instance = instanceOf(conversationId);
+    const worktree = await api.rebuildWorktree({ instance, conversationId });
+    if (!disposed) mergeConversation(await api.loadConversation({ instance, conversationId }));
     return worktree;
   }
 
@@ -825,7 +851,7 @@ export function createAppStore(api: AppApi): AppStore {
       void requestPluginRefresh();
       pluginFilesListeners.forEach((listener) => listener({ plugin: event.plugin, files: event.files }));
     } else {
-      requestConversationRefresh(event.conversationId);
+      requestConversationRefresh(event.conversationId, event.instance);
       for (const conversation of Object.values(snapshot.conversationsById)) {
         if (conversation.id === event.conversationId || snapshot.executionOwners[conversation.id] !== event.conversationId) continue;
         if (event.kind === "runChanged" && conversation.currentRunId !== event.runId) continue;
@@ -889,7 +915,7 @@ export function createAppStore(api: AppApi): AppStore {
       const epoch = fullRefreshEpoch;
       const conversationsAtStart = snapshot.conversationsById;
       try {
-        const result = await api.loadConversationPath({ conversationId });
+        const result = await api.loadConversationPath({ instance: instanceOf(conversationId), conversationId });
         if (disposed || generation !== selectionGeneration || epoch !== fullRefreshEpoch) return;
         if (!result.items.some(item => item.id === conversationId) || !snapshot.conversationsById[result.ownerConversationId]) return;
         const conversationsById = { ...snapshot.conversationsById };
@@ -965,7 +991,7 @@ export function createAppStore(api: AppApi): AppStore {
       // Refresh the visible window atomically from the newest cursor. Reusing an old
       // later-page cursor after discovering new children would leave a silent gap.
       do {
-        const page = await api.listChildConversations({ parentId, cursor, limit: CHILD_PAGE_SIZE });
+        const page = await api.listChildConversations({ instance: parent.instance, parentId, cursor, limit: CHILD_PAGE_SIZE });
         if (disposed || epoch !== fullRefreshEpoch || generation !== childGenerations.get(parentId)
           || !snapshot.conversationsById[parentId]) return;
         if (page.items.some(item => item.parentId !== parentId || item.archived)) throw new Error("Child conversation ownership changed while loading.");
@@ -1053,12 +1079,32 @@ export function createAppStore(api: AppApi): AppStore {
     update({ conversationsById, childPagesById, executionOwners, expandedById });
   }
 
+  /**
+   * A page of archived chats from the store's cursor, `{ instance, cursor }` as JSON: the Mac's,
+   * then, while the cloud instance is connected, its own. A cloud page that fails ends the list.
+   */
+  async function listArchivedConversations(cursor: string | null): Promise<ArchivedConversationPage> {
+    const from = cursor === null ? { instance: "local" as Instance, cursor: null } : JSON.parse(cursor) as { instance: Instance; cursor: string | null };
+    const page = await api.listArchivedConversations({ ...from, limit: ARCHIVED_PAGE_SIZE });
+    if (page.nextCursor !== null) return { items: page.items, nextCursor: JSON.stringify({ instance: from.instance, cursor: page.nextCursor }) };
+    if (from.instance === "cloud" || snapshot.cloud !== "connected") return page;
+    try {
+      const cloud = await api.listArchivedConversations({ instance: "cloud", cursor: null, limit: ARCHIVED_PAGE_SIZE });
+      return {
+        items: [...page.items, ...cloud.items],
+        nextCursor: cloud.nextCursor === null ? null : JSON.stringify({ instance: "cloud", cursor: cloud.nextCursor }),
+      };
+    } catch {
+      return page;
+    }
+  }
+
   function inspectWorkspace(request: { conversationId: string }): Promise<InspectorSnapshot> {
     if (inspectPromise) {
       queuedInspectRequest = request;
       return new Promise((resolve, reject) => queuedInspectWaiters.push({ resolve, reject }));
     }
-    inspectPromise = api.inspectWorkspace(request).finally(() => {
+    inspectPromise = api.inspectWorkspace({ ...request, instance: instanceOf(request.conversationId) }).finally(() => {
       inspectPromise = null;
       const next = queuedInspectRequest;
       const waiters = queuedInspectWaiters;
@@ -1091,7 +1137,7 @@ export function createAppStore(api: AppApi): AppStore {
     setComposerView,
     createConversation,
     archiveConversation,
-    listArchivedConversations: (cursor) => api.listArchivedConversations({ cursor, limit: ARCHIVED_PAGE_SIZE }),
+    listArchivedConversations,
     restoreConversation,
     rebuildWorktree,
     inspectProject: (path) => api.inspectProject({ path }),
@@ -1137,20 +1183,22 @@ export function createAppStore(api: AppApi): AppStore {
       if (!snapshot.conversationsById[conversationId]) return;
       requestConversationRefresh(conversationId);
     },
+    // A call naming a chat goes to the instance that owns it. Events and approvals show only in
+    // the selected chat's timeline and inspector, so theirs go to the selected chat's instance.
     actions: {
-      loadTimeline: api.loadTimeline,
-      loadDiagnostics: api.loadDiagnostics,
-      loadEventDetail: api.loadEventDetail,
-      loadApprovals: api.loadApprovals,
-      loadApprovalDetail: api.loadApprovalDetail,
-      loadApprovalQuestions: api.loadApprovalQuestions,
-      submitMessage: api.submitMessage,
-      steerRun: api.steerRun,
-      respondToApproval: api.respondToApproval,
-      interruptRun: api.interruptRun,
+      loadTimeline: routed(api.loadTimeline, ({ conversationId }) => instanceOf(conversationId)),
+      loadDiagnostics: routed(api.loadDiagnostics, ({ conversationId }) => instanceOf(conversationId)),
+      loadEventDetail: routed(api.loadEventDetail, () => instanceOf(snapshot.selectedConversationId)),
+      loadApprovals: routed(api.loadApprovals, ({ conversationId }) => instanceOf(conversationId)),
+      loadApprovalDetail: routed(api.loadApprovalDetail, () => instanceOf(snapshot.selectedConversationId)),
+      loadApprovalQuestions: routed(api.loadApprovalQuestions, () => instanceOf(snapshot.selectedConversationId)),
+      submitMessage: routed(api.submitMessage, ({ conversationId }) => instanceOf(conversationId)),
+      steerRun: routed(api.steerRun, ({ conversationId }) => instanceOf(conversationId)),
+      respondToApproval: routed(api.respondToApproval, () => instanceOf(snapshot.selectedConversationId)),
+      interruptRun: routed(api.interruptRun, ({ conversationId }) => instanceOf(conversationId)),
       inspectWorkspace,
-      listRunAudits: api.listRunAudits,
-      loadRunAudit: api.loadRunAudit,
+      listRunAudits: routed(api.listRunAudits, ({ conversationId }) => instanceOf(conversationId)),
+      loadRunAudit: routed(api.loadRunAudit, ({ conversationId }) => instanceOf(conversationId)),
     },
     pluginActions: {
       pluginRequest: api.pluginRequest,
@@ -1176,14 +1224,17 @@ function incrementAllConversationVersions(snapshot: AppSnapshot): Record<string,
   );
 }
 
-async function loadAllConversations(api: AppApi): Promise<ConversationSummary[]> {
+/** Every root chat of both instances, and whether the cloud instance's were all there. */
+async function loadAllConversations(api: AppApi): Promise<{ conversations: ConversationSummary[]; cloud: CloudStatus }> {
   const conversations: ConversationSummary[] = [];
   const seenCursors = new Set<string>();
   let cursor: string | null = null;
+  let cloud: CloudStatus = "off";
   for (let pageCount = 0; pageCount < MAX_PAGES; pageCount += 1) {
     const page = await api.listConversations({ cursor, limit: PAGE_SIZE });
     conversations.push(...page.items);
-    if (page.nextCursor === null) return conversations;
+    if (pageCount === 0 || page.cloud === "unreachable") cloud = page.cloud;
+    if (page.nextCursor === null) return { conversations, cloud };
     if (seenCursors.has(page.nextCursor)) throw new Error("Conversation pagination did not advance.");
     seenCursors.add(page.nextCursor);
     cursor = page.nextCursor;

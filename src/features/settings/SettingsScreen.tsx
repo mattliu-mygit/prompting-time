@@ -1,15 +1,25 @@
 import { createMemo, createSignal, createUniqueId, For, onSettled, Show, untrack } from "solid-js";
-import { Button, ConfirmDialog, fieldKey, Highlight, leafFields, searchSettingFields, Select, SettingsSearch, SettingsSearchNotes, TextField, type LeafField, type SettingField } from "solid-ditto";
+import { Button, Checkbox, ConfirmDialog, fieldKey, Highlight, leafFields, searchSettingFields, Select, SettingsSearch, SettingsSearchNotes, TextField, type LeafField, type SettingField } from "solid-ditto";
 import type { ExecutionActions } from "../../app/store";
-import type { ExecutionProvider, ExecutionSettingChange, ExecutionSettings, ProviderSource } from "../../bridge/types";
+import type { CloudStatus, ExecutionProvider, ExecutionSettingChange, ExecutionSettings, ProviderSource } from "../../bridge/types";
+import { readRunInCloud, saveRunInCloud } from "../../app/preferences";
 import { executionFields, isDefaultField, isProductDefaultField, jobAt, LOCAL } from "./executionFields";
 
 export type { ExecutionActions } from "../../app/store";
 
-type Props = { actions: ExecutionActions };
+type Props = { actions: ExecutionActions; cloud: CloudStatus };
+
+/** What Settings says about the cloud instance, as the last list of chats found it. */
+const cloudStatusText: Record<CloudStatus, string> = {
+  connected: "Connected to the cloud instance.",
+  unreachable: "Cloud unreachable: its chats are grayed until it answers again.",
+  off: "No cloud instance is set up. Add \"cloud\": {\"url\": …} to config.json and reopen Prompting Time.",
+};
 
 /**
- * Prompting Time's Settings screen, which the app menu's Settings… (⌘,) opens: where jobs run by
+ * Prompting Time's Settings screen, which the app menu's Settings… (⌘,) opens: first the cloud
+ * instance's "Run tasks in the cloud", which this Mac keeps and New chat starts from, and whether
+ * it is connected; then where jobs run by
  * default, then, for each plugin that declares its jobs, where they run by default and where each
  * runs, and where Prompting Time's run,
  * this Mac or a provider installed or set up in the config file, with Golem-style image settings
@@ -27,6 +37,7 @@ export function SettingsScreen(props: Props) {
   const [saveError, setSaveError] = createSignal<string | null>(null);
   const [savedNote, setSavedNote] = createSignal(false);
   const [installing, setInstalling] = createSignal(false);
+  const [runInCloud, setRunInCloud] = createSignal(readRunInCloud());
   let disposed = false;
 
   const fields = createMemo(() => {
@@ -124,6 +135,19 @@ export function SettingsScreen(props: Props) {
     <div class="plugin-settings settings-screen" aria-busy={saving() ? "true" : "false"}>
       <div class="plugin-scroll">
         <div class="plugin-column">
+          <section class="plugin-section" aria-labelledby="cloud-heading">
+            <h3 id="cloud-heading" class="section-heading">Cloud</h3>
+            <Checkbox
+              label="Run tasks in the cloud"
+              checked={runInCloud()}
+              disabled={props.cloud === "off"}
+              onChange={(event) => {
+                setRunInCloud(event.currentTarget.checked);
+                saveRunInCloud(event.currentTarget.checked);
+              }}
+            />
+            <p class="plugin-note" role="status">{cloudStatusText[props.cloud]}</p>
+          </section>
           <Show when={loadError()}>
             {(error) => (
               <div role="alert" class="plugin-note">

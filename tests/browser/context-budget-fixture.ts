@@ -22,7 +22,7 @@ export function completeContextBudgetSaves() { pendingSaves.splice(0).forEach(re
 export function contextBudgetFixtureStats() { return { saves: [...saves], submissions: [...submissions] }; }
 
 function changed(conversationId: string) {
-  listeners.forEach(listener => listener({ kind: "conversationChanged", sequence: String(++sequence), conversationId }));
+  listeners.forEach(listener => listener({ kind: "conversationChanged", sequence: String(++sequence), instance: "local", conversationId }));
 }
 
 export function beginSyntheticCompaction(conversationId = "conversation-0") {
@@ -68,7 +68,7 @@ export function withContextBudgetFixture(base: AppApi): AppApi {
     loadConversation: async request => decorate(await base.loadConversation(request)),
     loadTimeline: async request => {
       const page = await base.loadTimeline(request);
-      const conversation = await base.loadConversation({ conversationId: request.conversationId });
+      const conversation = await base.loadConversation({ instance: "local", conversationId: request.conversationId });
       const owner = request.conversationId.replace("conversation-", "");
       return {
         ...page,
@@ -88,7 +88,7 @@ export function withContextBudgetFixture(base: AppApi): AppApi {
       return () => { listeners.delete(listener); unsubscribe(); };
     },
     setContextBudget: async request => {
-      const conversation = await base.loadConversation({ conversationId: request.conversationId });
+      const conversation = await base.loadConversation({ instance: "local", conversationId: request.conversationId });
       if (!conversation.capabilities.canSend) throw new Error("Recorded children have no editable context budget.");
       saves.push(structuredClone(request));
       if (holdSave) {

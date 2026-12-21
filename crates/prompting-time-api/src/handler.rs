@@ -406,7 +406,7 @@ impl Handler {
     }
 }
 
-pub(crate) fn parse_conversation_id(value: &str) -> Result<ConversationId, CommandError> {
+pub fn parse_conversation_id(value: &str) -> Result<ConversationId, CommandError> {
     parse_uuid(value, "conversation").map(Into::into)
 }
 

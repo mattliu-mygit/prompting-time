@@ -6,7 +6,7 @@ import { ConversationNavigation } from "./ConversationNavigation";
 
 function node(id: string, title: string, parentId: string | null): ConversationSummary {
   return { id, title, parentId, hasChildren: parentId === null, summary: null,
-    contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null, thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
+    instance: "local", updatedAt: "0", contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null, thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
     capabilities: { canSend: parentId === null, canInterrupt: false, canArchive: parentId === null, canRoute: parentId === null, canRebuildWorktree: false, unavailableReason: null },
     routingProfile: "balanced", workspaceId: null, archived: false, projectRoot: null, currentRunId: "run", provider: "codex", runStatus: "completed", rollupStatus: "completed", newestPendingApprovalId: null };
 }

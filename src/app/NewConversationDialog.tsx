@@ -1,14 +1,18 @@
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createSignal, For, onSettled, Show, untrack } from "solid-js";
 import { Button, ChatIcon, ChevronDownIcon, ChevronRightIcon, FolderIcon, FolderOpenIcon, Select } from "solid-ditto";
-import type { CreateConversationRequest } from "../bridge/types";
+import type { CloudStatus, CreateConversationRequest, Instance } from "../bridge/types";
+import type { Routed } from "../bridge/api";
+import { readRunInCloud } from "./preferences";
 
 type Props = {
+  /** Whether a cloud instance is set up ("off" when not); only then can a chat run there. */
+  cloud: CloudStatus;
   /** The folders of recent chats, most recent first, each once. */
   recentFolders: readonly string[];
   pickProjectDirectory(): Promise<string | null>;
   inspectProject(path: string): Promise<{ isGit: boolean }>;
   onCancel(): void;
-  onCreate(request: CreateConversationRequest): Promise<void>;
+  onCreate(request: Routed<CreateConversationRequest>): Promise<void>;
   onCreated(): void;
 };
 
@@ -22,13 +26,16 @@ const folderName = (path: string) => path.replace(/\/+$/, "").split("/").pop() |
  * the native picker, or no folder, for questions that need no code. A chosen folder is checked,
  * and the chat is created with the folder's name as its title. Advanced, folded, picks the current
  * Git checkout instead of an isolated worktree, or the routing. One pick, check, or create runs at
- * a time, and closing the dialog drops results that arrive later.
+ * a time, and closing the dialog drops results that arrive later. While a cloud instance is set up,
+ * "Where it runs" picks this Mac or the cloud, starting from Settings' "Run tasks in the cloud"; a
+ * cloud chat has no folder yet.
  */
 export function NewConversationDialog(props: Props) {
   const [error, setError] = createSignal<string | null>(null);
   const [executionMode, setExecutionMode] = createSignal<"isolated" | "direct">("isolated");
   const [routingProfile, setRoutingProfile] = createSignal<CreateConversationRequest["routingProfile"]>("bestFit");
   const [advanced, setAdvanced] = createSignal(false);
+  const [instance, setInstance] = createSignal<Instance>(untrack(() => props.cloud) !== "off" && readRunInCloud() ? "cloud" : "local");
   const [busy, setBusy] = createSignal(false);
   let pending = false;
   let active = true;
@@ -64,7 +71,7 @@ export function NewConversationDialog(props: Props) {
         title = folderName(path);
         workspace = { kind: isGit ? options.executionMode : "direct", path };
       }
-      await props.onCreate({ title, objective: "", constraints: [], workspace, routingProfile: options.routingProfile });
+      await props.onCreate({ instance: instance(), title, objective: "", constraints: [], workspace, routingProfile: options.routingProfile });
       if (active) props.onCreated();
     } catch (reason) {
       if (active) setError(reason instanceof Error ? reason.message : "Prompting Time could not create the chat.");
@@ -91,8 +98,18 @@ export function NewConversationDialog(props: Props) {
         <h2 id="new-conversation-title">New chat</h2>
         <p id="new-conversation-question">Where should the agent work?</p>
         <Show when={error()}><p role="alert" class="inline-error">{error()}</p></Show>
+        <Show when={props.cloud !== "off"}>
+          <Select
+            label="Where it runs"
+            hint={instance() === "cloud" ? "A cloud chat works without a folder for now." : undefined}
+            value={instance()}
+            disabled={busy()}
+            options={[{ value: "local", label: "Mac" }, { value: "cloud", label: "Cloud" }]}
+            onChange={(event) => setInstance(event.currentTarget.value as Instance)}
+          />
+        </Show>
         <ul ref={places} class="new-chat-places">
-          <For each={props.recentFolders}>
+          <For each={instance() === "cloud" ? [] : props.recentFolders}>
             {(folder) => (
               <li>
                 <button type="button" class="new-chat-place" disabled={busy()} onClick={() => void create({ folder })}>
@@ -103,12 +120,14 @@ export function NewConversationDialog(props: Props) {
               </li>
             )}
           </For>
-          <li>
-            <button type="button" class="new-chat-place" disabled={busy()} onClick={() => void create("another")}>
-              <FolderOpenIcon />
-              <span class="new-chat-place-name">Another folder…</span>
-            </button>
-          </li>
+          <Show when={instance() === "local"}>
+            <li>
+              <button type="button" class="new-chat-place" disabled={busy()} onClick={() => void create("another")}>
+                <FolderOpenIcon />
+                <span class="new-chat-place-name">Another folder…</span>
+              </button>
+            </li>
+          </Show>
           <li>
             <button type="button" class="new-chat-place" disabled={busy()} onClick={() => void create("none")}>
               <ChatIcon />

@@ -91,16 +91,16 @@ describe("desktop bridge", () => {
 
   it.each([200000, 300000, 400000, 500000] as const)("saves the %i-token context budget", async (tokens) => {
     invokeMock.mockResolvedValueOnce(undefined);
-    await setContextBudget({ conversationId: "fixture", preference: { kind: "tokens", tokens } });
-    expect(invokeMock).toHaveBeenCalledExactlyOnceWith("set_context_budget", { request: {
+    await setContextBudget({ instance: "local", conversationId: "fixture", preference: { kind: "tokens", tokens } });
+    expect(invokeMock).toHaveBeenCalledExactlyOnceWith("set_context_budget", { instance: "local", request: {
       conversationId: "fixture", preference: { kind: "tokens", tokens },
     } });
   });
 
   it("saves provider default without retaining a token override", async () => {
     invokeMock.mockResolvedValueOnce(undefined);
-    await setContextBudget({ conversationId: "fixture", preference: { kind: "providerDefault" } });
-    expect(invokeMock).toHaveBeenCalledExactlyOnceWith("set_context_budget", { request: {
+    await setContextBudget({ instance: "local", conversationId: "fixture", preference: { kind: "providerDefault" } });
+    expect(invokeMock).toHaveBeenCalledExactlyOnceWith("set_context_budget", { instance: "local", request: {
       conversationId: "fixture", preference: { kind: "providerDefault" },
     } });
   });
@@ -111,14 +111,14 @@ describe("desktop bridge", () => {
       conversationId: "fixture", text: "hello", commandId: "command", providerOverride: null,
       contextBudget: { kind: "tokens" as const, tokens: 400000 },
     };
-    await submitMessage(request);
-    expect(invokeMock).toHaveBeenCalledExactlyOnceWith("submit_message", { request });
+    await submitMessage({ instance: "local", ...request });
+    expect(invokeMock).toHaveBeenCalledExactlyOnceWith("submit_message", { instance: "local", request });
   });
 
   it("saves an explicit thinking preference without sending a message", async () => {
     invokeMock.mockResolvedValueOnce(undefined);
-    await setThinkingPreference({ conversationId: "fixture", preference: { kind: "manual", level: "high" } });
-    expect(invokeMock).toHaveBeenCalledExactlyOnceWith("set_thinking_preference", { request: {
+    await setThinkingPreference({ instance: "local", conversationId: "fixture", preference: { kind: "manual", level: "high" } });
+    expect(invokeMock).toHaveBeenCalledExactlyOnceWith("set_thinking_preference", { instance: "local", request: {
       conversationId: "fixture", preference: { kind: "manual", level: "high" },
     } });
   });
@@ -178,6 +178,7 @@ describe("desktop bridge", () => {
     invokeMock.mockResolvedValue({ runId: "run-1", status: "queued" });
 
     await submitMessage({
+      instance: "local",
       conversationId: "c-1",
       text: "hello",
       providerOverride: null,
@@ -185,6 +186,7 @@ describe("desktop bridge", () => {
     });
 
     expect(invokeMock).toHaveBeenCalledWith("submit_message", {
+      instance: "local",
       request: {
         conversationId: "c-1",
         text: "hello",
@@ -198,35 +200,37 @@ describe("desktop bridge", () => {
     invokeMock.mockResolvedValue(undefined);
     await getBootstrap();
     await listConversations({ cursor: null, limit: 25 });
-    await loadConversation({ conversationId: "c-1" });
-    await loadTimeline({ conversationId: "c-1", cursor: null, limit: 50 });
-    await loadDiagnostics({ conversationId: "c-1", cursor: null, limit: 30 });
-    await listChildConversations({ parentId: "c-1", cursor: "child-cursor", limit: 20 });
-    await loadConversationPath({ conversationId: "child-1" });
-    await loadEventDetail({ eventId: "event-1" });
-    await loadApprovals({ conversationId: "c-1", cursor: null, limit: 100, kind: "pending" });
-    await loadApprovalDetail({ approvalId: "approval-1" });
-    await loadApprovalQuestions({ approvalId: "approval-1", cursor: null, limit: 50 });
+    await loadConversation({ instance: "cloud", conversationId: "c-1" });
+    await loadTimeline({ instance: "cloud", conversationId: "c-1", cursor: null, limit: 50 });
+    await loadDiagnostics({ instance: "cloud", conversationId: "c-1", cursor: null, limit: 30 });
+    await listChildConversations({ instance: "cloud", parentId: "c-1", cursor: "child-cursor", limit: 20 });
+    await loadConversationPath({ instance: "cloud", conversationId: "child-1" });
+    await loadEventDetail({ instance: "cloud", eventId: "event-1" });
+    await loadApprovals({ instance: "cloud", conversationId: "c-1", cursor: null, limit: 100, kind: "pending" });
+    await loadApprovalDetail({ instance: "cloud", approvalId: "approval-1" });
+    await loadApprovalQuestions({ instance: "cloud", approvalId: "approval-1", cursor: null, limit: 50 });
     await createConversation({
+      instance: "cloud",
       title: "Projectless chat",
       objective: "Explore an idea",
       constraints: [],
       workspace: { kind: "projectless" },
       routingProfile: "balanced",
     });
-    await steerRun({ conversationId: "c-1", runId: "run-1", text: "focus on tests" });
+    await steerRun({ instance: "cloud", conversationId: "c-1", runId: "run-1", text: "focus on tests" });
     await respondToApproval({
+      instance: "cloud",
       approvalId: "approval-1",
       response: { kind: "approved" },
     });
-    await interruptRun({ conversationId: "c-1", runId: "run-1" });
-    await archiveConversation({ conversationId: "c-1" });
-    await listArchivedConversations({ cursor: null, limit: 50 });
-    await restoreConversation({ conversationId: "c-1" });
-    await inspectWorkspace({ conversationId: "c-1" });
+    await interruptRun({ instance: "cloud", conversationId: "c-1", runId: "run-1" });
+    await archiveConversation({ instance: "cloud", conversationId: "c-1" });
+    await listArchivedConversations({ instance: "cloud", cursor: null, limit: 50 });
+    await restoreConversation({ instance: "cloud", conversationId: "c-1" });
+    await inspectWorkspace({ instance: "cloud", conversationId: "c-1" });
     await inspectProject({ path: "/repo" });
-    await listRunAudits({ conversationId: "c-1", cursor: null, limit: 10 });
-    await loadRunAudit({ conversationId: "c-1", runId: "run-1" });
+    await listRunAudits({ instance: "cloud", conversationId: "c-1", cursor: null, limit: 10 });
+    await loadRunAudit({ instance: "cloud", conversationId: "c-1", runId: "run-1" });
     await listPlugins();
     await installPlugin({ source: { kind: "folder", path: "/tmp/plugin" } });
     await pluginRequest({ plugin: "fixture", action: "submit", args: ["run-1"], confirmedFingerprint: null });
@@ -240,21 +244,22 @@ describe("desktop bridge", () => {
     expect(invokeMock.mock.calls).toEqual([
       ["bootstrap"],
       ["list_conversations", { request: { cursor: null, limit: 25 } }],
-      ["load_conversation", { request: { conversationId: "c-1" } }],
+      ["load_conversation", { instance: "cloud", request: { conversationId: "c-1" } }],
       [
         "load_timeline",
-        { request: { conversationId: "c-1", cursor: null, limit: 50 } },
+        { instance: "cloud", request: { conversationId: "c-1", cursor: null, limit: 50 } },
       ],
-      ["load_diagnostics", { request: { conversationId: "c-1", cursor: null, limit: 30 } }],
+      ["load_diagnostics", { instance: "cloud", request: { conversationId: "c-1", cursor: null, limit: 30 } }],
       [
         "list_child_conversations",
-        { request: { parentId: "c-1", cursor: "child-cursor", limit: 20 } },
+        { instance: "cloud", request: { parentId: "c-1", cursor: "child-cursor", limit: 20 } },
       ],
-      ["load_conversation_path", { request: { conversationId: "child-1" } }],
-      ["load_event_detail", { request: { eventId: "event-1" } }],
+      ["load_conversation_path", { instance: "cloud", request: { conversationId: "child-1" } }],
+      ["load_event_detail", { instance: "cloud", request: { eventId: "event-1" } }],
       [
         "load_approvals",
         {
+          instance: "cloud",
           request: {
             conversationId: "c-1",
             cursor: null,
@@ -263,14 +268,15 @@ describe("desktop bridge", () => {
           },
         },
       ],
-      ["load_approval_detail", { request: { approvalId: "approval-1" } }],
+      ["load_approval_detail", { instance: "cloud", request: { approvalId: "approval-1" } }],
       [
         "load_approval_questions",
-        { request: { approvalId: "approval-1", cursor: null, limit: 50 } },
+        { instance: "cloud", request: { approvalId: "approval-1", cursor: null, limit: 50 } },
       ],
       [
         "create_conversation",
         {
+          instance: "cloud",
           request: {
             title: "Projectless chat",
             objective: "Explore an idea",
@@ -280,24 +286,25 @@ describe("desktop bridge", () => {
           },
         },
       ],
-      ["steer_run", { request: { conversationId: "c-1", runId: "run-1", text: "focus on tests" } }],
+      ["steer_run", { instance: "cloud", request: { conversationId: "c-1", runId: "run-1", text: "focus on tests" } }],
       [
         "respond_to_approval",
         {
+          instance: "cloud",
           request: {
             approvalId: "approval-1",
             response: { kind: "approved" },
           },
         },
       ],
-      ["interrupt_run", { request: { conversationId: "c-1", runId: "run-1" } }],
-      ["archive_conversation", { request: { conversationId: "c-1" } }],
-      ["list_archived_conversations", { request: { cursor: null, limit: 50 } }],
-      ["restore_conversation", { request: { conversationId: "c-1" } }],
-      ["inspect_workspace", { request: { conversationId: "c-1" } }],
+      ["interrupt_run", { instance: "cloud", request: { conversationId: "c-1", runId: "run-1" } }],
+      ["archive_conversation", { instance: "cloud", request: { conversationId: "c-1" } }],
+      ["list_archived_conversations", { instance: "cloud", request: { cursor: null, limit: 50 } }],
+      ["restore_conversation", { instance: "cloud", request: { conversationId: "c-1" } }],
+      ["inspect_workspace", { instance: "cloud", request: { conversationId: "c-1" } }],
       ["inspect_project", { request: { path: "/repo" } }],
-      ["list_run_audits", { request: { conversationId: "c-1", cursor: null, limit: 10 } }],
-      ["load_run_audit", { request: { conversationId: "c-1", runId: "run-1" } }],
+      ["list_run_audits", { instance: "cloud", request: { conversationId: "c-1", cursor: null, limit: 10 } }],
+      ["load_run_audit", { instance: "cloud", request: { conversationId: "c-1", runId: "run-1" } }],
       ["list_plugins"],
       ["install_plugin", { request: { source: { kind: "folder", path: "/tmp/plugin" } } }],
       ["plugin_request", { request: { plugin: "fixture", action: "submit", args: ["run-1"], confirmedFingerprint: null }, progress: expect.any(Channel) }],
@@ -341,10 +348,11 @@ describe("desktop bridge", () => {
     );
   });
 
-  it("classifies only an unstructured submit rejection as outcome-unknown", async () => {
+  it("classifies an unstructured submit rejection, or the shell's outcome-unknown, as unknown", async () => {
     invokeMock.mockRejectedValue(new Error("private transport rejection"));
 
     await expect(submitMessage({
+      instance: "local",
       conversationId: "c-1",
       text: "hello",
       providerOverride: null,
@@ -356,8 +364,17 @@ describe("desktop bridge", () => {
     ));
 
     invokeMock.mockRejectedValue({ code: "internal", message: "Safe internal failure", action: null });
-    await expect(submitMessage({ conversationId: "c-1", text: "hello", providerOverride: null, commandId: "cmd-2" }))
+    await expect(submitMessage({ instance: "local", conversationId: "c-1", text: "hello", providerOverride: null, commandId: "cmd-2" }))
       .rejects.toEqual(new BridgeError("internal", "Safe internal failure", null));
+
+    // The shell's answer for a cloud call that was sent but never answered.
+    invokeMock.mockRejectedValue({ code: "outcome-unknown", message: "The connection to the cloud instance was lost.", action: null });
+    await expect(submitMessage({ instance: "cloud", conversationId: "c-1", text: "hello", providerOverride: null, commandId: "cmd-3" }))
+      .rejects.toEqual(new BridgeError(
+        "outcome-unknown",
+        "Prompting Time could not confirm whether the message was accepted.",
+        "Retry this logical send.",
+      ));
 
     invokeMock.mockRejectedValue(new Error("private read rejection"));
     await expect(getBootstrap()).rejects.toEqual(new BridgeError(
@@ -374,6 +391,7 @@ describe("desktop bridge", () => {
     const event = {
       sequence: 1,
       kind: "conversationChanged" as const,
+      instance: "cloud" as const,
       conversationId: "c-1",
     };
     const listener = listenMock.mock.calls[0]?.[1];
@@ -424,6 +442,7 @@ describe("desktop bridge", () => {
     });
 
     const snapshot = await loadTimeline({
+      instance: "local",
       conversationId: "c-1",
       cursor: null,
       limit: 50,

@@ -17,7 +17,7 @@ export function failNextThinkingSave() { rejectSave = true; }
 export function thinkingFixtureStats() { return { saves: [...saves], submissions: [...submissions] }; }
 
 function changed(conversationId: string) {
-  listeners.forEach(listener => listener({ kind: "conversationChanged", sequence: String(++sequence), conversationId }));
+  listeners.forEach(listener => listener({ kind: "conversationChanged", sequence: String(++sequence), instance: "local", conversationId }));
 }
 
 export function withThinkingFixture(base: AppApi): AppApi {
@@ -52,7 +52,7 @@ export function withThinkingFixture(base: AppApi): AppApi {
       return () => { listeners.delete(listener); unsubscribe(); };
     },
     setThinkingPreference: async request => {
-      const conversation = await base.loadConversation({ conversationId: request.conversationId });
+      const conversation = await base.loadConversation({ instance: "local", conversationId: request.conversationId });
       if (!conversation.capabilities.canSend) throw new Error("Recorded children have no editable thinking preference.");
       saves.push(structuredClone(request));
       if (rejectSave) {

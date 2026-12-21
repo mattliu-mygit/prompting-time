@@ -15,8 +15,7 @@ pub const APP_EVENT_NAME: &str = "prompting-time://app-event";
 #[specta::specta]
 pub async fn bootstrap(state: State<'_, Arc<AppState>>) -> Result<BootstrapSnapshot, CommandError> {
     state
-        .handler()
-        .handle(Request::Bootstrap, &|_| {})
+        .route(Instance::Local, Request::Bootstrap, &|_| {})
         .await?
         .try_into()
 }
@@ -27,22 +26,18 @@ pub async fn list_conversations(
     state: State<'_, Arc<AppState>>,
     request: ListConversationsRequest,
 ) -> Result<ConversationPage, CommandError> {
-    state
-        .handler()
-        .handle(Request::ListConversations(request), &|_| {})
-        .await?
-        .try_into()
+    state.list_conversations(request).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn list_child_conversations(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: ListChildConversationsRequest,
 ) -> Result<ConversationPage, CommandError> {
     state
-        .handler()
-        .handle(Request::ListChildConversations(request), &|_| {})
+        .route(instance, Request::ListChildConversations(request), &|_| {})
         .await?
         .try_into()
 }
@@ -51,11 +46,11 @@ pub async fn list_child_conversations(
 #[specta::specta]
 pub async fn load_conversation(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: LoadConversationRequest,
 ) -> Result<ConversationSummary, CommandError> {
     state
-        .handler()
-        .handle(Request::LoadConversation(request), &|_| {})
+        .route(instance, Request::LoadConversation(request), &|_| {})
         .await?
         .try_into()
 }
@@ -64,11 +59,11 @@ pub async fn load_conversation(
 #[specta::specta]
 pub async fn load_conversation_path(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: LoadConversationRequest,
 ) -> Result<ConversationPath, CommandError> {
     state
-        .handler()
-        .handle(Request::LoadConversationPath(request), &|_| {})
+        .route(instance, Request::LoadConversationPath(request), &|_| {})
         .await?
         .try_into()
 }
@@ -77,11 +72,11 @@ pub async fn load_conversation_path(
 #[specta::specta]
 pub async fn load_timeline(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: LoadTimelineRequest,
 ) -> Result<TimelinePage, CommandError> {
     state
-        .handler()
-        .handle(Request::LoadTimeline(request), &|_| {})
+        .route(instance, Request::LoadTimeline(request), &|_| {})
         .await?
         .try_into()
 }
@@ -90,11 +85,11 @@ pub async fn load_timeline(
 #[specta::specta]
 pub async fn load_diagnostics(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: LoadTimelineRequest,
 ) -> Result<DiagnosticsPage, CommandError> {
     state
-        .handler()
-        .handle(Request::LoadDiagnostics(request), &|_| {})
+        .route(instance, Request::LoadDiagnostics(request), &|_| {})
         .await?
         .try_into()
 }
@@ -103,11 +98,11 @@ pub async fn load_diagnostics(
 #[specta::specta]
 pub async fn load_event_detail(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: LoadEventDetailRequest,
 ) -> Result<EventDetailSnapshot, CommandError> {
     state
-        .handler()
-        .handle(Request::LoadEventDetail(request), &|_| {})
+        .route(instance, Request::LoadEventDetail(request), &|_| {})
         .await?
         .try_into()
 }
@@ -116,11 +111,11 @@ pub async fn load_event_detail(
 #[specta::specta]
 pub async fn load_approvals(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: LoadApprovalsRequest,
 ) -> Result<ApprovalPage, CommandError> {
     state
-        .handler()
-        .handle(Request::LoadApprovals(request), &|_| {})
+        .route(instance, Request::LoadApprovals(request), &|_| {})
         .await?
         .try_into()
 }
@@ -129,11 +124,11 @@ pub async fn load_approvals(
 #[specta::specta]
 pub async fn load_approval_detail(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: LoadApprovalDetailRequest,
 ) -> Result<ApprovalDetailSnapshot, CommandError> {
     state
-        .handler()
-        .handle(Request::LoadApprovalDetail(request), &|_| {})
+        .route(instance, Request::LoadApprovalDetail(request), &|_| {})
         .await?
         .try_into()
 }
@@ -142,11 +137,11 @@ pub async fn load_approval_detail(
 #[specta::specta]
 pub async fn load_approval_questions(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: LoadApprovalQuestionsRequest,
 ) -> Result<ApprovalQuestionPage, CommandError> {
     state
-        .handler()
-        .handle(Request::LoadApprovalQuestions(request), &|_| {})
+        .route(instance, Request::LoadApprovalQuestions(request), &|_| {})
         .await?
         .try_into()
 }
@@ -155,11 +150,22 @@ pub async fn load_approval_questions(
 #[specta::specta]
 pub async fn create_conversation(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: CreateConversationRequest,
 ) -> Result<ConversationSummary, CommandError> {
+    // Cloud chats get repos, not this Mac's folders, once they run in sandboxes.
+    if instance == Instance::Cloud
+        && !matches!(request.workspace, ConversationWorkspaceRequest::Projectless)
+    {
+        return Err(CommandError {
+            code: "invalid-request".into(),
+            message: "A cloud chat can't work in a folder on this Mac yet: choose No folder."
+                .to_owned(),
+            action: None,
+        });
+    }
     state
-        .handler()
-        .handle(Request::CreateConversation(request), &|_| {})
+        .route(instance, Request::CreateConversation(request), &|_| {})
         .await?
         .try_into()
 }
@@ -168,11 +174,11 @@ pub async fn create_conversation(
 #[specta::specta]
 pub async fn submit_message(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: SubmitMessageRequest,
 ) -> Result<SubmissionSnapshot, CommandError> {
     state
-        .handler()
-        .handle(Request::SubmitMessage(request), &|_| {})
+        .route(instance, Request::SubmitMessage(request), &|_| {})
         .await?
         .try_into()
 }
@@ -181,11 +187,11 @@ pub async fn submit_message(
 #[specta::specta]
 pub async fn set_thinking_preference(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: SetThinkingPreferenceRequest,
 ) -> Result<(), CommandError> {
     state
-        .handler()
-        .handle(Request::SetThinkingPreference(request), &|_| {})
+        .route(instance, Request::SetThinkingPreference(request), &|_| {})
         .await?
         .try_into()
 }
@@ -194,11 +200,11 @@ pub async fn set_thinking_preference(
 #[specta::specta]
 pub async fn set_context_budget(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: SetContextBudgetRequest,
 ) -> Result<(), CommandError> {
     state
-        .handler()
-        .handle(Request::SetContextBudget(request), &|_| {})
+        .route(instance, Request::SetContextBudget(request), &|_| {})
         .await?
         .try_into()
 }
@@ -207,11 +213,11 @@ pub async fn set_context_budget(
 #[specta::specta]
 pub async fn steer_run(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: SteerRunRequest,
 ) -> Result<(), CommandError> {
     state
-        .handler()
-        .handle(Request::SteerRun(request), &|_| {})
+        .route(instance, Request::SteerRun(request), &|_| {})
         .await?
         .try_into()
 }
@@ -220,11 +226,11 @@ pub async fn steer_run(
 #[specta::specta]
 pub async fn respond_to_approval(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: RespondToApprovalRequest,
 ) -> Result<(), CommandError> {
     state
-        .handler()
-        .handle(Request::RespondToApproval(request), &|_| {})
+        .route(instance, Request::RespondToApproval(request), &|_| {})
         .await?
         .try_into()
 }
@@ -233,11 +239,11 @@ pub async fn respond_to_approval(
 #[specta::specta]
 pub async fn interrupt_run(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: InterruptRunRequest,
 ) -> Result<(), CommandError> {
     state
-        .handler()
-        .handle(Request::InterruptRun(request), &|_| {})
+        .route(instance, Request::InterruptRun(request), &|_| {})
         .await?
         .try_into()
 }
@@ -246,11 +252,11 @@ pub async fn interrupt_run(
 #[specta::specta]
 pub async fn archive_conversation(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: ArchiveConversationRequest,
 ) -> Result<(), CommandError> {
     state
-        .handler()
-        .handle(Request::ArchiveConversation(request), &|_| {})
+        .route(instance, Request::ArchiveConversation(request), &|_| {})
         .await?
         .try_into()
 }
@@ -260,11 +266,15 @@ pub async fn archive_conversation(
 #[specta::specta]
 pub async fn list_archived_conversations(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: ListConversationsRequest,
 ) -> Result<ArchivedConversationPage, CommandError> {
     state
-        .handler()
-        .handle(Request::ListArchivedConversations(request), &|_| {})
+        .route(
+            instance,
+            Request::ListArchivedConversations(request),
+            &|_| {},
+        )
         .await?
         .try_into()
 }
@@ -275,11 +285,11 @@ pub async fn list_archived_conversations(
 #[specta::specta]
 pub async fn restore_conversation(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: RestoreConversationRequest,
 ) -> Result<RestoredConversation, CommandError> {
     state
-        .handler()
-        .handle(Request::RestoreConversation(request), &|_| {})
+        .route(instance, Request::RestoreConversation(request), &|_| {})
         .await?
         .try_into()
 }
@@ -290,11 +300,11 @@ pub async fn restore_conversation(
 #[specta::specta]
 pub async fn rebuild_worktree(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: RebuildWorktreeRequest,
 ) -> Result<RestoredWorktree, CommandError> {
     state
-        .handler()
-        .handle(Request::RebuildWorktree(request), &|_| {})
+        .route(instance, Request::RebuildWorktree(request), &|_| {})
         .await?
         .try_into()
 }
@@ -303,11 +313,11 @@ pub async fn rebuild_worktree(
 #[specta::specta]
 pub async fn inspect_workspace(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: InspectWorkspaceRequest,
 ) -> Result<InspectorSnapshot, CommandError> {
     state
-        .handler()
-        .handle(Request::InspectWorkspace(request), &|_| {})
+        .route(instance, Request::InspectWorkspace(request), &|_| {})
         .await?
         .try_into()
 }
@@ -319,8 +329,7 @@ pub async fn inspect_project(
     request: InspectProjectRequest,
 ) -> Result<ProjectPathSnapshot, CommandError> {
     state
-        .handler()
-        .handle(Request::InspectProject(request), &|_| {})
+        .route(Instance::Local, Request::InspectProject(request), &|_| {})
         .await?
         .try_into()
 }
@@ -329,11 +338,11 @@ pub async fn inspect_project(
 #[specta::specta]
 pub async fn list_run_audits(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: ListRunAuditsRequest,
 ) -> Result<RunAuditPage, CommandError> {
     state
-        .handler()
-        .handle(Request::ListRunAudits(request), &|_| {})
+        .route(instance, Request::ListRunAudits(request), &|_| {})
         .await?
         .try_into()
 }
@@ -342,11 +351,11 @@ pub async fn list_run_audits(
 #[specta::specta]
 pub async fn load_run_audit(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: LoadRunAuditRequest,
 ) -> Result<RunAuditDetailSnapshot, CommandError> {
     state
-        .handler()
-        .handle(Request::LoadRunAudit(request), &|_| {})
+        .route(instance, Request::LoadRunAudit(request), &|_| {})
         .await?
         .try_into()
 }
@@ -360,8 +369,7 @@ pub async fn install_plugin(
     request: InstallPluginRequest,
 ) -> Result<PluginSnapshot, CommandError> {
     state
-        .handler()
-        .handle(Request::InstallPlugin(request), &|_| {})
+        .route(Instance::Local, Request::InstallPlugin(request), &|_| {})
         .await?
         .try_into()
 }
@@ -372,8 +380,7 @@ pub async fn list_plugins(
     state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<PluginSnapshot>, CommandError> {
     state
-        .handler()
-        .handle(Request::ListPlugins, &|_| {})
+        .route(Instance::Local, Request::ListPlugins, &|_| {})
         .await?
         .try_into()
 }
@@ -394,8 +401,7 @@ pub async fn plugin_request(
         let _ = progress.send(line);
     };
     state
-        .handler()
-        .handle(Request::PluginRequest(request), &report)
+        .route(Instance::Local, Request::PluginRequest(request), &report)
         .await?
         .try_into()
 }
@@ -428,8 +434,11 @@ pub async fn save_plugin_settings(
     request: SavePluginSettingsRequest,
 ) -> Result<PluginActionResult, CommandError> {
     state
-        .handler()
-        .handle(Request::SavePluginSettings(request), &|_| {})
+        .route(
+            Instance::Local,
+            Request::SavePluginSettings(request),
+            &|_| {},
+        )
         .await?
         .try_into()
 }
@@ -444,8 +453,7 @@ pub async fn stop_plugin(
     request: PluginNameRequest,
 ) -> Result<PluginSnapshot, CommandError> {
     state
-        .handler()
-        .handle(Request::StopPlugin(request), &|_| {})
+        .route(Instance::Local, Request::StopPlugin(request), &|_| {})
         .await?
         .try_into()
 }
@@ -459,8 +467,7 @@ pub async fn start_plugin(
     request: PluginNameRequest,
 ) -> Result<PluginSnapshot, CommandError> {
     state
-        .handler()
-        .handle(Request::StartPlugin(request), &|_| {})
+        .route(Instance::Local, Request::StartPlugin(request), &|_| {})
         .await?
         .try_into()
 }
@@ -473,8 +480,7 @@ pub async fn read_plugin_log(
     request: PluginNameRequest,
 ) -> Result<PluginLog, CommandError> {
     state
-        .handler()
-        .handle(Request::ReadPluginLog(request), &|_| {})
+        .route(Instance::Local, Request::ReadPluginLog(request), &|_| {})
         .await?
         .try_into()
 }
@@ -486,8 +492,7 @@ pub async fn load_execution_settings(
     state: State<'_, Arc<AppState>>,
 ) -> Result<ExecutionSettings, CommandError> {
     state
-        .handler()
-        .handle(Request::LoadExecutionSettings, &|_| {})
+        .route(Instance::Local, Request::LoadExecutionSettings, &|_| {})
         .await?
         .try_into()
 }
@@ -501,8 +506,11 @@ pub async fn save_execution_settings(
     request: SaveExecutionSettingsRequest,
 ) -> Result<ExecutionSettings, CommandError> {
     state
-        .handler()
-        .handle(Request::SaveExecutionSettings(request), &|_| {})
+        .route(
+            Instance::Local,
+            Request::SaveExecutionSettings(request),
+            &|_| {},
+        )
         .await?
         .try_into()
 }
@@ -516,8 +524,11 @@ pub async fn install_execution_provider(
     request: InstallExecutionProviderRequest,
 ) -> Result<ExecutionProvider, CommandError> {
     state
-        .handler()
-        .handle(Request::InstallExecutionProvider(request), &|_| {})
+        .route(
+            Instance::Local,
+            Request::InstallExecutionProvider(request),
+            &|_| {},
+        )
         .await?
         .try_into()
 }
@@ -531,8 +542,11 @@ pub async fn check_execution_provider(
     request: ExecutionProviderRequest,
 ) -> Result<(), CommandError> {
     state
-        .handler()
-        .handle(Request::CheckExecutionProvider(request), &|_| {})
+        .route(
+            Instance::Local,
+            Request::CheckExecutionProvider(request),
+            &|_| {},
+        )
         .await?
         .try_into()
 }
@@ -546,8 +560,11 @@ pub async fn set_execution_provider_key(
     request: SetExecutionProviderKeyRequest,
 ) -> Result<(), CommandError> {
     state
-        .handler()
-        .handle(Request::SetExecutionProviderKey(request), &|_| {})
+        .route(
+            Instance::Local,
+            Request::SetExecutionProviderKey(request),
+            &|_| {},
+        )
         .await?
         .try_into()
 }

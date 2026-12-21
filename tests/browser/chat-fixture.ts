@@ -17,7 +17,7 @@ export function listenToChatEvents(handler: (event: AppEvent) => void) {
 // Invoke explicitly from Playwright while reading older text to test scroll intent.
 export function advanceChatStream() {
   revision += 1;
-  listener?.({ kind: "conversationChanged", sequence: String(revision), conversationId: "conversation-0" });
+  listener?.({ kind: "conversationChanged", sequence: String(revision), instance: "local", conversationId: "conversation-0" });
   return revision;
 }
 

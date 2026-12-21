@@ -204,6 +204,11 @@ button.queue-count:hover {
   padding-inline: var(--s-space-12);
 }
 
+/* A cloud chat while the cloud instance doesn't answer: still listed, but quieter. */
+.work-row-unreachable {
+  opacity: 0.55;
+}
+
 .work-open > .work-quiet + .work-section {
   border-block-start: var(--s-border-thin) var(--s-border-style) var(--s-border);
 }

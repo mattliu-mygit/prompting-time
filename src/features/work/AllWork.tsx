@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { AlertIcon, BotIcon, ChatIcon, ChevronDownIcon, ChevronRightIcon, EllipsisIcon, ListRow, Menu, type Status } from "solid-ditto";
-import type { ConversationSummary } from "../../bridge/types";
+import type { CloudStatus, ConversationSummary } from "../../bridge/types";
 import { effectiveConversationStatus, type ChildPageSnapshot, type EffectiveStatus, type SelectedPath } from "../../app/store";
 import { readPreference, savePreference } from "../../app/preferences";
 import { blockerKey, itemKey, type PluginBlocker, type PluginGroup, type StatusV2Blocker, type StatusV2Item, type StatusV2Work } from "../agents/statusV2";
@@ -22,6 +22,12 @@ type Props = {
   query: string;
   /** Whether nothing needs you, whatever the filters show; then the list starts with a quiet "Nothing needs you" in Needs you's place. */
   nothingNeedsYou: boolean;
+  /**
+   * Whether the list has the cloud instance's chats. While one is set up, each chat's gray line
+   * starts with where it runs, "Mac" or "Cloud"; while it is unreachable, a quiet "Cloud
+   * unreachable" line tops the list and its chats are grayed.
+   */
+  cloud: CloudStatus;
   onSelect(id: string): void;
   /**
    * What plugins that print status format 2 add: their blockers and the items of their Needs you
@@ -138,8 +144,11 @@ export function searchWork(work: StatusV2Work, conversations: readonly Conversat
 const blockerEntries = (blockers: readonly PluginBlocker[]): Entry[] => blockers.map(({ plugin, pluginTitle, blocker }) => [{ kind: "entry", key: blockerKey(plugin, blocker.id), plugin, pluginTitle, reason: "blocks every job", entry: { blocker }, depth: 0 }]);
 const groupEntries = ({ plugin, pluginTitle, group, items }: PluginGroup): Entry[] => items.map((item) => [{ kind: "entry", key: itemKey(plugin, item.id), plugin, pluginTitle, reason: group.title, entry: { item }, depth: 0 }]);
 const entryTitle = (row: EntryRow) => ("item" in row.entry ? row.entry.item.title : row.entry.blocker.title);
-/** A chat row's gray line: its provider and status, after its folder in a search result (`found`), such as "Codex · waiting for you". */
-const chatMeta = (chat: ConversationSummary, found: boolean) => `${found ? `${chat.projectRoot ? folderName(chat.projectRoot) : "no folder"} · ` : ""}${chat.provider ? providerNames[chat.provider] : "No provider"} · ${conversationState(chat).words}`;
+/**
+ * A chat row's gray line: its provider and status, after its folder in a search result (`found`),
+ * such as "Codex · waiting for you", and first where it runs while a cloud instance is set up.
+ */
+const chatMeta = (chat: ConversationSummary, found: boolean, cloud: CloudStatus) => `${cloud === "off" ? "" : `${chat.instance === "cloud" ? "Cloud" : "Mac"} · `}${found ? `${chat.projectRoot ? folderName(chat.projectRoot) : "no folder"} · ` : ""}${chat.provider ? providerNames[chat.provider] : "No provider"} · ${conversationState(chat).words}`;
 
 /** What a filter chip says: "All", "Chats", or the plugin's title. */
 function filterLabel(filter: NeedsYouFilter, pluginTitle: (plugin: string) => string): string {
@@ -262,7 +271,7 @@ export function AllWork(props: Props) {
       ...blockerEntries(work.blockers.filter(({ plugin, blocker }) => isHidden(hidden, blockerKey(plugin, blocker.id), blockerVersion(blocker)))),
       ...work.needsYou.flatMap((group) => groupEntries({ ...group, items: group.items.filter((item) => isHidden(hidden, itemKey(group.plugin, item.id), itemVersion(item))) })),
     ].flatMap(([row]) => (row?.kind === "entry" && inFilter(filter, row.plugin) ? [{ key: row.key, title: entryTitle(row), meta: `${row.reason} · ${row.pluginTitle}` }] : []))
-      .concat(inFilter(filter, null) ? waitingChats.filter(chatHidden).map((chat) => ({ key: chat.id, title: chat.title, meta: chatMeta(chat, false) })) : []);
+      .concat(inFilter(filter, null) ? waitingChats.filter(chatHidden).map((chat) => ({ key: chat.id, title: chat.title, meta: chatMeta(chat, false, props.cloud) })) : []);
     const anyHidden = entries.length > unhidden.length;
     return [
       ...(unhidden.length > 0 || anyHidden ? [{
@@ -490,7 +499,7 @@ export function AllWork(props: Props) {
     const expanded = () => !found && props.expandedById[id] === true;
     const page = () => props.childPagesById[id];
     const expandable = () => !found && (conversation().hasChildren || page() !== undefined);
-    const meta = () => chatMeta(conversation(), found);
+    const meta = () => chatMeta(conversation(), found, props.cloud);
     return (
       <ListRow
         {...treeItem(id, row)}
@@ -499,7 +508,7 @@ export function AllWork(props: Props) {
         aria-selected={props.selectedId === id ? "true" : "false"}
         aria-expanded={expandable() ? (expanded() ? "true" : "false") : undefined}
         aria-checked={ariaChecked(row())}
-        class="work-row"
+        class={["work-row", { "work-row-unreachable": props.cloud === "unreachable" && conversation().instance === "cloud" }]}
         style={{ "--work-depth": String(Math.min(row().depth, 8)) }}
         icon={<ChatIcon />}
         leading={first.checkable ? checkbox(id, () => conversation().title) : undefined}
@@ -655,6 +664,9 @@ export function AllWork(props: Props) {
       </Show>
       <Show when={!searching()}>
         <div class="work-open">
+          <Show when={props.cloud === "unreachable"}>
+            <p class="work-empty work-quiet" role="status">Cloud unreachable</p>
+          </Show>
           <Show when={props.nothingNeedsYou && !sections().some((section) => section.key === "needs-you")}>
             <p class="work-empty work-quiet">Nothing needs you</p>
           </Show>

@@ -12,9 +12,12 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 async-trait.workspace = true
+futures-util = { version = "0.3", features = ["sink"] }
 percent-encoding = "2"
 prompting-time-api = { path = "../crates/prompting-time-api" }
 prompting-time-core = { path = "../crates/prompting-time-core" }
+rustix = { version = "1", features = ["process"] }
+serde.workspace = true
 serde_json.workspace = true
 specta = { version = "=2.0.0-rc.25", features = ["derive"] }
 specta-typescript = "=0.0.12"
@@ -25,7 +28,9 @@ tauri-plugin-opener = "2"
 tauri-specta = { version = "=2.0.0-rc.25", features = ["derive", "typescript"] }
 thiserror.workspace = true
 tokio.workspace = true
+tokio-tungstenite = { version = "0.29.0", features = ["native-tls"] }
 
 [dev-dependencies]
+prompting-time-server = { path = "../crates/prompting-time-server" }
 tauri = { version = "2", features = ["test"] }
 tempfile = "3"

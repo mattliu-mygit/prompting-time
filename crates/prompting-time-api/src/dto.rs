@@ -10,6 +10,27 @@ pub struct CommandError {
     pub action: Option<String>,
 }
 
+/// The Prompting Time that owns a task: this Mac's, or the cloud's. The Mac app's shell sends each
+/// call to the instance it names.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum Instance {
+    #[default]
+    Local,
+    Cloud,
+}
+
+/// Whether the Mac app's list includes the cloud instance's tasks: it answered, it didn't, or no
+/// cloud instance is set up.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudStatus {
+    Connected,
+    Unreachable,
+    #[default]
+    Off,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum ProviderId {
@@ -106,6 +127,10 @@ pub struct SetContextBudgetRequest {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ConversationSummary {
+    /// Set by the Mac app's shell: an instance names its own tasks Local.
+    pub instance: Instance,
+    /// When it last changed, in milliseconds since 1970, which orders the list.
+    pub updated_at: String,
     pub context_budget: ContextBudget,
     pub run_context_budget: Option<ContextBudget>,
     pub thinking_preference: ThinkingPreference,
@@ -166,6 +191,8 @@ pub enum RollupStatus {
 pub struct ConversationPage {
     pub items: Vec<ConversationSummary>,
     pub next_cursor: Option<String>,
+    /// Set by the Mac app's shell on the list of root chats.
+    pub cloud: CloudStatus,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
@@ -670,6 +697,8 @@ pub enum RestoredWorktree {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ArchivedConversation {
+    /// Set by the Mac app's shell, as on ConversationSummary.
+    pub instance: Instance,
     pub id: String,
     pub title: String,
     pub project_root: Option<String>,
@@ -934,10 +963,12 @@ pub struct RunAuditDetailSnapshot {
 pub enum AppEvent {
     ConversationChanged {
         sequence: String,
+        instance: Instance,
         conversation_id: String,
     },
     RunChanged {
         sequence: String,
+        instance: Instance,
         // Original execution owner, which can differ from the displayed child conversation.
         conversation_id: String,
         run_id: String,

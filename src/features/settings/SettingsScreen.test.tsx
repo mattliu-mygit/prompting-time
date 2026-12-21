@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/dom";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import { BridgeError } from "../../bridge/api";
-import type { ExecutionProvider, ExecutionSettings, InstallExecutionProviderRequest, SaveExecutionSettingsRequest, SetExecutionProviderKeyRequest } from "../../bridge/types";
+import type { CloudStatus, ExecutionProvider, ExecutionSettings, InstallExecutionProviderRequest, SaveExecutionSettingsRequest, SetExecutionProviderKeyRequest } from "../../bridge/types";
 import { axeViolations, render } from "../../test/render";
 import { executionFields } from "./executionFields";
 import { SettingsScreen, type ExecutionActions } from "./SettingsScreen";
@@ -48,7 +48,7 @@ function fixtureExecution(): ExecutionSettings {
   };
 }
 
-function renderScreen(settings: ExecutionSettings = fixtureExecution()) {
+function renderScreen(settings: ExecutionSettings = fixtureExecution(), cloud: CloudStatus = "off") {
   const actions = {
     loadExecutionSettings: vi.fn(async () => settings),
     saveExecutionSettings: vi.fn<(request: SaveExecutionSettingsRequest) => Promise<ExecutionSettings>>(async () => settings),
@@ -57,7 +57,7 @@ function renderScreen(settings: ExecutionSettings = fixtureExecution()) {
     setExecutionProviderKey: vi.fn<(request: SetExecutionProviderKeyRequest) => Promise<void>>(async () => undefined),
     pickProviderArchive: vi.fn(async (): Promise<string | null> => "/synthetic/release/fake-provider.tar.gz"),
   } satisfies ExecutionActions;
-  render(() => <SettingsScreen actions={actions} />);
+  render(() => <SettingsScreen actions={actions} cloud={cloud} />);
   return actions;
 }
 
@@ -72,6 +72,26 @@ const choose = (element: HTMLElement, value: string) => {
 };
 
 describe("the Settings screen", () => {
+  it("keeps Run tasks in the cloud on this Mac and says whether the cloud instance is connected", async () => {
+    renderScreen(fixtureExecution(), "connected");
+    const runInCloud = screen.getByRole("checkbox", { name: "Run tasks in the cloud" });
+    expect(runInCloud).not.toBeChecked();
+    expect(screen.getByText("Connected to the cloud instance.")).toBeInTheDocument();
+    fireEvent.click(runInCloud);
+    flush();
+    expect(runInCloud).toBeChecked();
+    expect(window.localStorage.getItem("prompting-time.run-in-cloud")).toBe("true");
+    expect(await axeViolations()).toEqual([]);
+  });
+
+  it("says when the cloud instance is unreachable, and how to set one up when there is none", () => {
+    renderScreen(fixtureExecution(), "unreachable");
+    expect(screen.getByText(/^Cloud unreachable/)).toBeInTheDocument();
+    renderScreen(fixtureExecution(), "off");
+    expect(screen.getByText(/No cloud instance is set up/)).toBeInTheDocument();
+    expect(screen.getAllByRole("checkbox", { name: "Run tasks in the cloud" }).at(-1)).toBeDisabled();
+  });
+
   it("choosing_coreweave_for_reviews_saves_only_that_job", async () => {
     const actions = renderScreen();
     const reviews = await screen.findByRole("combobox", { name: "Reviews" });
@@ -358,7 +378,7 @@ describe("the Settings screen", () => {
   it("shows why the settings can't be read, such as a config left at its old path", async () => {
     const actions = renderScreen();
     actions.loadExecutionSettings.mockRejectedValueOnce(new BridgeError("execution-config-error", "the eevee config is now ~/.config/eevee/config.toml, but there is none there and one is left at its old path.", "Fix the eevee config file, then try again."));
-    render(() => <SettingsScreen actions={actions} />);
+    render(() => <SettingsScreen actions={actions} cloud="off" />);
     expect(await screen.findByText(/one is left at its old path/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Read again" })).toBeInTheDocument();
   });

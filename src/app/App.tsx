@@ -503,7 +503,7 @@ export function App(props: { store: AppStore }) {
 
   /** Restore in the Archived fold: the chat goes back to the top of the list and opens, and a notice says whether its removed worktree was rebuilt. */
   async function restoreArchived(chat: ArchivedConversation) {
-    const { worktree } = await store.restoreConversation(chat.id);
+    const { worktree } = await store.restoreConversation(chat.id, chat.instance);
     selectConversation(chat.id);
     switch (worktree.kind) {
       case "kept": notify({ text: `Restored ${chat.title}` }); break;
@@ -804,6 +804,7 @@ export function App(props: { store: AppStore }) {
             <AllWork
               query={query()}
               nothingNeedsYou={unhidden().length === 0}
+              cloud={snapshot().cloud}
               selectedEntry={pluginView() ? currentKey() : null}
               pluginWork={sidebarPluginWork()}
               actionTitle={(plugin, action) => pluginNamed(plugin)?.actions.find((item) => item.name === action)?.title ?? action}
@@ -850,7 +851,7 @@ export function App(props: { store: AppStore }) {
           </aside>
 
           <main class="workspace-pane" aria-label={workspaceLabel()} inert={overlay()}>
-            <Show when={!settingsOpen()} fallback={<SettingsScreen actions={store.executionActions} />}>
+            <Show when={!settingsOpen()} fallback={<SettingsScreen actions={store.executionActions} cloud={snapshot().cloud} />}>
             <Show when={selectedPlugin()?.name} keyed fallback={conversationWorkspace()}>
               {(name: string) => (
                 <Show when={snapshot().plugins.items.find((plugin) => plugin.name === name)}>
@@ -1011,6 +1012,7 @@ export function App(props: { store: AppStore }) {
         </Show>
         <Show when={creating()}>
           <NewConversationDialog
+            cloud={snapshot().cloud}
             recentFolders={recentFolders()}
             pickProjectDirectory={() => store.pickProjectDirectory()}
             inspectProject={(path) => store.inspectProject(path)}

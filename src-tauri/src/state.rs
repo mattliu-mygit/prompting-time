@@ -1,27 +1,43 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use prompting_time_api::{
-    AppInvalidation, Handler, Host, HostEvent, HostOptions, StartupDiagnostic,
+    AppInvalidation, CloudStatus, CommandError, ConversationPage, ConversationSummary, Handler,
+    Host, HostEvent, HostOptions, Instance, ListConversationsRequest, Request, Response,
+    StartupDiagnostic, parse_conversation_id,
 };
+use prompting_time_core::ai_config::AiConfig;
 use prompting_time_core::app::{ConversationOverview, PromptingTime};
 use prompting_time_core::domain::{ConversationId, RollupStatus};
 use prompting_time_core::plugins::{PluginHost, PluginHostConfig};
 use prompting_time_core::providers::provider_command;
 use prompting_time_core::runtime::MAX_CONCURRENT_ROOT_RUNS;
+use prompting_time_core::store::conversation_list_cursor;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Runtime};
 use tauri_plugin_notification::NotificationExt;
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::mpsc;
 
+use crate::cloud::{self, CloudConnection, CloudTarget};
 use crate::commands::{APP_EVENT_NAME, AppEvent};
 
 const NOTIFICATION_RESYNC_PAGE_SIZE: u32 = 200;
+/// How long the merged list waits for the cloud instance's page before listing without it.
+const CLOUD_LIST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// A connection to the cloud instance, and the changes it receives until the window's event
+/// forwarding takes them.
+pub(crate) type Cloud = (CloudConnection, mpsc::UnboundedReceiver<HostEvent>);
 
 pub struct AppState {
     host: Host,
+    /// None when config.json names no cloud instance.
+    cloud: Option<CloudConnection>,
+    cloud_events: Mutex<Option<mpsc::UnboundedReceiver<HostEvent>>>,
     event_task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     focused: AtomicBool,
     notifications: Mutex<NotificationTracker>,
@@ -66,7 +82,7 @@ impl NotificationSink for TauriNotifier {
     }
 }
 
-struct NoopNotifier;
+pub(crate) struct NoopNotifier;
 
 impl NotificationSink for NoopNotifier {
     fn notify(&self, _message: NotificationMessage) {}
@@ -133,6 +149,21 @@ impl AppState {
         app_data_dir: PathBuf,
         notifier: Arc<dyn NotificationSink>,
     ) -> Arc<Self> {
+        // config.json names the cloud instance's URL until the Mac finds it through CoreWeave.
+        let cloud = AiConfig::load(&app_data_dir)
+            .ok()
+            .and_then(|config| config.cloud_url().map(str::to_owned))
+            .map(|url| {
+                CloudConnection::start(move || {
+                    let url = url.clone();
+                    async move {
+                        Ok(CloudTarget {
+                            url,
+                            token: cloud::bearer_token().await?,
+                        })
+                    }
+                })
+            });
         let host = Host::start(HostOptions {
             data_dir: app_data_dir,
             plugin_state_dir: PluginHostConfig::state_home_from_environment(),
@@ -141,11 +172,15 @@ impl AppState {
             cli_dir: None,
         })
         .await;
-        Self::with_host(host, notifier)
+        Self::with_host(host, cloud, notifier)
     }
 
     pub fn failed(diagnostic: StartupDiagnostic, plugins: Option<PluginHost>) -> Arc<Self> {
-        Self::with_host(Host::failed(diagnostic, plugins), Arc::new(NoopNotifier))
+        Self::with_host(
+            Host::failed(diagnostic, plugins),
+            None,
+            Arc::new(NoopNotifier),
+        )
     }
 
     /// A state without conversations whose execution settings use `execution`, for tests of the
@@ -157,13 +192,21 @@ impl AppState {
     ) -> Arc<Self> {
         Self::with_host(
             Host::new(Handler::new(None, Vec::new(), None, plugins, Ok(execution))),
+            None,
             Arc::new(NoopNotifier),
         )
     }
 
-    fn with_host(host: Host, notifier: Arc<dyn NotificationSink>) -> Arc<Self> {
+    pub(crate) fn with_host(
+        host: Host,
+        cloud: Option<Cloud>,
+        notifier: Arc<dyn NotificationSink>,
+    ) -> Arc<Self> {
+        let (cloud, cloud_events) = cloud.unzip();
         Arc::new(Self {
             host,
+            cloud,
+            cloud_events: Mutex::new(cloud_events),
             event_task: Mutex::new(None),
             focused: AtomicBool::new(true),
             notifications: Mutex::new(NotificationTracker::new(notifier)),
@@ -172,6 +215,134 @@ impl AppState {
 
     pub fn handler(&self) -> &Handler {
         self.host.handler()
+    }
+
+    /// Runs `request` on `instance`, passing `progress` each line a plugin action reports. The
+    /// cloud instance's tasks in its response are named Cloud.
+    pub async fn route(
+        &self,
+        instance: Instance,
+        request: Request,
+        progress: &(dyn Fn(String) + Sync),
+    ) -> Result<Response, CommandError> {
+        let cloud = match instance {
+            Instance::Local => return self.handler().handle(request, progress).await,
+            Instance::Cloud => self.cloud.as_ref().ok_or_else(|| {
+                cloud::cloud_unreachable("No cloud instance is set up in config.json.")
+            })?,
+        };
+        let mut response = cloud.call(request, progress).await?;
+        match &mut response {
+            Response::ConversationSummary(summary) => summary.instance = Instance::Cloud,
+            Response::ConversationPage(page) => {
+                page.items
+                    .iter_mut()
+                    .for_each(|summary| summary.instance = Instance::Cloud);
+            }
+            Response::ConversationPath(path) => {
+                path.items
+                    .iter_mut()
+                    .for_each(|summary| summary.instance = Instance::Cloud);
+            }
+            Response::ArchivedConversationPage(page) => {
+                page.items
+                    .iter_mut()
+                    .for_each(|archived| archived.instance = Instance::Cloud);
+            }
+            _ => {}
+        }
+        Ok(response)
+    }
+
+    /// One list of both instances' root chats, newest change first, ties by id as each store
+    /// orders them. The cursor keeps each instance's own cursor after the last row this page took
+    /// from it. A cloud instance that doesn't answer within 5 s leaves the Mac's rows, with
+    /// `cloud: "unreachable"`, and the rest of this listing skips it.
+    pub async fn list_conversations(
+        &self,
+        request: ListConversationsRequest,
+    ) -> Result<ConversationPage, CommandError> {
+        let cursor: MergedCursor = match &request.cursor {
+            None => MergedCursor::default(),
+            Some(text) => serde_json::from_str(text).map_err(|_| CommandError {
+                code: "invalid-request".into(),
+                message: "The conversation list cursor is invalid.".to_owned(),
+                action: None,
+            })?,
+        };
+        let cloud_from = if self.cloud.is_some() {
+            &cursor.cloud
+        } else {
+            &ListPosition::End
+        };
+        let (local, cloud) = tokio::join!(
+            self.list_page(Instance::Local, &cursor.local, request.limit),
+            tokio::time::timeout(
+                CLOUD_LIST_TIMEOUT,
+                self.list_page(Instance::Cloud, cloud_from, request.limit)
+            ),
+        );
+        let local = local?;
+        let (cloud, status) = match (&self.cloud, cloud) {
+            (None, _) => (None, CloudStatus::Off),
+            (Some(connection), Ok(Ok(None))) if !connection.is_connected() => {
+                (None, CloudStatus::Unreachable)
+            }
+            (Some(_), Ok(Ok(page))) => (page, CloudStatus::Connected),
+            (Some(_), _) => (None, CloudStatus::Unreachable),
+        };
+        let mut sources = [
+            Source::new(local, &cursor.local),
+            Source::new(cloud, &cursor.cloud),
+        ];
+        let mut items = Vec::new();
+        while items.len() < request.limit as usize {
+            let [local, cloud] = &sources;
+            let from_cloud = match (local.rows.front(), cloud.rows.front()) {
+                (None, None) => break,
+                (Some(_), None) => false,
+                (None, Some(_)) => true,
+                (Some(local), Some(cloud)) => sort_key(cloud)? > sort_key(local)?,
+            };
+            let source = &mut sources[usize::from(from_cloud)];
+            let row = source
+                .rows
+                .pop_front()
+                .expect("the chosen source has a row");
+            source.position = ListPosition::After(
+                conversation_list_cursor(sort_key(&row)?.0, parse_conversation_id(&row.id)?)
+                    .map_err(|_| unexpected_response())?,
+            );
+            items.push(row);
+        }
+        let [local, cloud] = sources.map(Source::next);
+        Ok(ConversationPage {
+            items,
+            next_cursor: (local != ListPosition::End || cloud != ListPosition::End).then(|| {
+                serde_json::to_string(&MergedCursor { local, cloud })
+                    .expect("cursors encode as JSON")
+            }),
+            cloud: status,
+        })
+    }
+
+    /// `instance`'s page of root chats from `position`, or None when it has given them all.
+    async fn list_page(
+        &self,
+        instance: Instance,
+        position: &ListPosition,
+        limit: u32,
+    ) -> Result<Option<ConversationPage>, CommandError> {
+        let cursor = match position {
+            ListPosition::Start => None,
+            ListPosition::After(cursor) => Some(cursor.clone()),
+            ListPosition::End => return Ok(None),
+        };
+        let request = Request::ListConversations(ListConversationsRequest { cursor, limit });
+        self.route(instance, request, &|_| {})
+            .await?
+            .try_into()
+            .map(Some)
     }
 
     /// Forwards the host's changes to the window. Only the first call does anything: a second
@@ -185,6 +356,11 @@ impl AppState {
             return;
         }
         let mut changes = self.host.subscribe();
+        let mut cloud_events = self
+            .cloud_events
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
         let state = Arc::clone(self);
         let task = tauri::async_runtime::spawn(async move {
             let mut events = AppEventSequencer::new();
@@ -193,7 +369,22 @@ impl AppState {
                 state.resync_notifications(service, false).await;
             }
             loop {
-                match changes.recv().await {
+                let change = tokio::select! {
+                    change = changes.recv() => change,
+                    Some(event) = async { cloud_events.as_mut()?.recv().await } => {
+                        match event {
+                            HostEvent::Changed(AppInvalidation::Plugin { .. }) => {
+                                // Plugins run on the Mac until they move to the cloud instance.
+                            }
+                            HostEvent::Changed(invalidation) => {
+                                events.emit(&app, Instance::Cloud, invalidation);
+                            }
+                            HostEvent::Lagged => events.emit_reload(&app),
+                        }
+                        continue;
+                    }
+                };
+                match change {
                     Ok(HostEvent::Changed(invalidation)) => {
                         let conversation_id = match &invalidation {
                             AppInvalidation::Conversation { conversation_id }
@@ -202,7 +393,7 @@ impl AppState {
                             } => Some(*conversation_id),
                             AppInvalidation::Plugin { .. } => None,
                         };
-                        events.emit(&app, invalidation);
+                        events.emit(&app, Instance::Local, invalidation);
                         if let Some(service) = &service
                             && let Some(conversation_id) = conversation_id
                             && let Ok(overview) =
@@ -300,7 +491,7 @@ impl AppEventSequencer {
         Self { next_sequence: 1 }
     }
 
-    fn next(&mut self, invalidation: AppInvalidation) -> AppEvent {
+    fn next(&mut self, instance: Instance, invalidation: AppInvalidation) -> AppEvent {
         let (sequence, reload_required) = self.take_sequence();
         if reload_required {
             return AppEvent::ReloadRequired {
@@ -310,6 +501,7 @@ impl AppEventSequencer {
         match invalidation {
             AppInvalidation::Conversation { conversation_id } => AppEvent::ConversationChanged {
                 sequence: sequence.to_string(),
+                instance,
                 conversation_id: conversation_id.to_string(),
             },
             AppInvalidation::Run {
@@ -317,6 +509,7 @@ impl AppEventSequencer {
                 run_id,
             } => AppEvent::RunChanged {
                 sequence: sequence.to_string(),
+                instance,
                 conversation_id: conversation_id.to_string(),
                 run_id: run_id.to_string(),
             },
@@ -328,8 +521,13 @@ impl AppEventSequencer {
         }
     }
 
-    fn emit<R: Runtime>(&mut self, app: &AppHandle<R>, invalidation: AppInvalidation) {
-        let _ = app.emit(APP_EVENT_NAME, self.next(invalidation));
+    fn emit<R: Runtime>(
+        &mut self,
+        app: &AppHandle<R>,
+        instance: Instance,
+        invalidation: AppInvalidation,
+    ) {
+        let _ = app.emit(APP_EVENT_NAME, self.next(instance, invalidation));
     }
 
     fn emit_reload<R: Runtime>(&mut self, app: &AppHandle<R>) {
@@ -351,6 +549,72 @@ impl AppEventSequencer {
             self.next_sequence = sequence + 1;
             (sequence, false)
         }
+    }
+}
+
+/// Where the merged list continues in one instance's list: from its top, after a row's cursor, or
+/// nowhere once it has given all its rows.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ListPosition {
+    #[default]
+    Start,
+    After(String),
+    End,
+}
+
+/// The merged list's cursor, as JSON the window passes back.
+#[derive(Default, Deserialize, Serialize)]
+struct MergedCursor {
+    local: ListPosition,
+    cloud: ListPosition,
+}
+
+/// One instance's rows for a merged page: those not taken yet, whether its list goes on past
+/// them, and where it continues.
+struct Source {
+    rows: VecDeque<ConversationSummary>,
+    more: bool,
+    position: ListPosition,
+}
+
+impl Source {
+    /// `page` read from `position`; no page, when the instance was skipped or failed, ends it.
+    fn new(page: Option<ConversationPage>, position: &ListPosition) -> Self {
+        match page {
+            Some(page) => Self {
+                more: page.next_cursor.is_some(),
+                rows: page.items.into(),
+                position: position.clone(),
+            },
+            None => Self {
+                rows: VecDeque::new(),
+                more: false,
+                position: ListPosition::End,
+            },
+        }
+    }
+
+    fn next(self) -> ListPosition {
+        if self.rows.is_empty() && !self.more {
+            ListPosition::End
+        } else {
+            self.position
+        }
+    }
+}
+
+/// A row's place in its store's order: its `updated_at`, then its id.
+fn sort_key(row: &ConversationSummary) -> Result<(i64, &str), CommandError> {
+    let updated_at = row.updated_at.parse().map_err(|_| unexpected_response())?;
+    Ok((updated_at, row.id.as_str()))
+}
+
+fn unexpected_response() -> CommandError {
+    CommandError {
+        code: "unexpected-response".into(),
+        message: "Prompting Time got an unexpected response.".to_owned(),
+        action: None,
     }
 }
 
@@ -491,6 +755,7 @@ mod tests {
         let notifier = Arc::new(FakeNotifier::default());
         let state = AppState::with_host(
             Host::new(Handler::new(None, Vec::new(), None, None, Err("HOME"))),
+            None,
             notifier.clone(),
         );
         state.set_focused(false);
@@ -543,28 +808,39 @@ mod tests {
         let mut sequencer = AppEventSequencer::new();
 
         assert_eq!(
-            sequencer.next(AppInvalidation::Conversation { conversation_id }),
+            sequencer.next(
+                Instance::Local,
+                AppInvalidation::Conversation { conversation_id }
+            ),
             AppEvent::ConversationChanged {
                 sequence: "1".to_owned(),
+                instance: Instance::Local,
                 conversation_id: conversation_id.to_string(),
             }
         );
         assert_eq!(
-            sequencer.next(AppInvalidation::Run {
-                conversation_id,
-                run_id,
-            }),
+            sequencer.next(
+                Instance::Local,
+                AppInvalidation::Run {
+                    conversation_id,
+                    run_id,
+                }
+            ),
             AppEvent::RunChanged {
                 sequence: "2".to_owned(),
+                instance: Instance::Local,
                 conversation_id: conversation_id.to_string(),
                 run_id: run_id.to_string(),
             }
         );
         assert_eq!(
-            sequencer.next(AppInvalidation::Plugin {
-                plugin: "fixture-agent".to_owned(),
-                files: Some(vec!["runs/run-1/drafts.json".to_owned()]),
-            }),
+            sequencer.next(
+                Instance::Local,
+                AppInvalidation::Plugin {
+                    plugin: "fixture-agent".to_owned(),
+                    files: Some(vec!["runs/run-1/drafts.json".to_owned()]),
+                }
+            ),
             AppEvent::PluginChanged {
                 sequence: "3".to_owned(),
                 plugin: "fixture-agent".to_owned(),
@@ -581,15 +857,22 @@ mod tests {
         };
 
         assert_eq!(
-            sequencer.next(AppInvalidation::Conversation { conversation_id }),
+            sequencer.next(
+                Instance::Local,
+                AppInvalidation::Conversation { conversation_id }
+            ),
             AppEvent::ReloadRequired {
                 sequence: u64::MAX.to_string(),
             }
         );
         assert_eq!(
-            sequencer.next(AppInvalidation::Conversation { conversation_id }),
+            sequencer.next(
+                Instance::Local,
+                AppInvalidation::Conversation { conversation_id }
+            ),
             AppEvent::ConversationChanged {
                 sequence: "1".to_owned(),
+                instance: Instance::Local,
                 conversation_id: conversation_id.to_string(),
             }
         );

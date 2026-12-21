@@ -89,6 +89,8 @@ impl From<CreateConversationRequest> for CoreConversationRequest {
 impl From<ConversationOverview> for ConversationSummary {
     fn from(value: ConversationOverview) -> Self {
         Self {
+            instance: Instance::Local,
+            updated_at: value.conversation.updated_at.to_string(),
             context_budget: value.context_budget.into(),
             run_context_budget: value.run_context_budget.map(Into::into),
             thinking_preference: value.thinking_preference.into(),
@@ -131,6 +133,7 @@ impl From<Page<ConversationOverview>> for ConversationPage {
         Self {
             items: value.items.into_iter().map(Into::into).collect(),
             next_cursor: value.next_cursor,
+            cloud: CloudStatus::Off,
         }
     }
 }
@@ -152,6 +155,7 @@ impl From<Page<CoreArchivedConversation>> for ArchivedConversationPage {
                 .items
                 .into_iter()
                 .map(|conversation| ArchivedConversation {
+                    instance: Instance::Local,
                     id: conversation.id.to_string(),
                     title: conversation.title,
                     project_root: conversation

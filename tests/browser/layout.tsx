@@ -22,6 +22,7 @@ const syntheticStatus = composerScenario === "send" || composerScenario === "fai
   : chatMode === "approval" ? "waiting"
   : chatMode === "reading" || chatMode === "density" ? "completed" : "running";
 const conversations: ConversationSummary[] = Array.from({ length: 60 }, (_, index) => ({
+  instance: "local", updatedAt: "0",
   id: `conversation-${index}`,
   parentId: null, hasChildren: true, summary: null,
   capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, canRebuildWorktree: false, unavailableReason: null },
@@ -63,8 +64,8 @@ async function unsupported(): Promise<never> {
 const folderScenario = new URLSearchParams(location.search).get("folder");
 // With ?archived=1, two invented archived chats, one whose worktree was removed; Restore moves one back.
 const archivedChats = new URLSearchParams(location.search).has("archived") ? [
-  { id: "archived-0", title: "Synthetic archived chat", projectRoot: "/synthetic/project", worktreeRemoved: false, worktreeKeptReason: null },
-  { id: "archived-1", title: "Synthetic chat whose worktree was removed", projectRoot: "/synthetic/project", worktreeRemoved: true, worktreeKeptReason: null },
+  { instance: "local" as const, id: "archived-0", title: "Synthetic archived chat", projectRoot: "/synthetic/project", worktreeRemoved: false, worktreeKeptReason: null },
+  { instance: "local" as const, id: "archived-1", title: "Synthetic chat whose worktree was removed", projectRoot: "/synthetic/project", worktreeRemoved: true, worktreeKeptReason: null },
 ] : [];
 
 const api: AppApi = {
@@ -74,9 +75,9 @@ const api: AppApi = {
       { id: "claude", installed: toolScenario, available: toolScenario, version: toolScenario ? "synthetic" : null, diagnostic: toolScenario ? null : "Synthetic unavailable provider", capabilities: [] },
     ],
   }),
-  listConversations: async () => ({ items: conversations, nextCursor: null }),
+  listConversations: async () => ({ items: conversations, nextCursor: null, cloud: "off" }),
   loadConversation: async ({ conversationId }) => loadSyntheticConversation(conversationId),
-  listChildConversations: async ({ parentId }) => ({ items: children.filter((child) => child.parentId === parentId), nextCursor: null }),
+  listChildConversations: async ({ parentId }) => ({ items: children.filter((child) => child.parentId === parentId), nextCursor: null, cloud: "off" }),
   loadConversationPath: async ({ conversationId }) => {
     const items = [loadSyntheticConversation(conversationId)];
     while (items[0].parentId) items.unshift(loadSyntheticConversation(items[0].parentId));
@@ -139,6 +140,7 @@ const api: AppApi = {
   inspectProject: async () => ({ isGit: folderScenario !== "non-git" }),
   createConversation: async (request) => {
     const conversation: ConversationSummary = {
+      instance: request.instance, updatedAt: "0",
       id: `created-${conversations.length}`, title: request.title,
       parentId: null, hasChildren: false, summary: null,
       capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, canRebuildWorktree: false, unavailableReason: null },

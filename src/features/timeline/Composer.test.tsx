@@ -31,7 +31,7 @@ beforeEach(async () => {
     getBootstrap: vi.fn().mockResolvedValue({ providers, startupDiagnostic: null }),
     setThinkingPreference: request => saveThinking(request),
     setContextBudget: request => saveContextBudget(request),
-    listConversations: vi.fn(async () => ({ items: savedConversations, nextCursor: null })),
+    listConversations: vi.fn(async () => ({ items: savedConversations, nextCursor: null, cloud: "off" as const })),
     loadConversation: vi.fn(async ({ conversationId }) => savedConversations.find(item => item.id === conversationId)!), listChildConversations: vi.fn(), loadConversationPath: vi.fn(),
     listenToAppEvents: vi.fn().mockResolvedValue(() => {}), listRunAudits: vi.fn(),
     loadRunAudit: vi.fn(), createConversation: vi.fn(), archiveConversation: vi.fn(),
@@ -111,7 +111,7 @@ const providers: ProviderInstallation[] = [
 
 function conversation(overrides: Partial<ConversationSummary> = {}): ConversationSummary {
   return {
-    contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null, thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
+    instance: "local", updatedAt: "0", contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null, thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
     id: "conversation-1", title: "Work", workspaceId: null, archived: false,
     parentId: null, hasChildren: false, summary: null,
     capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, canRebuildWorktree: false, unavailableReason: null },
@@ -137,7 +137,7 @@ describe("Composer", () => {
     renderConnectedComposer();
     fire.input(screen.getByLabelText("Message"), { target: { value: "keep draft" } });
     fire.change(screen.getByRole("combobox", { name: "Context budget" }), { target: { value: "500000" } });
-    expect(saveContextBudget).toHaveBeenCalledExactlyOnceWith({ conversationId: "conversation-1", preference: { kind: "tokens", tokens: 500000 } });
+    expect(saveContextBudget).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", preference: { kind: "tokens", tokens: 500000 } });
     expect(screen.getByRole("combobox", { name: "Context budget" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
     fire.keyDown(screen.getByLabelText("Message"), { key: "Enter" });
@@ -155,8 +155,8 @@ describe("Composer", () => {
     await waitFor(() => expect(screen.getByRole("combobox", { name: "Context budget" })).toBeEnabled());
     fire.input(screen.getByLabelText("Message"), { target: { value: "direction" } });
     fire.click(screen.getByRole("button", { name: "Steer Codex" }));
-    await waitFor(() => expect(currentActions.steerRun).toHaveBeenCalledExactlyOnceWith({ conversationId: "conversation-1", runId: "run", text: "direction" }));
-    expect(saveContextBudget).toHaveBeenCalledExactlyOnceWith({ conversationId: "conversation-1", preference: { kind: "providerDefault" } });
+    await waitFor(() => expect(currentActions.steerRun).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", runId: "run", text: "direction" }));
+    expect(saveContextBudget).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", preference: { kind: "providerDefault" } });
     expect(currentActions.submitMessage).not.toHaveBeenCalled();
   });
   it("offers the five context budgets with the saved 300k default and qualified help", () => {
@@ -173,7 +173,7 @@ describe("Composer", () => {
     renderConnectedComposer();
     fire.input(screen.getByLabelText("Message"), { target: { value: "keep draft" } });
     fire.change(screen.getByRole("combobox", { name: "Thinking" }), { target: { value: "manual:high" } });
-    expect(saveThinking).toHaveBeenCalledExactlyOnceWith({ conversationId: "conversation-1", preference: { kind: "manual", level: "high" } });
+    expect(saveThinking).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", preference: { kind: "manual", level: "high" } });
     expect(screen.getByRole("combobox", { name: "Thinking" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
     expect(screen.getByLabelText("Message")).toBeEnabled();
@@ -190,7 +190,7 @@ describe("Composer", () => {
     await waitFor(() => expect(screen.getByRole("combobox", { name: "Thinking" })).toBeEnabled());
     fire.input(screen.getByLabelText("Message"), { target: { value: "direction" } });
     fire.click(screen.getByRole("button", { name: "Steer Codex" }));
-    await waitFor(() => expect(currentActions.steerRun).toHaveBeenCalledExactlyOnceWith({ conversationId: "conversation-1", runId: "run", text: "direction" }));
+    await waitFor(() => expect(currentActions.steerRun).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", runId: "run", text: "direction" }));
     expect(saveThinking).toHaveBeenCalledTimes(1);
     expect(currentActions.submitMessage).not.toHaveBeenCalled();
   });
@@ -546,7 +546,7 @@ describe("Composer", () => {
       field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });
-    expect(steerRun).toHaveBeenCalledExactlyOnceWith({ conversationId: "conversation-1", runId: "run", text: draft });
+    expect(steerRun).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", runId: "run", text: draft });
     expect(field).toHaveValue(draft);
     await act(async () => reject(new Error("Steer rejected")));
     expect(screen.getByRole("alert")).toHaveTextContent("Steer rejected");
@@ -844,7 +844,7 @@ describe("Composer", () => {
     renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
     fire.input(screen.getByLabelText("Message"), { target: { value: "Focus on tests" } });
     fire.click(screen.getByRole("button", { name: "Steer Codex" }));
-    await waitFor(() => expect(api.steerRun).toHaveBeenCalledWith({ conversationId: "conversation-1", runId: "run-1", text: "Focus on tests" }));
+    await waitFor(() => expect(api.steerRun).toHaveBeenCalledWith({ instance: "local", conversationId: "conversation-1", runId: "run-1", text: "Focus on tests" }));
   });
 
   it("explains why a non-steerable active run cannot accept another message", () => {

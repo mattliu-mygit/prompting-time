@@ -19,9 +19,9 @@ describe("in-session drafts", () => {
     const staleRoot = { ...saved, hasChildren: true };
     let acknowledgeSave!: () => void;
     let resolvePath!: (path: ConversationPath) => void;
-    api.listConversations = vi.fn(async () => ({ items: [saved], nextCursor: null }));
+    api.listConversations = vi.fn(async () => ({ items: [saved], nextCursor: null, cloud: "off" as const }));
     api.loadConversation = vi.fn(async () => saved);
-    api.listChildConversations = vi.fn(async () => ({ items: [], nextCursor: null }));
+    api.listChildConversations = vi.fn(async () => ({ items: [], nextCursor: null, cloud: "off" as const }));
     api.setContextBudget = vi.fn(({ preference }) => new Promise<void>(resolve => {
       acknowledgeSave = () => {
         saved = { ...saved, contextBudget: preference, hasChildren: true, title: "New root title", currentRunId: "new-run",
@@ -55,7 +55,7 @@ describe("in-session drafts", () => {
 
   it("accepts refreshed known ancestors when none changed during the path request", async () => {
     const { api } = createFakeApi();
-    api.listChildConversations = vi.fn(async () => ({ items: [], nextCursor: null }));
+    api.listChildConversations = vi.fn(async () => ({ items: [], nextCursor: null, cloud: "off" as const }));
     api.loadConversationPath = vi.fn(async () => ({ items: [conversation("c1", { hasChildren: true, title: "Updated ancestor", contextBudget: { kind: "tokens", tokens: 400000 } }), child("missing-child", "c1")], ownerConversationId: "c1", truncated: false }));
     const store = createAppStore(api);
     await store.initialize();
@@ -76,7 +76,7 @@ describe("in-session drafts", () => {
     await store.selectConversation("c2");
     store.setDraft("c2", "keep current draft");
     latest = conversation("c1", { currentRunId: "new-run", runStatus: "running", runContextBudget: { kind: "tokens", tokens: 200000 } });
-    emit({ kind: "conversationChanged", sequence: "1", conversationId: "c1" });
+    emit({ kind: "conversationChanged", sequence: "1", instance: "local", conversationId: "c1" });
     await waitFor(() => expect(store.getSnapshot().conversationsById.c1?.currentRunId).toBe("new-run"));
     latest = { ...latest, contextBudget: { kind: "tokens", tokens: 400000 } };
     resolve();
@@ -89,7 +89,7 @@ describe("in-session drafts", () => {
   it("saves context independently across restart and preserves frozen uncertain retries", async () => {
     const { api } = createFakeApi();
     let saved = conversation("c1", { contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: { kind: "tokens", tokens: 200000 } });
-    api.listConversations = vi.fn(async () => ({ items: [saved], nextCursor: null }));
+    api.listConversations = vi.fn(async () => ({ items: [saved], nextCursor: null, cloud: "off" as const }));
     api.loadConversation = vi.fn(async () => saved);
     api.setContextBudget = vi.fn(async ({ preference }) => { saved = { ...saved, contextBudget: preference }; });
     api.submitMessage = vi.fn().mockRejectedValue(Object.assign(new Error("Unknown outcome"), { code: "outcome-unknown" }));
@@ -105,7 +105,7 @@ describe("in-session drafts", () => {
     expect(store.getSnapshot().conversationsById.c1?.runContextBudget).toEqual({ kind: "tokens", tokens: 200000 });
     store.setDraft("c1", "steering");
     await store.submitDraft("c1", null, "run-active");
-    expect(api.steerRun).toHaveBeenCalledExactlyOnceWith({ conversationId: "c1", runId: "run-active", text: "steering" });
+    expect(api.steerRun).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "c1", runId: "run-active", text: "steering" });
     const restarted = createAppStore(api);
     await restarted.initialize();
     expect(restarted.getSnapshot().conversationsById.c1?.contextBudget).toEqual({ kind: "tokens", tokens: 500000 });
@@ -145,7 +145,7 @@ describe("in-session drafts", () => {
   it("saves thinking independently and freezes uncertain send retries", async () => {
     const { api } = createFakeApi();
     let saved = conversation("c1", { thinkingPreference: { kind: "manual", level: "high" } });
-    api.listConversations = vi.fn(async () => ({ items: [saved], nextCursor: null }));
+    api.listConversations = vi.fn(async () => ({ items: [saved], nextCursor: null, cloud: "off" as const }));
     api.loadConversation = vi.fn(async () => saved);
     api.setThinkingPreference = vi.fn(async ({ preference }) => { saved = { ...saved, thinkingPreference: preference }; });
     api.submitMessage = vi.fn().mockRejectedValue(Object.assign(new Error("Unknown outcome"), { code: "outcome-unknown" }));
@@ -188,7 +188,7 @@ describe("in-session drafts", () => {
 
   it("refuses observed child preference changes locally", async () => {
     const { api } = createFakeApi();
-    api.listConversations = vi.fn().mockResolvedValue({ items: [conversation("c1", { capabilities: child("x", "c1").capabilities })], nextCursor: null });
+    api.listConversations = vi.fn().mockResolvedValue({ items: [conversation("c1", { capabilities: child("x", "c1").capabilities })], nextCursor: null, cloud: "off" as const });
     api.setThinkingPreference = vi.fn();
     const store = createAppStore(api);
     await store.initialize();
@@ -210,7 +210,7 @@ describe("in-session drafts", () => {
     const saving = store.setThinkingPreference("c1", { kind: "manual", level: "low" });
     latest = conversation("c1", { currentRunId: "new-run", runStatus: "completed",
       thinkingDecision: { preference: { kind: "manual", level: "high" }, requestedEffort: "high", reason: "Frozen high" } });
-    emit({ kind: "conversationChanged", sequence: "1", conversationId: "c1" });
+    emit({ kind: "conversationChanged", sequence: "1", instance: "local", conversationId: "c1" });
     await waitFor(() => expect(store.getSnapshot().conversationsById.c1?.currentRunId).toBe("new-run"));
     latest = { ...latest, thinkingPreference: { kind: "manual", level: "low" } };
     resolve();
@@ -221,7 +221,7 @@ describe("in-session drafts", () => {
     expect(vi.mocked(api.listConversations).mock.calls).toHaveLength(listCalls);
     store.setDraft("c1", "direction");
     await store.submitDraft("c1", null, "new-run");
-    expect(api.steerRun).toHaveBeenCalledExactlyOnceWith({ conversationId: "c1", runId: "new-run", text: "direction" });
+    expect(api.steerRun).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "c1", runId: "new-run", text: "direction" });
     expect(api.setThinkingPreference).toHaveBeenCalledTimes(1);
   });
 
@@ -328,7 +328,7 @@ function conversation(
     provider: "codex",
     runStatus: "running",
     rollupStatus: "active", newestPendingApprovalId: null,
-    contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null, thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
+    instance: "local", updatedAt: "0", contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null, thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
     ...overrides,
   };
 }
@@ -418,7 +418,7 @@ function createFakeApi() {
               projectRoot: "/work/alpha",
             }),
           ],
-          nextCursor: "conversations-2",
+          nextCursor: "conversations-2", cloud: "off" as const,
         };
       }
       return {
@@ -429,7 +429,7 @@ function createFakeApi() {
             rollupStatus: "active",
           }),
         ],
-        nextCursor: null,
+        nextCursor: null, cloud: "off" as const,
       };
     }),
     loadConversation: vi.fn(async ({ conversationId }) => {
@@ -449,11 +449,11 @@ function createFakeApi() {
     }),
     listChildConversations: vi.fn(async ({ parentId, cursor }) => {
       calls.childCursors.push(cursor);
-      if (parentId === "reviewer") return { items: [child("researcher", "reviewer", "waiting")], nextCursor: null };
-      if (parentId !== "c1") return { items: [], nextCursor: null };
+      if (parentId === "reviewer") return { items: [child("researcher", "reviewer", "waiting")], nextCursor: null, cloud: "off" as const };
+      if (parentId !== "c1") return { items: [], nextCursor: null, cloud: "off" as const };
       return cursor === null
-        ? { items: [{ ...child("reviewer", "c1"), hasChildren: true }], nextCursor: "children-2" }
-        : { items: [child("sibling", "c1")], nextCursor: null };
+        ? { items: [{ ...child("reviewer", "c1"), hasChildren: true }], nextCursor: "children-2", cloud: "off" as const }
+        : { items: [child("sibling", "c1")], nextCursor: null, cloud: "off" as const };
     }),
     loadConversationPath: vi.fn(async ({ conversationId }) => ({
       items: [conversation("c1"), child(conversationId, "c1")],
@@ -543,7 +543,7 @@ describe("app store", () => {
       .mockResolvedValue({ providers: [] });
     fake.api.listConversations = vi.fn()
       .mockRejectedValueOnce(new Error("Services unavailable"))
-      .mockResolvedValue({ items: [], nextCursor: null });
+      .mockResolvedValue({ items: [], nextCursor: null, cloud: "off" as const });
     const store = createAppStore(fake.api);
     await store.initialize();
     if (transition === "retry") await store.retry();
@@ -567,13 +567,13 @@ describe("app store", () => {
     const store = createAppStore(fake.api);
     await store.initialize();
     expect(store.getSnapshot()).toMatchObject({ phase: "error", error: "Bootstrap disconnected", bootstrap: null });
-    finishConversations({ items: [], nextCursor: null });
+    finishConversations({ items: [], nextCursor: null, cloud: "off" as const });
     store.dispose();
   });
 
   it("adds and selects a newly created projectless conversation on an empty install", async () => {
     const fake = createFakeApi();
-    fake.api.listConversations = vi.fn().mockResolvedValue({ items: [], nextCursor: null });
+    fake.api.listConversations = vi.fn().mockResolvedValue({ items: [], nextCursor: null, cloud: "off" as const });
     fake.api.createConversation = vi.fn().mockResolvedValue(conversation("new", {
       currentRunId: null, provider: null, runStatus: null, rollupStatus: null,
     }));
@@ -581,7 +581,7 @@ describe("app store", () => {
     await store.initialize();
 
     await store.createConversation({
-      title: "Fresh work", objective: "Explore", constraints: [],
+      instance: "local", title: "Fresh work", objective: "Explore", constraints: [],
       workspace: { kind: "projectless" }, routingProfile: "balanced",
     });
 
@@ -600,7 +600,7 @@ describe("app store", () => {
 
     await store.archiveConversation("c1");
 
-    expect(fake.api.archiveConversation).toHaveBeenCalledWith({ conversationId: "c1" });
+    expect(fake.api.archiveConversation).toHaveBeenCalledWith({ instance: "local", conversationId: "c1" });
     expect(store.getSnapshot().conversationsById.c1).toBeUndefined();
     expect(store.getSnapshot().selectedConversationId).toBe("c2");
   });
@@ -611,7 +611,7 @@ describe("app store", () => {
     const store = createAppStore(fake.api);
     await store.initialize();
 
-    fake.emit({ kind: "conversationChanged", sequence: "1", conversationId: "c1" });
+    fake.emit({ kind: "conversationChanged", sequence: "1", instance: "local", conversationId: "c1" });
 
     await waitFor(() => expect(store.getSnapshot().conversationsById.c1).toBeUndefined());
     expect(store.getSnapshot().selectedConversationId).toBe("c2");
@@ -649,7 +649,7 @@ describe("app store", () => {
     await Promise.all([store.initialize(), store.initialize()]);
     const before = store.getSnapshot();
 
-    fake.emit({ kind: "conversationChanged", sequence: "1", conversationId: "c1" });
+    fake.emit({ kind: "conversationChanged", sequence: "1", instance: "local", conversationId: "c1" });
 
     const after = store.getSnapshot();
     expect(fake.calls.listen).toBe(1);
@@ -663,10 +663,10 @@ describe("app store", () => {
     const store = createAppStore(fake.api);
     await store.initialize();
 
-    fake.emit({ kind: "conversationChanged", sequence: "1", conversationId: "c1" });
+    fake.emit({ kind: "conversationChanged", sequence: "1", instance: "local", conversationId: "c1" });
     await waitFor(() => expect(fake.api.loadConversation).toHaveBeenCalledTimes(1));
     fake.renameFirst("Reloaded after gap");
-    fake.emit({ kind: "runChanged", sequence: "3", conversationId: "c1", runId: "run-c1" });
+    fake.emit({ kind: "runChanged", sequence: "3", instance: "local", conversationId: "c1", runId: "run-c1" });
 
     await waitFor(() => {
       expect(store.getSnapshot().conversationsById.c1?.title).toBe("Reloaded after gap");
@@ -682,10 +682,10 @@ describe("app store", () => {
     await store.initialize();
     const listedAtStart = fake.calls.conversations;
 
-    fake.emit({ kind: "conversationChanged", sequence: "1", conversationId: "c1" });
+    fake.emit({ kind: "conversationChanged", sequence: "1", instance: "local", conversationId: "c1" });
     await waitFor(() => expect(fake.api.loadConversation).toHaveBeenCalledTimes(1));
     fake.emit({ kind: "pluginChanged", sequence: "2", plugin: "fixture-agent", files: ["runs/run-1/drafts.json"] });
-    fake.emit({ kind: "conversationChanged", sequence: "3", conversationId: "c1" });
+    fake.emit({ kind: "conversationChanged", sequence: "3", instance: "local", conversationId: "c1" });
 
     await waitFor(() => expect(fake.api.loadConversation).toHaveBeenCalledTimes(2));
     expect(store.getSnapshot().lastSequence).toBe("3");
@@ -876,12 +876,12 @@ describe("app store", () => {
       expect(store.getSnapshot().conversationsById.c1?.title).toBe("After maximum");
     });
     fake.renameFirst("After rollover one");
-    fake.emit({ kind: "conversationChanged", sequence: "1", conversationId: "c1" });
+    fake.emit({ kind: "conversationChanged", sequence: "1", instance: "local", conversationId: "c1" });
     await waitFor(() => {
       expect(store.getSnapshot().conversationsById.c1?.title).toBe("After rollover one");
     });
     fake.renameFirst("After rollover two");
-    fake.emit({ kind: "runChanged", sequence: "2", conversationId: "c1", runId: "run-c1" });
+    fake.emit({ kind: "runChanged", sequence: "2", instance: "local", conversationId: "c1", runId: "run-c1" });
 
     await waitFor(() => {
       expect(store.getSnapshot().conversationsById.c1?.title).toBe("After rollover two");
@@ -900,7 +900,7 @@ describe("app store", () => {
     vi.mocked(fake.api.loadConversation).mockClear();
 
     fake.renameFirst("Recovered after lost one");
-    fake.emit({ kind: "conversationChanged", sequence: "2", conversationId: "c1" });
+    fake.emit({ kind: "conversationChanged", sequence: "2", instance: "local", conversationId: "c1" });
     await waitFor(() => {
       expect(store.getSnapshot().conversationsById.c1?.title).toBe("Recovered after lost one");
     });
@@ -908,7 +908,7 @@ describe("app store", () => {
     expect(fake.api.loadConversation).not.toHaveBeenCalled();
 
     fake.renameFirst("Targeted after recovery");
-    fake.emit({ kind: "runChanged", sequence: "3", conversationId: "c1", runId: "run-c1" });
+    fake.emit({ kind: "runChanged", sequence: "3", instance: "local", conversationId: "c1", runId: "run-c1" });
     await waitFor(() => {
       expect(store.getSnapshot().conversationsById.c1?.title).toBe("Targeted after recovery");
     });
@@ -921,14 +921,14 @@ describe("app store", () => {
     const fake = createFakeApi();
     const store = createAppStore(fake.api);
     await store.initialize();
-    fake.emit({ kind: "conversationChanged", sequence: "10", conversationId: "c1" });
+    fake.emit({ kind: "conversationChanged", sequence: "10", instance: "local", conversationId: "c1" });
     await waitFor(() => expect(fake.api.loadConversation).toHaveBeenCalledTimes(1));
     const titleBeforeRegression = store.getSnapshot().conversationsById.c1?.title;
     const listCalls = fake.calls.conversations;
     vi.mocked(fake.api.loadConversation).mockClear();
 
     fake.renameFirst("Must stay hidden");
-    fake.emit({ kind: "conversationChanged", sequence: "9", conversationId: "c1" });
+    fake.emit({ kind: "conversationChanged", sequence: "9", instance: "local", conversationId: "c1" });
     await Promise.resolve();
 
     expect(store.getSnapshot().lastSequence).toBe("10");
@@ -949,21 +949,21 @@ describe("app store", () => {
         if (cursor === null) {
           firstPageCalls += 1;
           if (firstPageCalls === 2) {
-            const page = { items: all.slice(0, 200), nextCursor: "older" };
+            const page = { items: all.slice(0, 200), nextCursor: "older", cloud: "off" as const };
             moved = true;
-            handler({ kind: "conversationChanged", sequence: "2", conversationId: "c200" });
+            handler({ kind: "conversationChanged", sequence: "2", instance: "local", conversationId: "c200" });
             return page;
           }
           const current = moved ? [all[200]!, ...all.slice(0, 200)] : all;
-          return { items: current.slice(0, 200), nextCursor: "older" };
+          return { items: current.slice(0, 200), nextCursor: "older", cloud: "off" as const };
         }
         return {
           items: moved ? [all[199]!] : [all[200]!],
-          nextCursor: null,
+          nextCursor: null, cloud: "off" as const,
         };
       }),
       loadConversation: vi.fn(async () => all[200]!),
-      listChildConversations: vi.fn().mockResolvedValue({ items: [], nextCursor: null }),
+      listChildConversations: vi.fn().mockResolvedValue({ items: [], nextCursor: null, cloud: "off" as const }),
       loadConversationPath: vi.fn(),
       listenToAppEvents: vi.fn(async (nextHandler) => {
         handler = nextHandler;
@@ -995,7 +995,7 @@ describe("app store", () => {
     const unrelated = conversation("c2", { hasChildren: false });
     const archived = conversation("c3", { archived: true });
     const listChildConversations = vi.fn(async ({ parentId }: { parentId: string }) => ({
-      items: parentId === "c1" ? [child("reviewer", "c1")] : [], nextCursor: null,
+      items: parentId === "c1" ? [child("reviewer", "c1")] : [], nextCursor: null, cloud: "off" as const,
     }));
     const listConversations = vi.fn().mockResolvedValue({
       items: [relevant, unrelated, archived],
@@ -1025,6 +1025,7 @@ describe("app store", () => {
       handler({
         kind: "runChanged",
         sequence: sequence.toString(),
+        instance: "local",
         conversationId: "c1",
         runId: "run-c1",
       });
@@ -1054,11 +1055,11 @@ describe("app store", () => {
       getBootstrap: vi.fn().mockResolvedValue({ providers: [] }),
       listConversations: vi.fn(async (): Promise<ConversationPage> => {
         listCalls += 1;
-        if (listCalls === 1) return { items: [initial], nextCursor: null };
+        if (listCalls === 1) return { items: [initial], nextCursor: null, cloud: "off" as const };
         if (listCalls === 2) {
           return new Promise((resolve) => { resolveAbortedScan = resolve; });
         }
-        return { items: [authoritative], nextCursor: null };
+        return { items: [authoritative], nextCursor: null, cloud: "off" as const };
       }),
       loadConversation: vi.fn(async (): Promise<ConversationSummary> => {
         targetCalls += 1;
@@ -1067,7 +1068,7 @@ describe("app store", () => {
         }
         return future;
       }),
-      listChildConversations: vi.fn().mockResolvedValue({ items: [], nextCursor: null }),
+      listChildConversations: vi.fn().mockResolvedValue({ items: [], nextCursor: null, cloud: "off" as const }),
       loadConversationPath: vi.fn(),
       listenToAppEvents: vi.fn(async (nextHandler) => {
         handler = nextHandler;
@@ -1079,11 +1080,11 @@ describe("app store", () => {
 
     handler({ kind: "reloadRequired", sequence: "1" });
     await waitFor(() => expect(listCalls).toBe(2));
-    handler({ kind: "conversationChanged", sequence: "2", conversationId: "c1" });
+    handler({ kind: "conversationChanged", sequence: "2", instance: "local", conversationId: "c1" });
     await waitFor(() => expect(targetCalls).toBe(1));
     resolveAbortedScan({
       items: [conversation("c1", { title: "Aborted scan" })],
-      nextCursor: null,
+      nextCursor: null, cloud: "off" as const,
     });
     await waitFor(() => {
       expect(store.getSnapshot().conversationsById.c1?.title).toBe("Authoritative retry");
@@ -1093,11 +1094,80 @@ describe("app store", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(store.getSnapshot().conversationsById.c1?.title).toBe("Authoritative retry");
 
-    handler({ kind: "runChanged", sequence: "3", conversationId: "c1", runId: "run-c1" });
+    handler({ kind: "runChanged", sequence: "3", instance: "local", conversationId: "c1", runId: "run-c1" });
     await waitFor(() => {
       expect(store.getSnapshot().conversationsById.c1?.title).toBe("Future targeted result");
     });
     expect(store.getSnapshot().lastSequence).toBe("3");
+  });
+});
+
+describe("two instances", () => {
+  function twoInstanceApi(cloud: ConversationPage["cloud"] = "connected") {
+    const fake = createFakeApi();
+    const mac = conversation("mac");
+    const remote = conversation("remote", { instance: "cloud" });
+    fake.api.listConversations = vi.fn().mockResolvedValue({ items: [remote, mac], nextCursor: null, cloud });
+    fake.api.loadConversation = vi.fn(async ({ instance, conversationId }) => conversation(conversationId, { instance, title: `Read from ${instance}` }));
+    return fake;
+  }
+
+  it("keeps each chat's instance and the cloud's status from the list", async () => {
+    const { api } = twoInstanceApi("unreachable");
+    const store = createAppStore(api);
+    await store.initialize();
+    expect(store.getSnapshot().cloud).toBe("unreachable");
+    expect(store.getSnapshot().conversationsById.remote?.instance).toBe("cloud");
+    expect(store.getSnapshot().conversationsById.mac?.instance).toBe("local");
+    store.dispose();
+  });
+
+  it("reads a changed chat again from the instance its event names", async () => {
+    const { api, emit } = twoInstanceApi();
+    const store = createAppStore(api);
+    await store.initialize();
+    emit({ kind: "conversationChanged", sequence: "1", instance: "cloud", conversationId: "remote" });
+    await waitFor(() => expect(store.getSnapshot().conversationsById.remote?.title).toBe("Read from cloud"));
+    expect(api.loadConversation).toHaveBeenCalledWith({ instance: "cloud", conversationId: "remote" });
+    // A cloud chat the list hasn't shown yet, such as one started from Slack, is read from the cloud too.
+    emit({ kind: "conversationChanged", sequence: "2", instance: "cloud", conversationId: "from-slack" });
+    await waitFor(() => expect(store.getSnapshot().conversationsById["from-slack"]?.instance).toBe("cloud"));
+    expect(api.loadConversation).toHaveBeenCalledWith({ instance: "cloud", conversationId: "from-slack" });
+    store.dispose();
+  });
+
+  it("sends a chat's calls to its instance, and its events' and approvals' to the selected chat's", async () => {
+    const { api } = twoInstanceApi();
+    const store = createAppStore(api);
+    await store.initialize();
+    await store.selectConversation("remote");
+    await store.actions.loadTimeline({ conversationId: "remote", cursor: null, limit: 10 });
+    await store.actions.loadTimeline({ conversationId: "mac", cursor: null, limit: 10 });
+    await store.actions.respondToApproval({ approvalId: "approval-1", response: { kind: "approved" } });
+    await store.actions.loadEventDetail({ eventId: "event-1" });
+    expect(vi.mocked(api.loadTimeline).mock.calls.map(([request]) => request.instance)).toEqual(["cloud", "local"]);
+    expect(api.respondToApproval).toHaveBeenCalledWith({ instance: "cloud", approvalId: "approval-1", response: { kind: "approved" } });
+    expect(api.loadEventDetail).toHaveBeenCalledWith({ instance: "cloud", eventId: "event-1" });
+    store.setDraft("remote", "Hello cloud");
+    await store.submitDraft("remote", null, null);
+    expect(api.submitMessage).toHaveBeenCalledWith(expect.objectContaining({ instance: "cloud", conversationId: "remote", text: "Hello cloud" }));
+    store.dispose();
+  });
+
+  it("lists the Mac's archived chats, then the cloud's while it is connected", async () => {
+    const { api } = twoInstanceApi();
+    const archived = (id: string, instance: "local" | "cloud") => ({ instance, id, title: id, projectRoot: null, worktreeRemoved: false, worktreeKeptReason: null });
+    api.listArchivedConversations = vi.fn(async ({ instance, cursor }) => (instance === "local"
+      ? cursor === null ? { items: [archived("mac-1", "local")], nextCursor: "mac-2" } : { items: [archived("mac-2", "local")], nextCursor: null }
+      : { items: [archived("cloud-1", "cloud")], nextCursor: null }));
+    const store = createAppStore(api);
+    await store.initialize();
+    const first = await store.listArchivedConversations(null);
+    expect(first.items.map(({ id }) => id)).toEqual(["mac-1"]);
+    const second = await store.listArchivedConversations(first.nextCursor);
+    expect(second.items.map(({ id }) => id)).toEqual(["mac-2", "cloud-1"]);
+    expect(second.nextCursor).toBeNull();
+    store.dispose();
   });
 });
 
@@ -1109,7 +1179,7 @@ describe("durable child conversation navigation", () => {
     expect(fake.api.listChildConversations).not.toHaveBeenCalled();
     store.toggleConversation("c1");
     await waitFor(() => expect(store.getSnapshot().conversationsById.reviewer).toBeDefined());
-    expect(fake.api.listChildConversations).toHaveBeenCalledWith({ parentId: "c1", cursor: null, limit: 20 });
+    expect(fake.api.listChildConversations).toHaveBeenCalledWith({ instance: "local", parentId: "c1", cursor: null, limit: 20 });
     expect(store.getSnapshot().conversationsById.researcher).toBeUndefined();
     await store.loadChildPage("c1");
     expect(store.getSnapshot().conversationsById.sibling?.parentId).toBe("c1");
@@ -1123,14 +1193,14 @@ describe("durable child conversation navigation", () => {
     const store = createAppStore(fake.api);
     await store.initialize();
     fake.api.loadConversation = vi.fn(async () => conversation("c1", { hasChildren: true }));
-    fake.emit({ kind: "runChanged", sequence: "1", conversationId: "c1", runId: "run-c1" });
+    fake.emit({ kind: "runChanged", sequence: "1", instance: "local", conversationId: "c1", runId: "run-c1" });
     await waitFor(() => expect(store.getSnapshot().conversationsById.reviewer).toBeDefined());
     expect(store.getSnapshot().expandedById.c1).toBe(true);
     store.toggleConversation("c1");
     await store.selectConversation("c2");
     await store.selectConversation("c1");
     vi.mocked(fake.api.listChildConversations).mockClear();
-    fake.emit({ kind: "runChanged", sequence: "2", conversationId: "c1", runId: "run-c1" });
+    fake.emit({ kind: "runChanged", sequence: "2", instance: "local", conversationId: "c1", runId: "run-c1" });
     await waitFor(() => expect(store.getSnapshot().conversationVersions.c1).toBe(2));
     expect(store.getSnapshot().expandedById.c1).toBe(false);
     expect(fake.api.listChildConversations).not.toHaveBeenCalled();
@@ -1138,13 +1208,13 @@ describe("durable child conversation navigation", () => {
 
   it("refreshes an open empty branch when children arrive and keeps closed branches lazy", async () => {
     const fake = createFakeApi();
-    fake.api.listChildConversations = vi.fn().mockResolvedValue({ items: [], nextCursor: null });
+    fake.api.listChildConversations = vi.fn().mockResolvedValue({ items: [], nextCursor: null, cloud: "off" as const });
     const store = createAppStore(fake.api);
     await store.initialize();
     store.toggleConversation("c1");
     await waitFor(() => expect(store.getSnapshot().childPagesById.c1?.loading).toBe(false));
-    vi.mocked(fake.api.listChildConversations).mockResolvedValue({ items: [child("late", "c1")], nextCursor: null });
-    fake.emit({ kind: "runChanged", sequence: "1", conversationId: "c1", runId: "run-c1" });
+    vi.mocked(fake.api.listChildConversations).mockResolvedValue({ items: [child("late", "c1")], nextCursor: null, cloud: "off" as const });
+    fake.emit({ kind: "runChanged", sequence: "1", instance: "local", conversationId: "c1", runId: "run-c1" });
     await waitFor(() => expect(store.getSnapshot().conversationsById.late).toBeDefined());
     expect(vi.mocked(fake.api.listChildConversations).mock.calls.every(([request]) => request.parentId === "c1")).toBe(true);
   });
@@ -1159,9 +1229,9 @@ describe("durable child conversation navigation", () => {
     void store.loadChildPage("c1", true);
     void store.loadChildPage("c1", true);
     expect(fake.api.listChildConversations).toHaveBeenCalledTimes(1);
-    resolvers.shift()!({ items: [child("stale", "c1")], nextCursor: null });
+    resolvers.shift()!({ items: [child("stale", "c1")], nextCursor: null, cloud: "off" as const });
     await waitFor(() => expect(fake.api.listChildConversations).toHaveBeenCalledTimes(2));
-    resolvers.shift()!({ items: [child("latest", "c1")], nextCursor: null });
+    resolvers.shift()!({ items: [child("latest", "c1")], nextCursor: null, cloud: "off" as const });
     await first;
     expect(store.getSnapshot().conversationsById.latest).toBeDefined();
     expect(store.getSnapshot().conversationsById.stale).toBeUndefined();
@@ -1171,10 +1241,10 @@ describe("durable child conversation navigation", () => {
     const fake = createFakeApi();
     let children = Array.from({ length: 60 }, (_, index) => child(`sibling-${index}`, "c1"));
     fake.api.listChildConversations = vi.fn(async ({ parentId, cursor, limit }) => {
-      if (parentId !== "c1") return { items: [], nextCursor: null };
+      if (parentId !== "c1") return { items: [], nextCursor: null, cloud: "off" as const };
       const offset = cursor ? children.findIndex(item => item.id === cursor) + 1 : 0;
       const items = children.slice(offset, offset + limit);
-      return { items, nextCursor: offset + items.length < children.length ? items.at(-1)!.id : null };
+      return { items, nextCursor: offset + items.length < children.length ? items.at(-1)!.id : null, cloud: "off" as const };
     });
     const store = createAppStore(fake.api);
     await store.initialize();
@@ -1185,7 +1255,7 @@ describe("durable child conversation navigation", () => {
     await waitFor(() => expect(store.getSnapshot().childPagesById["sibling-30"]?.loading).toBe(false));
     const previousIds = store.getSnapshot().childPagesById.c1!.pages.flatMap(page => page.ids);
 
-    fake.emit({ kind: "runChanged", sequence: "1", conversationId: "c1", runId: "run-c1" });
+    fake.emit({ kind: "runChanged", sequence: "1", instance: "local", conversationId: "c1", runId: "run-c1" });
     await waitFor(() => expect(store.getSnapshot().conversationVersions.c1).toBe(1));
     await waitFor(() => expect(store.getSnapshot().childPagesById.c1?.loading).toBe(false));
     expect(store.getSnapshot().childPagesById.c1!.pages.flatMap(page => page.ids)).toEqual(previousIds);
@@ -1211,7 +1281,7 @@ describe("durable child conversation navigation", () => {
       const total = parentId === "c1" ? 61 : 40;
       const offset = Number(cursor ?? 0);
       return { items: Array.from({ length: Math.min(limit, total - offset) }, (_, index) => child(`${parentId}-${offset + index}`, parentId)),
-        nextCursor: offset + limit < total ? String(offset + limit) : null };
+        nextCursor: offset + limit < total ? String(offset + limit) : null, cloud: "off" as const };
     });
     const store = createAppStore(fake.api);
     await store.initialize();
@@ -1274,7 +1344,7 @@ describe("durable child conversation navigation", () => {
     store.toggleConversation("c1");
     await waitFor(() => expect(store.getSnapshot().childPagesById.c1?.loading).toBe(false));
     store.toggleConversation("c1");
-    vi.mocked(fake.api.listChildConversations).mockResolvedValue({ items: [child("later", "c1")], nextCursor: null });
+    vi.mocked(fake.api.listChildConversations).mockResolvedValue({ items: [child("later", "c1")], nextCursor: null, cloud: "off" as const });
     store.toggleConversation("c1");
     await waitFor(() => expect(store.getSnapshot().conversationsById.later).toBeDefined());
   });
@@ -1290,7 +1360,7 @@ describe("durable child conversation navigation", () => {
     await store.selectConversation("reviewer");
     store.toggleConversation("c1");
     vi.mocked(fake.api.listChildConversations).mockClear();
-    fake.emit({ kind: "runChanged", sequence: "1", conversationId: "c1", runId: "run-c1" });
+    fake.emit({ kind: "runChanged", sequence: "1", instance: "local", conversationId: "c1", runId: "run-c1" });
     await waitFor(() => expect(store.getSnapshot().conversationVersions.reviewer).toBe(1));
     expect(fake.api.listChildConversations).not.toHaveBeenCalled();
     expect(store.getSnapshot().selectedConversationId).toBe("reviewer");
@@ -1318,7 +1388,7 @@ describe("durable child conversation navigation", () => {
     await store.selectConversation("reviewer");
     fake.api.loadConversation = vi.fn(async ({ conversationId }) => conversationId === "c1"
       ? conversation("c1", { currentRunId: "run-new" }) : child("reviewer", "c1", "completed"));
-    fake.emit({ kind: "runChanged", sequence: "1", conversationId: "c1", runId: "run-new" });
+    fake.emit({ kind: "runChanged", sequence: "1", instance: "local", conversationId: "c1", runId: "run-new" });
     await waitFor(() => expect(store.getSnapshot().conversationsById.c1?.currentRunId).toBe("run-new"));
     expect(store.getSnapshot().selectedConversationId).toBe("reviewer");
     expect(store.getSnapshot().conversationsById.reviewer?.currentRunId).toBe("run-c1");
@@ -1331,7 +1401,7 @@ describe("durable child conversation navigation", () => {
   it("retries failed child pages without changing selection or disclosure", async () => {
     const fake = createFakeApi();
     fake.api.listChildConversations = vi.fn().mockRejectedValueOnce(new Error("Unavailable"))
-      .mockResolvedValue({ items: [child("reviewer", "c1")], nextCursor: null });
+      .mockResolvedValue({ items: [child("reviewer", "c1")], nextCursor: null, cloud: "off" as const });
     const store = createAppStore(fake.api);
     await store.initialize();
     store.toggleConversation("c1");
@@ -1346,10 +1416,10 @@ describe("durable child conversation navigation", () => {
     const fake = createFakeApi();
     let page = 0;
     fake.api.listChildConversations = vi.fn(async ({ parentId, cursor }) => {
-      if (parentId === "reviewer") return { items: [child("researcher", "reviewer")], nextCursor: null };
+      if (parentId === "reviewer") return { items: [child("researcher", "reviewer")], nextCursor: null, cloud: "off" as const };
       page += 1;
       return { items: cursor === null ? [child("reviewer", "c1")] :
-        Array.from({ length: 20 }, (_, index) => child(`later-${page}-${index}`, "c1")), nextCursor: `next-${page}` };
+        Array.from({ length: 20 }, (_, index) => child(`later-${page}-${index}`, "c1")), nextCursor: `next-${page}`, cloud: "off" as const };
     });
     const store = createAppStore(fake.api);
     await store.initialize();
@@ -1390,7 +1460,7 @@ describe("durable child conversation navigation", () => {
     fake.api.listChildConversations = vi.fn(() => new Promise<ConversationPage>(resolve => { finish = resolve; }));
     const loading = store.loadChildPage("c1", true);
     await store.archiveConversation("c1");
-    finish({ items: [child("stale", "c1")], nextCursor: null });
+    finish({ items: [child("stale", "c1")], nextCursor: null, cloud: "off" as const });
     await loading;
     expect(store.getSnapshot().selectedConversationId).toBe("c2");
     expect(store.getSnapshot().conversationsById["detached-child"]).toBeUndefined();
@@ -1409,7 +1479,7 @@ describe("durable child conversation navigation", () => {
     const refreshing = store.retry();
     await waitFor(() => expect(fake.calls.conversations).toBe(4));
     await store.archiveConversation("c1");
-    fake.api.listConversations = vi.fn().mockResolvedValue({ items: [conversation("c2")], nextCursor: null });
+    fake.api.listConversations = vi.fn().mockResolvedValue({ items: [conversation("c2")], nextCursor: null, cloud: "off" as const });
     finish({ providers: [] });
     await refreshing;
     expect(store.getSnapshot().conversationIds).toEqual(["c2"]);
@@ -1433,7 +1503,7 @@ describe("durable child conversation navigation", () => {
 
   it("rejects a child page attributed to another parent", async () => {
     const fake = createFakeApi();
-    fake.api.listChildConversations = vi.fn().mockResolvedValue({ items: [child("wrong", "c2")], nextCursor: null });
+    fake.api.listChildConversations = vi.fn().mockResolvedValue({ items: [child("wrong", "c2")], nextCursor: null, cloud: "off" as const });
     const store = createAppStore(fake.api);
     await store.initialize();
     await store.loadChildPage("c1");

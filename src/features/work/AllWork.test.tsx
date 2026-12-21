@@ -2,8 +2,8 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/dom";
 import { createSignal, flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { ChildPageSnapshot, SelectedPath } from "../../app/store";
-import type { ConversationSummary } from "../../bridge/types";
-import { axeViolations, render, settle } from "../../test/render";
+import type { CloudStatus, ConversationSummary } from "../../bridge/types";
+import { axeViolations, cleanup, render, settle } from "../../test/render";
 import { fixturePlugin, fixtureStatus, fixtureV2Plugin, fixtureV2Status, fixtureWhooperItems } from "../../test/plugins";
 import { NO_STATUS_V2_WORK, statusV2Work, type StatusV2Work } from "../agents/statusV2";
 import { AllWork, groupWork } from "./AllWork";
@@ -11,7 +11,7 @@ import type { HiddenEntry, NeedsYouFilter } from "./needsYou";
 
 function node(id: string, title: string, parentId: string | null = null, overrides: Partial<ConversationSummary> = {}): ConversationSummary {
   return { id, title, parentId, hasChildren: false, summary: null,
-    contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null, thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
+    instance: "local", updatedAt: "0", contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null, thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
     capabilities: { canSend: parentId === null, canInterrupt: parentId === null, canArchive: parentId === null, canRoute: parentId === null, canRebuildWorktree: false, unavailableReason: parentId ? "Recorded activity only." : null },
     routingProfile: "balanced", workspaceId: null, archived: false, projectRoot: "/work/alpha",
     currentRunId: "run-1", provider: "codex", runStatus: "running", rollupStatus: "active", newestPendingApprovalId: null, ...overrides };
@@ -38,6 +38,7 @@ type Options = {
   hidden?: HiddenEntry[];
   filter?: NeedsYouFilter;
   checked?: string[];
+  cloud?: CloudStatus;
 };
 const SECTIONS = "prompting-time.sidebar-sections";
 
@@ -69,6 +70,7 @@ function renderWork(options: Options = {}) {
       selectedEntry={options.selectedEntry ?? null}
       query={query()}
       nothingNeedsYou={false}
+      cloud={options.cloud ?? "off"}
       pluginWork={options.pluginWork ?? NO_STATUS_V2_WORK}
       actionTitle={(_plugin, action) => `${action[0]!.toUpperCase()}${action.slice(1)}`}
       onOpenEntry={onOpenEntry}
@@ -140,6 +142,32 @@ describe("AllWork", () => {
     expect(view.onOpenEntry).toHaveBeenCalledWith("whooper", "item:whooper:run-101", "/reviews/run-101");
     expect(view.onSelect).not.toHaveBeenCalled();
     expect(await axeViolations()).toEqual([]);
+  });
+
+  it("names where each chat runs while a cloud instance is set up, and grays the cloud's while it is unreachable", () => {
+    const cloudWaiting = { ...waitingRoot, id: "cloud-waiting", title: "Cloud question", instance: "cloud" as const };
+    const cloudChat = { ...sibling, id: "cloud-chat", title: "Cloud notes", instance: "cloud" as const };
+    const conversations = [cloudWaiting, waitingRoot, cloudChat, sibling];
+    const conversationsById = { "cloud-waiting": cloudWaiting, waiting: waitingRoot, "cloud-chat": cloudChat, sibling };
+    renderWork({ conversations, conversationsById, cloud: "connected" });
+    // Questions and approvals from both instances wait in one Needs you.
+    expect(names(screen.getByRole("tree", { name: "Needs you" }))).toEqual([
+      "Cloud question, Cloud, Codex, waiting for you",
+      "Waiting conversation, Mac, Codex, waiting for you",
+    ]);
+    expect(screen.getByRole("treeitem", { name: /^Cloud notes, Cloud, Claude/ })).not.toHaveClass("work-row-unreachable");
+    expect(screen.queryByText("Cloud unreachable")).not.toBeInTheDocument();
+    cleanup();
+
+    renderWork({ conversations, conversationsById, cloud: "unreachable" });
+    expect(screen.getByRole("status")).toHaveTextContent("Cloud unreachable");
+    expect(screen.getByRole("treeitem", { name: /^Cloud notes/ })).toHaveClass("work-row-unreachable");
+    expect(screen.getByRole("treeitem", { name: /^Release notes, Mac/ })).not.toHaveClass("work-row-unreachable");
+    cleanup();
+
+    // Without a cloud instance the rows say nothing about where they run.
+    renderWork({ conversations: [waitingRoot], conversationsById: { waiting: waitingRoot } });
+    expect(screen.getByRole("treeitem", { name: "Waiting conversation, Codex, waiting for you" })).toBeInTheDocument();
   });
 
   it("opens a folded section and keeps which are open across launches", () => {

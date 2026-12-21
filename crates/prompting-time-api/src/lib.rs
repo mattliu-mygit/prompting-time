@@ -59,7 +59,9 @@ pub mod plugin_pages;
 
 pub use dto::*;
 pub use frames::{ClientFrame, ServerFrame};
-pub use handler::{Handler, ProviderDiagnostic, StartupDiagnostic, StateError};
+pub use handler::{
+    Handler, ProviderDiagnostic, StartupDiagnostic, StateError, parse_conversation_id,
+};
 pub use host::{AppInvalidation, Host, HostEvent, HostOptions};
 
 pub const PROTOCOL_VERSION: u32 = 1;

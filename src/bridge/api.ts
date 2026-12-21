@@ -15,6 +15,7 @@ import type {
   ConversationSummary,
   CreateConversationRequest,
   InspectWorkspaceRequest,
+  Instance,
   InspectProjectRequest,
   ProjectPathSnapshot,
   InspectorSnapshot,
@@ -106,11 +107,19 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
   }
 }
 
+/** A request to the instance that owns its task, which the shell sends it to. */
+export type Routed<T> = T & { instance: Instance };
+
+function routedCall<T>(command: string, { instance, ...request }: Routed<object>): Promise<T> {
+  return call(command, { instance, request });
+}
+
 async function submitCall<T>(command: string, args: Record<string, unknown>): Promise<T> {
   try {
     return await invoke<T>(command, args);
   } catch (error) {
-    if (isCommandError(error)) throw decodeError(error);
+    // The shell's code for a call the cloud instance took but never answered.
+    if (isCommandError(error) && error.code !== "outcome-unknown") throw decodeError(error);
     throw new BridgeError(
       "outcome-unknown",
       "Prompting Time could not confirm whether the message was accepted.",
@@ -127,48 +136,44 @@ export function listConversations(request: ListConversationsRequest): Promise<Co
   return call("list_conversations", { request });
 }
 
-export function loadConversation(request: LoadConversationRequest): Promise<ConversationSummary> {
-  return call("load_conversation", { request });
+export function loadConversation(request: Routed<LoadConversationRequest>): Promise<ConversationSummary> {
+  return routedCall("load_conversation", request);
 }
 
-export function loadTimeline(request: LoadTimelineRequest): Promise<TimelinePage> {
-  return call("load_timeline", { request });
+export function loadTimeline(request: Routed<LoadTimelineRequest>): Promise<TimelinePage> {
+  return routedCall("load_timeline", request);
 }
 
-export function loadDiagnostics(request: LoadTimelineRequest): Promise<DiagnosticsPage> {
-  return call("load_diagnostics", { request });
+export function loadDiagnostics(request: Routed<LoadTimelineRequest>): Promise<DiagnosticsPage> {
+  return routedCall("load_diagnostics", request);
 }
 
-export function listChildConversations(request: ListChildConversationsRequest): Promise<ConversationPage> {
-  return call("list_child_conversations", { request });
+export function listChildConversations(request: Routed<ListChildConversationsRequest>): Promise<ConversationPage> {
+  return routedCall("list_child_conversations", request);
 }
 
-export function loadConversationPath(request: LoadConversationRequest): Promise<ConversationPath> {
-  return call("load_conversation_path", { request });
+export function loadConversationPath(request: Routed<LoadConversationRequest>): Promise<ConversationPath> {
+  return routedCall("load_conversation_path", request);
 }
 
-export function loadEventDetail(request: LoadEventDetailRequest): Promise<EventDetailSnapshot> {
-  return call("load_event_detail", { request });
+export function loadEventDetail(request: Routed<LoadEventDetailRequest>): Promise<EventDetailSnapshot> {
+  return routedCall("load_event_detail", request);
 }
 
-export function loadApprovals(request: LoadApprovalsRequest): Promise<ApprovalPage> {
-  return call("load_approvals", { request });
+export function loadApprovals(request: Routed<LoadApprovalsRequest>): Promise<ApprovalPage> {
+  return routedCall("load_approvals", request);
 }
 
-export function loadApprovalDetail(
-  request: LoadApprovalDetailRequest,
-): Promise<ApprovalDetailSnapshot> {
-  return call("load_approval_detail", { request });
+export function loadApprovalDetail(request: Routed<LoadApprovalDetailRequest>): Promise<ApprovalDetailSnapshot> {
+  return routedCall("load_approval_detail", request);
 }
 
-export function loadApprovalQuestions(
-  request: LoadApprovalQuestionsRequest,
-): Promise<ApprovalQuestionPage> {
-  return call("load_approval_questions", { request });
+export function loadApprovalQuestions(request: Routed<LoadApprovalQuestionsRequest>): Promise<ApprovalQuestionPage> {
+  return routedCall("load_approval_questions", request);
 }
 
-export function createConversation(request: CreateConversationRequest): Promise<ConversationSummary> {
-  return call("create_conversation", { request });
+export function createConversation(request: Routed<CreateConversationRequest>): Promise<ConversationSummary> {
+  return routedCall("create_conversation", request);
 }
 
 /** Opens the native picker for one file or folder; null when the user cancels. */
@@ -210,60 +215,60 @@ export function pickProviderArchive(): Promise<string | null> {
   }, "archive");
 }
 
-export function submitMessage(request: SubmitMessageRequest): Promise<SubmissionSnapshot> {
-  return submitCall("submit_message", { request });
+export function submitMessage({ instance, ...request }: Routed<SubmitMessageRequest>): Promise<SubmissionSnapshot> {
+  return submitCall("submit_message", { instance, request });
 }
 
-export function setThinkingPreference(request: SetThinkingPreferenceRequest): Promise<void> {
-  return call("set_thinking_preference", { request });
+export function setThinkingPreference(request: Routed<SetThinkingPreferenceRequest>): Promise<void> {
+  return routedCall("set_thinking_preference", request);
 }
 
-export function setContextBudget(request: SetContextBudgetRequest): Promise<void> {
-  return call("set_context_budget", { request });
+export function setContextBudget(request: Routed<SetContextBudgetRequest>): Promise<void> {
+  return routedCall("set_context_budget", request);
 }
 
-export function steerRun(request: SteerRunRequest): Promise<void> {
-  return call("steer_run", { request });
+export function steerRun(request: Routed<SteerRunRequest>): Promise<void> {
+  return routedCall("steer_run", request);
 }
 
-export function respondToApproval(request: RespondToApprovalRequest): Promise<void> {
-  return call("respond_to_approval", { request });
+export function respondToApproval(request: Routed<RespondToApprovalRequest>): Promise<void> {
+  return routedCall("respond_to_approval", request);
 }
 
-export function interruptRun(request: InterruptRunRequest): Promise<void> {
-  return call("interrupt_run", { request });
+export function interruptRun(request: Routed<InterruptRunRequest>): Promise<void> {
+  return routedCall("interrupt_run", request);
 }
 
-export function archiveConversation(request: ArchiveConversationRequest): Promise<void> {
-  return call("archive_conversation", { request });
+export function archiveConversation(request: Routed<ArchiveConversationRequest>): Promise<void> {
+  return routedCall("archive_conversation", request);
 }
 
-export function listArchivedConversations(request: ListConversationsRequest): Promise<ArchivedConversationPage> {
-  return call("list_archived_conversations", { request });
+export function listArchivedConversations(request: Routed<ListConversationsRequest>): Promise<ArchivedConversationPage> {
+  return routedCall("list_archived_conversations", request);
 }
 
-export function restoreConversation(request: RestoreConversationRequest): Promise<RestoredConversation> {
-  return call("restore_conversation", { request });
+export function restoreConversation(request: Routed<RestoreConversationRequest>): Promise<RestoredConversation> {
+  return routedCall("restore_conversation", request);
 }
 
-export function rebuildWorktree(request: RebuildWorktreeRequest): Promise<RestoredWorktree> {
-  return call("rebuild_worktree", { request });
+export function rebuildWorktree(request: Routed<RebuildWorktreeRequest>): Promise<RestoredWorktree> {
+  return routedCall("rebuild_worktree", request);
 }
 
-export function inspectWorkspace(request: InspectWorkspaceRequest): Promise<InspectorSnapshot> {
-  return call("inspect_workspace", { request });
+export function inspectWorkspace(request: Routed<InspectWorkspaceRequest>): Promise<InspectorSnapshot> {
+  return routedCall("inspect_workspace", request);
 }
 
 export function inspectProject(request: InspectProjectRequest): Promise<ProjectPathSnapshot> {
   return call("inspect_project", { request });
 }
 
-export function listRunAudits(request: ListRunAuditsRequest): Promise<RunAuditPage> {
-  return call("list_run_audits", { request });
+export function listRunAudits(request: Routed<ListRunAuditsRequest>): Promise<RunAuditPage> {
+  return routedCall("list_run_audits", request);
 }
 
-export function loadRunAudit(request: LoadRunAuditRequest): Promise<RunAuditDetailSnapshot> {
-  return call("load_run_audit", { request });
+export function loadRunAudit(request: Routed<LoadRunAuditRequest>): Promise<RunAuditDetailSnapshot> {
+  return routedCall("load_run_audit", request);
 }
 
 export function listPlugins(): Promise<PluginSnapshot[]> {

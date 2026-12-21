@@ -7,39 +7,39 @@ import { invoke as __TAURI_INVOKE, Channel } from "@tauri-apps/api/core";
 export const commands = {
 	bootstrap: () => typedError<BootstrapSnapshot_Serialize, CommandError>(__TAURI_INVOKE("bootstrap")),
 	listConversations: (request: ListConversationsRequest) => typedError<ConversationPage, CommandError>(__TAURI_INVOKE("list_conversations", { request })),
-	listChildConversations: (request: ListChildConversationsRequest) => typedError<ConversationPage, CommandError>(__TAURI_INVOKE("list_child_conversations", { request })),
-	loadConversation: (request: LoadConversationRequest) => typedError<ConversationSummary, CommandError>(__TAURI_INVOKE("load_conversation", { request })),
-	loadConversationPath: (request: LoadConversationRequest) => typedError<ConversationPath, CommandError>(__TAURI_INVOKE("load_conversation_path", { request })),
-	loadTimeline: (request: LoadTimelineRequest) => typedError<TimelinePage, CommandError>(__TAURI_INVOKE("load_timeline", { request })),
-	loadDiagnostics: (request: LoadTimelineRequest) => typedError<DiagnosticsPage, CommandError>(__TAURI_INVOKE("load_diagnostics", { request })),
-	loadEventDetail: (request: LoadEventDetailRequest) => typedError<EventDetailSnapshot, CommandError>(__TAURI_INVOKE("load_event_detail", { request })),
-	loadApprovals: (request: LoadApprovalsRequest) => typedError<ApprovalPage, CommandError>(__TAURI_INVOKE("load_approvals", { request })),
-	loadApprovalDetail: (request: LoadApprovalDetailRequest) => typedError<ApprovalDetailSnapshot, CommandError>(__TAURI_INVOKE("load_approval_detail", { request })),
-	loadApprovalQuestions: (request: LoadApprovalQuestionsRequest) => typedError<ApprovalQuestionPage, CommandError>(__TAURI_INVOKE("load_approval_questions", { request })),
-	createConversation: (request: CreateConversationRequest) => typedError<ConversationSummary, CommandError>(__TAURI_INVOKE("create_conversation", { request })),
-	submitMessage: (request: SubmitMessageRequest) => typedError<SubmissionSnapshot, CommandError>(__TAURI_INVOKE("submit_message", { request })),
-	setThinkingPreference: (request: SetThinkingPreferenceRequest) => typedError<null, CommandError>(__TAURI_INVOKE("set_thinking_preference", { request })),
-	setContextBudget: (request: SetContextBudgetRequest) => typedError<null, CommandError>(__TAURI_INVOKE("set_context_budget", { request })),
-	steerRun: (request: SteerRunRequest) => typedError<null, CommandError>(__TAURI_INVOKE("steer_run", { request })),
-	respondToApproval: (request: RespondToApprovalRequest) => typedError<null, CommandError>(__TAURI_INVOKE("respond_to_approval", { request })),
-	interruptRun: (request: InterruptRunRequest) => typedError<null, CommandError>(__TAURI_INVOKE("interrupt_run", { request })),
-	archiveConversation: (request: ArchiveConversationRequest) => typedError<null, CommandError>(__TAURI_INVOKE("archive_conversation", { request })),
+	listChildConversations: (instance: Instance, request: ListChildConversationsRequest) => typedError<ConversationPage, CommandError>(__TAURI_INVOKE("list_child_conversations", { instance, request })),
+	loadConversation: (instance: Instance, request: LoadConversationRequest) => typedError<ConversationSummary, CommandError>(__TAURI_INVOKE("load_conversation", { instance, request })),
+	loadConversationPath: (instance: Instance, request: LoadConversationRequest) => typedError<ConversationPath, CommandError>(__TAURI_INVOKE("load_conversation_path", { instance, request })),
+	loadTimeline: (instance: Instance, request: LoadTimelineRequest) => typedError<TimelinePage, CommandError>(__TAURI_INVOKE("load_timeline", { instance, request })),
+	loadDiagnostics: (instance: Instance, request: LoadTimelineRequest) => typedError<DiagnosticsPage, CommandError>(__TAURI_INVOKE("load_diagnostics", { instance, request })),
+	loadEventDetail: (instance: Instance, request: LoadEventDetailRequest) => typedError<EventDetailSnapshot, CommandError>(__TAURI_INVOKE("load_event_detail", { instance, request })),
+	loadApprovals: (instance: Instance, request: LoadApprovalsRequest) => typedError<ApprovalPage, CommandError>(__TAURI_INVOKE("load_approvals", { instance, request })),
+	loadApprovalDetail: (instance: Instance, request: LoadApprovalDetailRequest) => typedError<ApprovalDetailSnapshot, CommandError>(__TAURI_INVOKE("load_approval_detail", { instance, request })),
+	loadApprovalQuestions: (instance: Instance, request: LoadApprovalQuestionsRequest) => typedError<ApprovalQuestionPage, CommandError>(__TAURI_INVOKE("load_approval_questions", { instance, request })),
+	createConversation: (instance: Instance, request: CreateConversationRequest) => typedError<ConversationSummary, CommandError>(__TAURI_INVOKE("create_conversation", { instance, request })),
+	submitMessage: (instance: Instance, request: SubmitMessageRequest) => typedError<SubmissionSnapshot, CommandError>(__TAURI_INVOKE("submit_message", { instance, request })),
+	setThinkingPreference: (instance: Instance, request: SetThinkingPreferenceRequest) => typedError<null, CommandError>(__TAURI_INVOKE("set_thinking_preference", { instance, request })),
+	setContextBudget: (instance: Instance, request: SetContextBudgetRequest) => typedError<null, CommandError>(__TAURI_INVOKE("set_context_budget", { instance, request })),
+	steerRun: (instance: Instance, request: SteerRunRequest) => typedError<null, CommandError>(__TAURI_INVOKE("steer_run", { instance, request })),
+	respondToApproval: (instance: Instance, request: RespondToApprovalRequest) => typedError<null, CommandError>(__TAURI_INVOKE("respond_to_approval", { instance, request })),
+	interruptRun: (instance: Instance, request: InterruptRunRequest) => typedError<null, CommandError>(__TAURI_INVOKE("interrupt_run", { instance, request })),
+	archiveConversation: (instance: Instance, request: ArchiveConversationRequest) => typedError<null, CommandError>(__TAURI_INVOKE("archive_conversation", { instance, request })),
 	/**  Archived chats, most recently archived first, for the sidebar's Archived list. */
-	listArchivedConversations: (request: ListConversationsRequest) => typedError<ArchivedConversationPage, CommandError>(__TAURI_INVOKE("list_archived_conversations", { request })),
+	listArchivedConversations: (instance: Instance, request: ListConversationsRequest) => typedError<ArchivedConversationPage, CommandError>(__TAURI_INVOKE("list_archived_conversations", { instance, request })),
 	/**
 	 *  Puts an archived chat back in the sidebar, rebuilding its worktree if it was removed meanwhile,
 	 *  and says what happened to the worktree.
 	 */
-	restoreConversation: (request: RestoreConversationRequest) => typedError<RestoredConversation, CommandError>(__TAURI_INVOKE("restore_conversation", { request })),
+	restoreConversation: (instance: Instance, request: RestoreConversationRequest) => typedError<RestoredConversation, CommandError>(__TAURI_INVOKE("restore_conversation", { instance, request })),
 	/**
 	 *  Tries again to rebuild the worktree of a restored chat that is read-only because its rebuild
 	 *  failed, and says what happened.
 	 */
-	rebuildWorktree: (request: RebuildWorktreeRequest) => typedError<RestoredWorktree, CommandError>(__TAURI_INVOKE("rebuild_worktree", { request })),
-	inspectWorkspace: (request: InspectWorkspaceRequest) => typedError<InspectorSnapshot, CommandError>(__TAURI_INVOKE("inspect_workspace", { request })),
+	rebuildWorktree: (instance: Instance, request: RebuildWorktreeRequest) => typedError<RestoredWorktree, CommandError>(__TAURI_INVOKE("rebuild_worktree", { instance, request })),
+	inspectWorkspace: (instance: Instance, request: InspectWorkspaceRequest) => typedError<InspectorSnapshot, CommandError>(__TAURI_INVOKE("inspect_workspace", { instance, request })),
 	inspectProject: (request: InspectProjectRequest) => typedError<ProjectPathSnapshot, CommandError>(__TAURI_INVOKE("inspect_project", { request })),
-	listRunAudits: (request: ListRunAuditsRequest) => typedError<RunAuditPage, CommandError>(__TAURI_INVOKE("list_run_audits", { request })),
-	loadRunAudit: (request: LoadRunAuditRequest) => typedError<RunAuditDetailSnapshot, CommandError>(__TAURI_INVOKE("load_run_audit", { request })),
+	listRunAudits: (instance: Instance, request: ListRunAuditsRequest) => typedError<RunAuditPage, CommandError>(__TAURI_INVOKE("list_run_audits", { instance, request })),
+	loadRunAudit: (instance: Instance, request: LoadRunAuditRequest) => typedError<RunAuditDetailSnapshot, CommandError>(__TAURI_INVOKE("load_run_audit", { instance, request })),
 	/**
 	 *  Installs a plugin in place of any plugin of the same name and starts it as Prompting Time does
 	 *  when it opens. Nothing changes when the download, checksum, archive, or manifest fails.
@@ -109,7 +109,7 @@ export const commands = {
 export const PLUGIN_ACTION_OUTPUT_LIMIT = 8388608 as const;
 
 /* Types */
-export type AppEvent = { kind: "conversationChanged"; sequence: string; conversationId: string } | { kind: "runChanged"; sequence: string; conversationId: string; runId: string } | { kind: "reloadRequired"; sequence: string } | { kind: "pluginChanged"; sequence: string; plugin: string; 
+export type AppEvent = { kind: "conversationChanged"; sequence: string; instance: Instance; conversationId: string } | { kind: "runChanged"; sequence: string; instance: Instance; conversationId: string; runId: string } | { kind: "reloadRequired"; sequence: string } | { kind: "pluginChanged"; sequence: string; plugin: string; 
 /**
  *  Paths relative to the plugin's state folder of the files that changed there, such as
  *  "runs/<run>/drafts.json". Empty when Prompting Time changed the plugin itself: installed
@@ -180,6 +180,8 @@ export type ArchiveConversationRequest = {
 
 /**  An archived chat as the sidebar's Archived list shows it. */
 export type ArchivedConversation = {
+	/**  Set by the Mac app's shell, as on ConversationSummary. */
+	instance: Instance,
 	id: string,
 	title: string,
 	projectRoot: string | null,
@@ -213,6 +215,12 @@ export type CleanupSnapshot = {
 	blocker: CleanupBlocker | null,
 };
 
+/**
+ *  Whether the Mac app's list includes the cloud instance's tasks: it answered, it didn't, or no
+ *  cloud instance is set up.
+ */
+export type CloudStatus = "connected" | "unreachable" | "off";
+
 export type CommandError = {
 	code: string,
 	message: string,
@@ -243,6 +251,8 @@ export type ConversationCapabilities = {
 export type ConversationPage = {
 	items: ConversationSummary[],
 	nextCursor: string | null,
+	/**  Set by the Mac app's shell on the list of root chats. */
+	cloud: CloudStatus,
 };
 
 export type ConversationPath = {
@@ -252,6 +262,10 @@ export type ConversationPath = {
 };
 
 export type ConversationSummary = {
+	/**  Set by the Mac app's shell: an instance names its own tasks Local. */
+	instance: Instance,
+	/**  When it last changed, in milliseconds since 1970, which orders the list. */
+	updatedAt: string,
 	contextBudget: ContextBudget,
 	runContextBudget: ContextBudget | null,
 	thinkingPreference: ThinkingPreference,
@@ -429,6 +443,12 @@ export type InstallExecutionProviderRequest = {
 export type InstallPluginRequest = {
 	source: PluginSource,
 };
+
+/**
+ *  The Prompting Time that owns a task: this Mac's, or the cloud's. The Mac app's shell sends each
+ *  call to the instance it names.
+ */
+export type Instance = "local" | "cloud";
 
 export type InterruptRunRequest = {
 	conversationId: string,

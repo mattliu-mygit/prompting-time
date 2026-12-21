@@ -19,7 +19,7 @@ export function listenToToolEvents(handler: (event: AppEvent) => void) {
 
 export function advanceToolOperation() {
   revision += 1;
-  listener?.({ kind: "conversationChanged", sequence: String(revision), conversationId: "conversation-0" });
+  listener?.({ kind: "conversationChanged", sequence: String(revision), instance: "local", conversationId: "conversation-0" });
   return revision;
 }
 

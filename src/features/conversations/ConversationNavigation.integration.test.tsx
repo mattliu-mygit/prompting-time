@@ -16,7 +16,7 @@ it("navigates a known descendant from the palette to its parent and root without
   Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   const root: ConversationSummary = {
-    contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null, thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
+    instance: "local", updatedAt: "0", contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null, thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
     id: "root", parentId: null, title: "Compiler", hasChildren: true, summary: null,
     capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, canRebuildWorktree: false, unavailableReason: null },
     routingProfile: "balanced", workspaceId: null, archived: false, projectRoot: null,
@@ -30,9 +30,9 @@ it("navigates a known descendant from the palette to its parent and root without
     ...noPlugins(),
     setContextBudget: vi.fn(), setThinkingPreference: vi.fn(),
     getBootstrap: vi.fn().mockResolvedValue({ providers: [], startupDiagnostic: null }),
-    listConversations: vi.fn().mockResolvedValue({ items: [root], nextCursor: null }),
+    listConversations: vi.fn().mockResolvedValue({ items: [root], nextCursor: null, cloud: "off" as const }),
     loadConversation: vi.fn(({ conversationId }) => Promise.resolve(nodes[conversationId]!)),
-    listChildConversations: vi.fn(({ parentId }) => Promise.resolve({ items: parentId === "root" ? [child] : [grandchild], nextCursor: null })),
+    listChildConversations: vi.fn(({ parentId }) => Promise.resolve({ items: parentId === "root" ? [child] : [grandchild], nextCursor: null, cloud: "off" as const })),
     loadConversationPath: vi.fn(({ conversationId }) => Promise.resolve({ items: conversationId === "grandchild" ? [root, child, grandchild] : [root, child], truncated: false, ownerConversationId: "root" })),
     listenToAppEvents: vi.fn().mockResolvedValue(() => {}),
     loadTimeline: vi.fn().mockResolvedValue({ items: [], nextCursor: null, approvals: [], approvalsTruncated: false, activeCompaction: null, approvalsNextCursor: null }),

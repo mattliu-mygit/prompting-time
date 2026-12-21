@@ -1,7 +1,11 @@
+pub mod cloud;
 pub mod commands;
 pub mod menu_bar;
 pub mod plugin_pages;
 pub mod state;
+
+#[cfg(test)]
+mod cloud_tests;
 
 use std::sync::Arc;
 

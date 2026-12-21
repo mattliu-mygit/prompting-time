@@ -28,7 +28,7 @@ export function listenToTreeEvents(handler: (event: AppEvent) => void) {
 
 function invalidate(runId: string) {
   eventSequence += 1;
-  listener?.({ kind: "runChanged", sequence: String(eventSequence), conversationId: treeIds.root, runId });
+  listener?.({ kind: "runChanged", sequence: String(eventSequence), instance: "local", conversationId: treeIds.root, runId });
 }
 
 export function startNextSyntheticParentRun() {
@@ -50,7 +50,7 @@ export function failSyntheticChildPages(reject: boolean) { rejectChildren = reje
 export function archiveSyntheticRoot() {
   rootArchived = true;
   eventSequence += 1;
-  listener?.({ kind: "conversationChanged", sequence: String(eventSequence), conversationId: treeIds.root });
+  listener?.({ kind: "conversationChanged", sequence: String(eventSequence), instance: "local", conversationId: treeIds.root });
 }
 export function treeFixtureStats() {
   return { parentRun, childRevision, newChildren: newChildRuns.length, rejectChildren, rootArchived, timelineReads: [...timelineReads], childPageReads: [...childPageReads] };
@@ -60,6 +60,7 @@ function summary(id: string, title: string, parentId: string | null, hasChildren
   const managed = parentId === null;
   const runStatus: RunStatus = id === treeIds.root && parentRun > 0 ? "running" : "completed";
   return {
+    instance: "local" as const, updatedAt: "0",
     id, title, parentId, hasChildren, summary: managed ? null : "Recorded synthetic work",
     capabilities: {
       canSend: managed, canInterrupt: managed, canArchive: managed, canRoute: managed,
@@ -105,7 +106,7 @@ export function treeLoadConversation({ conversationId }: { conversationId: strin
 }
 
 export function treeListConversations(): ConversationPage {
-  return { items: summaries().filter(({ parentId, archived }) => parentId === null && !archived), nextCursor: null };
+  return { items: summaries().filter(({ parentId, archived }) => parentId === null && !archived), nextCursor: null, cloud: "off" };
 }
 
 export function treeListChildren({ parentId, cursor, limit }: { parentId: string; cursor: string | null; limit: number }): ConversationPage {
@@ -119,7 +120,7 @@ export function treeListChildren({ parentId, cursor, limit }: { parentId: string
   const start = cursor === null ? 0 : children.findIndex(({ id }) => `${prefix}${id}` === cursor) + 1;
   if (cursor !== null && start === 0) throw new Error("Wrong synthetic child cursor.");
   const items = children.slice(start, start + limit);
-  return { items, nextCursor: start + items.length < children.length ? `${prefix}${items.at(-1)!.id}` : null };
+  return { items, nextCursor: start + items.length < children.length ? `${prefix}${items.at(-1)!.id}` : null, cloud: "off" };
 }
 
 export function treeConversationPath({ conversationId }: { conversationId: string }) {
