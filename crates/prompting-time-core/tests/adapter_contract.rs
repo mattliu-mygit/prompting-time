@@ -4070,6 +4070,7 @@ mod claude_engines {
         ProviderId, ProviderSession, ProviderTurn, ResumeSession, StartSession, TurnRequest,
     };
     use prompting_time_core::router::Router;
+    use prompting_time_core::runtime::MAX_CONCURRENT_ROOT_RUNS;
     use prompting_time_core::store::Store;
     use prompting_time_core::thinking::{ThinkingDecision, ThinkingPreference};
     use prompting_time_core::workspace::WorkspaceManager;
@@ -4617,6 +4618,7 @@ result()
                         Router::default(),
                         WorkspaceManager::new(claude.path("work")),
                         vec![adapter(engine, claude.directory.path())],
+                        MAX_CONCURRENT_ROOT_RUNS,
                     )
                     .unwrap()
                 };
@@ -5226,6 +5228,7 @@ result()
                     Router::with_default_provider(Some(ProviderId::Claude)),
                     WorkspaceManager::new(claude.path("work")),
                     vec![Arc::clone(&claude.adapter), codex.clone()],
+                    MAX_CONCURRENT_ROOT_RUNS,
                 )
                 .unwrap();
                 let conversation = app

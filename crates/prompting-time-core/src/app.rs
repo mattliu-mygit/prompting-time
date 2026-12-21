@@ -256,8 +256,9 @@ impl PromptingTime {
         router: Router,
         workspace_manager: WorkspaceManager,
         providers: Vec<Arc<dyn ProviderAdapter>>,
+        max_root_runs: usize,
     ) -> Result<Self, AppError> {
-        let supervisor = RunSupervisor::new(store.clone(), providers.clone())?;
+        let supervisor = RunSupervisor::new(store.clone(), providers.clone(), max_root_runs)?;
         let providers = providers
             .into_iter()
             .map(|provider| (provider.id(), provider))
@@ -1580,6 +1581,7 @@ mod tests {
         ProviderCapabilities, ProviderCapability, ProviderEvent, ProviderSession, ProviderTurn,
         ProviderTurnOwner, ResumeSession, StartSession, TurnRequest,
     };
+    use crate::runtime::MAX_CONCURRENT_ROOT_RUNS;
     use crate::store::{MAX_OBJECTIVE_BYTES, NewSubmission, PreparedSubmission};
 
     use super::*;
@@ -1601,6 +1603,7 @@ mod tests {
             Router::default(),
             WorkspaceManager::new(temporary.path()),
             vec![],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let conversation = app
@@ -1649,6 +1652,7 @@ mod tests {
             Router::default(),
             WorkspaceManager::new(temporary.path()),
             vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let conversation = app
@@ -1727,6 +1731,7 @@ mod tests {
             Router::default(),
             WorkspaceManager::new(temporary.path()),
             vec![Arc::new(RecoveryAdapter::new())],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let conversation = app
@@ -1780,6 +1785,7 @@ mod tests {
             Router::default(),
             WorkspaceManager::new(temporary.path()),
             vec![Arc::new(adapter)],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let conversation = app
@@ -1845,6 +1851,7 @@ mod tests {
             Router::default(),
             WorkspaceManager::new(temporary.path()),
             vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let conversation = app
@@ -1898,6 +1905,7 @@ mod tests {
             Router::default(),
             WorkspaceManager::new(temporary.path()),
             vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let conversation = app
@@ -2152,6 +2160,7 @@ mod tests {
             Router::default(),
             WorkspaceManager::new(temporary.path()),
             vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let conversation = app
@@ -2462,6 +2471,7 @@ mod tests {
             Router::default(),
             WorkspaceManager::new(&app_data),
             Vec::<Arc<dyn ProviderAdapter>>::new(),
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
 
@@ -2491,6 +2501,7 @@ mod tests {
             Router::default(),
             WorkspaceManager::new(temporary.path()),
             Vec::<Arc<dyn ProviderAdapter>>::new(),
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let created = app
@@ -2605,6 +2616,7 @@ mod tests {
             Router::default(),
             WorkspaceManager::new(temporary.path()),
             Vec::<Arc<dyn ProviderAdapter>>::new(),
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
 
@@ -2651,6 +2663,7 @@ mod tests {
             Router::default(),
             WorkspaceManager::new(temporary.path()),
             vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let conversation = app
@@ -2728,6 +2741,7 @@ mod tests {
             Router::default(),
             WorkspaceManager::new(temporary.path()),
             vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let conversation = first
@@ -2751,6 +2765,7 @@ mod tests {
             Router::default(),
             WorkspaceManager::new(temporary.path()),
             vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         assert_eq!(second.reconcile_startup().await.unwrap(), 0);
@@ -2826,6 +2841,7 @@ mod tests {
                 Router::default(),
                 workspace.clone(),
                 vec![adapter()],
+                MAX_CONCURRENT_ROOT_RUNS,
             )
             .unwrap();
             let conversation = first
@@ -2866,6 +2882,7 @@ mod tests {
                 Router::default(),
                 workspace.clone(),
                 vec![adapter()],
+                MAX_CONCURRENT_ROOT_RUNS,
             )
             .unwrap();
             assert_eq!(
@@ -2927,6 +2944,7 @@ mod tests {
             Router::default(),
             WorkspaceManager::new(temporary.path()),
             vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let conversation = app
@@ -2974,6 +2992,7 @@ mod tests {
             Router::default(),
             WorkspaceManager::new(temporary.path()),
             vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let conversation = app
@@ -3025,6 +3044,7 @@ mod tests {
             Router::default(),
             WorkspaceManager::new(temporary.path()),
             vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let conversation = app
@@ -3047,6 +3067,7 @@ mod tests {
             Router::default(),
             WorkspaceManager::new(temporary.path()),
             vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         assert_eq!(observer.reconcile_startup().await.unwrap(), 0);
@@ -3075,6 +3096,7 @@ mod tests {
             Router::default(),
             WorkspaceManager::new(temporary.path()),
             vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let second = PromptingTime::new(
@@ -3082,6 +3104,7 @@ mod tests {
             Router::default(),
             WorkspaceManager::new(temporary.path()),
             vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let conversation = first
@@ -3134,6 +3157,7 @@ mod tests {
             Router::default(),
             WorkspaceManager::new(temporary.path()),
             vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let conversation = app
@@ -3165,6 +3189,7 @@ mod tests {
             Router::default(),
             WorkspaceManager::new(temporary.path()),
             vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let conversation = app
@@ -3210,6 +3235,7 @@ mod tests {
             Router::default(),
             WorkspaceManager::new(temporary.path()),
             vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let mut runs = Vec::new();
@@ -3261,6 +3287,7 @@ mod tests {
             Router::default(),
             WorkspaceManager::new(temporary.path()),
             vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let mut runs = Vec::new();
@@ -3314,6 +3341,7 @@ mod tests {
             Router::default(),
             WorkspaceManager::new(temporary.path()),
             vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let conversation = app
@@ -3354,6 +3382,7 @@ mod tests {
             Router::default(),
             WorkspaceManager::new(temporary.path()),
             vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let conversation = app
@@ -3419,6 +3448,7 @@ mod tests {
                 Router::default(),
                 WorkspaceManager::new(&app_data),
                 Vec::<Arc<dyn ProviderAdapter>>::new(),
+                MAX_CONCURRENT_ROOT_RUNS,
             )
             .unwrap(),
         );

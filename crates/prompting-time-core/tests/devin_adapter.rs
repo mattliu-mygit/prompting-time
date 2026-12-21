@@ -13,6 +13,7 @@ use prompting_time_core::providers::{
     ProviderAdapter, ProviderError, ProviderEvent, ProviderHealth, ProviderSession, ProviderTurn,
     ResumeSession, StartSession, TurnRequest,
 };
+use prompting_time_core::runtime::MAX_CONCURRENT_ROOT_RUNS;
 use prompting_time_core::thinking::{ThinkingDecision, ThinkingPreference};
 use prompting_time_core::tool_operation::ToolOperationStatus;
 use serde_json::{Value, json};
@@ -471,6 +472,7 @@ async fn the_app_routes_to_a_configured_default_devin_and_stores_its_runs() {
         Router::with_default_provider(Some(ProviderId::Devin)),
         WorkspaceManager::new(fixture.directory.path()),
         vec![Arc::new(fixture.adapter.clone())],
+        MAX_CONCURRENT_ROOT_RUNS,
     )
     .unwrap();
     let conversation = app

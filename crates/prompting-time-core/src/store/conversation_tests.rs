@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::MAX_CONCURRENT_ROOT_RUNS;
 
 async fn logical_tree(
     store: &Store,
@@ -88,6 +89,7 @@ async fn unified_conversation_display_scopes_before_paging_and_preserves_raw_own
         crate::router::Router::default(),
         crate::workspace::WorkspaceManager::new(temp.path()),
         vec![],
+        MAX_CONCURRENT_ROOT_RUNS,
     )
     .unwrap();
     for (id, agent) in &owners {
@@ -227,6 +229,7 @@ async fn unified_conversation_overviews_use_bound_child_status_after_later_paren
         crate::router::Router::default(),
         crate::workspace::WorkspaceManager::new(temp.path()),
         vec![],
+        MAX_CONCURRENT_ROOT_RUNS,
     )
     .unwrap();
     let root = app
@@ -311,6 +314,7 @@ async fn unified_conversation_rollup_includes_own_descendants_but_excludes_sibli
         crate::router::Router::default(),
         crate::workspace::WorkspaceManager::new(temp.path()),
         vec![],
+        MAX_CONCURRENT_ROOT_RUNS,
     )
     .unwrap();
     store
@@ -401,6 +405,7 @@ async fn unified_conversation_path_is_contiguous_bounded_and_rejects_archived_an
         crate::router::Router::default(),
         crate::workspace::WorkspaceManager::new(temp.path()),
         vec![],
+        MAX_CONCURRENT_ROOT_RUNS,
     )
     .unwrap();
     let path = app.load_conversation_path(selected).await.unwrap();
@@ -1115,6 +1120,7 @@ async fn overview_names_the_newest_pending_request_in_its_own_branch() {
         crate::router::Router::default(),
         crate::workspace::WorkspaceManager::new(temp.path()),
         vec![],
+        MAX_CONCURRENT_ROOT_RUNS,
     )
     .unwrap();
     let request = |agent: AgentId, request_id: &'static str| {
@@ -1222,6 +1228,7 @@ async fn repository_and_app(temp: &Path) -> (PathBuf, Store, crate::app::Prompti
         crate::router::Router::default(),
         crate::workspace::WorkspaceManager::new(temp.join("app-data")),
         vec![],
+        MAX_CONCURRENT_ROOT_RUNS,
     )
     .unwrap()
     .with_archived_worktree_ttl(Duration::from_secs(30 * 86_400));
@@ -1827,6 +1834,7 @@ async fn restore_refuses_a_child_conversation() {
         crate::router::Router::default(),
         crate::workspace::WorkspaceManager::new(tempfile::tempdir().unwrap().path()),
         vec![],
+        MAX_CONCURRENT_ROOT_RUNS,
     )
     .unwrap();
     assert!(matches!(

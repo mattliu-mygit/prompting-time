@@ -38,8 +38,6 @@ pub const MAX_CONCURRENT_ROOT_RUNS: usize = 4;
 pub const MAX_QUEUED_ROOT_RUNS: usize = 64;
 pub const MAX_CONCURRENT_CONTROLS: usize = 4;
 pub const MAX_APPROVAL_RESPONSE_BYTES: usize = 64 * 1024;
-const MAX_ADMITTED_ROOT_RUNS: usize = MAX_CONCURRENT_ROOT_RUNS + MAX_QUEUED_ROOT_RUNS;
-const SUPERVISOR_COMMAND_CAPACITY: usize = MAX_ADMITTED_ROOT_RUNS + MAX_CONCURRENT_CONTROLS;
 const TERMINAL_CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 const RESPONSE_ACK_GRACE_TIMEOUT: Duration = Duration::from_millis(500);
 const MAX_PENDING_CONTROLS: usize = 16;
@@ -677,6 +675,7 @@ impl RunSupervisor {
     pub fn new(
         store: Store,
         adapters: Vec<Arc<dyn ProviderAdapter>>,
+        max_root_runs: usize,
     ) -> Result<Self, RuntimeError> {
         let mut by_id = HashMap::new();
         for adapter in adapters {
@@ -687,8 +686,9 @@ impl RunSupervisor {
         }
         let adapters = Arc::new(by_id);
         let active = Arc::new(Mutex::new(HashMap::new()));
-        let root_admission = Arc::new(Semaphore::new(MAX_ADMITTED_ROOT_RUNS));
-        let (commands, receiver) = mpsc::channel(SUPERVISOR_COMMAND_CAPACITY);
+        let admitted_root_runs = max_root_runs + MAX_QUEUED_ROOT_RUNS;
+        let root_admission = Arc::new(Semaphore::new(admitted_root_runs));
+        let (commands, receiver) = mpsc::channel(admitted_root_runs + MAX_CONCURRENT_CONTROLS);
         let (shutdowns, shutdown_receiver) = mpsc::channel(1);
         let (force_shutdown, force_shutdown_receiver) = watch::channel(false);
         let interrupts = Arc::new(Notify::new());
@@ -704,6 +704,7 @@ impl RunSupervisor {
             shutdown_receiver,
             force_shutdown_receiver,
             Arc::clone(&interrupts),
+            max_root_runs,
         ));
         Ok(Self {
             store,
@@ -806,7 +807,7 @@ impl RunSupervisor {
             .try_reserve_owned()
             .map_err(|error| match error {
                 mpsc::error::TrySendError::Full(_) => RuntimeError::CommandQueueFull {
-                    limit: SUPERVISOR_COMMAND_CAPACITY,
+                    limit: self.commands.max_capacity(),
                 },
                 mpsc::error::TrySendError::Closed(_) => RuntimeError::SupervisorClosed,
             })?;
@@ -875,7 +876,7 @@ impl RunSupervisor {
             .try_reserve_owned()
             .map_err(|error| match error {
                 mpsc::error::TrySendError::Full(_) => RuntimeError::CommandQueueFull {
-                    limit: SUPERVISOR_COMMAND_CAPACITY,
+                    limit: self.commands.max_capacity(),
                 },
                 mpsc::error::TrySendError::Closed(_) => RuntimeError::SupervisorClosed,
             })?;
@@ -997,7 +998,7 @@ impl RunSupervisor {
             .try_reserve_owned()
             .map_err(|error| match error {
                 mpsc::error::TrySendError::Full(_) => RuntimeError::CommandQueueFull {
-                    limit: SUPERVISOR_COMMAND_CAPACITY,
+                    limit: self.commands.max_capacity(),
                 },
                 mpsc::error::TrySendError::Closed(_) => RuntimeError::SupervisorClosed,
             })?;
@@ -1211,7 +1212,7 @@ impl RunSupervisor {
                 clear_response_operation(&active, operation_id);
                 return Err(match error {
                     mpsc::error::TrySendError::Full(_) => RuntimeError::CommandQueueFull {
-                        limit: SUPERVISOR_COMMAND_CAPACITY,
+                        limit: self.commands.max_capacity(),
                     },
                     mpsc::error::TrySendError::Closed(_) => RuntimeError::SupervisorClosed,
                 });
@@ -1294,7 +1295,7 @@ impl RunSupervisor {
                 clear_steering_operation(&active, operation_id);
                 return Err(match error {
                     mpsc::error::TrySendError::Full(_) => RuntimeError::CommandQueueFull {
-                        limit: SUPERVISOR_COMMAND_CAPACITY,
+                        limit: self.commands.max_capacity(),
                     },
                     mpsc::error::TrySendError::Closed(_) => RuntimeError::SupervisorClosed,
                 });
@@ -1541,6 +1542,7 @@ impl Drop for RunSupervisor {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_manager(
     persistence: ManagerPersistence,
     adapters: Arc<HashMap<ProviderId, Arc<dyn ProviderAdapter>>>,
@@ -1549,6 +1551,7 @@ async fn run_manager(
     mut shutdowns: mpsc::Receiver<Option<oneshot::Sender<Result<(), RuntimeError>>>>,
     mut force_shutdown: watch::Receiver<bool>,
     interrupts: Arc<Notify>,
+    max_root_runs: usize,
 ) {
     let ManagerPersistence { store, instance_id } = persistence;
     let mut tasks = JoinSet::new();
@@ -1562,7 +1565,7 @@ async fn run_manager(
     lease_refreshes.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let shutdown_reply = loop {
         task_failed |= interrupt_cancelled_pending(&store, &active, &mut pending).await;
-        while active_root_tasks < MAX_CONCURRENT_ROOT_RUNS {
+        while active_root_tasks < max_root_runs {
             let Some(job) = pending.pop_front() else {
                 break;
             };
@@ -1593,7 +1596,7 @@ async fn run_manager(
                 }
                 Some(ManagerCommand::Spawn(job)) => {
                     let job = *job;
-                    if active_root_tasks < MAX_CONCURRENT_ROOT_RUNS {
+                    if active_root_tasks < max_root_runs {
                         spawn_root_task(
                             &store,
                             &adapters,
@@ -4461,6 +4464,7 @@ mod tests {
                 start_calls: Some(starts.clone()),
                 held_turns: None,
             })],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let submission = test_submission("thinking-mismatch", conversation.id, ProviderId::Codex);
@@ -4542,6 +4546,7 @@ mod tests {
                     held_turns: None,
                 }),
             ],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let thinking = ThinkingDecision::resolve(
@@ -4625,6 +4630,7 @@ mod tests {
                 start_calls: Some(Arc::clone(&starts)),
                 held_turns: None,
             })],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let claim_barrier = Arc::new(RecoveryClaimBarrier::new());
@@ -4672,7 +4678,10 @@ mod tests {
             recovery.await.unwrap(),
             Err(RuntimeError::DispatchAlreadyClaimed(id)) if id == run_id
         ));
-        assert_eq!(permits_before_release, MAX_ADMITTED_ROOT_RUNS);
+        assert_eq!(
+            permits_before_release,
+            MAX_CONCURRENT_ROOT_RUNS + MAX_QUEUED_ROOT_RUNS
+        );
         assert_eq!(starts.load(Ordering::SeqCst), 0);
         assert_eq!(
             store.load_run(run_id).await.unwrap().status,
@@ -4709,6 +4718,7 @@ mod tests {
                     start_calls: Some(Arc::clone(&starts)),
                     held_turns: None,
                 })],
+                MAX_CONCURRENT_ROOT_RUNS,
             )
             .unwrap(),
         );
@@ -4753,7 +4763,7 @@ mod tests {
         assert_eq!(starts.load(Ordering::SeqCst), 0);
         assert_eq!(
             supervisor.available_root_admission_for_test(),
-            MAX_ADMITTED_ROOT_RUNS
+            MAX_CONCURRENT_ROOT_RUNS + MAX_QUEUED_ROOT_RUNS
         );
         assert_eq!(
             store.load_run(run_id).await.unwrap().status,
@@ -4785,6 +4795,7 @@ mod tests {
                     held_turns: None,
                 }),
             ],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let barrier = Arc::new(FallbackCreationBarrier::new());
@@ -4862,6 +4873,7 @@ mod tests {
                     held_turns: None,
                 }),
             ],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let barrier = Arc::new(FallbackTransitionBarrier::new());
@@ -4935,6 +4947,7 @@ mod tests {
                     held_turns: None,
                 }),
             ],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let barrier = Arc::new(FallbackCreationBarrier::new());
@@ -5202,7 +5215,8 @@ mod tests {
             owned_pid: None,
             panic_response: false,
         });
-        let supervisor = RunSupervisor::new(store.clone(), vec![adapter]).unwrap();
+        let supervisor =
+            RunSupervisor::new(store.clone(), vec![adapter], MAX_CONCURRENT_ROOT_RUNS).unwrap();
         let handle = supervisor
             .submit(RunRequest::new(
                 conversation.id,
@@ -5271,8 +5285,14 @@ mod tests {
             owned_pid: None,
             panic_response: false,
         });
-        let supervisor =
-            Arc::new(RunSupervisor::new(store.clone(), vec![adapter.clone()]).unwrap());
+        let supervisor = Arc::new(
+            RunSupervisor::new(
+                store.clone(),
+                vec![adapter.clone()],
+                MAX_CONCURRENT_ROOT_RUNS,
+            )
+            .unwrap(),
+        );
         let handle = supervisor
             .submit(RunRequest::new(
                 conversation.id,
@@ -5623,7 +5643,12 @@ mod tests {
             });
             let panic = Arc::new(ActiveTurnPanicBarrier::new());
             let reconciliation = Arc::new(OwnedTaskCompletionBarrier::new());
-            let mut supervisor = RunSupervisor::new(store.clone(), vec![adapter.clone()]).unwrap();
+            let mut supervisor = RunSupervisor::new(
+                store.clone(),
+                vec![adapter.clone()],
+                MAX_CONCURRENT_ROOT_RUNS,
+            )
+            .unwrap();
             supervisor.set_active_turn_panic_barrier(panic.clone());
             let supervisor = Arc::new(supervisor);
             let handle = supervisor
@@ -5656,7 +5681,7 @@ mod tests {
                 })
             };
             tokio::time::timeout(Duration::from_secs(2), async {
-                while supervisor.commands.capacity() != SUPERVISOR_COMMAND_CAPACITY - 2 {
+                while supervisor.commands.capacity() != supervisor.commands.max_capacity() - 2 {
                     tokio::task::yield_now().await;
                 }
             })
@@ -5753,7 +5778,12 @@ mod tests {
             owned_pid: None,
             panic_response: false,
         });
-        let mut supervisor = RunSupervisor::new(store.clone(), vec![adapter.clone()]).unwrap();
+        let mut supervisor = RunSupervisor::new(
+            store.clone(),
+            vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
+        )
+        .unwrap();
         let handle = supervisor
             .submit(RunRequest::new(
                 conversation.id,
@@ -5925,7 +5955,12 @@ mod tests {
             owned_pid: None,
             panic_response: false,
         });
-        let mut supervisor = RunSupervisor::new(store.clone(), vec![adapter.clone()]).unwrap();
+        let mut supervisor = RunSupervisor::new(
+            store.clone(),
+            vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
+        )
+        .unwrap();
         let handle = supervisor
             .submit(RunRequest::new(
                 conversation.id,
@@ -6370,7 +6405,8 @@ mod tests {
         });
         let barrier = Arc::new(ResponseIntentBarrier::new());
         let terminal = Arc::new(TerminalReceiptBarrier::new());
-        let mut supervisor = RunSupervisor::new(store, vec![adapter.clone()]).unwrap();
+        let mut supervisor =
+            RunSupervisor::new(store, vec![adapter.clone()], MAX_CONCURRENT_ROOT_RUNS).unwrap();
         supervisor.set_response_intent_barrier(Arc::clone(&barrier));
         supervisor.set_terminal_receipt_barrier(Arc::clone(&terminal));
         let supervisor = Arc::new(supervisor);
@@ -6431,7 +6467,12 @@ mod tests {
             panic_response: false,
         });
         let barrier = Arc::new(ResponseIntentBarrier::new());
-        let mut supervisor = RunSupervisor::new(store.clone(), vec![adapter.clone()]).unwrap();
+        let mut supervisor = RunSupervisor::new(
+            store.clone(),
+            vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
+        )
+        .unwrap();
         supervisor.set_response_intent_barrier(Arc::clone(&barrier));
         let supervisor = Arc::new(supervisor);
         let handle = supervisor
@@ -6503,7 +6544,12 @@ mod tests {
             owned_pid: None,
             panic_response: false,
         });
-        let mut supervisor = RunSupervisor::new(store.clone(), vec![adapter.clone()]).unwrap();
+        let mut supervisor = RunSupervisor::new(
+            store.clone(),
+            vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
+        )
+        .unwrap();
         supervisor.set_response_pre_acknowledgement_barrier(Arc::clone(&pre_acknowledgement));
         let supervisor = Arc::new(supervisor);
         let handle = supervisor
@@ -6579,7 +6625,12 @@ mod tests {
                 panic_response: false,
             });
             let barrier = Arc::new(TerminalReceiptBarrier::new());
-            let mut supervisor = RunSupervisor::new(store.clone(), vec![adapter.clone()]).unwrap();
+            let mut supervisor = RunSupervisor::new(
+                store.clone(),
+                vec![adapter.clone()],
+                MAX_CONCURRENT_ROOT_RUNS,
+            )
+            .unwrap();
             supervisor.set_terminal_receipt_barrier(Arc::clone(&barrier));
             let supervisor = Arc::new(supervisor);
             let handle = supervisor
@@ -6642,6 +6693,7 @@ mod tests {
                 start_calls: None,
                 held_turns: None,
             })],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         supervisor.set_terminal_receipt_barrier(Arc::clone(&terminal));
@@ -6698,7 +6750,12 @@ mod tests {
             panic_response: false,
         });
         let barrier = Arc::new(ActiveTurnPanicBarrier::new());
-        let mut supervisor = RunSupervisor::new(store.clone(), vec![adapter.clone()]).unwrap();
+        let mut supervisor = RunSupervisor::new(
+            store.clone(),
+            vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
+        )
+        .unwrap();
         supervisor.set_active_turn_panic_barrier(Arc::clone(&barrier));
         let supervisor = Arc::new(supervisor);
         let handle = supervisor
@@ -6761,7 +6818,8 @@ mod tests {
             panic_response: false,
         });
         let barrier = Arc::new(ActiveTurnPanicBarrier::new());
-        let mut supervisor = RunSupervisor::new(store.clone(), vec![adapter]).unwrap();
+        let mut supervisor =
+            RunSupervisor::new(store.clone(), vec![adapter], MAX_CONCURRENT_ROOT_RUNS).unwrap();
         supervisor.set_active_turn_panic_barrier(Arc::clone(&barrier));
         let handle = supervisor
             .submit(RunRequest::new(
@@ -6816,8 +6874,14 @@ mod tests {
             owned_pid: None,
             panic_response: false,
         });
-        let supervisor =
-            Arc::new(RunSupervisor::new(store.clone(), vec![adapter.clone()]).unwrap());
+        let supervisor = Arc::new(
+            RunSupervisor::new(
+                store.clone(),
+                vec![adapter.clone()],
+                MAX_CONCURRENT_ROOT_RUNS,
+            )
+            .unwrap(),
+        );
         let handle = supervisor
             .submit(RunRequest::new(
                 conversation.id,
@@ -6992,7 +7056,12 @@ mod tests {
             owned_pid: None,
             panic_response: false,
         });
-        let supervisor = RunSupervisor::new(store.clone(), vec![adapter.clone()]).unwrap();
+        let supervisor = RunSupervisor::new(
+            store.clone(),
+            vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
+        )
+        .unwrap();
         let handle = supervisor
             .submit(RunRequest::new(
                 conversation.id,
@@ -7096,7 +7165,12 @@ mod tests {
             panic_response: false,
         });
         let acknowledgement = Arc::new(ResponseAcknowledgementBarrier::new());
-        let mut supervisor = RunSupervisor::new(store.clone(), vec![adapter.clone()]).unwrap();
+        let mut supervisor = RunSupervisor::new(
+            store.clone(),
+            vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
+        )
+        .unwrap();
         supervisor.set_response_acknowledgement_barrier(Arc::clone(&acknowledgement));
         let supervisor = Arc::new(supervisor);
         let handle = supervisor
@@ -7176,8 +7250,14 @@ mod tests {
             owned_pid: Some(Arc::clone(&owned_pid)),
             panic_response: false,
         });
-        let supervisor =
-            Arc::new(RunSupervisor::new(store.clone(), vec![adapter.clone()]).unwrap());
+        let supervisor = Arc::new(
+            RunSupervisor::new(
+                store.clone(),
+                vec![adapter.clone()],
+                MAX_CONCURRENT_ROOT_RUNS,
+            )
+            .unwrap(),
+        );
         let handle = supervisor
             .submit(RunRequest::new(
                 conversation.id,
@@ -7246,7 +7326,12 @@ mod tests {
             owned_pid: None,
             panic_response: true,
         });
-        let supervisor = RunSupervisor::new(store.clone(), vec![adapter.clone()]).unwrap();
+        let supervisor = RunSupervisor::new(
+            store.clone(),
+            vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
+        )
+        .unwrap();
         let handle = supervisor
             .submit(RunRequest::new(
                 conversation.id,
@@ -7308,7 +7393,12 @@ mod tests {
             panic_response: false,
         });
         let acknowledgement = Arc::new(ResponseAcknowledgementBarrier::panicking());
-        let mut supervisor = RunSupervisor::new(store.clone(), vec![adapter.clone()]).unwrap();
+        let mut supervisor = RunSupervisor::new(
+            store.clone(),
+            vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
+        )
+        .unwrap();
         supervisor.set_response_acknowledgement_barrier(Arc::clone(&acknowledgement));
         let supervisor = Arc::new(supervisor);
         let handle = supervisor
@@ -7387,7 +7477,12 @@ mod tests {
         });
         let acknowledgement = Arc::new(ResponseAcknowledgementBarrier::panicking());
         let terminal = Arc::new(TerminalReceiptBarrier::new());
-        let mut supervisor = RunSupervisor::new(store.clone(), vec![adapter.clone()]).unwrap();
+        let mut supervisor = RunSupervisor::new(
+            store.clone(),
+            vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
+        )
+        .unwrap();
         supervisor.set_response_acknowledgement_barrier(Arc::clone(&acknowledgement));
         supervisor.set_terminal_receipt_barrier(Arc::clone(&terminal));
         let supervisor = Arc::new(supervisor);
@@ -7455,7 +7550,9 @@ mod tests {
             owned_pid: None,
             panic_response: true,
         });
-        let supervisor = Arc::new(RunSupervisor::new(store.clone(), vec![adapter]).unwrap());
+        let supervisor = Arc::new(
+            RunSupervisor::new(store.clone(), vec![adapter], MAX_CONCURRENT_ROOT_RUNS).unwrap(),
+        );
         let handle = supervisor
             .submit(RunRequest::new(
                 conversation.id,
@@ -7532,10 +7629,11 @@ mod tests {
             panic_response: false,
         });
         let completion = Arc::new(OwnedTaskCompletionBarrier::new());
-        let mut supervisor = RunSupervisor::new(store, vec![adapter.clone()]).unwrap();
+        let mut supervisor =
+            RunSupervisor::new(store, vec![adapter.clone()], MAX_CONCURRENT_ROOT_RUNS).unwrap();
         supervisor.set_root_task_completion_barrier(Arc::clone(&completion));
         let admission = Arc::clone(&supervisor.root_admission);
-        let held = (0..MAX_ADMITTED_ROOT_RUNS - 1)
+        let held = (0..MAX_CONCURRENT_ROOT_RUNS + MAX_QUEUED_ROOT_RUNS - 1)
             .map(|_| Arc::clone(&admission).try_acquire_owned().unwrap())
             .collect::<Vec<_>>();
         let handle = supervisor
@@ -7599,7 +7697,8 @@ mod tests {
             held_turns: Some(Arc::clone(&held_turns)),
         });
         let barrier = Arc::new(QueuedInterruptBarrier::new());
-        let mut supervisor = RunSupervisor::new(store.clone(), vec![adapter]).unwrap();
+        let mut supervisor =
+            RunSupervisor::new(store.clone(), vec![adapter], MAX_CONCURRENT_ROOT_RUNS).unwrap();
         supervisor.set_queued_interrupt_barrier(Arc::clone(&barrier));
         let supervisor = Arc::new(supervisor);
         let mut handles = Vec::new();
@@ -7667,7 +7766,8 @@ mod tests {
             panic_response: false,
         });
         let completion = Arc::new(OwnedTaskCompletionBarrier::new());
-        let mut supervisor = RunSupervisor::new(store, vec![adapter.clone()]).unwrap();
+        let mut supervisor =
+            RunSupervisor::new(store, vec![adapter.clone()], MAX_CONCURRENT_ROOT_RUNS).unwrap();
         supervisor.set_root_task_completion_barrier(Arc::clone(&completion));
         let handle = supervisor
             .submit(RunRequest::new(
@@ -7714,6 +7814,7 @@ mod tests {
                 start_calls: None,
                 held_turns: None,
             }))],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
 
@@ -7744,7 +7845,8 @@ mod tests {
             panic_response: false,
         });
         let completion = Arc::new(OwnedTaskCompletionBarrier::new());
-        let mut supervisor = RunSupervisor::new(store, vec![adapter.clone()]).unwrap();
+        let mut supervisor =
+            RunSupervisor::new(store, vec![adapter.clone()], MAX_CONCURRENT_ROOT_RUNS).unwrap();
         supervisor.set_response_task_completion_barrier(Arc::clone(&completion));
         let admission = Arc::clone(&supervisor.control_admission);
         let held = (0..MAX_CONCURRENT_CONTROLS - 1)
@@ -7813,7 +7915,9 @@ mod tests {
             owned_pid: None,
             panic_response: false,
         });
-        let supervisor = Arc::new(RunSupervisor::new(store, vec![adapter.clone()]).unwrap());
+        let supervisor = Arc::new(
+            RunSupervisor::new(store, vec![adapter.clone()], MAX_CONCURRENT_ROOT_RUNS).unwrap(),
+        );
         let handle = supervisor
             .submit(RunRequest::new(
                 conversation.id,

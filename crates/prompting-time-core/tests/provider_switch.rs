@@ -19,7 +19,7 @@ use prompting_time_core::providers::{
 use prompting_time_core::router::{
     ProviderCapability, Router, RoutingProfile, RoutingReason, TaskKind,
 };
-use prompting_time_core::runtime::RuntimeError;
+use prompting_time_core::runtime::{MAX_CONCURRENT_ROOT_RUNS, RuntimeError};
 use prompting_time_core::store::{Store, StoreError};
 use prompting_time_core::workspace::{
     WorkspaceChange, WorkspaceChangeKind, WorkspaceManager, WorkspaceMode, WorkspaceSnapshot,
@@ -879,6 +879,7 @@ async fn switching_after_restart_uses_durable_unseen_context() {
         Router::default(),
         WorkspaceManager::new(directory.path().join("workspaces")),
         vec![codex],
+        MAX_CONCURRENT_ROOT_RUNS,
     )
     .unwrap();
     let conversation = first
@@ -908,6 +909,7 @@ async fn switching_after_restart_uses_durable_unseen_context() {
         Router::default(),
         WorkspaceManager::new(directory.path().join("workspaces")),
         vec![claude.clone()],
+        MAX_CONCURRENT_ROOT_RUNS,
     )
     .unwrap();
     restarted
@@ -1008,6 +1010,7 @@ async fn stale_approval_response_is_rejected_before_provider_dispatch() {
         Router::default(),
         WorkspaceManager::new(directory.path()),
         vec![adapter],
+        MAX_CONCURRENT_ROOT_RUNS,
     )
     .unwrap();
     let conversation = app
@@ -1052,6 +1055,7 @@ async fn automatic_routing_falls_back_once_before_mutation() {
         Router::default(),
         WorkspaceManager::new(directory.path()),
         vec![codex.clone(), claude.clone()],
+        MAX_CONCURRENT_ROOT_RUNS,
     )
     .unwrap();
     let conversation = app
@@ -1134,6 +1138,7 @@ async fn automatic_routing_does_not_fallback_after_mutation() {
         Router::default(),
         WorkspaceManager::new(directory.path()),
         vec![codex, claude.clone()],
+        MAX_CONCURRENT_ROOT_RUNS,
     )
     .unwrap();
     let conversation = app
@@ -1236,6 +1241,7 @@ impl TestApp {
             Router::default(),
             WorkspaceManager::new(directory.path()),
             vec![codex.clone(), claude.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         Self {
@@ -1258,6 +1264,7 @@ async fn make_app(
         Router::default(),
         WorkspaceManager::new(directory.join("workspaces")),
         vec![adapter],
+        MAX_CONCURRENT_ROOT_RUNS,
     )
     .unwrap()
 }

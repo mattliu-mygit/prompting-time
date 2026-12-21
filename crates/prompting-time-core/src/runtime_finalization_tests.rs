@@ -113,7 +113,8 @@ impl Fixture {
             receiver: Mutex::new(Some(receiver)),
             shutdown: shutdown.clone(),
         });
-        let supervisor = RunSupervisor::new(store.clone(), vec![adapter]).unwrap();
+        let supervisor =
+            RunSupervisor::new(store.clone(), vec![adapter], MAX_CONCURRENT_ROOT_RUNS).unwrap();
         let handle = supervisor
             .submit(RunRequest::new(
                 conversation_id,

@@ -6,6 +6,7 @@ use prompting_time_core::domain::{AgentStatus, RunStatus};
 use prompting_time_core::providers::codex::CodexAdapter;
 use prompting_time_core::providers::{ApprovalResponse, ProviderId};
 use prompting_time_core::router::Router;
+use prompting_time_core::runtime::MAX_CONCURRENT_ROOT_RUNS;
 use prompting_time_core::store::Store;
 use prompting_time_core::workspace::WorkspaceManager;
 
@@ -24,6 +25,7 @@ async fn fixture_subtree_approvals_include_exact_root_child_and_grandchild_owner
         Router::default(),
         WorkspaceManager::new(directory.path()),
         vec![],
+        MAX_CONCURRENT_ROOT_RUNS,
     )
     .unwrap();
     let conversation = app
@@ -172,6 +174,7 @@ async fn live_codex_app_native_child_approval_and_denial() {
         Router::default(),
         WorkspaceManager::new(directory.path()),
         vec![Arc::new(codex)],
+        MAX_CONCURRENT_ROOT_RUNS,
     )
     .unwrap();
     let result = tokio::time::timeout(Duration::from_secs(300), async {
@@ -270,6 +273,7 @@ async fn live_codex_app_recursive_ancestry_and_activity_completion() {
         Router::default(),
         WorkspaceManager::new(directory.path()),
         vec![Arc::new(codex)],
+        MAX_CONCURRENT_ROOT_RUNS,
     )
     .unwrap();
     let result = tokio::time::timeout(Duration::from_secs(150), async {

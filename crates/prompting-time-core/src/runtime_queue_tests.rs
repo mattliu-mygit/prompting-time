@@ -136,7 +136,12 @@ impl Fixture {
             reject_response: AtomicBool::new(false),
             shutdowns: Arc::new(AtomicUsize::new(0)),
         });
-        let mut supervisor = RunSupervisor::new(store.clone(), vec![adapter.clone()]).unwrap();
+        let mut supervisor = RunSupervisor::new(
+            store.clone(),
+            vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
+        )
+        .unwrap();
         if let Some(ack) = ack {
             supervisor.set_response_acknowledgement_barrier(ack);
         }

@@ -38,12 +38,10 @@ pub fn run() {
         )
         .setup(|app| {
             let state = match app.path().app_data_dir() {
-                Ok(app_data_dir) => {
-                    tauri::async_runtime::block_on(AppState::initialize_with_notifier(
-                        app_data_dir,
-                        Arc::new(state::TauriNotifier::new(app.handle().clone())),
-                    ))
-                }
+                Ok(app_data_dir) => tauri::async_runtime::block_on(AppState::new(
+                    app_data_dir,
+                    Arc::new(state::TauriNotifier::new(app.handle().clone())),
+                )),
                 Err(_) => AppState::failed(
                     StartupDiagnostic {
                         code: "storage-error",

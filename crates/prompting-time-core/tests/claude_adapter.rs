@@ -14,6 +14,7 @@ use prompting_time_core::providers::{
     StartSession, TurnRequest,
 };
 use prompting_time_core::router::Router;
+use prompting_time_core::runtime::MAX_CONCURRENT_ROOT_RUNS;
 use prompting_time_core::store::Store;
 use prompting_time_core::thinking::{ThinkingDecision, ThinkingPreference};
 use prompting_time_core::workspace::WorkspaceManager;
@@ -84,6 +85,7 @@ impl Fixture {
             vec![Arc::new(ClaudeAdapter::new(
                 self.directory.path().join("claude-fixture"),
             ))],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap()
     }
@@ -2088,6 +2090,7 @@ async fn live_app_projectless_repeated_turns_and_provider_switching() {
             Arc::new(ClaudeAdapter::new("claude".into())),
             Arc::new(codex),
         ],
+        MAX_CONCURRENT_ROOT_RUNS,
     )
     .unwrap();
     let marker = format!("INVENTED-{}", uuid::Uuid::now_v7());
@@ -2142,6 +2145,7 @@ async fn live_app_canonical_approval_denies_and_allows_invented_write() {
             Router::default(),
             WorkspaceManager::new(directory.path()),
             vec![Arc::new(ClaudeAdapter::new("claude".into()))],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let result = timeout(Duration::from_secs(120), async {
@@ -2179,6 +2183,7 @@ async fn live_app_recursive_claude_tasks_have_completed_canonical_ancestry() {
         Router::default(),
         WorkspaceManager::new(directory.path()),
         vec![Arc::new(ClaudeAdapter::new("claude".into()))],
+        MAX_CONCURRENT_ROOT_RUNS,
     )
     .unwrap();
     let result = timeout(Duration::from_secs(180), async {

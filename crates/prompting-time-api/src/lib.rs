@@ -53,10 +53,12 @@ use uuid::Uuid;
 mod conversions;
 mod dto;
 mod handler;
+mod host;
 pub mod plugin_pages;
 
 pub use dto::*;
 pub use handler::{Handler, ProviderDiagnostic, StartupDiagnostic, StateError};
+pub use host::{AppInvalidation, Host, HostEvent, HostOptions};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -159,6 +161,7 @@ responses! {
 mod tests {
     use super::*;
     use crate::handler::parse_conversation_id;
+    use prompting_time_core::runtime::MAX_CONCURRENT_ROOT_RUNS;
 
     fn application_approval_detail(
         approval: prompting_time_core::domain::Approval,
@@ -232,6 +235,7 @@ mod tests {
             Router::default(),
             WorkspaceManager::new(directory.path()),
             vec![],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let overview = app
@@ -290,6 +294,7 @@ mod tests {
             Router::default(),
             WorkspaceManager::new(directory.path()),
             vec![],
+            MAX_CONCURRENT_ROOT_RUNS,
         )
         .unwrap();
         let conversation = app

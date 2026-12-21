@@ -507,7 +507,12 @@ async fn native_child_controls_use_canonical_owner_fifo_and_local_terminal() {
     let mut adapter = ScriptedAdapter::new(ProviderId::Codex, [Plan::Blocking]);
     adapter.hold_after_response = true;
     let adapter = Arc::new(adapter);
-    let supervisor = RunSupervisor::new(store.clone(), vec![adapter.clone()]).unwrap();
+    let supervisor = RunSupervisor::new(
+        store.clone(),
+        vec![adapter.clone()],
+        MAX_CONCURRENT_ROOT_RUNS,
+    )
+    .unwrap();
     let handle = supervisor
         .submit(request(conversation, ProviderId::Codex))
         .await
@@ -621,7 +626,12 @@ async fn native_child_terminal_discards_its_controls_and_promotes_sibling_then_r
     let mut adapter = ScriptedAdapter::new(ProviderId::Codex, [Plan::Blocking]);
     adapter.hold_after_response = true;
     let adapter = Arc::new(adapter);
-    let supervisor = RunSupervisor::new(store.clone(), vec![adapter.clone()]).unwrap();
+    let supervisor = RunSupervisor::new(
+        store.clone(),
+        vec![adapter.clone()],
+        MAX_CONCURRENT_ROOT_RUNS,
+    )
+    .unwrap();
     let handle = supervisor
         .submit(request(conversation, ProviderId::Codex))
         .await
@@ -710,7 +720,12 @@ async fn native_child_identity_and_start_progress_while_root_control_waits() {
     let mut adapter = ScriptedAdapter::new(ProviderId::Codex, [Plan::Approval]);
     adapter.hold_after_response = true;
     let adapter = Arc::new(adapter);
-    let supervisor = RunSupervisor::new(store.clone(), vec![adapter.clone()]).unwrap();
+    let supervisor = RunSupervisor::new(
+        store.clone(),
+        vec![adapter.clone()],
+        MAX_CONCURRENT_ROOT_RUNS,
+    )
+    .unwrap();
     let handle = supervisor
         .submit(request(conversation, ProviderId::Codex))
         .await
@@ -776,7 +791,12 @@ async fn supervisor_runs_four_roots_and_leaves_the_fifth_queued() {
         ProviderId::Codex,
         std::iter::repeat_n(Plan::Blocking, 5),
     ));
-    let supervisor = RunSupervisor::new(store.clone(), vec![adapter.clone()]).unwrap();
+    let supervisor = RunSupervisor::new(
+        store.clone(),
+        vec![adapter.clone()],
+        MAX_CONCURRENT_ROOT_RUNS,
+    )
+    .unwrap();
     let mut handles = Vec::new();
     for _ in 0..5 {
         handles.push(
@@ -803,7 +823,12 @@ async fn supervisor_runs_four_roots_and_leaves_the_fifth_queued() {
 async fn root_admission_is_bounded_before_persistence_and_shutdown_reconciles_every_handle() {
     let (store, conversation_id) = fixture().await;
     let adapter = Arc::new(ScriptedAdapter::new(ProviderId::Codex, []));
-    let supervisor = RunSupervisor::new(store.clone(), vec![adapter.clone()]).unwrap();
+    let supervisor = RunSupervisor::new(
+        store.clone(),
+        vec![adapter.clone()],
+        MAX_CONCURRENT_ROOT_RUNS,
+    )
+    .unwrap();
     let admission_limit = MAX_CONCURRENT_ROOT_RUNS + MAX_QUEUED_ROOT_RUNS;
     let mut handles = Vec::with_capacity(admission_limit);
     for _ in 0..admission_limit {
@@ -860,7 +885,12 @@ async fn interrupt_before_queued_task_subscribes_is_not_lost() {
         ProviderId::Codex,
         std::iter::repeat_n(Plan::Blocking, 5),
     ));
-    let supervisor = RunSupervisor::new(store.clone(), vec![adapter.clone()]).unwrap();
+    let supervisor = RunSupervisor::new(
+        store.clone(),
+        vec![adapter.clone()],
+        MAX_CONCURRENT_ROOT_RUNS,
+    )
+    .unwrap();
     let mut running = Vec::new();
     for _ in 0..4 {
         let handle = supervisor
@@ -898,7 +928,8 @@ async fn interrupt_before_queued_task_subscribes_is_not_lost() {
 async fn interrupt_flood_is_coalesced_and_cannot_delay_shutdown() {
     let (store, conversation_id) = fixture().await;
     let adapter = Arc::new(ScriptedAdapter::new(ProviderId::Codex, [Plan::Blocking]));
-    let supervisor = Arc::new(RunSupervisor::new(store, vec![adapter]).unwrap());
+    let supervisor =
+        Arc::new(RunSupervisor::new(store, vec![adapter], MAX_CONCURRENT_ROOT_RUNS).unwrap());
     let handle = supervisor
         .submit(request(conversation_id, ProviderId::Codex))
         .await
@@ -936,7 +967,12 @@ async fn supervisor_uses_the_owned_turn_as_the_single_interrupt_authority() {
         ProviderId::Codex,
         [Plan::TrackedOwner, Plan::Blocking],
     ));
-    let supervisor = RunSupervisor::new(store.clone(), vec![adapter.clone()]).unwrap();
+    let supervisor = RunSupervisor::new(
+        store.clone(),
+        vec![adapter.clone()],
+        MAX_CONCURRENT_ROOT_RUNS,
+    )
+    .unwrap();
     let first = supervisor
         .submit(request(conversation_id, ProviderId::Codex))
         .await
@@ -959,7 +995,8 @@ async fn supervisor_uses_the_owned_turn_as_the_single_interrupt_authority() {
 async fn supervisor_steers_the_active_native_turn() {
     let (store, conversation_id) = fixture().await;
     let adapter = Arc::new(ScriptedAdapter::new(ProviderId::Codex, [Plan::Blocking]));
-    let supervisor = RunSupervisor::new(store, vec![adapter.clone()]).unwrap();
+    let supervisor =
+        RunSupervisor::new(store, vec![adapter.clone()], MAX_CONCURRENT_ROOT_RUNS).unwrap();
     let handle = supervisor
         .submit(request(conversation_id, ProviderId::Codex))
         .await
@@ -983,7 +1020,12 @@ async fn supervisor_steers_the_active_native_turn() {
 async fn supervisor_persists_native_session_and_approval_pause_resume() {
     let (store, conversation_id) = fixture().await;
     let adapter = Arc::new(ScriptedAdapter::new(ProviderId::Codex, [Plan::Approval]));
-    let supervisor = RunSupervisor::new(store.clone(), vec![adapter.clone()]).unwrap();
+    let supervisor = RunSupervisor::new(
+        store.clone(),
+        vec![adapter.clone()],
+        MAX_CONCURRENT_ROOT_RUNS,
+    )
+    .unwrap();
     let handle = supervisor
         .submit(request(conversation_id, ProviderId::Codex))
         .await
@@ -1014,7 +1056,12 @@ async fn supervisor_falls_back_once_only_before_mutation() {
         })],
     ));
     let fallback = Arc::new(ScriptedAdapter::new(ProviderId::Claude, [Plan::Complete]));
-    let supervisor = RunSupervisor::new(store, vec![primary.clone(), fallback.clone()]).unwrap();
+    let supervisor = RunSupervisor::new(
+        store,
+        vec![primary.clone(), fallback.clone()],
+        MAX_CONCURRENT_ROOT_RUNS,
+    )
+    .unwrap();
 
     let handle = supervisor
         .submit(request(conversation_id, ProviderId::Codex).with_fallback(ProviderId::Claude))
@@ -1076,8 +1123,12 @@ async fn ambiguous_start_or_stream_failure_never_falls_back() {
         let (store, conversation_id) = fixture().await;
         let primary = Arc::new(ScriptedAdapter::new(ProviderId::Codex, [plan]));
         let fallback = Arc::new(ScriptedAdapter::new(ProviderId::Claude, [Plan::Complete]));
-        let supervisor =
-            RunSupervisor::new(store.clone(), vec![primary, fallback.clone()]).unwrap();
+        let supervisor = RunSupervisor::new(
+            store.clone(),
+            vec![primary, fallback.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
+        )
+        .unwrap();
 
         let handle = supervisor
             .submit(request(conversation_id, ProviderId::Codex).with_fallback(ProviderId::Claude))
@@ -1117,8 +1168,12 @@ async fn supervisor_never_falls_back_after_observed_or_unknown_mutation() {
             [Plan::Crash { mutation }],
         ));
         let fallback = Arc::new(ScriptedAdapter::new(ProviderId::Claude, [Plan::Complete]));
-        let supervisor =
-            RunSupervisor::new(store.clone(), vec![primary, fallback.clone()]).unwrap();
+        let supervisor = RunSupervisor::new(
+            store.clone(),
+            vec![primary, fallback.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
+        )
+        .unwrap();
 
         let handle = supervisor
             .submit(request(conversation_id, ProviderId::Codex).with_fallback(ProviderId::Claude))
@@ -1146,7 +1201,8 @@ async fn supervisor_rejects_more_than_one_terminal_event() {
         ProviderId::Codex,
         [Plan::DoubleTerminal],
     ));
-    let supervisor = RunSupervisor::new(store.clone(), vec![adapter]).unwrap();
+    let supervisor =
+        RunSupervisor::new(store.clone(), vec![adapter], MAX_CONCURRENT_ROOT_RUNS).unwrap();
 
     let handle = supervisor
         .submit(request(conversation_id, ProviderId::Codex))
@@ -1180,7 +1236,12 @@ async fn failed_fallback_is_not_retried() {
             mutation: MutationState::NoneObserved,
         }],
     ));
-    let supervisor = RunSupervisor::new(store, vec![primary.clone(), fallback.clone()]).unwrap();
+    let supervisor = RunSupervisor::new(
+        store,
+        vec![primary.clone(), fallback.clone()],
+        MAX_CONCURRENT_ROOT_RUNS,
+    )
+    .unwrap();
 
     let handle = supervisor
         .submit(request(conversation_id, ProviderId::Codex).with_fallback(ProviderId::Claude))
@@ -1197,7 +1258,8 @@ async fn failed_fallback_is_not_retried() {
 async fn invalid_approval_is_rejected_before_reaching_provider() {
     let (store, conversation_id) = fixture().await;
     let adapter = Arc::new(ScriptedAdapter::new(ProviderId::Codex, [Plan::Approval]));
-    let supervisor = RunSupervisor::new(store, vec![adapter.clone()]).unwrap();
+    let supervisor =
+        RunSupervisor::new(store, vec![adapter.clone()], MAX_CONCURRENT_ROOT_RUNS).unwrap();
     let handle = supervisor
         .submit(request(conversation_id, ProviderId::Codex))
         .await
@@ -1226,7 +1288,8 @@ async fn synchronous_output_waits_for_exact_approval_persistence() {
         ScriptedAdapter::new(ProviderId::Codex, [Plan::Approval])
             .with_response_behavior(true, false),
     );
-    let supervisor = RunSupervisor::new(store.clone(), vec![adapter]).unwrap();
+    let supervisor =
+        RunSupervisor::new(store.clone(), vec![adapter], MAX_CONCURRENT_ROOT_RUNS).unwrap();
     let handle = supervisor
         .submit(request(conversation_id, ProviderId::Codex))
         .await
@@ -1264,7 +1327,8 @@ async fn rejected_approval_response_remains_pending() {
         ScriptedAdapter::new(ProviderId::Codex, [Plan::Approval])
             .with_response_behavior(false, true),
     );
-    let supervisor = RunSupervisor::new(store.clone(), vec![adapter]).unwrap();
+    let supervisor =
+        RunSupervisor::new(store.clone(), vec![adapter], MAX_CONCURRENT_ROOT_RUNS).unwrap();
     let handle = supervisor
         .submit(request(conversation_id, ProviderId::Codex))
         .await
@@ -1306,7 +1370,12 @@ async fn fallback_outcome_names_both_durable_attempts() {
         })],
     ));
     let fallback = Arc::new(ScriptedAdapter::new(ProviderId::Claude, [Plan::Complete]));
-    let supervisor = RunSupervisor::new(store.clone(), vec![primary, fallback]).unwrap();
+    let supervisor = RunSupervisor::new(
+        store.clone(),
+        vec![primary, fallback],
+        MAX_CONCURRENT_ROOT_RUNS,
+    )
+    .unwrap();
     let handle = supervisor
         .submit(request(conversation_id, ProviderId::Codex).with_fallback(ProviderId::Claude))
         .await
@@ -1338,7 +1407,8 @@ async fn fallback_outcome_names_both_durable_attempts() {
 async fn same_provider_cannot_be_used_as_fallback() {
     let (store, conversation_id) = fixture().await;
     let adapter = Arc::new(ScriptedAdapter::new(ProviderId::Codex, []));
-    let supervisor = RunSupervisor::new(store.clone(), vec![adapter]).unwrap();
+    let supervisor =
+        RunSupervisor::new(store.clone(), vec![adapter], MAX_CONCURRENT_ROOT_RUNS).unwrap();
 
     assert!(matches!(
         supervisor
@@ -1354,7 +1424,8 @@ async fn same_provider_cannot_be_used_as_fallback() {
 async fn panicked_provider_task_is_reconciled_durably() {
     let (store, conversation_id) = fixture().await;
     let adapter = Arc::new(ScriptedAdapter::new(ProviderId::Codex, [Plan::Panic]));
-    let supervisor = RunSupervisor::new(store.clone(), vec![adapter]).unwrap();
+    let supervisor =
+        RunSupervisor::new(store.clone(), vec![adapter], MAX_CONCURRENT_ROOT_RUNS).unwrap();
     let handle = supervisor
         .submit(request(conversation_id, ProviderId::Codex))
         .await
@@ -1379,7 +1450,8 @@ async fn shutdown_cancels_every_blocking_adapter_operation() {
     ] {
         let (store, conversation_id) = fixture().await;
         let adapter = Arc::new(ScriptedAdapter::hanging(ProviderId::Codex, plan, point));
-        let supervisor = RunSupervisor::new(store, vec![adapter.clone()]).unwrap();
+        let supervisor =
+            RunSupervisor::new(store, vec![adapter.clone()], MAX_CONCURRENT_ROOT_RUNS).unwrap();
         let handle = supervisor
             .submit(request(conversation_id, ProviderId::Codex))
             .await
@@ -1400,7 +1472,7 @@ async fn shutdown_cancels_blocking_session_resume() {
         Plan::Blocking,
         HangPoint::ResumeSession,
     ));
-    let supervisor = RunSupervisor::new(store, vec![adapter]).unwrap();
+    let supervisor = RunSupervisor::new(store, vec![adapter], MAX_CONCURRENT_ROOT_RUNS).unwrap();
     let handle = supervisor
         .submit(request(conversation_id, ProviderId::Codex).resume("existing-session"))
         .await
@@ -1421,7 +1493,8 @@ async fn shutdown_cancels_blocking_control_calls() {
     ] {
         let (store, conversation_id) = fixture().await;
         let adapter = Arc::new(ScriptedAdapter::hanging(ProviderId::Codex, plan, point));
-        let supervisor = Arc::new(RunSupervisor::new(store, vec![adapter]).unwrap());
+        let supervisor =
+            Arc::new(RunSupervisor::new(store, vec![adapter], MAX_CONCURRENT_ROOT_RUNS).unwrap());
         let handle = supervisor
             .submit(request(conversation_id, ProviderId::Codex))
             .await
@@ -1461,7 +1534,9 @@ async fn attempt_terminalization_cancels_blocking_control_calls() {
     ] {
         let (store, conversation_id) = fixture().await;
         let adapter = Arc::new(ScriptedAdapter::hanging(ProviderId::Codex, plan, point));
-        let supervisor = Arc::new(RunSupervisor::new(store, vec![adapter.clone()]).unwrap());
+        let supervisor = Arc::new(
+            RunSupervisor::new(store, vec![adapter.clone()], MAX_CONCURRENT_ROOT_RUNS).unwrap(),
+        );
         let handle = supervisor
             .submit(request(conversation_id, ProviderId::Codex))
             .await
@@ -1510,7 +1585,8 @@ async fn attempt_terminalization_cancels_blocking_control_calls() {
 async fn submit_after_shutdown_fails_without_persisting_a_run() {
     let (store, conversation_id) = fixture().await;
     let adapter = Arc::new(ScriptedAdapter::new(ProviderId::Codex, []));
-    let supervisor = RunSupervisor::new(store.clone(), vec![adapter]).unwrap();
+    let supervisor =
+        RunSupervisor::new(store.clone(), vec![adapter], MAX_CONCURRENT_ROOT_RUNS).unwrap();
     supervisor.shutdown().await.unwrap();
 
     assert!(matches!(
@@ -1530,7 +1606,8 @@ async fn delayed_activity_after_terminal_is_a_contract_failure() {
     ] {
         let (store, conversation_id) = fixture().await;
         let adapter = Arc::new(ScriptedAdapter::new(ProviderId::Codex, [plan]));
-        let supervisor = RunSupervisor::new(store.clone(), vec![adapter]).unwrap();
+        let supervisor =
+            RunSupervisor::new(store.clone(), vec![adapter], MAX_CONCURRENT_ROOT_RUNS).unwrap();
         let handle = supervisor
             .submit(request(conversation_id, ProviderId::Codex))
             .await
@@ -1573,7 +1650,8 @@ async fn buffered_activity_after_terminal_is_a_contract_failure() {
                     delayed,
                 ),
             );
-            let supervisor = RunSupervisor::new(store.clone(), vec![adapter]).unwrap();
+            let supervisor =
+                RunSupervisor::new(store.clone(), vec![adapter], MAX_CONCURRENT_ROOT_RUNS).unwrap();
             let handle = supervisor
                 .submit(request(conversation_id, ProviderId::Codex))
                 .await
@@ -1598,7 +1676,8 @@ async fn provider_failure_while_waiting_for_approval_is_terminal() {
     for plan in [Plan::ApprovalCrash, Plan::ApprovalClosed] {
         let (store, conversation_id) = fixture().await;
         let adapter = Arc::new(ScriptedAdapter::new(ProviderId::Codex, [plan]));
-        let supervisor = RunSupervisor::new(store.clone(), vec![adapter]).unwrap();
+        let supervisor =
+            RunSupervisor::new(store.clone(), vec![adapter], MAX_CONCURRENT_ROOT_RUNS).unwrap();
         let handle = supervisor
             .submit(request(conversation_id, ProviderId::Codex))
             .await
@@ -1635,7 +1714,8 @@ async fn buffered_mutation_is_durable_before_interrupt_or_shutdown() {
             ProviderId::Codex,
             [Plan::ApprovalWithMutation(mutation)],
         ));
-        let supervisor = RunSupervisor::new(store.clone(), vec![adapter]).unwrap();
+        let supervisor =
+            RunSupervisor::new(store.clone(), vec![adapter], MAX_CONCURRENT_ROOT_RUNS).unwrap();
         let handle = supervisor
             .submit(request(conversation_id, ProviderId::Codex))
             .await
@@ -1689,7 +1769,12 @@ async fn buffered_waiting_events_survive_interrupt_shutdown_and_crash_once_in_or
     for stop in [Stop::Interrupt, Stop::Shutdown, Stop::Crash] {
         let (store, conversation_id) = fixture().await;
         let adapter = Arc::new(ScriptedAdapter::new(ProviderId::Codex, [Plan::Approval]));
-        let supervisor = RunSupervisor::new(store.clone(), vec![adapter.clone()]).unwrap();
+        let supervisor = RunSupervisor::new(
+            store.clone(),
+            vec![adapter.clone()],
+            MAX_CONCURRENT_ROOT_RUNS,
+        )
+        .unwrap();
         let handle = supervisor
             .submit(request(conversation_id, ProviderId::Codex))
             .await
@@ -1756,7 +1841,12 @@ async fn approval_response_can_ack_behind_a_full_provider_channel() {
     let adapter = Arc::new(
         ScriptedAdapter::new(ProviderId::Codex, [Plan::Approval]).with_response_flood(256),
     );
-    let supervisor = RunSupervisor::new(store.clone(), vec![adapter.clone()]).unwrap();
+    let supervisor = RunSupervisor::new(
+        store.clone(),
+        vec![adapter.clone()],
+        MAX_CONCURRENT_ROOT_RUNS,
+    )
+    .unwrap();
     let handle = supervisor
         .submit(request(conversation_id, ProviderId::Codex))
         .await
@@ -1806,7 +1896,8 @@ async fn approval_event_buffer_overflow_fails_with_unknown_mutation() {
     let adapter = Arc::new(
         ScriptedAdapter::new(ProviderId::Codex, [Plan::Approval]).with_response_flood(257),
     );
-    let supervisor = RunSupervisor::new(store.clone(), vec![adapter]).unwrap();
+    let supervisor =
+        RunSupervisor::new(store.clone(), vec![adapter], MAX_CONCURRENT_ROOT_RUNS).unwrap();
     let handle = supervisor
         .submit(request(conversation_id, ProviderId::Codex))
         .await
@@ -1853,7 +1944,8 @@ async fn approval_event_buffer_overflow_fails_with_unknown_mutation() {
 async fn interrupt_uses_owned_process_shutdown_without_app_shutdown() {
     let (store, conversation_id) = fixture().await;
     let adapter = Arc::new(ScriptedAdapter::new(ProviderId::Codex, [Plan::OwnedChild]));
-    let supervisor = RunSupervisor::new(store, vec![adapter.clone()]).unwrap();
+    let supervisor =
+        RunSupervisor::new(store, vec![adapter.clone()], MAX_CONCURRENT_ROOT_RUNS).unwrap();
     let handle = supervisor
         .submit(request(conversation_id, ProviderId::Codex))
         .await
@@ -1886,7 +1978,8 @@ async fn interrupt_uses_owned_process_shutdown_without_app_shutdown() {
 async fn supervisor_shutdown_awaits_owned_process_reaping() {
     let (store, conversation_id) = fixture().await;
     let adapter = Arc::new(ScriptedAdapter::new(ProviderId::Codex, [Plan::OwnedChild]));
-    let supervisor = RunSupervisor::new(store, vec![adapter.clone()]).unwrap();
+    let supervisor =
+        RunSupervisor::new(store, vec![adapter.clone()], MAX_CONCURRENT_ROOT_RUNS).unwrap();
     let handle = supervisor
         .submit(request(conversation_id, ProviderId::Codex))
         .await
@@ -1914,7 +2007,12 @@ async fn store_error_after_turn_start_awaits_owner_shutdown_before_reconciliatio
         ProviderId::Codex,
         [Plan::TrackedOwner],
     ));
-    let supervisor = RunSupervisor::new(store.clone(), vec![adapter.clone()]).unwrap();
+    let supervisor = RunSupervisor::new(
+        store.clone(),
+        vec![adapter.clone()],
+        MAX_CONCURRENT_ROOT_RUNS,
+    )
+    .unwrap();
     let handle = supervisor
         .submit(request(conversation_id, ProviderId::Codex))
         .await
@@ -1952,7 +2050,9 @@ async fn store_error_after_turn_start_awaits_owner_shutdown_before_reconciliatio
 async fn concurrent_submit_and_shutdown_never_strands_an_accepted_run() {
     let (store, conversation_id) = fixture().await;
     let adapter = Arc::new(ScriptedAdapter::new(ProviderId::Codex, [Plan::Blocking]));
-    let supervisor = Arc::new(RunSupervisor::new(store.clone(), vec![adapter]).unwrap());
+    let supervisor = Arc::new(
+        RunSupervisor::new(store.clone(), vec![adapter], MAX_CONCURRENT_ROOT_RUNS).unwrap(),
+    );
     let barrier = Arc::new(tokio::sync::Barrier::new(3));
 
     let submitter = {

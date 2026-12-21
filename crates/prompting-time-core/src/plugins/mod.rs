@@ -72,21 +72,25 @@ pub struct PluginHostConfig {
 }
 
 impl PluginHostConfig {
-    /// State folders under `$XDG_STATE_HOME`, else `~/.local/state`, as Whooper finds its own, and
-    /// downloads with macOS's curl. None without an absolute HOME or XDG_STATE_HOME.
-    pub fn from_environment(plugins_dir: PathBuf) -> Option<Self> {
+    /// State folders under `state_home`, and downloads with macOS's curl.
+    pub fn new(plugins_dir: PathBuf, state_home: PathBuf) -> Self {
+        Self {
+            plugins_dir,
+            state_home,
+            downloader: PathBuf::from("/usr/bin/curl"),
+        }
+    }
+
+    /// `$XDG_STATE_HOME`, else `~/.local/state`, as Whooper finds its own. None without an
+    /// absolute HOME or XDG_STATE_HOME.
+    pub fn state_home_from_environment() -> Option<PathBuf> {
         let absolute = |name| {
             env::var_os(name)
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute())
         };
-        let state_home = absolute("XDG_STATE_HOME")
-            .or_else(|| absolute("HOME").map(|home| home.join(".local/state")))?;
-        Some(Self {
-            plugins_dir,
-            state_home,
-            downloader: PathBuf::from("/usr/bin/curl"),
-        })
+        absolute("XDG_STATE_HOME")
+            .or_else(|| absolute("HOME").map(|home| home.join(".local/state")))
     }
 }
 
