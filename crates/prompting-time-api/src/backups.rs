@@ -1,0 +1,665 @@
+//! "Sync with cloud": the cloud instance exports its finished tasks as a backup, the Mac downloads
+//! it in parts into `<app data>/backups/<date>/` (manifest.json and one `<task-id>.zst` per task,
+//! read-only), and restores the tasks Matt picks as new local tasks.
+
+use std::fs;
+use std::future::Future;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use prompting_time_core::app::{AppError, PromptingTime};
+use prompting_time_core::store::{BackupRows, RestoredOrigin, StoredBackup};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use specta::Type;
+use uuid::Uuid;
+
+use crate::transfer::{self, FileManifest, TransferError};
+use crate::{CommandError, Handler, Request, Response};
+
+/// The backup format this Prompting Time writes, and the newest it reads. Bump it when a table a
+/// backup carries changes in a way an older restore can't insert, and teach the restore to read
+/// the older ones.
+pub const BACKUP_FORMAT_VERSION: u32 = 1;
+/// Where the cloud instance keeps its newest export until the Mac has downloaded it.
+const EXPORTS_DIR: &str = "backup-exports";
+const BACKUPS_DIR: &str = "backups";
+/// Where a download in progress waits, under the backups folder, until every file has arrived.
+const INCOMING_DIR: &str = ".incoming";
+const MANIFEST_FILE: &str = "manifest.json";
+/// Words in the names of environment variables whose values a backup never carries.
+const SECRET_NAMES: &[&str] = &[
+    "TOKEN",
+    "SECRET",
+    "KEY",
+    "PASSWORD",
+    "CREDS",
+    "CREDENTIAL",
+    "AUTH",
+];
+/// The starts of the tokens Slack, Anthropic and GitHub issue; a backup never carries such a word.
+const TOKEN_PREFIXES: &[&str] = &[
+    "xoxa-",
+    "xoxb-",
+    "xoxe-",
+    "xoxp-",
+    "xapp-",
+    "sk-ant-",
+    "ghp_",
+    "gho_",
+    "ghs_",
+    "ghu_",
+    "github_pat_",
+];
+const REDACTED: &str = "[redacted]";
+
+/// A backup's list: its format, the cloud's ID for it, when the cloud made it (milliseconds by
+/// its clock), and its tasks.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupManifest {
+    pub format_version: u32,
+    pub id: String,
+    pub created_at: i64,
+    pub tasks: Vec<BackupTask>,
+}
+
+/// A task in a backup: the cloud's task, its title and last change, the SHA-256 of its content
+/// (which tells a restore whether it changed), and its file.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupTask {
+    pub conversation_id: String,
+    pub title: String,
+    pub updated_at: i64,
+    pub content_hash: String,
+    pub file: FileManifest,
+}
+
+/// A task's file, before zstd: the rows of its chat (`Store::export_conversation`).
+#[derive(Deserialize, Serialize)]
+struct TaskFile {
+    rows: BackupRows,
+}
+
+/// The finished tasks changed after `since` (milliseconds by the cloud's clock), or all of them.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportBackupRequest {
+    pub since: Option<i64>,
+}
+
+/// Part `index` of a file in the cloud's export `backup_id`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadBackupChunkRequest {
+    pub backup_id: String,
+    pub file: String,
+    pub index: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct BackupChunk {
+    #[serde(with = "crate::dto::base64_bytes")]
+    pub bytes: Vec<u8>,
+}
+
+/// A backup stored on this Mac.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupSummary {
+    pub id: String,
+    /// When the cloud made it, in milliseconds since 1970.
+    pub created_at: String,
+    pub task_count: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadBackupRequest {
+    pub backup_id: String,
+}
+
+/// An open backup: its tasks, each with whether this Mac has a copy of it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupContents {
+    pub id: String,
+    pub created_at: String,
+    pub tasks: Vec<BackupTaskSummary>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupTaskSummary {
+    /// The cloud's task.
+    pub conversation_id: String,
+    pub title: String,
+    pub updated_at: String,
+    pub copy: CopyState,
+}
+
+/// Whether this Mac has a copy, not archived, of a backup's task: none, one with the same content,
+/// or only ones whose content changed since.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum CopyState {
+    None,
+    Same,
+    Changed,
+}
+
+/// What a restore does with a task whose copy here changed: add a second copy, or archive the
+/// copies here and restore in their place.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum OnChanged {
+    KeepBoth,
+    Replace,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreBackupRequest {
+    pub backup_id: String,
+    /// The cloud's tasks to restore.
+    pub conversation_ids: Vec<String>,
+    pub on_changed: OnChanged,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreOutcome {
+    pub tasks: Vec<RestoredTask>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoredTask {
+    /// The cloud's task.
+    pub conversation_id: String,
+    pub title: String,
+    pub result: RestoreResult,
+    /// The new local task; None when it was skipped.
+    pub local_id: Option<String>,
+}
+
+/// Restored as a new task; skipped, since a copy with the same content is here; or restored in
+/// place of the copies here, which were archived.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum RestoreResult {
+    Restored,
+    Skipped,
+    Replaced,
+}
+
+fn error(code: &'static str, message: impl Into<String>, action: Option<&str>) -> CommandError {
+    CommandError {
+        code: code.into(),
+        message: message.into(),
+        action: action.map(str::to_owned),
+    }
+}
+
+fn io_error(error: std::io::Error) -> CommandError {
+    self::error(
+        "backup-error",
+        format!("Prompting Time could not read or write a backup: {error}."),
+        None,
+    )
+}
+
+fn damaged(what: impl std::fmt::Display) -> CommandError {
+    error(
+        "damaged",
+        format!("{what}, so Prompting Time didn't keep it."),
+        Some("Press Sync with cloud again to fetch it again."),
+    )
+}
+
+fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as i64)
+}
+
+/// The manifest in `bytes`, refused with "update Prompting Time" when its format is newer than
+/// this Prompting Time reads.
+fn read_manifest(bytes: &[u8]) -> Result<BackupManifest, CommandError> {
+    let value: Value =
+        serde_json::from_slice(bytes).map_err(|_| damaged("The backup's manifest is damaged"))?;
+    let version = value["formatVersion"].as_u64().unwrap_or(u64::MAX);
+    if version > u64::from(BACKUP_FORMAT_VERSION) {
+        return Err(error(
+            "update-required",
+            format!("This backup was made by a newer Prompting Time (backup format {version})."),
+            Some("Update Prompting Time to restore it."),
+        ));
+    }
+    serde_json::from_value(value).map_err(|_| damaged("The backup's manifest is damaged"))
+}
+
+/// The cloud's side of a sync: writes each finished task changed after `since` to a file of its
+/// own in a new export, which replaces the one before, and returns the export's manifest.
+pub(crate) async fn export(
+    core: &PromptingTime,
+    since: Option<i64>,
+) -> Result<BackupManifest, CommandError> {
+    // Taken before the tasks are read, so a task that changes meanwhile is in the next sync too.
+    let created_at = now_millis();
+    let id = Uuid::new_v4().to_string();
+    let exports = core.data_dir().join(EXPORTS_DIR);
+    // Only the newest export is kept: a download cut off resumes from it, and a new sync replaces
+    // it. A second Mac syncing at once would cut the first one's off; it resumes by exporting anew.
+    let _ = fs::remove_dir_all(&exports);
+    let folder = exports.join(&id);
+    fs::create_dir_all(&folder).map_err(io_error)?;
+    let secrets = environment_secrets();
+    let mut tasks = Vec::new();
+    for overview in core.finished_conversations(since).await? {
+        let conversation_id = overview.conversation.id;
+        let mut rows = core
+            .store()
+            .export_conversation(conversation_id)
+            .await
+            .map_err(AppError::from)?;
+        rows.values_mut()
+            .flatten()
+            .flat_map(|row| row.values_mut())
+            .for_each(|value| redact(value, &secrets));
+        let content = serde_json::to_vec(&TaskFile { rows }).expect("rows encode as JSON");
+        let name = format!("{conversation_id}.zst");
+        let compressed = zstd::encode_all(content.as_slice(), 3).map_err(io_error)?;
+        fs::write(folder.join(&name), compressed).map_err(io_error)?;
+        tasks.push(BackupTask {
+            conversation_id: conversation_id.to_string(),
+            title: overview.conversation.title,
+            updated_at: overview.conversation.updated_at,
+            content_hash: transfer::sha256(&content),
+            file: transfer::describe(&folder, &name).map_err(io_error)?,
+        });
+    }
+    Ok(BackupManifest {
+        format_version: BACKUP_FORMAT_VERSION,
+        id,
+        created_at,
+        tasks,
+    })
+}
+
+/// The cloud's side of a download: one part of a file in its newest export.
+pub(crate) fn read_chunk(
+    core: &PromptingTime,
+    request: &ReadBackupChunkRequest,
+) -> Result<BackupChunk, CommandError> {
+    let named = Uuid::parse_str(&request.backup_id).is_ok()
+        && request
+            .file
+            .strip_suffix(".zst")
+            .is_some_and(|stem| Uuid::parse_str(stem).is_ok());
+    if !named {
+        return Err(error(
+            "invalid-request",
+            "The backup file's name is invalid.",
+            None,
+        ));
+    }
+    let folder = core.data_dir().join(EXPORTS_DIR).join(&request.backup_id);
+    match transfer::read_part(&folder, &request.file, request.index as usize) {
+        Ok(bytes) => Ok(BackupChunk { bytes }),
+        Err(TransferError::Io(io)) if io.kind() == std::io::ErrorKind::NotFound => Err(error(
+            "not-found",
+            "The cloud instance no longer has that backup.",
+            None,
+        )),
+        Err(other) => Err(error("not-found", other.to_string(), None)),
+    }
+}
+
+/// The values of the environment variables whose names say they hold a secret, such as
+/// PT_BEARER_TOKEN, SLACK_BOT_TOKEN or CLAUDE_CODE_OAUTH_TOKEN. Shorter values aren't secrets
+/// worth the words they'd blank.
+fn environment_secrets() -> Vec<String> {
+    std::env::vars()
+        .filter(|(name, value)| {
+            let name = name.to_uppercase();
+            value.len() >= 8 && SECRET_NAMES.iter().any(|word| name.contains(word))
+        })
+        .map(|(_, value)| value)
+        .collect()
+}
+
+/// Blanks every secret in `value`'s strings, and every word starting like a known token.
+fn redact(value: &mut Value, secrets: &[String]) {
+    let Value::String(text) = value else {
+        return;
+    };
+    for secret in secrets {
+        if text.contains(secret.as_str()) {
+            *text = text.replace(secret.as_str(), REDACTED);
+        }
+    }
+    for prefix in TOKEN_PREFIXES {
+        while let Some(start) = text.find(prefix) {
+            let end = text[start..]
+                .find(|character: char| {
+                    !(character.is_ascii_alphanumeric() || "-_".contains(character))
+                })
+                .map_or(text.len(), |length| start + length);
+            text.replace_range(start..end, REDACTED);
+        }
+    }
+}
+
+/// The Mac's side of "Sync with cloud": asks `cloud` for the finished tasks changed since the
+/// newest backup here, downloads each file in parts, and stores the backup under
+/// `<app data>/backups/<date>/`. A sync cut off resumes at the next one, asking only for the parts
+/// it lacks. None when no task finished since.
+pub async fn sync_with_cloud<F, Fut>(
+    local: &Handler,
+    cloud: F,
+) -> Result<Option<BackupSummary>, CommandError>
+where
+    F: Fn(Request) -> Fut,
+    Fut: Future<Output = Result<Response, CommandError>>,
+{
+    let core = local.core()?;
+    let backups = core.data_dir().join(BACKUPS_DIR);
+    let incoming = backups.join(INCOMING_DIR);
+    let mut resumed = incoming.join(MANIFEST_FILE).exists();
+    loop {
+        let manifest = if resumed {
+            read_manifest(&fs::read(incoming.join(MANIFEST_FILE)).map_err(io_error)?)?
+        } else {
+            let since = core
+                .store()
+                .backups()
+                .await
+                .map_err(AppError::from)?
+                .first()
+                .map(|newest| newest.created_at);
+            let request = Request::ExportBackup(ExportBackupRequest { since });
+            let manifest: BackupManifest = cloud(request).await?.try_into()?;
+            if manifest.format_version > BACKUP_FORMAT_VERSION {
+                return Err(error(
+                    "update-required",
+                    "The cloud instance runs a newer Prompting Time.",
+                    Some("Update Prompting Time to sync with it."),
+                ));
+            }
+            if manifest.tasks.is_empty() {
+                return Ok(None);
+            }
+            let _ = fs::remove_dir_all(&incoming);
+            fs::create_dir_all(&incoming).map_err(io_error)?;
+            let text = serde_json::to_vec_pretty(&manifest).expect("a manifest encodes as JSON");
+            fs::write(incoming.join(MANIFEST_FILE), text).map_err(io_error)?;
+            manifest
+        };
+        match download(&incoming, &manifest, &cloud).await {
+            // The cloud made a newer export since, or was replaced: start again from a new one.
+            Err(error) if resumed && error.code == "not-found" => {
+                resumed = false;
+                continue;
+            }
+            result => result?,
+        }
+        return store(&core, &backups, &incoming, &manifest).await.map(Some);
+    }
+}
+
+async fn download<F, Fut>(
+    folder: &Path,
+    manifest: &BackupManifest,
+    cloud: &F,
+) -> Result<(), CommandError>
+where
+    F: Fn(Request) -> Fut,
+    Fut: Future<Output = Result<Response, CommandError>>,
+{
+    for task in &manifest.tasks {
+        if folder.join(&task.file.name).exists() {
+            continue;
+        }
+        for index in transfer::missing_parts(folder, &task.file) {
+            let request = Request::ReadBackupChunk(ReadBackupChunkRequest {
+                backup_id: manifest.id.clone(),
+                file: task.file.name.clone(),
+                index: index as u32,
+            });
+            let chunk: BackupChunk = cloud(request).await?.try_into()?;
+            transfer::store_part(folder, &task.file, index, &chunk.bytes).map_err(|_| {
+                damaged(format!(
+                    "Part {} of “{}” arrived damaged",
+                    index + 1,
+                    task.title
+                ))
+            })?;
+        }
+        transfer::assemble(folder, &task.file).map_err(|failure| match failure {
+            TransferError::Io(io) => io_error(io),
+            _ => damaged(format!("“{}” arrived damaged", task.title)),
+        })?;
+    }
+    Ok(())
+}
+
+/// Moves the downloaded backup to its dated folder, makes its files read-only, and lists it.
+async fn store(
+    core: &PromptingTime,
+    backups: &Path,
+    incoming: &Path,
+    manifest: &BackupManifest,
+) -> Result<BackupSummary, CommandError> {
+    let date = time::OffsetDateTime::from_unix_timestamp_nanos(
+        i128::from(manifest.created_at) * 1_000_000,
+    )
+    .unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
+    let dated = format!(
+        "{:04}-{:02}-{:02}-{:02}{:02}{:02}",
+        date.year(),
+        date.month() as u8,
+        date.day(),
+        date.hour(),
+        date.minute(),
+        date.second()
+    );
+    let folder = (1..)
+        .map(|count| {
+            if count == 1 {
+                dated.clone()
+            } else {
+                format!("{dated}-{count}")
+            }
+        })
+        .find(|name| !backups.join(name).exists())
+        .expect("some name is free");
+    for entry in fs::read_dir(incoming).map_err(io_error)? {
+        let path = entry.map_err(io_error)?.path();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).map_err(io_error)?;
+    }
+    fs::rename(incoming, backups.join(&folder)).map_err(io_error)?;
+    let backup = StoredBackup {
+        id: manifest.id.clone(),
+        folder,
+        created_at: manifest.created_at,
+        task_count: manifest.tasks.len() as i64,
+    };
+    core.store()
+        .record_backup(&backup)
+        .await
+        .map_err(AppError::from)?;
+    Ok(summary(&backup))
+}
+
+fn summary(backup: &StoredBackup) -> BackupSummary {
+    BackupSummary {
+        id: backup.id.clone(),
+        created_at: backup.created_at.to_string(),
+        task_count: backup.task_count as u32,
+    }
+}
+
+pub(crate) async fn list(core: &PromptingTime) -> Result<Vec<BackupSummary>, CommandError> {
+    let backups = core.store().backups().await.map_err(AppError::from)?;
+    Ok(backups.iter().map(summary).collect())
+}
+
+/// The stored backup `backup_id`, its folder, and its manifest.
+async fn open(
+    core: &PromptingTime,
+    backup_id: &str,
+) -> Result<(StoredBackup, std::path::PathBuf, BackupManifest), CommandError> {
+    let backup = core
+        .store()
+        .backups()
+        .await
+        .map_err(AppError::from)?
+        .into_iter()
+        .find(|backup| backup.id == backup_id)
+        .ok_or_else(|| error("not-found", "That backup isn't on this Mac.", None))?;
+    let folder = core.data_dir().join(BACKUPS_DIR).join(&backup.folder);
+    let manifest = read_manifest(&fs::read(folder.join(MANIFEST_FILE)).map_err(io_error)?)?;
+    Ok((backup, folder, manifest))
+}
+
+async fn copy_state(core: &PromptingTime, task: &BackupTask) -> Result<CopyState, CommandError> {
+    let copies = core
+        .store()
+        .restored_copies(&task.conversation_id)
+        .await
+        .map_err(AppError::from)?;
+    Ok(if copies.is_empty() {
+        CopyState::None
+    } else if copies
+        .iter()
+        .any(|copy| copy.content_hash == task.content_hash)
+    {
+        CopyState::Same
+    } else {
+        CopyState::Changed
+    })
+}
+
+pub(crate) async fn load(
+    core: &PromptingTime,
+    backup_id: &str,
+) -> Result<BackupContents, CommandError> {
+    let (backup, _, manifest) = open(core, backup_id).await?;
+    let mut tasks = Vec::new();
+    for task in &manifest.tasks {
+        tasks.push(BackupTaskSummary {
+            conversation_id: task.conversation_id.clone(),
+            title: task.title.clone(),
+            updated_at: task.updated_at.to_string(),
+            copy: copy_state(core, task).await?,
+        });
+    }
+    Ok(BackupContents {
+        id: backup.id,
+        created_at: backup.created_at.to_string(),
+        tasks,
+    })
+}
+
+/// Restores the tasks `request` names as new local tasks: one with a copy of the same content here
+/// is skipped, and one whose copy changed gets a second copy or replaces the copies here, as
+/// `on_changed` says. The cloud's tasks are untouched.
+pub(crate) async fn restore(
+    core: &PromptingTime,
+    request: RestoreBackupRequest,
+) -> Result<RestoreOutcome, CommandError> {
+    let (backup, folder, manifest) = open(core, &request.backup_id).await?;
+    let mut tasks = Vec::new();
+    for conversation_id in &request.conversation_ids {
+        let task = manifest
+            .tasks
+            .iter()
+            .find(|task| &task.conversation_id == conversation_id)
+            .ok_or_else(|| error("invalid-request", "That task isn't in the backup.", None))?;
+        let state = copy_state(core, task).await?;
+        let replace = state == CopyState::Changed && request.on_changed == OnChanged::Replace;
+        let local_id = if state == CopyState::Same {
+            None
+        } else {
+            if replace {
+                for copy in core
+                    .store()
+                    .restored_copies(&task.conversation_id)
+                    .await
+                    .map_err(AppError::from)?
+                {
+                    core.archive(copy.conversation_id).await?;
+                }
+            }
+            let rows = read_task(&folder, task)?;
+            let origin = RestoredOrigin {
+                backup_id: backup.id.clone(),
+                source_id: task.conversation_id.clone(),
+                content_hash: task.content_hash.clone(),
+            };
+            Some(core.restore_copy(&rows, &origin).await?.to_string())
+        };
+        tasks.push(RestoredTask {
+            conversation_id: task.conversation_id.clone(),
+            title: task.title.clone(),
+            result: match (state, replace) {
+                (CopyState::Same, _) => RestoreResult::Skipped,
+                (_, true) => RestoreResult::Replaced,
+                _ => RestoreResult::Restored,
+            },
+            local_id,
+        });
+    }
+    Ok(RestoreOutcome { tasks })
+}
+
+/// A task's rows, once its file and content match the manifest's SHA-256s.
+fn read_task(folder: &Path, task: &BackupTask) -> Result<BackupRows, CommandError> {
+    let damaged = || {
+        error(
+            "damaged",
+            format!("The backup's copy of “{}” is damaged.", task.title),
+            Some("Sync with cloud again and restore it from the new backup."),
+        )
+    };
+    let compressed = fs::read(folder.join(&task.file.name)).map_err(io_error)?;
+    if transfer::sha256(&compressed) != task.file.sha256 {
+        return Err(damaged());
+    }
+    let content = zstd::decode_all(compressed.as_slice()).map_err(|_| damaged())?;
+    if transfer::sha256(&content) != task.content_hash {
+        return Err(damaged());
+    }
+    let file: TaskFile = serde_json::from_slice(&content).map_err(|_| damaged())?;
+    Ok(file.rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redaction_blanks_secret_values_and_token_words() {
+        let mut value = Value::from(
+            "token invented-secret-value, then xoxb-invented-123 and sk-ant-invented_9. done",
+        );
+        redact(&mut value, &["invented-secret-value".to_owned()]);
+        assert_eq!(
+            value,
+            Value::from("token [redacted], then [redacted] and [redacted]. done")
+        );
+    }
+
+    #[test]
+    fn a_newer_manifest_is_refused_with_update_prompting_time() {
+        let error = read_manifest(br#"{"formatVersion": 2, "anything": "new"}"#).unwrap_err();
+        assert_eq!(error.code, "update-required");
+        assert_eq!(
+            error.action.as_deref(),
+            Some("Update Prompting Time to restore it.")
+        );
+    }
+}

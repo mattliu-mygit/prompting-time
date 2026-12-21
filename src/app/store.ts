@@ -4,6 +4,11 @@ import type { Routed } from "../bridge/api";
 import { readRunInCloud, saveRunInCloud } from "./preferences";
 import type {
   ArchivedConversationPage,
+  BackupContents,
+  BackupSummary,
+  LoadBackupRequest,
+  RestoreBackupRequest,
+  RestoreOutcome,
   ConversationPath,
   RunStatus,
   AppEvent,
@@ -117,6 +122,10 @@ export type AppApi = {
   checkExecutionProvider(request: Routed<ExecutionProviderRequest>): Promise<void>;
   setExecutionProviderKey(request: Routed<SetExecutionProviderKeyRequest>): Promise<void>;
   pickProviderArchive(): Promise<string | null>;
+  syncWithCloud(): Promise<BackupSummary | null>;
+  listBackups(): Promise<BackupSummary[]>;
+  loadBackup(request: LoadBackupRequest): Promise<BackupContents>;
+  restoreBackup(request: RestoreBackupRequest): Promise<RestoreOutcome>;
 };
 
 /** `AppApi`'s calls without `instance`, which the store fills in from the conversation they name, or with the instance the app is in. */
@@ -145,6 +154,9 @@ export type PluginActions = Unrouted<Pick<AppApi, "pluginRequest" | "savePluginS
 /** What the Settings screen runs: reading and saving where agent work runs, and installing, checking, and keying providers. */
 export type ExecutionActions = Unrouted<Pick<AppApi, "saveExecutionSettings" | "installExecutionProvider" | "checkExecutionProvider" | "setExecutionProviderKey">>
   & Pick<AppApi, "pickProviderArchive"> & { loadExecutionSettings(): Promise<ExecutionSettings> };
+
+/** What Settings' Backups run: "Sync with cloud", and listing, opening and restoring the backups on this Mac, whichever instance the app is in. */
+export type BackupActions = Pick<AppApi, "syncWithCloud" | "listBackups" | "loadBackup" | "restoreBackup">;
 
 /** What a background agent's controls run besides its actions: stop, start, its log, and reading its status again. */
 export type AgentControls = Pick<AppStore, "stopPlugin" | "startPlugin" | "readPluginLog" | "refreshPlugins">;
@@ -267,6 +279,7 @@ export type AppStore = {
   readonly actions: AppActions;
   readonly pluginActions: PluginActions;
   readonly executionActions: ExecutionActions;
+  readonly backupActions: BackupActions;
 };
 
 const emptySnapshot: AppSnapshot = freezeSnapshot({
@@ -1256,6 +1269,12 @@ export function createAppStore(api: AppApi): AppStore {
       checkExecutionProvider: routed(api.checkExecutionProvider, () => snapshot.instance),
       setExecutionProviderKey: routed(api.setExecutionProviderKey, () => snapshot.instance),
       pickProviderArchive: () => api.pickProviderArchive(),
+    },
+    backupActions: {
+      syncWithCloud: () => api.syncWithCloud(),
+      listBackups: () => api.listBackups(),
+      loadBackup: (request) => api.loadBackup(request),
+      restoreBackup: (request) => api.restoreBackup(request),
     },
   };
 }

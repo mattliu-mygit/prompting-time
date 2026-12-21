@@ -153,6 +153,9 @@ pub struct ConversationSummary {
     /// The newest pending approval or question here or in a descendant. Needs you versions a
     /// waiting chat on it, so a new request brings back a chat the user hid.
     pub newest_pending_approval_id: Option<String>,
+    /// When the backup this chat was restored from was made, in milliseconds since 1970: the
+    /// chat says "Restored from cloud, <date>". None for a chat that wasn't restored.
+    pub restored_from: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
@@ -1158,7 +1161,7 @@ pub struct PluginFile {
 
 /// Bytes as base64 text on the socket, a third larger than the bytes rather than the three or four
 /// times a JSON array of numbers takes.
-mod base64_bytes {
+pub(crate) mod base64_bytes {
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
     use serde::{Deserialize, Deserializer, Serializer};

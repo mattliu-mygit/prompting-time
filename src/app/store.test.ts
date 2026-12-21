@@ -327,7 +327,7 @@ function conversation(
     currentRunId: `run-${id}`,
     provider: "codex",
     runStatus: "running",
-    rollupStatus: "active", newestPendingApprovalId: null,
+    rollupStatus: "active", newestPendingApprovalId: null, restoredFrom: null,
     instance: "local", updatedAt: "0", contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null, thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
     ...overrides,
   };

@@ -104,6 +104,22 @@ export const commands = {
 	 */
 	setExecutionProviderKey: (instance: Instance, request: SetExecutionProviderKeyRequest) => typedError<null, CommandError>(__TAURI_INVOKE("set_execution_provider_key", { instance, request })),
 	/**
+	 *  "Sync with cloud": downloads the cloud instance's tasks that finished since the last sync as a
+	 *  new backup on this Mac, in either mode. A sync cut off resumes at the next. None when no task
+	 *  finished since.
+	 */
+	syncWithCloud: () => typedError<{
+	id: string,
+	/**  When the cloud made it, in milliseconds since 1970. */
+	createdAt: string,
+	taskCount: number,
+} | null, CommandError>(__TAURI_INVOKE("sync_with_cloud")),
+	/**  The backups on this Mac, newest first. */
+	listBackups: () => typedError<BackupSummary[], CommandError>(__TAURI_INVOKE("list_backups")),
+	loadBackup: (request: LoadBackupRequest) => typedError<BackupContents, CommandError>(__TAURI_INVOKE("load_backup", { request })),
+	/**  Restores a backup's tasks as new tasks on this Mac; the cloud's are untouched. */
+	restoreBackup: (request: RestoreBackupRequest) => typedError<RestoreOutcome, CommandError>(__TAURI_INVOKE("restore_backup", { request })),
+	/**
 	 *  Shows the background agents' status in the menu bar extra as the window's sidebar shows it, or
 	 *  removes the extra when the request says not to show it.
 	 */
@@ -201,6 +217,29 @@ export type ArchivedConversationPage = {
 	nextCursor: string | null,
 };
 
+/**  An open backup: its tasks, each with whether this Mac has a copy of it. */
+export type BackupContents = {
+	id: string,
+	createdAt: string,
+	tasks: BackupTaskSummary[],
+};
+
+/**  A backup stored on this Mac. */
+export type BackupSummary = {
+	id: string,
+	/**  When the cloud made it, in milliseconds since 1970. */
+	createdAt: string,
+	taskCount: number,
+};
+
+export type BackupTaskSummary = {
+	/**  The cloud's task. */
+	conversationId: string,
+	title: string,
+	updatedAt: string,
+	copy: CopyState,
+};
+
 export type BootstrapSnapshot = BootstrapSnapshot_Serialize | BootstrapSnapshot_Deserialize;
 
 export type BootstrapSnapshot_Deserialize = {
@@ -295,9 +334,20 @@ export type ConversationSummary = {
 	 *  waiting chat on it, so a new request brings back a chat the user hid.
 	 */
 	newestPendingApprovalId: string | null,
+	/**
+	 *  When the backup this chat was restored from was made, in milliseconds since 1970: the
+	 *  chat says "Restored from cloud, <date>". None for a chat that wasn't restored.
+	 */
+	restoredFrom: string | null,
 };
 
 export type ConversationWorkspaceRequest = { kind: "projectless" } | { kind: "isolated"; path: string } | { kind: "direct"; path: string };
+
+/**
+ *  Whether this Mac has a copy, not archived, of a backup's task: none, one with the same content,
+ *  or only ones whose content changed since.
+ */
+export type CopyState = "none" | "same" | "changed";
 
 export type CreateConversationRequest = {
 	title: string,
@@ -494,6 +544,10 @@ export type LoadApprovalsRequest = {
 	kind: ApprovalListKind,
 };
 
+export type LoadBackupRequest = {
+	backupId: string,
+};
+
 export type LoadConversationRequest = {
 	conversationId: string,
 };
@@ -554,6 +608,12 @@ export type MenuBarControl = {
 };
 
 export type MessageRole = "user" | "assistant";
+
+/**
+ *  What a restore does with a task whose copy here changed: add a second copy, or archive the
+ *  copies here and restore in their place.
+ */
+export type OnChanged = "keepBoth" | "replace";
 
 /**
  *  A file a plugin's page asks to open: its absolute path, such as an image in the plugin's state
@@ -749,13 +809,39 @@ export type RespondToApprovalRequest = {
 	response: ApprovalResponse,
 };
 
+export type RestoreBackupRequest = {
+	backupId: string,
+	/**  The cloud's tasks to restore. */
+	conversationIds: string[],
+	onChanged: OnChanged,
+};
+
 export type RestoreConversationRequest = {
 	conversationId: string,
 };
 
+export type RestoreOutcome = {
+	tasks: RestoredTask[],
+};
+
+/**
+ *  Restored as a new task; skipped, since a copy with the same content is here; or restored in
+ *  place of the copies here, which were archived.
+ */
+export type RestoreResult = "restored" | "skipped" | "replaced";
+
 /**  What restoring an archived chat did. */
 export type RestoredConversation = {
 	worktree: RestoredWorktree,
+};
+
+export type RestoredTask = {
+	/**  The cloud's task. */
+	conversationId: string,
+	title: string,
+	result: RestoreResult,
+	/**  The new local task; None when it was skipped. */
+	localId: string | null,
 };
 
 /**  What happened to a restored chat's worktree. */

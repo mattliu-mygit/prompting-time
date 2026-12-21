@@ -52,7 +52,7 @@ const conversation: ConversationSummary = {
   capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, canRebuildWorktree: false, unavailableReason: null },
   id: "conversation-1", title: "Work", workspaceId: "workspace-1", archived: false,
   projectRoot: "/repo", routingProfile: "balanced", currentRunId: "run-1", provider: "codex", runStatus: "running",
-  rollupStatus: "active", newestPendingApprovalId: null,
+  rollupStatus: "active", newestPendingApprovalId: null, restoredFrom: null,
 };
 
 const providers: ProviderInstallation[] = [
@@ -111,6 +111,10 @@ describe("ApprovalCard", () => {
     expect(await screen.findByText("Requested: high · configured: medium · model: fixture-model")).toBeVisible();
     expect(screen.getByText("Engineering task.")).toBeVisible();
     expect(screen.queryByText("Requested: low")).not.toBeInTheDocument();
+  });
+  it("names the backup a restored chat came from", async () => {
+    renderInspector({ conversation: { ...conversation, restoredFrom: String(Date.UTC(2026, 11, 20, 12)) }, refreshVersion: 0, actions: actions() });
+    expect(await screen.findByText(/^Restored from cloud, .*2026$/)).toBeVisible();
   });
   it("keeps inherited workspace but hides unavailable child control metadata", async () => {
     const api = actions({ loadDiagnostics: vi.fn().mockResolvedValue({ items: [], nextCursor: null }) });

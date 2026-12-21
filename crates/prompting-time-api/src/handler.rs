@@ -414,6 +414,19 @@ impl Handler {
                 self.execution()?.check_provider(&request.provider).await?;
                 Response::Unit(())
             }
+            Request::ExportBackup(request) => {
+                Response::BackupManifest(backups::export(&*self.core()?, request.since).await?)
+            }
+            Request::ReadBackupChunk(request) => {
+                Response::BackupChunk(backups::read_chunk(&*self.core()?, &request)?)
+            }
+            Request::ListBackups => Response::Backups(backups::list(&*self.core()?).await?),
+            Request::LoadBackup(request) => {
+                Response::Backup(backups::load(&*self.core()?, &request.backup_id).await?)
+            }
+            Request::RestoreBackup(request) => {
+                Response::RestoreOutcome(backups::restore(&*self.core()?, request).await?)
+            }
             Request::SetExecutionProviderKey(request) => {
                 self.execution()?
                     .set_provider_key(&request.provider, &request.key)

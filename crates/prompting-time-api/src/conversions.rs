@@ -124,6 +124,7 @@ impl From<ConversationOverview> for ConversationSummary {
             run_status: value.run.as_ref().map(|run| run.status.into()),
             rollup_status: value.rollup_status.map(Into::into),
             newest_pending_approval_id: value.newest_pending_approval_id.map(|id| id.to_string()),
+            restored_from: value.restored_from.map(|at| at.to_string()),
         }
     }
 }

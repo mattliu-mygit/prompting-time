@@ -10,10 +10,13 @@ percent-encoding = "2"
 prompting-time-core = { path = "../prompting-time-core" }
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 specta = { version = "=2.0.0-rc.25", features = ["derive"] }
 thiserror.workspace = true
+time = "0.3"
 tokio.workspace = true
 uuid.workspace = true
+zstd = "0.14"
 
 [dev-dependencies]
 tempfile = "3"

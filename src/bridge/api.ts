@@ -61,6 +61,11 @@ import type {
   ExecutionProvider,
   ExecutionProviderRequest,
   SetExecutionProviderKeyRequest,
+  BackupSummary,
+  BackupContents,
+  LoadBackupRequest,
+  RestoreBackupRequest,
+  RestoreOutcome,
 } from "./types";
 
 const APP_EVENT_NAME = "prompting-time://app-event";
@@ -336,6 +341,25 @@ export function checkExecutionProvider(request: Routed<ExecutionProviderRequest>
 /** Sends the key once to the provider's set-key; Prompting Time keeps no copy, so clear the field after. */
 export function setExecutionProviderKey(request: Routed<SetExecutionProviderKeyRequest>): Promise<void> {
   return routedCall("set_execution_provider_key", request);
+}
+
+/** Downloads the cloud's tasks that finished since the last sync as a new backup on this Mac; null when none finished since. */
+export function syncWithCloud(): Promise<BackupSummary | null> {
+  return call("sync_with_cloud");
+}
+
+/** The backups on this Mac, newest first. */
+export function listBackups(): Promise<BackupSummary[]> {
+  return call("list_backups");
+}
+
+export function loadBackup(request: LoadBackupRequest): Promise<BackupContents> {
+  return call("load_backup", { request });
+}
+
+/** Restores a backup's tasks as new tasks on this Mac; the cloud's stay as they are. */
+export function restoreBackup(request: RestoreBackupRequest): Promise<RestoreOutcome> {
+  return call("restore_backup", { request });
 }
 
 export async function listenToAppEvents(handler: (event: AppEvent) => void): Promise<() => void> {

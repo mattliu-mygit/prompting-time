@@ -76,6 +76,7 @@ function summary(id: string, title: string, parentId: string | null, hasChildren
     provider: "codex" as const, runStatus,
     rollupStatus: runStatus === "running" ? "active" as const : "completed" as const,
     newestPendingApprovalId: null,
+    restoredFrom: null,
   };
 }
 

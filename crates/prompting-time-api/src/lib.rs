@@ -50,13 +50,21 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use uuid::Uuid;
 
+mod backups;
 mod conversions;
 mod dto;
 mod frames;
 mod handler;
 mod host;
 pub mod plugin_pages;
+pub mod transfer;
 
+pub use backups::{
+    BACKUP_FORMAT_VERSION, BackupChunk, BackupContents, BackupManifest, BackupSummary, BackupTask,
+    BackupTaskSummary, CopyState, ExportBackupRequest, LoadBackupRequest, OnChanged,
+    ReadBackupChunkRequest, RestoreBackupRequest, RestoreOutcome, RestoreResult, RestoredTask,
+    sync_with_cloud,
+};
 pub use dto::*;
 pub use frames::{ClientFrame, ServerFrame};
 pub use handler::{
@@ -109,6 +117,12 @@ pub enum Request {
     InstallExecutionProvider(InstallExecutionProviderRequest),
     CheckExecutionProvider(ExecutionProviderRequest),
     SetExecutionProviderKey(SetExecutionProviderKeyRequest),
+    /// The cloud's side of "Sync with cloud": a new export of its finished tasks.
+    ExportBackup(ExportBackupRequest),
+    ReadBackupChunk(ReadBackupChunkRequest),
+    ListBackups,
+    LoadBackup(LoadBackupRequest),
+    RestoreBackup(RestoreBackupRequest),
 }
 
 impl Request {
@@ -126,6 +140,7 @@ impl Request {
                 | Request::ArchiveConversation(_)
                 | Request::RestoreConversation(_)
                 | Request::RebuildWorktree(_)
+                | Request::RestoreBackup(_)
         )
     }
 }
@@ -182,6 +197,11 @@ responses! {
     PluginFile(PluginFile),
     ExecutionSettings(ExecutionSettings),
     ExecutionProvider(ExecutionProvider),
+    BackupManifest(BackupManifest),
+    BackupChunk(BackupChunk),
+    Backups(Vec<BackupSummary>),
+    Backup(BackupContents),
+    RestoreOutcome(RestoreOutcome),
 }
 
 #[cfg(test)]

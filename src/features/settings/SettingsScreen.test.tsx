@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { BridgeError } from "../../bridge/api";
 import type { CloudStatus, ExecutionProvider, ExecutionSettings, Instance, InstallExecutionProviderRequest, SaveExecutionSettingsRequest, SetExecutionProviderKeyRequest } from "../../bridge/types";
 import { axeViolations, cleanup, render } from "../../test/render";
+import { noPlugins } from "../../test/plugins";
 import { executionFields, runsOnProvider } from "./executionFields";
 import { SettingsScreen, type ExecutionActions } from "./SettingsScreen";
 
@@ -57,8 +58,14 @@ function renderScreen(settings: ExecutionSettings = fixtureExecution(), cloud: C
     setExecutionProviderKey: vi.fn<(request: SetExecutionProviderKeyRequest) => Promise<void>>(async () => undefined),
     pickProviderArchive: vi.fn(async (): Promise<string | null> => "/synthetic/release/fake-provider.tar.gz"),
   } satisfies ExecutionActions;
-  render(() => <SettingsScreen actions={actions} cloud={cloud} instance={instance} />);
+  render(() => <SettingsScreen actions={actions} backups={noBackups()} cloud={cloud} instance={instance} />);
   return actions;
+}
+
+/** No backups on this Mac. */
+function noBackups() {
+  const { syncWithCloud, listBackups, loadBackup, restoreBackup } = noPlugins();
+  return { syncWithCloud, listBackups, loadBackup, restoreBackup };
 }
 
 const input = (element: HTMLElement, value: string) => {
@@ -376,7 +383,7 @@ describe("the Settings screen", () => {
   it("shows why the settings can't be read, such as a config left at its old path", async () => {
     const actions = renderScreen();
     actions.loadExecutionSettings.mockRejectedValueOnce(new BridgeError("execution-config-error", "the eevee config is now ~/.config/eevee/config.toml, but there is none there and one is left at its old path.", "Fix the eevee config file, then try again."));
-    render(() => <SettingsScreen actions={actions} cloud="off" instance="local" />);
+    render(() => <SettingsScreen actions={actions} backups={noBackups()} cloud="off" instance="local" />);
     expect(await screen.findByText(/one is left at its old path/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Read again" })).toBeInTheDocument();
   });

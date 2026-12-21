@@ -10,10 +10,11 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use prompting_time_api::{
-    ClientFrame, CloudStatus, CommandError, ConversationPage, ConversationSummary,
+    BackupContents, ClientFrame, CloudStatus, CommandError, ConversationPage, ConversationSummary,
     ConversationWorkspaceRequest, CreateConversationRequest, Handler, Host, HostOptions, Instance,
-    ListConversationsRequest, LoadConversationRequest, PluginActionRequest, PluginActionResult,
-    PluginSnapshot, ProviderId, Request, RollupStatus, RoutingProfile,
+    ListConversationsRequest, LoadBackupRequest, LoadConversationRequest, OnChanged,
+    PluginActionRequest, PluginActionResult, PluginSnapshot, ProviderId, Request,
+    RestoreBackupRequest, RestoreOutcome, RollupStatus, RoutingProfile,
     SaveExecutionSettingsRequest, ServerFrame, SubmitMessageRequest,
 };
 use prompting_time_core::execution::{Execution, ExecutionPaths};
@@ -1007,6 +1008,63 @@ async fn a_cloud_chat_that_completes_sends_no_notification_and_a_mac_chat_does()
 
     // The Mac chat's one notification: its turn completed.
     assert_eq!(notifications.0.lock().unwrap().len(), 1);
+    state.shutdown().await;
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn sync_with_cloud_downloads_a_backup_over_the_socket_and_restores_it_on_the_mac() {
+    let folder = tempfile::tempdir().unwrap();
+    let options = answering_host(folder.path(), "cloud");
+    let server = CloudServer::serve(async move { Host::start(options).await }).await;
+    let url = Arc::new(Mutex::new(server.url()));
+    let state = AppState::with_host(
+        Host::start(host_options(folder.path(), "mac")).await,
+        Some(connection(&url)),
+        Arc::new(NoopNotifier),
+    );
+    answered_chat(&state, Instance::Cloud).await;
+
+    let backup = prompting_time_api::sync_with_cloud(state.handler(), |request| {
+        state.route(Instance::Cloud, request, &|_| {})
+    })
+    .await
+    .unwrap()
+    .expect("a backup");
+    assert_eq!(backup.task_count, 1);
+    let contents: BackupContents = state
+        .route(
+            Instance::Local,
+            Request::LoadBackup(LoadBackupRequest {
+                backup_id: backup.id.clone(),
+            }),
+            &|_| {},
+        )
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let request = Request::RestoreBackup(RestoreBackupRequest {
+        backup_id: backup.id,
+        conversation_ids: vec![contents.tasks[0].conversation_id.clone()],
+        on_changed: OnChanged::KeepBoth,
+    });
+    let outcome: RestoreOutcome = state
+        .route(Instance::Local, request, &|_| {})
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let copy = load(
+        &state,
+        Instance::Local,
+        outcome.tasks[0].local_id.as_ref().unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(copy.title, "Invented chat");
+    assert_eq!(copy.instance, Instance::Local);
+    assert_eq!(copy.restored_from, Some(contents.created_at));
     state.shutdown().await;
     server.stop().await;
 }

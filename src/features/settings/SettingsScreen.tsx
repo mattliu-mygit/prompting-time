@@ -1,13 +1,16 @@
 import { createMemo, createSignal, createUniqueId, For, onSettled, Show, untrack } from "solid-js";
 import { Button, ConfirmDialog, fieldKey, Highlight, leafFields, searchSettingFields, Select, SettingsSearch, SettingsSearchNotes, TextField, type LeafField, type SettingField } from "solid-ditto";
-import type { ExecutionActions } from "../../app/store";
+import type { BackupActions, ExecutionActions } from "../../app/store";
 import type { CloudStatus, ExecutionProvider, ExecutionSettingChange, Instance, ExecutionSettings, ProviderSource } from "../../bridge/types";
+import { Backups } from "./Backups";
 import { executionFields, isDefaultField, isProductDefaultField, jobAt, LOCAL } from "./executionFields";
 
 export type { ExecutionActions } from "../../app/store";
 
 type Props = {
   actions: ExecutionActions;
+  /** "Sync with cloud" and the backups on this Mac, whichever instance the app is in. */
+  backups: BackupActions;
   cloud: CloudStatus;
   /** The instance the app is in, whose execution settings the screen edits. */
   instance: Instance;
@@ -142,8 +145,10 @@ export function SettingsScreen(props: Props) {
             <p class="plugin-note" role="status">{cloudStatusText[props.cloud]}</p>
             <Show when={props.instance === "cloud"}>
               <p class="plugin-note">The jobs and providers below are the cloud instance's.</p>
+              <p class="plugin-note">Backups are this Mac's, and the tasks restored from them show when "Run tasks in the cloud" is off.</p>
             </Show>
           </section>
+          <Backups actions={props.backups} cloud={props.cloud} />
           <Show when={loadError()}>
             {(error) => (
               <div role="alert" class="plugin-note">

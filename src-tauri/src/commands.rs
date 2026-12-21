@@ -597,6 +597,58 @@ pub async fn set_execution_provider_key(
         .try_into()
 }
 
+/// "Sync with cloud": downloads the cloud instance's tasks that finished since the last sync as a
+/// new backup on this Mac, in either mode. A sync cut off resumes at the next. None when no task
+/// finished since.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_with_cloud(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<BackupSummary>, CommandError> {
+    let state = state.inner();
+    prompting_time_api::sync_with_cloud(state.handler(), |request| {
+        state.route(Instance::Cloud, request, &|_| {})
+    })
+    .await
+}
+
+/// The backups on this Mac, newest first.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_backups(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<BackupSummary>, CommandError> {
+    state
+        .route(Instance::Local, Request::ListBackups, &|_| {})
+        .await?
+        .try_into()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn load_backup(
+    state: State<'_, Arc<AppState>>,
+    request: LoadBackupRequest,
+) -> Result<BackupContents, CommandError> {
+    state
+        .route(Instance::Local, Request::LoadBackup(request), &|_| {})
+        .await?
+        .try_into()
+}
+
+/// Restores a backup's tasks as new tasks on this Mac; the cloud's are untouched.
+#[tauri::command]
+#[specta::specta]
+pub async fn restore_backup(
+    state: State<'_, Arc<AppState>>,
+    request: RestoreBackupRequest,
+) -> Result<RestoreOutcome, CommandError> {
+    state
+        .route(Instance::Local, Request::RestoreBackup(request), &|_| {})
+        .await?
+        .try_into()
+}
+
 /// Shows the background agents' status in the menu bar extra as the window's sidebar shows it, or
 /// removes the extra when the request says not to show it.
 #[tauri::command]
@@ -655,6 +707,10 @@ pub fn binding_builder() -> tauri_specta::Builder<tauri::Wry> {
             install_execution_provider,
             check_execution_provider,
             set_execution_provider_key,
+            sync_with_cloud,
+            list_backups,
+            load_backup,
+            restore_backup,
             update_menu_bar,
         ])
         .typ::<AppEvent>()

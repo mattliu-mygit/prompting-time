@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { restoredLabel } from "../settings/Backups";
 import type {
   CleanupBlocker,
   ConversationSummary,
@@ -226,6 +227,7 @@ export function Inspector(props: InspectorProps) {
                 <dl class="inspector-list">
                   <div><dt>Mode</dt><dd>{humanize(current().workspace.mode)}</dd></div>
                   <div><dt>Project</dt><dd>{props.conversation.projectRoot ?? "No project"}</dd></div>
+                  <Show when={props.conversation.restoredFrom}>{(from) => <div><dt>Origin</dt><dd>{restoredLabel(from())}</dd></div>}</Show>
                   <div><dt>Execution path</dt><dd>{current().executionPath}</dd></div>
                   <div><dt>Worktree</dt><dd>{current().ownedWorktree ? "Prompting Time owned" : "Not app-owned"}</dd></div>
                   <div><dt>Cleanup</dt><dd>{current().cleanup.eligible ? "Eligible" : `Cleanup blocked: ${cleanupLabel(current().cleanup.blocker)}`}</dd></div>

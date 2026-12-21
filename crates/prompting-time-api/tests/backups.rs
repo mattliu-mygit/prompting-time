@@ -1,0 +1,551 @@
+//! "Sync with cloud" between two hosts in one test: a cloud host whose finished tasks are exported,
+//! and a Mac host that downloads them in parts and restores copies. The agents are stand-in
+//! `claude`s; every value here is invented.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, Once};
+use std::time::Duration;
+
+use prompting_time_api::{
+    ApprovalListKind, ApprovalPage, ApprovalResponse, BackupContents, BackupSummary, CommandError,
+    ConversationSummary, ConversationWorkspaceRequest, CopyState, CreateConversationRequest, Host,
+    HostOptions, LoadApprovalsRequest, LoadBackupRequest, LoadConversationRequest,
+    LoadTimelineRequest, OnChanged, ProviderId, Request, RespondToApprovalRequest, Response,
+    RestoreBackupRequest, RestoreOutcome, RestoreResult, RollupStatus, RoutingProfile,
+    SubmitMessageRequest, TimelinePage, sync_with_cloud,
+};
+use tempfile::TempDir;
+use tokio::time::timeout;
+
+const STAND_IN: &str = include_str!("../../prompting-time-core/tests/fixtures/claude_stand_in.py");
+/// The stand-in's turn: it asks to write a file, and once allowed, answers with what it read of
+/// the cloud's environment and a Slack-like token.
+const TURN: &str = "\
+permission()
+answer_to('request-1')
+assistant([{'type':'text','text':'INVENTED-ANSWER ' + os.environ.get('PT_INVENTED_BACKUP_TOKEN', 'unset') + ' xoxb-invented-0123'}])
+result()";
+/// A secret in the cloud's environment, by a name that says so.
+const SECRET: &str = "invented-backup-secret-4711";
+const WAIT: Duration = Duration::from_secs(20);
+
+/// Every test sets the same variable before it starts a host, so no host reads the environment
+/// while it changes.
+fn seed_environment() {
+    static SEED: Once = Once::new();
+    // SAFETY: the first test sets it before any host or stand-in starts, and none sets it again.
+    SEED.call_once(|| unsafe { std::env::set_var("PT_INVENTED_BACKUP_TOKEN", SECRET) });
+}
+
+struct Pair {
+    folder: TempDir,
+    cloud: Host,
+    mac: Host,
+}
+
+impl Pair {
+    async fn start() -> Self {
+        seed_environment();
+        let folder = tempfile::tempdir().unwrap();
+        let host = |name: &str| {
+            let cli = folder.path().join(name).join("cli");
+            fs::create_dir_all(&cli).unwrap();
+            fs::write(cli.join("claude"), format!("{STAND_IN}\n{TURN}\n")).unwrap();
+            fs::set_permissions(cli.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+            Host::start(HostOptions {
+                data_dir: folder.path().join(name).join("data"),
+                plugin_state_dir: None,
+                max_root_runs: 4,
+                codex_signed_in: Some(false),
+                cli_dir: Some(cli),
+            })
+        };
+        let (cloud, mac) = tokio::join!(host("cloud"), host("mac"));
+        Self { folder, cloud, mac }
+    }
+
+    fn backups(&self) -> PathBuf {
+        self.folder.path().join("mac/data/backups")
+    }
+
+    /// Syncs the Mac with the cloud, each cloud call going through `wire` first, which may fail it
+    /// or change its answer.
+    async fn sync_through(
+        &self,
+        wire: impl Fn(&Request, Result<Response, CommandError>) -> Result<Response, CommandError>,
+    ) -> Result<Option<BackupSummary>, CommandError> {
+        sync_with_cloud(self.mac.handler(), |request| {
+            let wire = &wire;
+            async move {
+                let answer = self.cloud.handler().handle(request.clone(), &|_| {}).await;
+                wire(&request, answer)
+            }
+        })
+        .await
+    }
+
+    async fn sync(&self) -> BackupSummary {
+        self.sync_through(|_, answer| answer)
+            .await
+            .unwrap()
+            .expect("a backup")
+    }
+
+    async fn shutdown(&self) {
+        tokio::join!(self.cloud.shutdown(), self.mac.shutdown());
+    }
+}
+
+async fn call<T: TryFrom<Response, Error = CommandError>>(host: &Host, request: Request) -> T {
+    host.handler()
+        .handle(request, &|_| {})
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap()
+}
+
+async fn load(host: &Host, conversation_id: &str) -> ConversationSummary {
+    let request = LoadConversationRequest {
+        conversation_id: conversation_id.to_owned(),
+    };
+    call(host, Request::LoadConversation(request)).await
+}
+
+/// Sends `text` to `conversation_id`, allows the write it asks for, and waits until it finishes.
+async fn finish_turn(host: &Host, conversation_id: &str, text: &str) {
+    let submit = Request::SubmitMessage(SubmitMessageRequest {
+        context_budget: None,
+        thinking: None,
+        conversation_id: conversation_id.to_owned(),
+        text: text.to_owned(),
+        provider_override: Some(ProviderId::Claude),
+        command_id: uuid::Uuid::now_v7().to_string(),
+    });
+    host.handler().handle(submit, &|_| {}).await.unwrap();
+    timeout(WAIT, async {
+        loop {
+            let pending: ApprovalPage = call(
+                host,
+                Request::LoadApprovals(LoadApprovalsRequest {
+                    conversation_id: conversation_id.to_owned(),
+                    cursor: None,
+                    limit: 10,
+                    kind: ApprovalListKind::Pending,
+                }),
+            )
+            .await;
+            if let Some(approval) = pending.items.first() {
+                let answer = RespondToApprovalRequest {
+                    approval_id: approval.id.clone(),
+                    response: ApprovalResponse::Approved,
+                };
+                let _: () = call(host, Request::RespondToApproval(answer)).await;
+            }
+            if load(host, conversation_id).await.rollup_status == Some(RollupStatus::Completed) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the turn never finished");
+}
+
+/// A projectless task on `host` that has finished one turn.
+async fn finished_task(host: &Host, title: &str) -> ConversationSummary {
+    let create = Request::CreateConversation(CreateConversationRequest {
+        title: title.to_owned(),
+        objective: String::new(),
+        constraints: Vec::new(),
+        workspace: ConversationWorkspaceRequest::Projectless,
+        routing_profile: RoutingProfile::Balanced,
+    });
+    let task: ConversationSummary = call(host, create).await;
+    finish_turn(host, &task.id, "Invented question?").await;
+    load(host, &task.id).await
+}
+
+/// What a chat's timeline shows: each item's kind, role and text, and its approvals' statuses.
+async fn timeline(host: &Host, conversation_id: &str) -> Vec<String> {
+    let request = LoadTimelineRequest {
+        conversation_id: conversation_id.to_owned(),
+        cursor: None,
+        limit: 200,
+    };
+    let page: TimelinePage = call(host, Request::LoadTimeline(request)).await;
+    let items = page
+        .items
+        .iter()
+        .map(|item| format!("{:?} {:?} {}", item.kind, item.role, item.content));
+    let history: ApprovalPage = call(
+        host,
+        Request::LoadApprovals(LoadApprovalsRequest {
+            conversation_id: conversation_id.to_owned(),
+            cursor: None,
+            limit: 10,
+            kind: ApprovalListKind::History,
+        }),
+    )
+    .await;
+    let approvals = history
+        .items
+        .iter()
+        .map(|approval| format!("approval {:?} {}", approval.status, approval.operation));
+    items.chain(approvals).collect()
+}
+
+async fn load_backup(host: &Host, backup_id: &str) -> Result<BackupContents, CommandError> {
+    let request = Request::LoadBackup(LoadBackupRequest {
+        backup_id: backup_id.to_owned(),
+    });
+    host.handler().handle(request, &|_| {}).await?.try_into()
+}
+
+async fn restore(
+    host: &Host,
+    backup_id: &str,
+    task: &str,
+    on_changed: OnChanged,
+) -> Result<RestoreOutcome, CommandError> {
+    let request = Request::RestoreBackup(RestoreBackupRequest {
+        backup_id: backup_id.to_owned(),
+        conversation_ids: vec![task.to_owned()],
+        on_changed,
+    });
+    host.handler().handle(request, &|_| {}).await?.try_into()
+}
+
+/// Every file under `folder`, with each zstd file's content.
+fn files(folder: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files(&path));
+            continue;
+        }
+        let bytes = fs::read(&path).unwrap();
+        if path.extension().is_some_and(|extension| extension == "zst") {
+            found.push((path.clone(), zstd::decode_all(bytes.as_slice()).unwrap()));
+        }
+        found.push((path, bytes));
+    }
+    found
+}
+
+fn contains(haystack: &[u8], needle: &str) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle.as_bytes())
+}
+
+#[tokio::test]
+async fn sync_then_restore_gives_a_copy_with_the_timeline_and_leaves_the_cloud_task_unchanged() {
+    let pair = Pair::start().await;
+    let task = finished_task(&pair.cloud, "Invented cloud task").await;
+    let before = timeline(&pair.cloud, &task.id).await;
+    assert!(
+        before.iter().any(|line| line.contains("INVENTED-ANSWER")),
+        "{before:?}"
+    );
+    assert!(
+        before
+            .iter()
+            .any(|line| line.starts_with("approval Approved")),
+        "{before:?}"
+    );
+
+    let backup = pair.sync().await;
+    assert_eq!(backup.task_count, 1);
+    let folders: Vec<_> = fs::read_dir(pair.backups()).unwrap().collect();
+    assert_eq!(
+        folders.len(),
+        1,
+        "only the dated folder; nothing left incoming"
+    );
+    let folder = folders[0].as_ref().unwrap().path();
+    let file = folder.join(format!("{}.zst", task.id));
+    for path in [folder.join("manifest.json"), file] {
+        assert!(
+            fs::metadata(&path).unwrap().permissions().readonly(),
+            "{path:?}"
+        );
+    }
+    let contents = load_backup(&pair.mac, &backup.id).await.unwrap();
+    assert_eq!(contents.tasks.len(), 1);
+    assert_eq!(contents.tasks[0].title, "Invented cloud task");
+    assert_eq!(contents.tasks[0].copy, CopyState::None);
+
+    let restored = restore(&pair.mac, &backup.id, &task.id, OnChanged::KeepBoth)
+        .await
+        .unwrap();
+    assert_eq!(restored.tasks[0].result, RestoreResult::Restored);
+    let copy_id = restored.tasks[0].local_id.clone().unwrap();
+    assert_ne!(copy_id, task.id);
+    let copy = load(&pair.mac, &copy_id).await;
+    assert_eq!(copy.title, "Invented cloud task");
+    assert_eq!(copy.restored_from, Some(backup.created_at.clone()));
+    assert!(!copy.archived);
+    let copied = timeline(&pair.mac, &copy_id).await;
+    assert_eq!(
+        copied,
+        before
+            .iter()
+            .map(|line| line
+                .replace(SECRET, "[redacted]")
+                .replace("xoxb-invented-0123", "[redacted]"))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(timeline(&pair.cloud, &task.id).await, before);
+    assert_eq!(load(&pair.cloud, &task.id).await, task);
+
+    // Restoring it again skips it, and the backup says the Mac has it.
+    let again = restore(&pair.mac, &backup.id, &task.id, OnChanged::KeepBoth)
+        .await
+        .unwrap();
+    assert_eq!(again.tasks[0].result, RestoreResult::Skipped);
+    assert_eq!(again.tasks[0].local_id, None);
+    let contents = load_backup(&pair.mac, &backup.id).await.unwrap();
+    assert_eq!(contents.tasks[0].copy, CopyState::Same);
+
+    // The copy continues on the Mac, with the cloud's conversation as its context.
+    finish_turn(&pair.mac, &copy_id, "INVENTED-FOLLOW-UP").await;
+    let prompts = fs::read_to_string(pair.folder.path().join("mac/cli/prompts")).unwrap();
+    let prompt = prompts.lines().last().unwrap();
+    assert!(
+        prompt.contains("INVENTED-FOLLOW-UP") && prompt.contains("INVENTED-ANSWER"),
+        "{prompt}"
+    );
+    pair.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_changed_task_offers_keep_both_or_replace() {
+    let pair = Pair::start().await;
+    let task = finished_task(&pair.cloud, "Invented changing task").await;
+    let first = pair.sync().await;
+    let restored = restore(&pair.mac, &first.id, &task.id, OnChanged::KeepBoth)
+        .await
+        .unwrap();
+    let first_copy = restored.tasks[0].local_id.clone().unwrap();
+
+    finish_turn(&pair.cloud, &task.id, "Invented second question?").await;
+    let second = pair.sync().await;
+    assert_eq!(
+        second.task_count, 1,
+        "only the task changed since the first sync"
+    );
+    let contents = load_backup(&pair.mac, &second.id).await.unwrap();
+    assert_eq!(contents.tasks[0].copy, CopyState::Changed);
+
+    let replaced = restore(&pair.mac, &second.id, &task.id, OnChanged::Replace)
+        .await
+        .unwrap();
+    assert_eq!(replaced.tasks[0].result, RestoreResult::Replaced);
+    let second_copy = replaced.tasks[0].local_id.clone().unwrap();
+    assert!(
+        load(&pair.mac, &first_copy).await.archived,
+        "the replaced copy is archived"
+    );
+    assert!(
+        timeline(&pair.mac, &second_copy)
+            .await
+            .iter()
+            .any(|line| line.contains("Invented second question?"))
+    );
+
+    // The first backup's version differs from the copy here now; keeping both adds a copy.
+    let contents = load_backup(&pair.mac, &first.id).await.unwrap();
+    assert_eq!(contents.tasks[0].copy, CopyState::Changed);
+    let kept = restore(&pair.mac, &first.id, &task.id, OnChanged::KeepBoth)
+        .await
+        .unwrap();
+    assert_eq!(kept.tasks[0].result, RestoreResult::Restored);
+    let third_copy = kept.tasks[0].local_id.clone().unwrap();
+    assert!(!load(&pair.mac, &second_copy).await.archived);
+    assert!(!load(&pair.mac, &third_copy).await.archived);
+    pair.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_backup_in_a_newer_format_is_refused_with_update_prompting_time() {
+    let pair = Pair::start().await;
+    let task = finished_task(&pair.cloud, "Invented task").await;
+    let backup = pair.sync().await;
+    let folder = fs::read_dir(pair.backups())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let manifest = folder.join("manifest.json");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::set_permissions(&manifest, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::write(
+        &manifest,
+        text.replace("\"formatVersion\": 1", "\"formatVersion\": 2"),
+    )
+    .unwrap();
+
+    let refused = restore(&pair.mac, &backup.id, &task.id, OnChanged::KeepBoth)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "update-required");
+    assert_eq!(
+        refused.action.as_deref(),
+        Some("Update Prompting Time to restore it.")
+    );
+    assert_eq!(
+        load_backup(&pair.mac, &backup.id).await.unwrap_err().code,
+        "update-required"
+    );
+    pair.shutdown().await;
+}
+
+#[tokio::test]
+async fn no_secret_from_the_clouds_environment_is_in_a_backup() {
+    let pair = Pair::start().await;
+    let task = finished_task(&pair.cloud, "Invented leaky task").await;
+    let said = timeline(&pair.cloud, &task.id).await.join("\n");
+    assert!(
+        said.contains(SECRET) && said.contains("xoxb-invented-0123"),
+        "{said}"
+    );
+
+    let backup = pair.sync().await;
+    let stored = files(&pair.backups());
+    assert!(
+        stored.len() >= 3,
+        "the manifest, the task's file, and its content"
+    );
+    for (path, bytes) in &stored {
+        assert!(!contains(bytes, SECRET), "{path:?} holds the secret");
+        assert!(
+            !contains(bytes, "xoxb-invented"),
+            "{path:?} holds the token"
+        );
+        assert!(contains(bytes, "INVENTED") || !path.ends_with(".zst"));
+    }
+    let restored = restore(&pair.mac, &backup.id, &task.id, OnChanged::KeepBoth)
+        .await
+        .unwrap();
+    let copied = timeline(&pair.mac, restored.tasks[0].local_id.as_ref().unwrap())
+        .await
+        .join("\n");
+    assert!(
+        copied.contains("INVENTED-ANSWER [redacted] [redacted]"),
+        "{copied}"
+    );
+    pair.shutdown().await;
+}
+
+/// What a sync asked the cloud for: "export", or the file and part of each chunk.
+fn asked(request: &Request) -> String {
+    match request {
+        Request::ExportBackup(_) => "export".to_owned(),
+        Request::ReadBackupChunk(chunk) => format!("{} part {}", chunk.file, chunk.index),
+        other => format!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_disconnect_mid_download_resumes_with_only_the_missing_parts() {
+    let pair = Pair::start().await;
+    let first = finished_task(&pair.cloud, "Invented first task").await;
+    let second = finished_task(&pair.cloud, "Invented second task").await;
+    let seen = Mutex::new(Vec::new());
+    let cut = pair
+        .sync_through(|request, answer| {
+            seen.lock().unwrap().push(asked(request));
+            match request {
+                Request::ReadBackupChunk(chunk) if chunk.file.starts_with(&second.id) => {
+                    Err(CommandError {
+                        code: "outcome-unknown".into(),
+                        message: "The invented connection dropped.".to_owned(),
+                        action: None,
+                    })
+                }
+                _ => answer,
+            }
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(cut.code, "outcome-unknown");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            "export".to_owned(),
+            format!("{}.zst part 0", first.id),
+            format!("{}.zst part 0", second.id)
+        ]
+    );
+
+    seen.lock().unwrap().clear();
+    let backup = pair
+        .sync_through(|request, answer| {
+            seen.lock().unwrap().push(asked(request));
+            answer
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [format!("{}.zst part 0", second.id)]);
+    assert_eq!(backup.task_count, 2);
+    let titles: Vec<_> = load_backup(&pair.mac, &backup.id)
+        .await
+        .unwrap()
+        .tasks
+        .into_iter()
+        .map(|task| task.title)
+        .collect();
+    assert_eq!(titles, ["Invented first task", "Invented second task"]);
+    pair.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_corrupted_part_is_refused() {
+    let pair = Pair::start().await;
+    let task = finished_task(&pair.cloud, "Invented task").await;
+    let refused = pair
+        .sync_through(|_, answer| match answer {
+            Ok(Response::BackupChunk(mut chunk)) => {
+                chunk.bytes[0] ^= 1;
+                Ok(Response::BackupChunk(chunk))
+            }
+            other => other,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "damaged");
+    assert!(
+        refused
+            .message
+            .starts_with("Part 1 of “Invented task” arrived damaged"),
+        "{}",
+        refused.message
+    );
+    let listed: Vec<BackupSummary> = call(&pair.mac, Request::ListBackups).await;
+    assert!(listed.is_empty());
+    let incoming: Vec<_> = fs::read_dir(pair.backups().join(".incoming"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(incoming, ["manifest.json"], "the damaged part wasn't kept");
+
+    let seen = Mutex::new(Vec::new());
+    let backup = pair
+        .sync_through(|request, answer| {
+            seen.lock().unwrap().push(asked(request));
+            answer
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [format!("{}.zst part 0", task.id)]);
+    let listed: Vec<BackupSummary> = call(&pair.mac, Request::ListBackups).await;
+    assert_eq!(listed, [backup]);
+    pair.shutdown().await;
+}
