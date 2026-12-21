@@ -1216,6 +1216,11 @@ impl From<AppError> for CommandError {
                 message: error.to_string(),
                 action: None,
             },
+            AppError::RepoTasksRefused => Self {
+                code: "repo-tasks-refused".into(),
+                message: error.to_string(),
+                action: Some("Start the task without a repo.".to_owned()),
+            },
             AppError::ConversationPersistence { .. } => Self {
                 code: "storage-error".into(),
                 message: "The conversation could not be saved; its prepared workspace was retained or safely rolled back.".to_owned(),

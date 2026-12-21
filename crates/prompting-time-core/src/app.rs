@@ -254,6 +254,9 @@ pub struct PromptingTime {
     /// The CLIs whose saved login failed, such as an expired one: new turns aren't routed to them
     /// until it's set right (`set_login_failed`).
     failed_logins: std::sync::Mutex<HashSet<ProviderId>>,
+    /// Whether a new chat must have no repo, as on the cloud instance until its tasks can start
+    /// on one (`refusing_repo_tasks`).
+    repo_tasks_refused: bool,
 }
 
 impl PromptingTime {
@@ -279,7 +282,15 @@ impl PromptingTime {
             archived_worktree_ttl: AiConfig::default().archived_worktree_ttl(),
             worktree_cleanup: Mutex::new(()),
             failed_logins: std::sync::Mutex::default(),
+            repo_tasks_refused: false,
         })
+    }
+
+    /// Refuses new chats on a repo (`AppError::RepoTasksRefused`), as the cloud instance does: its
+    /// agents run in sandboxes that hold no checkout yet.
+    pub fn refusing_repo_tasks(mut self) -> Self {
+        self.repo_tasks_refused = true;
+        self
     }
 
     /// Sets how long an archived chat keeps its app-owned worktree, as config.json says.
@@ -307,6 +318,9 @@ impl PromptingTime {
             routing_profile: request.routing_profile,
         };
         validate_conversation_settings(&settings)?;
+        if self.repo_tasks_refused && request.workspace != ConversationWorkspace::Projectless {
+            return Err(AppError::RepoTasksRefused);
+        }
         let conversation_id = ConversationId::new();
         let workspace_request = match request.workspace {
             ConversationWorkspace::Projectless => WorkspaceRequest::projectless(conversation_id),
@@ -1577,6 +1591,8 @@ pub enum AppError {
     InvalidApprovalQuestion,
     #[error("{WORKTREE_NOT_REBUILT}: {0}.")]
     WorktreeNotRebuilt(#[source] WorkspaceError),
+    #[error("repo tasks need phase 7")]
+    RepoTasksRefused,
 }
 
 fn remap_approval_response(
