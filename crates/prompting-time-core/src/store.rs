@@ -1346,7 +1346,7 @@ impl Store {
         configuration: &ThinkingConfiguration,
     ) -> Result<(), StoreError> {
         configuration.validate()?;
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         require_dispatch_owner(&mut transaction, run_id, expected_owner_id).await?;
         sqlx::query("UPDATE provider_runs SET thinking_configuration_json = ?, updated_at = ? WHERE id = ? AND dispatch_owner_id = ?")
             .bind(serde_json::to_string(configuration).map_err(invalid_data("thinking configuration"))?)
@@ -10542,6 +10542,56 @@ mod tests {
                 .await
                 .unwrap()
                 .thinking_configuration,
+            Some(configuration)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_turns_thinking_configuration_waits_for_another_writer_instead_of_failing_busy() {
+        use crate::thinking::ThinkingConfiguration;
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(&folder.path().join("store.sqlite3"))
+            .await
+            .unwrap();
+        let conversation = store
+            .create_conversation(NewConversation::projectless("thinking"))
+            .await
+            .unwrap();
+        let (run, _) = store
+            .create_run(conversation.id, ProviderId::Claude)
+            .await
+            .unwrap();
+        assert!(
+            store
+                .claim_provider_dispatch(run.id, "owner", Duration::from_secs(60))
+                .await
+                .unwrap()
+        );
+        let configuration = ThinkingConfiguration {
+            model: "fixture".into(),
+            supported_efforts: vec!["high".into()],
+            configured_effort: Some("high".into()),
+        };
+        let writing = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let mut persisting = tokio::spawn({
+            let (store, configuration) = (store.clone(), configuration.clone());
+            async move {
+                store
+                    .persist_owned_thinking_configuration(run.id, "owner", &configuration)
+                    .await
+            }
+        });
+        // A read transaction that turns into a write fails busy at once instead of waiting.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), &mut persisting)
+                .await
+                .is_err(),
+            "it waits for the other writer"
+        );
+        writing.commit().await.unwrap();
+        persisting.await.unwrap().unwrap();
+        assert_eq!(
+            store.load_run_thinking(run.id).await.unwrap().1,
             Some(configuration)
         );
     }
