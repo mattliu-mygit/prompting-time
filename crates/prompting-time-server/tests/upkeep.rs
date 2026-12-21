@@ -187,6 +187,7 @@ async fn host(data: &Path, folder: &Path, max_root_runs: usize) -> Host {
         data_dir: data.to_owned(),
         plugin_state_dir: Some(folder.join("state")),
         withheld_variables: &[],
+        plugin_users: false,
         max_root_runs,
         codex_signed_in: Some(false),
         cli_dir: Some(folder.join("cli")),

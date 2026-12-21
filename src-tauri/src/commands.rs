@@ -832,6 +832,7 @@ mod tests {
                 state_home: temporary.path().join("state"),
                 downloader: PathBuf::from("/usr/bin/false"),
                 withheld_variables: &[],
+                plugin_users: false,
             },
         )
         .unwrap();

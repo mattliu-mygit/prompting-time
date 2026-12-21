@@ -1146,6 +1146,13 @@ impl From<PluginError> for CommandError {
                 format!("{action} took longer than {seconds} s and was stopped."),
                 None,
             ),
+            PluginError::UserRefused { plugin, reason } => (
+                "plugin-user-refused",
+                format!(
+                    "{plugin} runs as a user of its own here, which isn't ready, so Prompting Time ran nothing: {reason}"
+                ),
+                None,
+            ),
             PluginError::Io { context, source } => (
                 "plugin-io-error",
                 format!("Prompting Time {context}: {source}"),

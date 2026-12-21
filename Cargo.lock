@@ -3535,6 +3535,7 @@ dependencies = [
  "prompting-time-core",
  "pty-process",
  "reqwest",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

@@ -5,7 +5,7 @@
 use std::ffi::OsString;
 use std::fs::{DirBuilder, Permissions};
 use std::io::ErrorKind;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -328,14 +328,23 @@ pub fn sandbox_started(data: &Path, sandbox_id: &str) -> SystemTime {
 /// one line naming the image, answered with one line, the successor as JSON or `error: <reason>`.
 /// Anyone who can open it can make the instance run an image of their choosing with its secrets,
 /// which is why it isn't on the network. The socket's folder is made private first, since a
-/// socket is open to everyone between its bind and its chmod; a folder another user made can't
-/// be, so listening fails then.
+/// socket is open to everyone between its bind and its chmod; listening fails when the folder is a
+/// link or another user's, such as a plugin's user's, which even root's chmod would leave theirs.
 pub fn listen_for_upgrades(path: &Path) -> std::io::Result<mpsc::Receiver<Upgrade>> {
     let folder = path.parent().unwrap_or(Path::new("/"));
-    match DirBuilder::new().mode(0o700).create(folder) {
-        Err(error) if error.kind() != ErrorKind::AlreadyExists => return Err(error),
-        _ => std::fs::set_permissions(folder, Permissions::from_mode(0o700))?,
+    if let Err(error) = DirBuilder::new().mode(0o700).create(folder)
+        && error.kind() != ErrorKind::AlreadyExists
+    {
+        return Err(error);
     }
+    let made = std::fs::symlink_metadata(folder)?;
+    if !made.is_dir() || made.uid() != rustix::process::geteuid().as_raw() {
+        return Err(std::io::Error::other(format!(
+            "{} isn't a folder of this user's",
+            folder.display()
+        )));
+    }
+    std::fs::set_permissions(folder, Permissions::from_mode(0o700))?;
     let _ = std::fs::remove_file(path);
     let listener = UnixListener::bind(path)?;
     std::fs::set_permissions(path, Permissions::from_mode(0o600))?;

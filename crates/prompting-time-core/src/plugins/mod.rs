@@ -16,9 +16,10 @@ pub mod manifest;
 mod page;
 mod prerequisites;
 mod run;
+mod user;
 mod watcher;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::io;
@@ -45,6 +46,7 @@ pub use manifest::{
 pub use page::{PAGE_FILE_LIMIT, PageFileError, is_openable};
 pub use prerequisites::PrerequisiteStatus;
 pub use run::ACTION_OUTPUT_LIMIT;
+use user::PluginUser;
 use watcher::StateWatcher;
 
 const CHANGE_CHANNEL_CAPACITY: usize = 64;
@@ -73,6 +75,11 @@ pub struct PluginHostConfig {
     /// Variables of PT's environment that plugin commands don't get, such as the cloud instance's
     /// own secrets; none on the Mac.
     pub withheld_variables: &'static [&'static str],
+    /// Whether each plugin runs as a user of its own (`user.rs`), as on the cloud instance; false on
+    /// the Mac. With users, the host keeps the plugins folder's parent, the server's data folder,
+    /// from them, and sets this process's umask to 077, so the server's files made later are its
+    /// own alone too.
+    pub plugin_users: bool,
 }
 
 impl PluginHostConfig {
@@ -83,6 +90,7 @@ impl PluginHostConfig {
             state_home,
             downloader: PathBuf::from("curl"),
             withheld_variables: &[],
+            plugin_users: false,
         }
     }
 
@@ -236,6 +244,9 @@ pub enum PluginError {
     /// The action ran past its time limit (`Action::time_limit`), so PT killed its process group.
     #[error("{action} took longer than {seconds} s and was stopped")]
     TimedOut { action: String, seconds: u64 },
+    /// The plugin's user isn't ready or isn't kept apart, so none of its commands runs.
+    #[error("{plugin} runs as a user of its own here, which isn't ready: {reason}")]
+    UserRefused { plugin: String, reason: String },
     #[error("{context}: {source}")]
     Io {
         context: String,
@@ -269,6 +280,8 @@ struct Inner {
     /// The actions with no time limit that run now, by plugin, which an install refuses to wait
     /// for (`PluginHost::install`).
     unlimited_runs: Mutex<Vec<(String, String)>>,
+    /// The plugin users shown kept apart, with their folders ready, since PT opened.
+    ready_users: Mutex<BTreeSet<u32>>,
 }
 
 struct Plugin {
@@ -300,9 +313,30 @@ impl PluginHost {
             _ => {}
         }
         fs::create_dir(&staging)?;
+        if config.plugin_users {
+            rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
+            fs::create_dir_all(&config.state_home)?;
+            let passages = [config.plugins_dir.as_path(), config.state_home.as_path()];
+            if let Some(data) = config.plugins_dir.parent() {
+                user::seal(data, &passages)?;
+            }
+            user::seal(&config.plugins_dir, &[staging.as_path()])?;
+            user::seal(&staging, &[])?;
+            user::seal(&config.state_home, &[])?;
+        }
         let (changes, _) = broadcast::channel(CHANGE_CHANNEL_CAPACITY);
         let (runs, runs_finished) = mpsc::channel(1);
-        let installed = install::load_records(&config.plugins_dir);
+        let mut installed = install::load_records(&config.plugins_dir);
+        if config.plugin_users {
+            for installed in &mut installed {
+                if installed.uid.is_none()
+                    && !matches!(installed.source, PluginSource::Folder { .. })
+                {
+                    // One it can't adopt has no user and never runs (`Inner::user`).
+                    let _ = install::adopt(&config.plugins_dir, installed);
+                }
+            }
+        }
         let inner = Arc::new(Inner {
             config,
             plugins: Mutex::new(BTreeMap::new()),
@@ -314,6 +348,7 @@ impl PluginHost {
             runs_finished: tokio::sync::Mutex::new(runs_finished),
             generations: AtomicU64::new(1),
             unlimited_runs: Mutex::new(Vec::new()),
+            ready_users: Mutex::new(BTreeSet::new()),
         });
         for installed in installed {
             inner.insert(installed);
@@ -348,6 +383,12 @@ impl PluginHost {
     /// refused instead, since it and the reads behind it could wait for hours.
     pub async fn install(&self, source: PluginSource) -> Result<PluginSnapshot, PluginError> {
         let _run = self.inner.begin_run()?;
+        // Its user would have to own the folder, which isn't PT's to give.
+        if self.inner.config.plugin_users && matches!(source, PluginSource::Folder { .. }) {
+            return Err(PluginError::InvalidRequest(
+                "This instance runs each plugin as a user of its own, so it installs from a release, not a folder in place.".to_owned(),
+            ));
+        }
         let prepared =
             install::prepare(&self.inner.config, source, self.inner.quitting.subscribe()).await?;
         let name = prepared.installed.manifest.name.clone();
@@ -367,7 +408,11 @@ impl PluginHost {
         }
         // The copy being replaced stops first, so its process never runs on files that are gone.
         self.inner.remove(&name).await;
-        let installed = install::commit(&self.inner.config.plugins_dir, prepared)?;
+        let installed = install::commit(
+            &self.inner.config.plugins_dir,
+            prepared,
+            self.inner.config.plugin_users,
+        )?;
         self.inner.insert(installed);
         drop(actions);
         self.inner.watch(&name);
@@ -478,7 +523,7 @@ impl PluginHost {
             .then(|| UnlimitedRun::begin(&self.inner, &request.plugin, &action.name));
         let finished = self
             .inner
-            .run_command(&installed.folder, &action, args, report)
+            .run_command(&installed, &action, args, report)
             .await?;
         let output = ActionOutput {
             exit_code: finished.status.code(),
@@ -687,6 +732,39 @@ impl Inner {
         self.config.plugins_dir.join(format!("{name}.log"))
     }
 
+    /// The user `installed`'s commands run as: none on the Mac; with plugin users, its own, once
+    /// eevee's check has shown, since PT opened, that it's kept apart and its state folder and
+    /// home (`<plugins folder>/<name>.home`, outside the watched state folder) are its own; else
+    /// why not.
+    async fn user(&self, installed: &Installed) -> Result<Option<PluginUser>, PluginError> {
+        if !self.config.plugin_users {
+            return Ok(None);
+        }
+        let name = &installed.manifest.name;
+        let refused = |reason: String| PluginError::UserRefused {
+            plugin: name.clone(),
+            reason,
+        };
+        let uid = installed.uid.ok_or_else(|| {
+            refused("it has no uid, as a plugin run from a folder in place doesn't; install it from a release".to_owned())
+        })?;
+        let home = self.config.plugins_dir.join(format!("{name}.home"));
+        if !self.ready_users().contains(&uid) {
+            user::kept_apart(uid).await.map_err(refused)?;
+            user::own_folder(&self.config.state_home.join(name), uid)
+                .and_then(|()| user::own_folder(&home, uid))
+                .map_err(|error| refused(format!("its folders aren't ready: {error}")))?;
+            self.ready_users().insert(uid);
+        }
+        Ok(Some(PluginUser { uid, home }))
+    }
+
+    fn ready_users(&self) -> MutexGuard<'_, BTreeSet<u32>> {
+        self.ready_users
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     fn insert(&self, installed: Installed) {
         let name = installed.manifest.name.clone();
         let plugin = Plugin {
@@ -776,6 +854,19 @@ impl Inner {
         if running {
             return;
         }
+        let user = match self.user(&installed).await {
+            Ok(user) => user,
+            Err(error) => {
+                if let Some(plugin) = self.plugins().get_mut(name) {
+                    plugin.last_exit = Some(PluginExit {
+                        code: None,
+                        output: format!("Prompting Time didn't start it: {error}"),
+                    });
+                }
+                self.notify(name);
+                return;
+            }
+        };
         let (prerequisites, settings_error) = self.check_prerequisites(&installed).await;
         let ready = settings_error.is_none()
             && prerequisites
@@ -793,12 +884,12 @@ impl Inner {
                 .await
                 .is_none()
         {
-            self.start(name, &installed);
+            self.start(name, &installed, user.as_ref());
         }
         self.notify(name);
     }
 
-    fn start(self: &Arc<Self>, name: &str, installed: &Installed) {
+    fn start(self: &Arc<Self>, name: &str, installed: &Installed, user: Option<&PluginUser>) {
         let start = &installed.manifest.start;
         let command = run::plugin_command(
             &installed.folder.join(&start[0]),
@@ -806,6 +897,7 @@ impl Inner {
             &installed.folder,
             &self.config.state_home,
             self.config.withheld_variables,
+            user,
         );
         let log = self.log_path(name);
         // The lock stays held from the spawn until Started is stored, so the supervisor cannot
@@ -814,7 +906,7 @@ impl Inner {
         let Some(plugin) = plugins.get_mut(name) else {
             return;
         };
-        match run::spawn_start(command, &log) {
+        match run::spawn_start(command, &log, user.map(|user| user.uid)) {
             Ok(process) => {
                 let generation = self.generations.fetch_add(1, Ordering::Relaxed);
                 let (stop, stopped) = oneshot::channel();
@@ -886,7 +978,7 @@ impl Inner {
             .action(GET_SETTINGS_ACTION)
             .expect("a manifest whose prerequisites depend on settings has get-settings");
         let finished = self
-            .run_command(&installed.folder, action, Vec::new(), &|_| {})
+            .run_command(installed, action, Vec::new(), &|_| {})
             .await
             .map_err(|error| error.to_string())?;
         if !finished.status.success() {
@@ -903,17 +995,21 @@ impl Inner {
             .ok_or_else(|| format!("{GET_SETTINGS_ACTION} did not print the settings as JSON"))
     }
 
-    /// Runs `action`'s command (a path in `folder` and its fixed arguments), then `extra`, and kills
-    /// its process group once it runs past the action's time limit. Each line the command writes
-    /// to its progress file goes to `report`; the file is removed when the command ends.
+    /// Runs `action`'s command (a path in the plugin's folder and its fixed arguments), then
+    /// `extra`, as the plugin's user, and kills its process group once it runs past the action's
+    /// time limit. Each line the command writes to its progress file goes to `report`; the file is
+    /// removed when the command ends.
     async fn run_command(
         &self,
-        folder: &Path,
+        installed: &Installed,
         action: &Action,
         extra: Vec<String>,
         report: &(dyn Fn(String) + Sync),
     ) -> Result<run::Finished, PluginError> {
         let _run = self.begin_run()?;
+        let user = self.user(installed).await?;
+        let owner = user.as_ref().map(|user| user.uid);
+        let folder = &installed.folder;
         let mut args = action.command[1..].to_vec();
         args.extend(extra);
         let mut command = run::plugin_command(
@@ -922,16 +1018,18 @@ impl Inner {
             folder,
             &self.config.state_home,
             self.config.withheld_variables,
+            user.as_ref(),
         );
         let staging = self.staging();
         // Declared before the run, so it outlives a run dropped at the deadline below.
-        let progress = run::ProgressFile::create(&staging).map_err(|source| PluginError::Io {
-            context: format!("could not prepare the progress file of {}", action.name),
-            source,
-        })?;
+        let progress =
+            run::ProgressFile::create(&staging, owner).map_err(|source| PluginError::Io {
+                context: format!("could not prepare the progress file of {}", action.name),
+                source,
+            })?;
         command.env(run::PROGRESS_VARIABLE, progress.path());
         let run = progress.watch(
-            run::run_to_end(command, &staging, self.quitting.subscribe()),
+            run::run_to_end(command, &staging, self.quitting.subscribe(), owner),
             report,
         );
         // An action with no limit runs until it ends, or until the app quits.

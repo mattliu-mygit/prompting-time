@@ -73,6 +73,9 @@ pub struct HostOptions {
     /// don't get. Withholding keeps them out of what those log or hand their children; it isn't a
     /// boundary while they run as this process's user, who can read them from /proc.
     pub withheld_variables: &'static [&'static str],
+    /// Whether each plugin runs as a user of its own (`PluginHostConfig::plugin_users`), as on the
+    /// cloud instance; false on the Mac.
+    pub plugin_users: bool,
     pub max_root_runs: usize,
     /// What `codex login status` said: whether Codex is signed in, or None when it couldn't tell.
     pub codex_signed_in: Option<bool>,
@@ -136,6 +139,7 @@ impl Host {
         let plugins = options.plugin_state_dir.clone().and_then(|state_home| {
             PluginHost::new(PluginHostConfig {
                 withheld_variables: options.withheld_variables,
+                plugin_users: options.plugin_users,
                 ..PluginHostConfig::new(options.data_dir.join(PLUGINS_DIR), state_home)
             })
             .ok()
@@ -1075,6 +1079,7 @@ mod tests {
         HostOptions {
             plugin_state_dir: None,
             withheld_variables: &[],
+            plugin_users: false,
             max_root_runs: MAX_CONCURRENT_ROOT_RUNS,
             // Leaves this Mac's Codex App Server unstarted.
             codex_signed_in: Some(false),
@@ -1150,6 +1155,7 @@ mod tests {
             state_home: temporary.path().join("state"),
             downloader: PathBuf::from("/usr/bin/false"),
             withheld_variables: &[],
+            plugin_users: false,
         };
         // Installing starts the plugin; stopping this host leaves it installed and not running.
         let installer = PluginHost::new(config()).unwrap();

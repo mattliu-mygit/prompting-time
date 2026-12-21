@@ -161,6 +161,7 @@ impl AppState {
             data_dir: app_data_dir,
             plugin_state_dir: PluginHostConfig::state_home_from_environment(),
             withheld_variables: &[],
+            plugin_users: false,
             max_root_runs: MAX_CONCURRENT_ROOT_RUNS,
             codex_signed_in: codex_login_status().await.ok(),
             cli_dir: None,

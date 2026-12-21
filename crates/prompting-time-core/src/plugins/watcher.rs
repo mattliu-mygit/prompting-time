@@ -42,8 +42,10 @@ impl StateWatcher {
         let (queue, received) = Queue::new(QUEUE_CAPACITY);
         // notify calls this on its own thread, so it only hands paths over. None stands for "anything
         // may have changed": a watch error, or FSEvents dropping events and asking for a rescan.
-        let mut watcher =
-            notify::recommended_watcher(move |event: notify::Result<notify::Event>| match event {
+        // A link in the folder isn't followed, so a plugin can't have PT watch, as root, a folder
+        // of the server's and hear its files' names (inotify; FSEvents never follows one).
+        let mut watcher = notify::RecommendedWatcher::new(
+            move |event: notify::Result<notify::Event>| match event {
                 Ok(event) if event.need_rescan() => queue.push(None),
                 Ok(event) if !matches!(event.kind, EventKind::Access(_)) => {
                     for path in event.paths {
@@ -52,7 +54,9 @@ impl StateWatcher {
                 }
                 Ok(_) => {}
                 Err(_) => queue.push(None),
-            })?;
+            },
+            notify::Config::default().with_follow_symlinks(false),
+        )?;
         watcher.watch(&root, RecursiveMode::Recursive)?;
         let forward = tokio::spawn(forward(plugin, root, received, changes));
         Ok(Self {

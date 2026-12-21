@@ -13,8 +13,9 @@ pub use web::serve;
 
 /// The server's own secrets (deploy/sandbox.args), which the plugins and agent CLIs it runs don't
 /// get in their environment. This keeps them out of what a plugin or an agent logs or hands its own
-/// children; both run as the server's user and can still read them from /proc, so it isn't a
-/// boundary against a hostile plugin or a prompt-injected agent until they run as another user.
+/// children. On Linux each plugin runs as a user of its own, which can't read them from /proc
+/// either; the agent CLIs run as the server's user and still can, so it isn't a boundary against a
+/// prompt-injected agent.
 pub const SECRET_VARIABLES: &[&str] = &[
     "PT_BEARER_TOKEN",
     "PT_FORGE_KEY",

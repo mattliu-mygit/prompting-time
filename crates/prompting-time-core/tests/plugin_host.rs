@@ -169,6 +169,7 @@ impl Fixture {
             state_home: self.path("state"),
             downloader: self.path("fake-curl"),
             withheld_variables: &[],
+            plugin_users: false,
         }
     }
 
@@ -1177,6 +1178,59 @@ async fn a_folder_install_refuses_a_folder_inside_the_plugins_folder() {
         copy.join("prompting-time-plugin.json").exists(),
         "the installed copy is kept"
     );
+    host.shutdown().await;
+}
+
+/// With plugin users, as on the cloud instance, a host that can't switch users (not root, which
+/// the root test `plugin_users` in prompting-time-server covers) runs none of a plugin's commands
+/// and says why, and refuses a folder install, whose folder would become the plugin's.
+#[tokio::test]
+async fn with_plugin_users_a_host_that_isnt_root_runs_nothing_and_says_why() {
+    if rustix::process::geteuid().is_root() {
+        eprintln!("skipped: this test is for a host that isn't root");
+        return;
+    }
+    let fixture = Fixture::new();
+    let source = fixture.plugin(json!([]));
+    let folder = fixture.path("plugins").join(NAME);
+    fs::create_dir_all(fixture.path("plugins")).unwrap();
+    fs::rename(&source, &folder).unwrap();
+    // A plugin installed with its user, as a root host would have recorded it.
+    fs::write(
+        fixture.path("plugins").join(format!("{NAME}.json")),
+        json!({
+            "source": { "kind": "release", "url": "https://example.invalid/a.tar.gz", "sha256": "0".repeat(64) },
+            "folder": folder,
+            "uid": 20001
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let host = PluginHost::new(PluginHostConfig {
+        plugin_users: true,
+        ..fixture.config()
+    })
+    .unwrap();
+
+    host.start_installed().await;
+
+    let PluginProcess::NotRunning { exit: Some(exit) } = only_plugin(&host).await.process else {
+        panic!("the plugin didn't start");
+    };
+    assert!(
+        exit.output.contains("uid 20001 isn't kept apart") && exit.output.contains("root"),
+        "{}",
+        exit.output
+    );
+    assert!(fixture.lock_pid().is_none());
+    assert!(matches!(
+        host.run_action(action("status", &[], None)).await,
+        Err(PluginError::UserRefused { plugin, reason }) if plugin == NAME && reason.contains("root")
+    ));
+    assert!(matches!(
+        host.install(PluginSource::Folder { path: source }).await,
+        Err(PluginError::InvalidRequest(message)) if message.contains("user of its own")
+    ));
     host.shutdown().await;
 }
 

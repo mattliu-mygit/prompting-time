@@ -10,11 +10,13 @@ use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use prompting_time_plugin::run_lock::runs_program;
+use rustix::fs::OFlags;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::watch;
 
 use super::PluginError;
+use super::user::{self, PluginUser};
 use crate::owned_process::OwnedProcess;
 use crate::providers::child_path;
 
@@ -43,17 +45,32 @@ const PROGRESS_LIMIT: usize = 200;
 
 /// `program` with `args`, run in the plugin's folder, with the PATH PT gives every CLI it starts and
 /// the XDG state home PT watches, so the plugin and PT agree on its state folder, and without the
-/// `withheld` variables of PT's own environment.
+/// `withheld` variables of PT's own environment. With a `user`, as that user, through eevee's
+/// switch, with its home as HOME.
 pub(crate) fn plugin_command(
     program: &Path,
     args: &[String],
     folder: &Path,
     state_home: &Path,
     withheld: &[&str],
+    user: Option<&PluginUser>,
 ) -> Command {
-    let mut command = Command::new(program);
+    let mut command = match user {
+        None => {
+            let mut command = Command::new(program);
+            command.args(args);
+            command
+        }
+        Some(user) => {
+            let mut argv = vec![program.to_string_lossy().into_owned()];
+            argv.extend_from_slice(args);
+            let argv = eevee::user::as_user(user.uid, &[], &argv);
+            let mut command = Command::new(&argv[0]);
+            command.args(&argv[1..]).env("HOME", &user.home);
+            command
+        }
+    };
     command
-        .args(args)
         .current_dir(folder)
         .env("PATH", child_path())
         .env("XDG_STATE_HOME", state_home);
@@ -74,11 +91,13 @@ pub(crate) struct Finished {
 
 /// Runs `command` in its own process group until it exits, or until PT starts quitting, which stops
 /// the group. Its output goes to unlinked files in `scratch` rather than pipes, so a large output
-/// never blocks it, and a descendant that keeps a stream open cannot hold up the result.
+/// never blocks it, and a descendant that keeps a stream open cannot hold up the result. The files
+/// belong to `owner`, the user the command runs as, if not PT's.
 pub(crate) async fn run_to_end(
     mut command: Command,
     scratch: &Path,
     mut quitting: watch::Receiver<bool>,
+    owner: Option<u32>,
 ) -> Result<Finished, PluginError> {
     let program = Path::new(command.as_std().get_program()).to_path_buf();
     let context = |what: &str| format!("{what} {}", program.display());
@@ -88,6 +107,9 @@ pub(crate) async fn run_to_end(
     };
     let mut stdout = scratch_file(scratch).map_err(io_error("could not capture the output of"))?;
     let mut stderr = scratch_file(scratch).map_err(io_error("could not capture the output of"))?;
+    user::give_output(&stdout, owner)
+        .and_then(|()| user::give_output(&stderr, owner))
+        .map_err(io_error("could not capture the output of"))?;
     command
         .stdin(Stdio::null())
         .stdout(
@@ -134,13 +156,19 @@ pub(crate) async fn run_to_end(
 /// temporary file a plugin renames over it goes away with it. Dropping it removes the folder.
 pub(crate) struct ProgressFile {
     folder: PathBuf,
+    /// The user the action runs as, who owns the folder, if not PT's.
+    owner: Option<u32>,
 }
 
 impl ProgressFile {
-    pub(crate) fn create(scratch: &Path) -> io::Result<Self> {
+    pub(crate) fn create(scratch: &Path, owner: Option<u32>) -> io::Result<Self> {
         let folder = scratch.join(format!("progress-{}", uuid::Uuid::now_v7()));
         fs::create_dir(&folder)?;
-        Ok(Self { folder })
+        let progress = Self { folder, owner };
+        if let Some(uid) = owner {
+            user::own_folder(&progress.folder, uid)?;
+        }
+        Ok(progress)
     }
 
     /// Where the action may write its progress; nothing is there until it does.
@@ -163,7 +191,7 @@ impl ProgressFile {
             tokio::select! {
                 output = &mut run => return output,
                 _ = ticks.tick() => {
-                    if let Some(line) = read_progress(&path).await
+                    if let Some(line) = read_progress(&path, self.owner).await
                         && last.as_ref() != Some(&line)
                     {
                         report(line.clone());
@@ -182,9 +210,19 @@ impl Drop for ProgressFile {
 }
 
 /// The first line of the progress file, trimmed and cut to `PROGRESS_LIMIT` characters; None when
-/// the file is missing or blank.
-async fn read_progress(path: &Path) -> Option<String> {
-    let file = tokio::fs::File::open(path).await.ok()?;
+/// the file is missing or blank. A file of another user's than `owner`'s, such as a link to the
+/// server's, counts as missing; so does a link, and a pipe has nothing to read.
+async fn read_progress(path: &Path, owner: Option<u32>) -> Option<String> {
+    let mut options = tokio::fs::OpenOptions::new();
+    options.read(true);
+    if owner.is_some() {
+        options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32);
+    }
+    let file = options.open(path).await.ok()?.into_std().await;
+    if !user::is_own(&file, owner) {
+        return None;
+    }
+    let file = tokio::fs::File::from_std(file);
     let mut bytes = Vec::new();
     // Four bytes per character is the most UTF-8 takes, so this holds any line PT passes on.
     file.take(PROGRESS_LIMIT as u64 * 4)
@@ -201,9 +239,14 @@ fn progress_line(bytes: &[u8]) -> Option<String> {
 }
 
 /// Starts the start command in its own process group, writing its output to `log`, which each start
-/// empties.
-pub(crate) fn spawn_start(mut command: Command, log: &Path) -> io::Result<OwnedProcess> {
+/// empties and gives to `owner`, the user the command runs as, if not PT's.
+pub(crate) fn spawn_start(
+    mut command: Command,
+    log: &Path,
+    owner: Option<u32>,
+) -> io::Result<OwnedProcess> {
     let file = File::create(log)?;
+    user::give_output(&file, owner)?;
     command
         .stdin(Stdio::null())
         .stdout(file.try_clone()?)
@@ -309,6 +352,71 @@ mod tests {
     fn lock(state_dir: &Path, pid: u32) {
         fs::create_dir_all(state_dir.join("run.lock")).unwrap();
         fs::write(state_dir.join("run.lock/pid"), pid.to_string()).unwrap();
+    }
+
+    #[test]
+    fn a_plugin_command_runs_as_its_user_with_its_home_through_eevees_switch() {
+        let get = |command: &Command| {
+            let command = command.as_std();
+            let envs: Vec<(String, Option<String>)> = (command.get_envs())
+                .map(|(name, value)| {
+                    let text = |text: &OsStr| text.to_string_lossy().into_owned();
+                    (text(name), value.map(text))
+                })
+                .collect();
+            let argv: Vec<String> = std::iter::once(command.get_program())
+                .chain(command.get_args())
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            (argv, envs, command.get_current_dir().map(Path::to_path_buf))
+        };
+        let program = Path::new("/data/plugins/fake/bin/run");
+        let args = ["--json".to_owned()];
+        let folder = Path::new("/data/plugins/fake");
+        let state = Path::new("/data/state");
+        let withheld = ["PT_BEARER_TOKEN"];
+
+        let (argv, envs, dir) = get(&plugin_command(
+            program, &args, folder, state, &withheld, None,
+        ));
+        assert_eq!(argv, ["/data/plugins/fake/bin/run", "--json"]);
+        assert!(!envs.iter().any(|(name, _)| name == "HOME"), "{envs:?}");
+        assert_eq!(dir.as_deref(), Some(folder));
+
+        let user = PluginUser {
+            uid: 20001,
+            home: PathBuf::from("/data/plugins/fake.home"),
+        };
+        let (argv, envs, dir) = get(&plugin_command(
+            program,
+            &args,
+            folder,
+            state,
+            &withheld,
+            Some(&user),
+        ));
+        let switched = eevee::user::as_user(
+            20001,
+            &[],
+            &[program.display().to_string(), "--json".to_owned()],
+        );
+        assert_eq!(argv, switched);
+        assert_eq!(&argv[..2], ["perl", "-e"]);
+        assert_eq!(
+            &argv[argv.len() - 3..],
+            ["20001", "/data/plugins/fake/bin/run", "--json"]
+        );
+        assert_eq!(dir.as_deref(), Some(folder));
+        for (name, value) in [
+            ("HOME", Some("/data/plugins/fake.home")),
+            ("XDG_STATE_HOME", Some("/data/state")),
+            ("PT_BEARER_TOKEN", None),
+        ] {
+            assert!(
+                envs.contains(&(name.to_owned(), value.map(str::to_owned))),
+                "{name}: {envs:?}"
+            );
+        }
     }
 
     #[test]

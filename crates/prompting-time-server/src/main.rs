@@ -36,6 +36,10 @@ const MAX_ROOT_RUNS: usize = 5;
 const UPGRADE_SOCKET: &str = "/tmp/prompting-time-server/upgrade.sock";
 /// How often the upkeep snapshots the data folder.
 const UPKEEP_EVERY: Duration = Duration::from_secs(60 * 60);
+/// Whether each plugin runs as a Linux user of its own, kept from the server's secrets, data and
+/// upgrade socket (`PluginHostConfig::plugin_users`): on Linux, where the cloud instance runs. A
+/// server that isn't root there starts no plugin and says why.
+const PLUGIN_USERS: bool = cfg!(target_os = "linux");
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -85,11 +89,23 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Before any plugin starts, so no plugin's user can make the socket's folder first.
+    let upgrades = match (upkeep.is_some())
+        .then(|| listen_for_upgrades(Path::new(UPGRADE_SOCKET)))
+        .transpose()
+    {
+        Ok(upgrades) => upgrades,
+        Err(error) => {
+            eprintln!("prompting-time-server: can't listen on {UPGRADE_SOCKET}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let host = Arc::new(
         Host::start(HostOptions {
             data_dir: PathBuf::from(data),
             plugin_state_dir: PluginHostConfig::state_home_from_environment(),
             withheld_variables: SECRET_VARIABLES,
+            plugin_users: PLUGIN_USERS,
             max_root_runs: MAX_ROOT_RUNS,
             codex_signed_in: codex_login_status().await,
             cli_dir: None,
@@ -113,15 +129,8 @@ async fn main() -> ExitCode {
         None => None,
     };
     let (done, replaced) = oneshot::channel();
-    if let Some(mut upkeep) = upkeep {
+    if let (Some(mut upkeep), Some(upgrades)) = (upkeep, upgrades) {
         upkeep.slack = slack;
-        let upgrades = match listen_for_upgrades(Path::new(UPGRADE_SOCKET)) {
-            Ok(upgrades) => upgrades,
-            Err(error) => {
-                eprintln!("prompting-time-server: can't listen on {UPGRADE_SOCKET}: {error}");
-                return ExitCode::FAILURE;
-            }
-        };
         let host = Arc::clone(&host);
         tokio::spawn(async move {
             let Replaced {

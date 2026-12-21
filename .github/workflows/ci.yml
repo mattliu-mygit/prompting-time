@@ -32,6 +32,11 @@ jobs:
       - name: Test the plugin host
         run: cargo test -p prompting-time-core --test plugin_host
 
+      # As root, as the cloud instance runs, so each plugin runs as a user of its own; the test
+      # also runs a host as nobody, which must start no plugin.
+      - name: Test plugin users as root
+        run: sudo -E env "PATH=$PATH" cargo test -p prompting-time-server --test plugin_users -- --ignored
+
   macos:
     runs-on: macos-15
     timeout-minutes: 45

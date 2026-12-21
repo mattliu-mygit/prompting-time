@@ -10,6 +10,7 @@ prompting-time-api = { path = "../prompting-time-api" }
 prompting-time-core = { path = "../prompting-time-core" }
 pty-process = { version = "0.5.4", features = ["async"] }
 reqwest = { version = "0.13.4", default-features = false, features = ["native-tls", "json"] }
+rustix = { version = "1", features = ["process"] }
 serde.workspace = true
 serde_json.workspace = true
 tempfile = "3"

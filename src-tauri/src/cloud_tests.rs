@@ -102,6 +102,7 @@ fn host_options(folder: &Path, name: &str) -> HostOptions {
         data_dir: folder.join(name),
         plugin_state_dir: None,
         withheld_variables: &[],
+        plugin_users: false,
         max_root_runs: 4,
         codex_signed_in: Some(false),
         cli_dir: Some(cli),
@@ -762,6 +763,7 @@ async fn plugin_host_downloading(root: PathBuf, plugins: &[&str], downloader: Pa
         state_home: root.join("state"),
         downloader,
         withheld_variables: &[],
+        plugin_users: false,
     })
     .unwrap();
     for name in plugins {

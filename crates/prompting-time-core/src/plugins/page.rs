@@ -7,7 +7,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-use super::{PluginError, PluginHost};
+use super::{PluginError, PluginHost, user};
 
 /// The largest page file PT serves, read whole into memory for each request. A page's scripts and
 /// fonts are a few MiB at most; raise this for a page that ships something larger, such as WASM.
@@ -64,16 +64,45 @@ impl PluginHost {
             .map_err(PluginError::InvalidRequest)
     }
 
+    /// The file `file_to_open` resolves `path` to, and its bytes, for a copy sent to the Mac: read
+    /// only when it's the plugin's own, so a link it swaps in after the check reads nothing of
+    /// the server's.
+    pub fn read_file_to_open(
+        &self,
+        plugin: &str,
+        path: &str,
+    ) -> Result<(PathBuf, Vec<u8>), PluginError> {
+        let file = self.file_to_open(plugin, path)?;
+        let uid = self.inner.installed(plugin)?.uid;
+        let io_error = |source| PluginError::Io {
+            context: format!("could not read {}", file.display()),
+            source,
+        };
+        let mut opened = fs::File::open(&file).map_err(io_error)?;
+        if !user::is_own(&opened, uid) {
+            return Err(PluginError::InvalidRequest(format!(
+                "{} isn't the plugin's own file, so Prompting Time did not read it.",
+                file.display()
+            )));
+        }
+        let mut bytes = Vec::new();
+        opened.read_to_end(&mut bytes).map_err(io_error)?;
+        Ok((file, bytes))
+    }
+
     /// The bytes of the file at `path` in the plugin's page folder. `path` is a decoded URL path,
     /// such as `/assets/index.js` for `<page folder>/assets/index.js`.
     pub fn page_file(&self, plugin: &str, path: &str) -> Result<Vec<u8>, PageFileError> {
-        let folder = {
+        let (folder, uid) = {
             let plugins = self.inner.plugins();
             let installed = &plugins
                 .get(plugin)
                 .ok_or_else(|| PageFileError::UnknownPlugin(plugin.to_owned()))?
                 .installed;
-            installed.folder.join(installed.manifest.page.folder())
+            (
+                installed.folder.join(installed.manifest.page.folder()),
+                installed.uid,
+            )
         };
         let relative = Path::new(path.trim_start_matches('/'));
         if relative.as_os_str().is_empty() {
@@ -102,8 +131,14 @@ impl PluginHost {
         }
         // The file may grow after the size check, so the read stops just past the limit.
         let mut bytes = Vec::with_capacity(metadata.len() as usize);
-        fs::File::open(&file)
-            .and_then(|opened| opened.take(PAGE_FILE_LIMIT + 1).read_to_end(&mut bytes))
+        let opened = fs::File::open(&file).map_err(not_found)?;
+        // A plugin that owns its folder could swap in a link after the check above.
+        if !user::is_own(&opened, uid) {
+            return Err(PageFileError::Outside(path.to_owned()));
+        }
+        opened
+            .take(PAGE_FILE_LIMIT + 1)
+            .read_to_end(&mut bytes)
             .map_err(not_found)?;
         if bytes.len() as u64 > PAGE_FILE_LIMIT {
             return Err(PageFileError::TooLarge(path.to_owned()));

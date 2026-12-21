@@ -427,6 +427,7 @@ impl Bot {
                 data_dir: folder.path().join("data"),
                 plugin_state_dir: None,
                 withheld_variables: &[],
+                plugin_users: false,
                 max_root_runs: 5,
                 codex_signed_in: Some(false),
                 cli_dir: Some(cli),

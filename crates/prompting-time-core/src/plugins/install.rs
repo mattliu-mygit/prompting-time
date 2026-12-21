@@ -1,10 +1,12 @@
 //! Installing a plugin: download a release archive with curl, check its SHA-256, unpack it with
 //! tar, check its manifest, move it into the plugins folder, and record where it came from. Each
 //! plugin `<name>` keeps its files in `<plugins folder>/<name>/` (a folder install keeps them where
-//! they are) and PT's record of it in `<plugins folder>/<name>.json`.
+//! they are) and PT's record of it in `<plugins folder>/<name>.json`, which on the cloud instance
+//! holds the uid of the plugin's user (`user.rs`).
 
-use std::fs::{self, File};
+use std::fs::{self, File, Permissions};
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -14,6 +16,7 @@ use tokio::sync::watch;
 
 use super::manifest::{self, Manifest};
 use super::run::run_to_end;
+use super::user::{self, FIRST_UID};
 use super::{PluginError, PluginHostConfig, PluginSource};
 use crate::providers::child_path;
 
@@ -35,6 +38,8 @@ pub(crate) struct Installed {
     pub(crate) folder: PathBuf,
     pub(crate) manifest: Manifest,
     pub(crate) settings_schema: String,
+    /// The uid of the plugin's own user, on the cloud instance.
+    pub(crate) uid: Option<u32>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -42,6 +47,14 @@ pub(crate) struct Installed {
 struct Record {
     source: PluginSource,
     folder: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    uid: Option<u32>,
+}
+
+/// The uid a record holds, read from any record that names one.
+#[derive(Deserialize)]
+struct RecordedUid {
+    uid: Option<u32>,
 }
 
 /// A plugin checked and ready to install: unpacked in the staging folder, or a folder install
@@ -91,10 +104,64 @@ pub(crate) fn load_records(plugins_dir: &Path) -> Vec<Installed> {
                 folder: record.folder,
                 manifest,
                 settings_schema,
+                uid: record.uid,
             });
         }
     }
     installed
+}
+
+/// The uid of plugin `name`'s user: the one its record holds, so a replacement keeps it, else one
+/// above every uid a record holds, from `FIRST_UID`. PT never deletes a record, so no uid goes to
+/// a second plugin; an uninstall would have to keep the highest uid somewhere.
+fn uid_for(plugins_dir: &Path, name: &str) -> Result<u32, PluginError> {
+    let recorded = |path: &Path| {
+        fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<RecordedUid>(&bytes).ok())
+            .and_then(|record| record.uid)
+    };
+    if let Some(uid) = recorded(&plugins_dir.join(format!("{name}.json"))) {
+        return Ok(uid);
+    }
+    let entries = fs::read_dir(plugins_dir).map_err(|source| PluginError::Io {
+        context: format!("could not read {}", plugins_dir.display()),
+        source,
+    })?;
+    let highest = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        })
+        .filter_map(|path| recorded(&path))
+        .max();
+    highest
+        .map_or(Some(FIRST_UID), |uid| uid.max(FIRST_UID - 1).checked_add(1))
+        .filter(|uid| *uid < u32::MAX)
+        .ok_or_else(|| PluginError::InvalidRequest("Every plugin uid is taken.".to_owned()))
+}
+
+/// Gives `installed` its user's uid and its folder to that user alone (0700).
+fn take_user(plugins_dir: &Path, installed: &mut Installed) -> Result<(), PluginError> {
+    let name = &installed.manifest.name;
+    let uid = uid_for(plugins_dir, name)?;
+    user::give(&installed.folder, uid)
+        .and_then(|()| fs::set_permissions(&installed.folder, Permissions::from_mode(0o700)))
+        .map_err(|source| PluginError::Io {
+            context: format!("could not give {name}'s files to its user, uid {uid}"),
+            source,
+        })?;
+    installed.uid = Some(uid);
+    Ok(())
+}
+
+/// Gives a plugin installed before plugins had users its own, and records it. The caller leaves
+/// out a folder install, whose folder isn't PT's to give.
+pub(crate) fn adopt(plugins_dir: &Path, installed: &mut Installed) -> Result<(), PluginError> {
+    take_user(plugins_dir, installed)?;
+    write_record(plugins_dir, installed)
 }
 
 /// Fetches, checks, and unpacks `source` without touching what is installed.
@@ -114,6 +181,7 @@ pub(crate) async fn prepare(
                     folder: unpacked.folder,
                     manifest,
                     settings_schema,
+                    uid: None,
                 },
                 _work: Some(unpacked.work),
             })
@@ -143,6 +211,7 @@ pub(crate) async fn prepare(
                     folder,
                     manifest,
                     settings_schema,
+                    uid: None,
                 },
                 _work: None,
             })
@@ -151,13 +220,21 @@ pub(crate) async fn prepare(
 }
 
 /// Installs a prepared plugin in place of any plugin of the same name, whose process the caller
-/// has stopped.
-pub(crate) fn commit(plugins_dir: &Path, prepared: Prepared) -> Result<Installed, PluginError> {
+/// has stopped. With `users`, the plugin gets its user, whose files are given to it while they're
+/// still in the staging folder, out of its reach.
+pub(crate) fn commit(
+    plugins_dir: &Path,
+    prepared: Prepared,
+    users: bool,
+) -> Result<Installed, PluginError> {
     // The work folder holds what is being installed, so it is deleted only after the move below.
     let Prepared {
         mut installed,
         _work: _work_folder,
     } = prepared;
+    if users {
+        take_user(plugins_dir, &mut installed)?;
+    }
     let name = &installed.manifest.name;
     let owned = plugins_dir.join(name);
     remove_owned_folder(plugins_dir, &owned)?;
@@ -168,9 +245,16 @@ pub(crate) fn commit(plugins_dir: &Path, prepared: Prepared) -> Result<Installed
         })?;
         installed.folder = owned;
     }
+    write_record(plugins_dir, &installed)?;
+    Ok(installed)
+}
+
+fn write_record(plugins_dir: &Path, installed: &Installed) -> Result<(), PluginError> {
+    let name = &installed.manifest.name;
     let record = serde_json::to_vec_pretty(&Record {
         source: installed.source.clone(),
         folder: installed.folder.clone(),
+        uid: installed.uid,
     })
     .expect("a plugin record serializes");
     let record_path = plugins_dir.join(format!("{name}.json"));
@@ -180,8 +264,7 @@ pub(crate) fn commit(plugins_dir: &Path, prepared: Prepared) -> Result<Installed
         .map_err(|source| PluginError::Io {
             context: format!("could not record {name}'s install"),
             source,
-        })?;
-    Ok(installed)
+        })
 }
 
 /// A release archive fetched, checked against its SHA-256, and unpacked into a work folder of the
@@ -299,7 +382,7 @@ async fn download(
         ])
         .arg(destination)
         .arg(url);
-    let finished = run_to_end(command, staging, quitting).await?;
+    let finished = run_to_end(command, staging, quitting, None).await?;
     if finished.status.success() {
         Ok(())
     } else {
@@ -349,7 +432,7 @@ async fn unpack(
         .arg(archive)
         .arg("-C")
         .arg(&target);
-    let finished = run_to_end(command, staging, quitting).await?;
+    let finished = run_to_end(command, staging, quitting, None).await?;
     if !finished.status.success() {
         return Err(PluginError::Archive(failure_text(
             &finished.stderr,
@@ -450,6 +533,46 @@ fn failure_text(stderr: &[u8], status: std::process::ExitStatus) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plugin_keeps_its_uid_and_a_new_one_gets_one_above_every_recorded_uid() {
+        let plugins = tempfile::tempdir().unwrap();
+        let record = |name: &str, uid: Option<u32>| {
+            let record = Record {
+                source: PluginSource::Release {
+                    url: format!("https://example.invalid/{name}.tar.gz"),
+                    sha256: "0".repeat(64),
+                },
+                folder: plugins.path().join(name),
+                uid,
+            };
+            fs::write(
+                plugins.path().join(format!("{name}.json")),
+                serde_json::to_vec(&record).unwrap(),
+            )
+            .unwrap();
+        };
+        assert_eq!(uid_for(plugins.path(), "first").unwrap(), FIRST_UID);
+        // A record from the Mac, which holds no uid, writes none.
+        record("mac", None);
+        let text = fs::read_to_string(plugins.path().join("mac.json")).unwrap();
+        assert!(!text.contains("uid"), "{text}");
+        assert_eq!(uid_for(plugins.path(), "first").unwrap(), FIRST_UID);
+
+        record("first", Some(FIRST_UID));
+        record("third", Some(FIRST_UID + 2));
+        assert_eq!(uid_for(plugins.path(), "first").unwrap(), FIRST_UID);
+        assert_eq!(uid_for(plugins.path(), "third").unwrap(), FIRST_UID + 2);
+        assert_eq!(uid_for(plugins.path(), "new").unwrap(), FIRST_UID + 3);
+        // A record whose manifest PT can no longer read still holds its uid.
+        fs::write(plugins.path().join("broken.json"), r#"{"uid": 20009}"#).unwrap();
+        assert_eq!(uid_for(plugins.path(), "new").unwrap(), FIRST_UID + 9);
+        fs::write(plugins.path().join("last.json"), r#"{"uid": 4294967294}"#).unwrap();
+        assert!(
+            uid_for(plugins.path(), "new").is_err(),
+            "u32::MAX is no uid"
+        );
+    }
 
     #[test]
     fn an_unpacked_archive_over_the_size_or_entry_limit_is_refused() {

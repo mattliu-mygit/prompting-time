@@ -30,6 +30,16 @@ Every command Prompting Time runs, the start command and actions alike:
   `PT_FORGE_KEY`, `SLACK_APP_TOKEN`, `SLACK_BOT_TOKEN`, `SLACK_USER_TOKEN`);
 - gets SIGTERM to its process group when Prompting Time quits, and SIGKILL 5 seconds later.
 
+In the cloud instance each plugin runs as a Linux user of its own, a uid from 20001 up that it keeps
+across replacements, with no other groups and no way to gain privileges. It owns its folder, its
+state folder, and `HOME`, a folder of its own beside its install (`<plugins folder>/<name>.home`),
+and can write `/tmp`, but nothing else of the instance's: not `XDG_STATE_HOME` beside its state
+folder, the server's process, data, or upgrade socket, or another plugin's state. Prompting Time
+creates the state folder, so a plugin there can't make it itself, and installs a plugin there only
+from a release, never a folder in place. Its page's files and the files it opens must be its own
+files, not links to another user's. When the instance can't keep a plugin's user apart, such as
+when it doesn't run as root, it runs none of that plugin's commands and says why.
+
 ## State folder
 
 A plugin keeps its state in `$XDG_STATE_HOME/<name>`, by default `~/.local/state/<name>`.

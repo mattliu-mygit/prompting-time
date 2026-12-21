@@ -382,14 +382,9 @@ impl Handler {
                 name: String::new(),
             }),
             Request::ReadPluginFile(request) => {
-                let file = self
+                let (file, bytes) = self
                     .plugins()?
-                    .file_to_open(&request.plugin, &request.path)?;
-                let bytes = std::fs::read(&file).map_err(|error| CommandError {
-                    code: "not-found".into(),
-                    message: format!("Prompting Time could not read {}: {error}", file.display()),
-                    action: None,
-                })?;
+                    .read_file_to_open(&request.plugin, &request.path)?;
                 let name = file
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())

@@ -54,8 +54,11 @@ ARG CLAUDE_VERSION=2.1.314
 ARG DEVIN_VERSION=3000.11.234
 ARG TARGETARCH
 COPY deploy/build-ca.sh /usr/local/share/build-ca.sh
+# util-linux's setpriv and perl-base's Perl are how each plugin runs as a user of its own (eevee's
+# `user::as_user`); the base image has both, and naming them keeps them.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl git procps tar \
+ && apt-get install -y --no-install-recommends ca-certificates curl git perl-base procps tar \
+      util-linux \
  && rm -rf /var/lib/apt/lists/*
 RUN --mount=type=secret,id=build-ca --mount=type=tmpfs,target=/run/build-ca \
     . /usr/local/share/build-ca.sh \
@@ -79,7 +82,8 @@ COPY --from=server /usr/local/bin/prompting-time-server /usr/local/bin/prompting
 # passes, is what a day-28 successor runs.
 ARG PT_IMAGE=
 # Everything the instance keeps is under /data, the folder CoreWeave's snapshots capture: its
-# database, config and transcripts, plugins' state, and eevee's execution settings.
+# database, config and transcripts, plugins' state, and eevee's execution settings. The server
+# runs as root, which each plugin's user needs (prompting-time-core's plugins/user.rs).
 ENV EEVEE_PROVIDERS_HOME=/opt/eevee/providers \
     EEVEE_CONFIG=/data/eevee/config.toml \
     XDG_STATE_HOME=/data/state \
