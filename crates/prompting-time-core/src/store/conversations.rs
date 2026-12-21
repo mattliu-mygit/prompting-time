@@ -90,7 +90,7 @@ impl Store {
         rows.truncate(MAX_CONVERSATION_PATH_ITEMS as usize);
         let mut items = rows
             .into_iter()
-            .map(|row| row.into_record().map(|record| record.conversation))
+            .map(ConversationRow::into_conversation)
             .collect::<Result<Vec<_>, _>>()?;
         items.reverse();
         Ok(ConversationPath {
@@ -204,11 +204,7 @@ impl Store {
         };
         let items = rows
             .into_iter()
-            .map(|row| {
-                row.conversation
-                    .into_record()
-                    .map(|record| record.conversation)
-            })
+            .map(|row| row.conversation.into_conversation())
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Page { items, next_cursor })
     }

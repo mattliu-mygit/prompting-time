@@ -306,6 +306,8 @@ pub struct Conversation {
     pub title: String,
     pub workspace_id: Option<WorkspaceId>,
     pub archived: bool,
+    /// When it last changed, in milliseconds since 1970; the conversation list's order.
+    pub updated_at: i64,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

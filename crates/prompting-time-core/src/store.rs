@@ -1114,14 +1114,15 @@ impl Store {
         new_conversation: NewConversation,
     ) -> Result<Conversation, StoreError> {
         let title = normalize_conversation_title(new_conversation.title)?;
+        let now = now_millis();
         let conversation = Conversation {
             id: conversation_id,
             parent_id: None,
             title,
             workspace_id: None,
             archived: false,
+            updated_at: now,
         };
-        let now = now_millis();
 
         sqlx::query(
             "INSERT INTO conversations (id, title, workspace_id, status, created_at, updated_at) \
@@ -1210,6 +1211,7 @@ impl Store {
             title,
             workspace_id: Some(workspace.id),
             archived: false,
+            updated_at: now,
         })
     }
 
@@ -1228,8 +1230,7 @@ impl Store {
             entity: "conversation",
             id: conversation_id.to_string(),
         })?
-        .into_record()
-        .map(|record| record.conversation)
+        .into_conversation()
     }
 
     pub async fn load_context_budget(
@@ -4420,34 +4421,22 @@ impl Store {
             .fetch_all(&self.pool)
             .await?;
 
-        let mut records = rows
+        let mut items = rows
             .into_iter()
-            .map(ConversationRow::into_record)
+            .map(ConversationRow::into_conversation)
             .collect::<Result<Vec<_>, _>>()?;
-        let has_more = records.len() > limit as usize;
+        let has_more = items.len() > limit as usize;
         if has_more {
-            records.truncate(limit as usize);
+            items.truncate(limit as usize);
         }
         let next_cursor = if has_more {
-            let last = records.last().expect("a page with more rows is non-empty");
-            Some(encode_cursor(Cursor {
-                sequence: u64::try_from(last.updated_at).map_err(|_| StoreError::InvalidData {
-                    entity: "conversation",
-                    detail: "negative updated_at".to_owned(),
-                })?,
-                id: last.conversation.id.as_uuid(),
-            })?)
+            let last = items.last().expect("a page with more rows is non-empty");
+            Some(conversation_list_cursor(last.updated_at, last.id)?)
         } else {
             None
         };
 
-        Ok(Page {
-            items: records
-                .into_iter()
-                .map(|record| record.conversation)
-                .collect(),
-            next_cursor,
-        })
+        Ok(Page { items, next_cursor })
     }
 
     pub async fn load_sidebar_details(
@@ -6887,6 +6876,19 @@ fn encode_cursor(cursor: Cursor) -> Result<String, StoreError> {
     Ok(URL_SAFE_NO_PAD.encode(json))
 }
 
+/// The cursor of the conversation list's page that starts after the conversation with this
+/// `updated_at` and `id`, so a list that merges pages from two instances continues each after the
+/// last row it used.
+pub fn conversation_list_cursor(updated_at: i64, id: ConversationId) -> Result<String, StoreError> {
+    encode_cursor(Cursor {
+        sequence: u64::try_from(updated_at).map_err(|_| StoreError::InvalidData {
+            entity: "conversation",
+            detail: "negative updated_at".to_owned(),
+        })?,
+        id: id.as_uuid(),
+    })
+}
+
 fn decode_cursor(value: &str) -> Result<Cursor, StoreError> {
     let json = URL_SAFE_NO_PAD
         .decode(value)
@@ -7436,13 +7438,8 @@ struct ConversationRow {
     updated_at: i64,
 }
 
-struct ConversationRecord {
-    conversation: Conversation,
-    updated_at: i64,
-}
-
 impl ConversationRow {
-    fn into_record(self) -> Result<ConversationRecord, StoreError> {
+    fn into_conversation(self) -> Result<Conversation, StoreError> {
         let archived = match self.status.as_str() {
             "active" => false,
             "archived" => true,
@@ -7457,17 +7454,15 @@ impl ConversationRow {
             .workspace_id
             .map(|id| parse_uuid("workspace", &id).map(Into::into))
             .transpose()?;
-        Ok(ConversationRecord {
-            conversation: Conversation {
-                id: parse_uuid("conversation", &self.id)?.into(),
-                parent_id: self
-                    .parent_id
-                    .map(|id| parse_uuid("conversation parent", &id).map(Into::into))
-                    .transpose()?,
-                title: normalize_legacy_conversation_title(self.title),
-                workspace_id,
-                archived,
-            },
+        Ok(Conversation {
+            id: parse_uuid("conversation", &self.id)?.into(),
+            parent_id: self
+                .parent_id
+                .map(|id| parse_uuid("conversation parent", &id).map(Into::into))
+                .transpose()?,
+            title: normalize_legacy_conversation_title(self.title),
+            workspace_id,
+            archived,
             updated_at: self.updated_at,
         })
     }

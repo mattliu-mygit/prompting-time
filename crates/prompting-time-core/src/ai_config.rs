@@ -10,8 +10,9 @@
 //! current provider and balances usage as before. A model left out keeps that CLI's own default.
 //! `archivedWorktreeDays` left out is 30. `engine` picks what runs each CLI's chats:
 //! `{"engine": {"claude": "eevee"}}` runs Claude's on eevee (`providers/eevee.rs`), and
-//! `"native"`, or leaving it out, on Prompting Time's own adapter. The file is read when Prompting
-//! Time starts.
+//! `"native"`, or leaving it out, on Prompting Time's own adapter. `{"cloud": {"url":
+//! "ws://127.0.0.1:8443/ws"}}` is where the Mac app finds the cloud instance's WebSocket; left out,
+//! the Mac app lists only its own chats. The file is read when Prompting Time starts.
 
 use std::path::Path;
 use std::time::Duration;
@@ -42,6 +43,7 @@ pub struct AiConfig {
     devin: Option<String>,
     claude_engine: Engine,
     archived_worktree_days: u32,
+    cloud_url: Option<String>,
 }
 
 impl Default for AiConfig {
@@ -53,6 +55,7 @@ impl Default for AiConfig {
             devin: None,
             claude_engine: Engine::Native,
             archived_worktree_days: DEFAULT_ARCHIVED_WORKTREE_DAYS,
+            cloud_url: None,
         }
     }
 }
@@ -68,6 +71,14 @@ struct File {
     engine: Engines,
     #[serde(default = "default_archived_worktree_days")]
     archived_worktree_days: u32,
+    #[serde(default)]
+    cloud: Option<Cloud>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cloud {
+    url: String,
 }
 
 fn default_archived_worktree_days() -> u32 {
@@ -149,12 +160,21 @@ impl AiConfig {
             devin: model("devin", file.agents.devin)?,
             claude_engine: file.engine.claude,
             archived_worktree_days: file.archived_worktree_days,
+            cloud_url: file
+                .cloud
+                .map(|cloud| cloud.url.trim().to_owned())
+                .filter(|url| !url.is_empty()),
         })
     }
 
     /// How long an archived chat keeps its app-owned worktree before Prompting Time removes it.
     pub fn archived_worktree_ttl(&self) -> Duration {
         Duration::from_secs(u64::from(self.archived_worktree_days) * 24 * 60 * 60)
+    }
+
+    /// The cloud instance's WebSocket URL, or None when no cloud instance is set up.
+    pub fn cloud_url(&self) -> Option<&str> {
+        self.cloud_url.as_deref()
     }
 
     /// What runs `provider`'s chats.
@@ -244,6 +264,21 @@ mod tests {
             let error = AiConfig::parse(text).unwrap_err();
             assert!(error.contains(message), "{text}: {error}");
         }
+    }
+
+    #[test]
+    fn cloud_names_the_cloud_instances_url() {
+        assert_eq!(AiConfig::default().cloud_url(), None);
+        let config = AiConfig::parse(r#"{"cloud":{"url":" ws://127.0.0.1:8443/ws "}}"#).unwrap();
+        assert_eq!(config.cloud_url(), Some("ws://127.0.0.1:8443/ws"));
+        assert_eq!(
+            AiConfig::parse(r#"{"cloud":{"url":""}}"#)
+                .unwrap()
+                .cloud_url(),
+            None
+        );
+        let error = AiConfig::parse(r#"{"cloud":{"host":"x"}}"#).unwrap_err();
+        assert!(error.contains("unknown field `host`"), "{error}");
     }
 
     #[test]
