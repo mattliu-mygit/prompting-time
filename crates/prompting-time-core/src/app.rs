@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -248,6 +248,9 @@ pub struct PromptingTime {
     /// Taken by the archived-worktree sweep for each worktree it removes and by restore, so
     /// restoring a chat never races the removal of its worktree.
     worktree_cleanup: Mutex<()>,
+    /// The CLIs whose saved login failed, such as an expired one: new turns aren't routed to them
+    /// until it's set right (`set_login_failed`).
+    failed_logins: std::sync::Mutex<HashSet<ProviderId>>,
 }
 
 impl PromptingTime {
@@ -272,6 +275,7 @@ impl PromptingTime {
             submissions: Mutex::new(()),
             archived_worktree_ttl: AiConfig::default().archived_worktree_ttl(),
             worktree_cleanup: Mutex::new(()),
+            failed_logins: std::sync::Mutex::default(),
         })
     }
 
@@ -1304,6 +1308,21 @@ impl PromptingTime {
         &self.store
     }
 
+    /// Marks `provider`'s login as failed, or as working again. While it's failed, routing sees
+    /// the provider as unauthenticated whatever its own health check says, so a new turn that
+    /// asks for it is refused and one that doesn't goes to another provider.
+    pub fn set_login_failed(&self, provider: ProviderId, failed: bool) {
+        let mut failed_logins = self
+            .failed_logins
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if failed {
+            failed_logins.insert(provider);
+        } else {
+            failed_logins.remove(&provider);
+        }
+    }
+
     pub fn subscribe_changes(&self) -> tokio::sync::broadcast::Receiver<StoreChange> {
         self.store.subscribe_changes()
     }
@@ -1312,7 +1331,20 @@ impl PromptingTime {
         let mut providers = self.providers.values().collect::<Vec<_>>();
         providers.sort_by_key(|provider| crate::router::provider_order(provider.id()));
         let mut states = Vec::with_capacity(providers.len());
+        let failed_logins = self
+            .failed_logins
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
         for provider in providers {
+            if failed_logins.contains(&provider.id()) {
+                states.push(ProviderRoutingState::unavailable(
+                    provider.id(),
+                    provider.capabilities(),
+                    ProviderUnavailability::Unauthenticated,
+                ));
+                continue;
+            }
             let state = match provider.health().await {
                 Ok(ProviderHealth::Healthy { .. }) => {
                     ProviderRoutingState::available(provider.id(), provider.capabilities())
@@ -1989,6 +2021,7 @@ mod tests {
     }
 
     struct RecoveryAdapter {
+        id: ProviderId,
         context_budgets: std::sync::Mutex<Vec<ContextBudget>>,
         invalid_configuration: bool,
         shutdowns: Arc<AtomicUsize>,
@@ -2004,6 +2037,7 @@ mod tests {
     impl RecoveryAdapter {
         fn new() -> Self {
             Self {
+                id: ProviderId::Codex,
                 invalid_configuration: false,
                 context_budgets: std::sync::Mutex::new(Vec::new()),
                 shutdowns: Arc::new(AtomicUsize::new(0)),
@@ -2021,6 +2055,7 @@ mod tests {
             let gate = Arc::new(Semaphore::new(0));
             (
                 Self {
+                    id: ProviderId::Codex,
                     invalid_configuration: false,
                     context_budgets: std::sync::Mutex::new(Vec::new()),
                     shutdowns: Arc::new(AtomicUsize::new(0)),
@@ -2050,7 +2085,7 @@ mod tests {
     #[async_trait]
     impl ProviderAdapter for RecoveryAdapter {
         fn id(&self) -> ProviderId {
-            ProviderId::Codex
+            self.id
         }
 
         fn capabilities(&self) -> ProviderCapabilities {
@@ -2077,7 +2112,7 @@ mod tests {
                 gate.acquire().await.unwrap().forget();
             }
             Ok(ProviderSession {
-                provider: ProviderId::Codex,
+                provider: self.id,
                 native_id: format!("session-{}", request.conversation_id),
                 native_group_id: None,
             })
@@ -2094,7 +2129,7 @@ mod tests {
                 .unwrap()
                 .push(request.context_budget);
             Ok(ProviderSession {
-                provider: ProviderId::Codex,
+                provider: self.id,
                 native_id: native_id.to_owned(),
                 native_group_id: None,
             })
@@ -2534,6 +2569,68 @@ mod tests {
 
         assert_eq!(loaded, created);
         assert_eq!(loaded.routing_profile, RoutingProfile::BestFit);
+    }
+
+    #[tokio::test]
+    async fn a_failed_login_refuses_turns_for_its_provider_and_routes_the_rest_elsewhere() {
+        let temporary = tempdir().unwrap();
+        let claude = Arc::new(RecoveryAdapter {
+            id: ProviderId::Claude,
+            ..RecoveryAdapter::new()
+        });
+        let codex = Arc::new(RecoveryAdapter::new());
+        let app = PromptingTime::new(
+            Store::open_in_memory().await.unwrap(),
+            Router::with_default_provider(Some(ProviderId::Claude)),
+            WorkspaceManager::new(temporary.path()),
+            vec![
+                Arc::clone(&claude) as Arc<dyn ProviderAdapter>,
+                Arc::clone(&codex) as Arc<dyn ProviderAdapter>,
+            ],
+            MAX_CONCURRENT_ROOT_RUNS,
+        )
+        .unwrap();
+        let submit = |command: &str, provider_override| {
+            let app = &app;
+            let command = command.to_owned();
+            async move {
+                let conversation = app
+                    .create_conversation(ConversationRequest::projectless(&command))
+                    .await
+                    .unwrap();
+                app.submit(SubmitRequest {
+                    context_budget: None,
+                    thinking: None,
+                    command_id: command,
+                    conversation_id: conversation.id,
+                    content: "hello".to_owned(),
+                    provider_override,
+                })
+                .await
+            }
+        };
+
+        app.set_login_failed(ProviderId::Claude, true);
+        let Err(refused) = submit("asks-for-claude", Some(ProviderId::Claude)).await else {
+            panic!("a turn asking for Claude ran while its login failed");
+        };
+        assert!(
+            matches!(
+                &refused,
+                AppError::Routing(RoutingError::RequestedProviderUnavailable {
+                    provider: ProviderId::Claude,
+                    blockers,
+                }) if blockers == &[crate::router::RoutingBlocker::Unavailable(ProviderUnavailability::Unauthenticated)]
+            ),
+            "{refused:?}"
+        );
+        let elsewhere = submit("asks-for-anyone", None).await.unwrap();
+        assert_eq!(elsewhere.decision.provider, ProviderId::Codex);
+        assert_eq!(claude.health_checks.load(Ordering::SeqCst), 0);
+
+        app.set_login_failed(ProviderId::Claude, false);
+        let back = submit("after-signing-in", None).await.unwrap();
+        assert_eq!(back.decision.provider, ProviderId::Claude);
     }
 
     #[tokio::test]

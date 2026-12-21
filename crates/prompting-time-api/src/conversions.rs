@@ -1256,10 +1256,36 @@ fn store_error(error: StoreError) -> CommandError {
     }
 }
 
-fn routing_error(_: RoutingError) -> CommandError {
+/// A turn no provider could take. When a provider it could have gone to isn't signed in, the
+/// message says which to sign in to, as the Slack bot's "sign in to <cli>" does.
+fn routing_error(error: RoutingError) -> CommandError {
+    let blocked = match &error {
+        RoutingError::RequestedProviderUnavailable { provider, blockers } => {
+            vec![(*provider, blockers)]
+        }
+        RoutingError::NoEligibleProviders { evaluations } => evaluations
+            .iter()
+            .map(|evaluation| (evaluation.provider, &evaluation.blockers))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let signed_out = blocked
+        .into_iter()
+        .filter(|(_, blockers)| {
+            blockers.contains(&CoreRoutingBlocker::Unavailable(
+                CoreProviderUnavailability::Unauthenticated,
+            ))
+        })
+        .map(|(provider, _)| provider.display_name().to_lowercase())
+        .collect::<Vec<_>>();
+    let message = if signed_out.is_empty() {
+        "No eligible provider is currently available for this request.".to_owned()
+    } else {
+        format!("Sign in to {}, then try again.", signed_out.join(" or "))
+    };
     CommandError {
         code: "provider-unavailable".into(),
-        message: "No eligible provider is currently available for this request.".to_owned(),
+        message,
         action: Some("Check provider diagnostics or choose another provider.".to_owned()),
     }
 }
