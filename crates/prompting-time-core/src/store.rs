@@ -45,8 +45,14 @@ use crate::thinking::{ThinkingConfiguration, ThinkingDecision, ThinkingError, Th
 
 const MAX_PAGE_SIZE: u32 = 200;
 const MAX_POOL_CONNECTIONS: u32 = 8;
-/// How many times `checkpoint` tries before a busy database fails it.
-const CHECKPOINT_ATTEMPTS: usize = 3;
+/// How long `checkpoint` keeps trying while another connection's read keeps the database busy,
+/// pausing between tries; each try also waits out the 5-second busy timeout. A read lasts seconds
+/// at most, the longest a backup export's, so a minute outlasts any; the requests the snapshot's
+/// hold keeps waiting wait that much longer, which is little beside the snapshot itself (up to 10
+/// minutes). If snapshots still fail busy, find the read that stays open and split it into
+/// shorter ones.
+const CHECKPOINT_WINDOW: Duration = Duration::from_secs(60);
+const CHECKPOINT_PAUSE: Duration = Duration::from_secs(5);
 const STORE_CHANGE_CHANNEL_CAPACITY: usize = 256;
 const RECOVERY_BATCH_SIZE: i64 = 200;
 pub const MAX_TIMELINE_PREVIEW_BYTES: usize = 1_024;
@@ -1132,23 +1138,28 @@ impl Store {
             .as_os_str()
             .to_owned();
         log.push("-wal");
-        for _ in 0..CHECKPOINT_ATTEMPTS {
+        let until = tokio::time::Instant::now() + CHECKPOINT_WINDOW;
+        loop {
             let (busy, _, _): (i64, i64, i64) = sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")
                 .fetch_one(&self.pool)
                 .await?;
-            if busy != 0 {
-                continue;
+            if busy == 0 {
+                let mut reading = self.pool.begin().await?;
+                sqlx::query("SELECT count(*) FROM sqlite_master")
+                    .fetch_one(&mut *reading)
+                    .await?;
+                // Still empty, so no write landed between the checkpoint and the read beginning.
+                if std::fs::metadata(&log).map_or(0, |log| log.len()) == 0 {
+                    return Ok(CheckpointedFile { _reading: reading });
+                }
             }
-            let mut reading = self.pool.begin().await?;
-            sqlx::query("SELECT count(*) FROM sqlite_master")
-                .fetch_one(&mut *reading)
-                .await?;
-            // Still empty, so no write landed between the checkpoint and the read beginning.
-            if std::fs::metadata(&log).map_or(0, |log| log.len()) == 0 {
-                return Ok(CheckpointedFile { _reading: reading });
+            if tokio::time::Instant::now() >= until {
+                return Err(StoreError::CheckpointBusy);
+            }
+            if busy != 0 {
+                tokio::time::sleep(CHECKPOINT_PAUSE).await;
             }
         }
-        Err(StoreError::CheckpointBusy)
     }
 
     pub async fn create_conversation(
@@ -14079,6 +14090,33 @@ mod tests {
             std::fs::read(&path).unwrap() != file,
             "the same writes change the file once it's released"
         );
+    }
+
+    #[tokio::test]
+    async fn a_checkpoint_waits_out_a_read_that_stays_open_past_three_busy_waits() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(&folder.path().join("store.sqlite3"))
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE filler (bytes BLOB)")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        let mut reading = store.pool.begin().await.unwrap();
+        sqlx::query("SELECT count(*) FROM filler")
+            .fetch_one(&mut *reading)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO filler VALUES (zeroblob(10))")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        // Three of the store's 5-second busy waits, and then some.
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(17)).await;
+            drop(reading);
+        });
+        store.checkpoint().await.unwrap();
     }
 }
 #[cfg(test)]

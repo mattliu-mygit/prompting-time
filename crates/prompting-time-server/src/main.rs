@@ -206,11 +206,12 @@ fn upkeep(data: &Path) -> Result<Option<Upkeep>, String> {
     }))
 }
 
-/// The value after `name` in `args`.
+/// The value after `name` in `args`, unless that's another option.
 fn option(args: &[String], name: &str) -> Option<String> {
     args.iter()
         .position(|arg| arg == name)
         .and_then(|index| args.get(index + 1))
+        .filter(|value| !value.starts_with("--"))
         .cloned()
 }
 
@@ -233,4 +234,16 @@ async fn codex_login_status() -> Option<bool> {
         .ok()?
         .ok()?;
     Some(output.status.success())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_option_takes_no_other_option_as_its_value() {
+        let args = ["--data", "--listen", "127.0.0.1:0"].map(str::to_owned);
+        assert_eq!(option(&args, "--data"), None);
+        assert_eq!(option(&args, "--listen").as_deref(), Some("127.0.0.1:0"));
+    }
 }
