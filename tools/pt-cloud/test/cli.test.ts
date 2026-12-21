@@ -71,11 +71,13 @@ describe("deploy", () => {
       [DEPLOY.map((arg) => (arg === "8443" ? "84x" : arg)), "--port 84x isn't a port number"],
       [DEPLOY.map((arg) => (arg === "/data" ? "data" : arg)), "--data data isn't an absolute folder"],
       [DEPLOY.map((arg) => (arg === "/data" ? "/" : arg)), "--data / isn't an absolute folder"],
+      [DEPLOY.map((arg) => (arg === "/data" ? "//" : arg)), "--data // isn't an absolute folder"],
       [DEPLOY.map((arg) => (arg === "OTHER_SECRET" ? "OTHER-SECRET" : arg)), "--secret OTHER-SECRET isn't an environment variable name"],
       [DEPLOY.map((arg) => (arg === "api.example.com" ? "https://api.example.com" : arg)), "isn't a hostname"],
       [[...DEPLOY, "--team", "x"], "unknown flag --team"],
       [[...DEPLOY, "extra"], "unexpected argument extra"],
       [[...DEPLOY, "--secret"], "--secret needs a value"],
+      [[...DEPLOY, "--secret", "--egress", "api.example.com"], "--secret needs a value"],
     ] as const) {
       const ran = await run([...args]);
       expect(ran.code, message).toBe(2);

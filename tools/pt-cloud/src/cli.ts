@@ -113,7 +113,8 @@ function flags(args: string[], single: string[], repeated: string[], optional: s
       throw new Usage(name === undefined ? `unexpected argument ${arg}` : `unknown flag ${arg}`);
     }
     const value = args[++i];
-    if (value === undefined || value === "") throw new Usage(`${arg} needs a value`);
+    // A flag where its value should be is a value forgotten, not one starting "--".
+    if (value === undefined || value === "" || value.startsWith("--")) throw new Usage(`${arg} needs a value`);
     if (repeated.includes(name)) {
       parsed.repeated[name]!.push(value);
     } else if (parsed.single[name] !== undefined) {
@@ -133,7 +134,9 @@ function deployOptions({ single, repeated }: Flags): DeployOptions {
     throw new Usage(`--port ${single.port} isn't a port number`);
   }
   const data = single.data!;
-  if (!data.startsWith("/") || data === "/" || data.split("/").some((part) => part === "." || part === "..")) {
+  const parts = data.split("/");
+  // "//" is the root too.
+  if (!data.startsWith("/") || parts.every((part) => part === "") || parts.some((part) => part === "." || part === "..")) {
     throw new Usage(`--data ${data} isn't an absolute folder other than /`);
   }
   for (const name of repeated.secret!) {
