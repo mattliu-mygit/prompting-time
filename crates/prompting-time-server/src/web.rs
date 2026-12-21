@@ -41,9 +41,13 @@ pub async fn serve(
         .await
 }
 
-/// 200: the server answers only once its host has started.
-async fn health() -> StatusCode {
-    StatusCode::OK
+/// 200 once the host has started, or 503 when it started without its conversations, such as with a
+/// database it couldn't open: a successor answering 503 isn't taken in place of this instance.
+async fn health(State(server): State<Server>) -> StatusCode {
+    match server.host.handler().startup_diagnostic() {
+        None => StatusCode::OK,
+        Some(_) => StatusCode::SERVICE_UNAVAILABLE,
+    }
 }
 
 /// Checks the bearer token before anything else, then upgrades to the client's WebSocket.

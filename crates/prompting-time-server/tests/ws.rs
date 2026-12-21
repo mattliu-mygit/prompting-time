@@ -10,7 +10,7 @@ use prompting_time_api::{
     CreateConversationRequest, Host, HostEvent, HostOptions, InstallPluginRequest,
     ListConversationsRequest, LoadTimelineRequest, MessageRole, PROTOCOL_VERSION,
     PluginActionRequest, PluginActionResult, PluginSource, ProviderId, Request, Response,
-    RoutingProfile, ServerFrame, SubmitMessageRequest, TimelinePage,
+    RoutingProfile, ServerFrame, StartupDiagnostic, SubmitMessageRequest, TimelinePage,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -202,6 +202,28 @@ async fn http_get(address: &str, path: &str) -> String {
     let mut response = String::new();
     stream.read_to_string(&mut response).await.unwrap();
     response
+}
+
+#[tokio::test]
+async fn health_is_503_when_the_host_started_without_its_conversations() {
+    let host = Arc::new(Host::failed(
+        StartupDiagnostic {
+            code: "storage-error",
+            message: "invented failure".to_owned(),
+            action: None,
+        },
+        None,
+    ));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    tokio::spawn(prompting_time_server::serve(
+        listener,
+        host,
+        TOKEN.to_owned(),
+        std::future::pending(),
+    ));
+    let health = http_get(&address, "/health").await;
+    assert!(health.starts_with("HTTP/1.1 503"), "{health}");
 }
 
 #[tokio::test]

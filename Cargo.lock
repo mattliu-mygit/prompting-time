@@ -3500,6 +3500,7 @@ dependencies = [
  "futures-util",
  "prompting-time-api",
  "prompting-time-core",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

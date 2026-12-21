@@ -1,4 +1,4 @@
-# deploy/Dockerfile builds only the server, from the Rust workspace.
+# deploy/Dockerfile builds the server from the Rust workspace, and pt-cloud from the pnpm workspace.
 .git
 .worktrees
 target

@@ -20,13 +20,13 @@ use prompting_time_core::providers::{
     StartSession, TurnRequest, discover_provider,
 };
 use prompting_time_core::router::Router;
-use prompting_time_core::store::Store;
+use prompting_time_core::store::{CheckpointedFile, Store};
 use prompting_time_core::workspace::WorkspaceManager;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{OwnedRwLockWriteGuard, broadcast, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
-use crate::{Handler, ProviderDiagnostic, StartupDiagnostic};
+use crate::{CommandError, Handler, ProviderDiagnostic, StartupDiagnostic, StateError};
 
 const DATABASE_FILE: &str = "prompting-time.sqlite3";
 const PLUGINS_DIR: &str = "plugins";
@@ -78,6 +78,27 @@ pub struct HostOptions {
 pub enum HostEvent {
     Changed(AppInvalidation),
     Lagged,
+}
+
+/// What `Host::hold_writes` returns: until it's dropped, the requests that change a conversation
+/// wait.
+pub struct WriteHold {
+    _changes: OwnedRwLockWriteGuard<()>,
+    core: Option<Arc<PromptingTime>>,
+    database: Option<CheckpointedFile>,
+}
+
+impl WriteHold {
+    /// Checkpoints the database into its file and keeps the file as it is until the hold is
+    /// dropped, so a copy of the data folder taken meanwhile holds the whole database
+    /// (`Store::checkpoint`).
+    pub async fn checkpoint(&mut self) -> Result<(), CommandError> {
+        let core = self.core.as_ref().ok_or(StateError::Unavailable)?;
+        // An earlier checkpoint's read would keep this one from emptying the log.
+        self.database = None;
+        self.database = Some(core.checkpoint_database().await?);
+        Ok(())
+    }
 }
 
 pub struct Host {
@@ -140,6 +161,19 @@ impl Host {
 
     pub fn handler(&self) -> &Handler {
         &self.handler
+    }
+
+    /// Waits for the requests changing conversations that are running to finish, then holds the
+    /// next ones until the returned hold is dropped. Running turns keep going and keep writing to
+    /// the database, which `WriteHold::checkpoint` allows for. Plugins' requests and execution
+    /// settings aren't held: plugins don't run in the cloud instance yet, and execution settings
+    /// live outside the data folder.
+    pub async fn hold_writes(&self) -> WriteHold {
+        WriteHold {
+            _changes: self.handler.hold_changes().await,
+            core: self.handler.core().ok(),
+            database: None,
+        }
     }
 
     /// The host's changes. The first subscriber also gets those since the host started, such as
@@ -1109,6 +1143,59 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_conversation_created_during_a_write_hold_lands_after_its_release() {
+        let temporary = tempdir().unwrap();
+        let host = Arc::new(Host::start(options(temporary.path().to_path_buf())).await);
+        let listed = || async {
+            let page: crate::ConversationPage = host
+                .handler()
+                .handle(
+                    crate::Request::ListConversations(crate::ListConversationsRequest {
+                        cursor: None,
+                        limit: 10,
+                    }),
+                    &|_| {},
+                )
+                .await
+                .unwrap()
+                .try_into()
+                .unwrap();
+            page.items.len()
+        };
+
+        let mut hold = host.hold_writes().await;
+        hold.checkpoint().await.unwrap();
+        let creating = tokio::spawn({
+            let host = Arc::clone(&host);
+            async move {
+                host.handler()
+                    .handle(
+                        crate::Request::CreateConversation(crate::CreateConversationRequest {
+                            title: "held".to_owned(),
+                            objective: String::new(),
+                            constraints: Vec::new(),
+                            workspace: crate::ConversationWorkspaceRequest::Projectless,
+                            routing_profile: crate::RoutingProfile::Balanced,
+                        }),
+                        &|_| {},
+                    )
+                    .await
+                    .map(|_| ())
+            }
+        });
+        // Time enough for an unheld create to land, which would fail the test; a held one passes
+        // however long this takes.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!creating.is_finished());
+        assert_eq!(listed().await, 0, "reads aren't held");
+
+        drop(hold);
+        creating.await.unwrap().unwrap();
+        assert_eq!(listed().await, 1);
         host.shutdown().await;
     }
 

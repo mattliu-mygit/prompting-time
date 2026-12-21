@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -7,15 +7,29 @@ use prompting_time_api::{Host, HostOptions};
 use prompting_time_core::plugins::PluginHostConfig;
 use prompting_time_core::providers::provider_command;
 use prompting_time_server::MIN_TOKEN_LENGTH;
+use prompting_time_server::upkeep::{
+    REPLACE_AFTER, Replaced, Upkeep, listen_for_upgrades, request_upgrade, sandbox_started,
+};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::oneshot;
 
 const USAGE: &str = "usage: prompting-time-server serve --data <dir> --listen <addr>
+       prompting-time-server upgrade --image <ref>
 
-Serves Prompting Time's commands over a WebSocket at /ws, and /health.
-PT_BEARER_TOKEN, from the environment, is the token clients must send, at least 32 characters.";
+serve: serves Prompting Time's commands over a WebSocket at /ws, and /health.
+PT_BEARER_TOKEN, from the environment, is the token clients must send, at least 32 characters.
+In a CoreWeave sandbox started as deploy/Dockerfile sets it up (CW_SANDBOX_ID, PT_CLOUD and
+PT_SANDBOX_ARGS set), it also snapshots <dir> every hour and replaces itself on day 28.
+
+upgrade: asks the server in this sandbox to replace itself with a successor running <ref>, and
+prints the successor's sandbox_id and url.";
 /// The PRD's 5 cloud tasks running at once.
 const MAX_ROOT_RUNS: usize = 5;
+/// Where a server with upkeep listens for `upgrade`: outside the data folder snapshots capture.
+const UPGRADE_SOCKET: &str = "/tmp/prompting-time-server.sock";
+/// How often the upkeep snapshots the data folder.
+const UPKEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -23,6 +37,9 @@ async fn main() -> ExitCode {
     let (data, listen) = match args.as_slice() {
         [serve, rest @ ..] if serve == "serve" => {
             (option(rest, "--data"), option(rest, "--listen"))
+        }
+        [upgrade, rest @ ..] if upgrade == "upgrade" => {
+            return request(option(rest, "--image")).await;
         }
         [help] if help == "--help" || help == "-h" => {
             println!("{USAGE}");
@@ -48,6 +65,13 @@ async fn main() -> ExitCode {
         eprintln!("prompting-time-server: can't create {data}: {error}");
         return ExitCode::FAILURE;
     }
+    let upkeep = match upkeep(Path::new(&data)) {
+        Ok(upkeep) => upkeep,
+        Err(error) => {
+            eprintln!("prompting-time-server: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let listener = match TcpListener::bind(&listen).await {
         Ok(listener) => listener,
         Err(error) => {
@@ -71,7 +95,37 @@ async fn main() -> ExitCode {
             diagnostic.message
         );
     }
-    let served = prompting_time_server::serve(listener, Arc::clone(&host), token, stopped()).await;
+    let (done, replaced) = oneshot::channel();
+    if let Some(upkeep) = upkeep {
+        let upgrades = match listen_for_upgrades(Path::new(UPGRADE_SOCKET)) {
+            Ok(upgrades) => upgrades,
+            Err(error) => {
+                eprintln!("prompting-time-server: can't listen on {UPGRADE_SOCKET}: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let host = Arc::clone(&host);
+        tokio::spawn(async move {
+            let Replaced {
+                successor,
+                hold: _hold,
+            } = upkeep.run(&host, upgrades).await;
+            eprintln!(
+                "prompting-time-server: sandbox {} at {} replaces this one, which stops",
+                successor.sandbox_id, successor.url
+            );
+            let _ = done.send(());
+            // Writes stay held until the process exits; exiting with 0 ends the sandbox.
+            std::future::pending::<()>().await;
+        });
+    }
+    let shutdown = async move {
+        tokio::select! {
+            _ = stopped() => {}
+            Ok(()) = replaced => {}
+        }
+    };
+    let served = prompting_time_server::serve(listener, Arc::clone(&host), token, shutdown).await;
     host.shutdown().await;
     match served {
         Ok(()) => ExitCode::SUCCESS,
@@ -80,6 +134,58 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `upgrade --image <ref>`: asks the server in this sandbox to replace itself.
+async fn request(image: Option<String>) -> ExitCode {
+    let Some(image) = image else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    match request_upgrade(Path::new(UPGRADE_SOCKET), &image).await {
+        Ok(successor) => {
+            println!("{}", serde_json::json!(successor));
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("prompting-time-server: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The upkeep when this server runs in a CoreWeave sandbox as deploy/Dockerfile sets it up:
+/// `CW_SANDBOX_ID` (CoreWeave's), `PT_CLOUD` naming `pt-cloud.mjs`, and `PT_SANDBOX_ARGS` naming
+/// the file of `pt-cloud replace`'s options besides `--from` and `--image`, whitespace-separated
+/// with `#` comment lines. `PT_FORGE_KEY` is the Forge key it uses, and `PT_IMAGE` the image a
+/// day-28 successor runs. None elsewhere, such as on a Mac.
+fn upkeep(data: &Path) -> Result<Option<Upkeep>, String> {
+    let set = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let (Some(sandbox_id), Some(pt_cloud), Some(arguments)) = (
+        set("CW_SANDBOX_ID"),
+        set("PT_CLOUD"),
+        set("PT_SANDBOX_ARGS"),
+    ) else {
+        return Ok(None);
+    };
+    let arguments = std::fs::read_to_string(&arguments)
+        .map_err(|error| format!("can't read PT_SANDBOX_ARGS {arguments}: {error}"))?;
+    Ok(Some(Upkeep {
+        program: "node".into(),
+        args: vec![pt_cloud.into()],
+        forge_key: set("PT_FORGE_KEY"),
+        image: set("PT_IMAGE"),
+        sandbox: arguments
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.starts_with('#'))
+            .flat_map(str::split_whitespace)
+            .map(str::to_owned)
+            .collect(),
+        replace_at: sandbox_started(data, &sandbox_id) + REPLACE_AFTER,
+        sandbox_id,
+        every: UPKEEP_EVERY,
+    }))
 }
 
 /// The value after `name` in `args`.

@@ -62,7 +62,7 @@ pub use frames::{ClientFrame, ServerFrame};
 pub use handler::{
     Handler, ProviderDiagnostic, StartupDiagnostic, StateError, parse_conversation_id,
 };
-pub use host::{AppInvalidation, Host, HostEvent, HostOptions};
+pub use host::{AppInvalidation, Host, HostEvent, HostOptions, WriteHold};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -107,6 +107,25 @@ pub enum Request {
     InstallExecutionProvider(InstallExecutionProviderRequest),
     CheckExecutionProvider(ExecutionProviderRequest),
     SetExecutionProviderKey(SetExecutionProviderKeyRequest),
+}
+
+impl Request {
+    /// Whether the request changes a conversation, which `Host::hold_writes` holds.
+    fn changes_conversations(&self) -> bool {
+        matches!(
+            self,
+            Request::CreateConversation(_)
+                | Request::SubmitMessage(_)
+                | Request::SetThinkingPreference(_)
+                | Request::SetContextBudget(_)
+                | Request::SteerRun(_)
+                | Request::RespondToApproval(_)
+                | Request::InterruptRun(_)
+                | Request::ArchiveConversation(_)
+                | Request::RestoreConversation(_)
+                | Request::RebuildWorktree(_)
+        )
+    }
 }
 
 macro_rules! responses {

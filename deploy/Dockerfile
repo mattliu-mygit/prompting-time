@@ -1,6 +1,6 @@
-# The cloud instance's image: prompting-time-server, Node with eevee's CoreWeave provider, and git,
-# gh, claude and devin for the logins it runs. It holds no secrets: CoreWeave sets them from Forge
-# when it starts the sandbox. Build from the repository root:
+# The cloud instance's image: prompting-time-server, Node with eevee's CoreWeave provider and
+# pt-cloud, and git, gh, claude and devin for the logins it runs. It holds no secrets: CoreWeave
+# sets them from Forge when it starts the sandbox. Build from the repository root:
 #   docker build -f deploy/Dockerfile .
 # deploy/deploy.sh builds it for linux/amd64, which CoreWeave runs, and pushes it. Behind a proxy
 # that re-signs TLS, add `--secret id=build-ca,src=<pem>` (see deploy/build-ca.sh).
@@ -35,6 +35,18 @@ RUN --mount=type=secret,id=build-ca --mount=type=tmpfs,target=/run/build-ca \
  && npm ci --no-audit --no-fund --loglevel=error && npm run --silent build \
  && mkdir -p /out/coreweave && cp -R provider.json bin dist /out/coreweave/
 
+# pt-cloud, which the server runs to snapshot and replace its own sandbox, built from the pnpm
+# workspace with only its own dependencies.
+FROM ${NODE_IMAGE} AS pt-cloud
+COPY deploy/build-ca.sh /usr/local/share/build-ca.sh
+WORKDIR /src
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY tools/pt-cloud tools/pt-cloud
+RUN --mount=type=secret,id=build-ca --mount=type=tmpfs,target=/run/build-ca \
+    . /usr/local/share/build-ca.sh \
+ && npx --yes pnpm@11.19.0 install --frozen-lockfile --filter pt-cloud \
+ && npx --yes pnpm@11.19.0 --dir tools/pt-cloud run build
+
 FROM ${NODE_IMAGE}
 # The CLI versions the Mac runs, so a session moves between the two without a format change.
 ARG GH_VERSION=2.102.0
@@ -58,11 +70,20 @@ RUN --mount=type=secret,id=build-ca --mount=type=tmpfs,target=/run/build-ca \
       "@anthropic-ai/claude-code@${CLAUDE_VERSION}" "devin@${DEVIN_VERSION}" \
  && npm cache clean --force
 COPY --from=provider /out/coreweave /opt/eevee/providers/coreweave
+COPY --from=pt-cloud /src/tools/pt-cloud/dist/pt-cloud.mjs /opt/pt-cloud/pt-cloud.mjs
+COPY deploy/sandbox.args /opt/pt-cloud/sandbox.args
 COPY --from=server /usr/local/bin/prompting-time-server /usr/local/bin/prompting-time-server
 
+# PT_CLOUD and PT_SANDBOX_ARGS turn on the server's hourly snapshots and self-replacement (with
+# CW_SANDBOX_ID, which CoreWeave sets); PT_IMAGE, this image's own reference, which deploy/deploy.sh
+# passes, is what a day-28 successor runs.
+ARG PT_IMAGE=
 # Everything the instance keeps is under /data, the folder CoreWeave's snapshots capture: its
 # database, config and transcripts, and plugins' state.
 ENV EEVEE_PROVIDERS_HOME=/opt/eevee/providers \
-    XDG_STATE_HOME=/data/state
+    XDG_STATE_HOME=/data/state \
+    PT_CLOUD=/opt/pt-cloud/pt-cloud.mjs \
+    PT_SANDBOX_ARGS=/opt/pt-cloud/sandbox.args \
+    PT_IMAGE=${PT_IMAGE}
 EXPOSE 8443
 CMD ["prompting-time-server", "serve", "--data", "/data", "--listen", "0.0.0.0:8443"]

@@ -39,6 +39,8 @@ use crate::thinking::{ThinkingConfiguration, ThinkingDecision, ThinkingError, Th
 
 const MAX_PAGE_SIZE: u32 = 200;
 const MAX_POOL_CONNECTIONS: u32 = 8;
+/// How many times `checkpoint` tries before a busy database fails it.
+const CHECKPOINT_ATTEMPTS: usize = 3;
 const STORE_CHANGE_CHANNEL_CAPACITY: usize = 256;
 const RECOVERY_BATCH_SIZE: i64 = 200;
 pub const MAX_TIMELINE_PREVIEW_BYTES: usize = 1_024;
@@ -175,6 +177,13 @@ pub enum StoreError {
     MessageTooLarge { limit: usize },
     #[error("provider run {0} is no longer owned by this supervisor")]
     DispatchOwnerMismatch(RunId),
+    #[error("the database stayed busy, so it could not be checkpointed")]
+    CheckpointBusy,
+}
+
+/// The database file kept as `Store::checkpoint` left it, until this is dropped.
+pub struct CheckpointedFile {
+    _reading: Transaction<'static, Sqlite>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1098,6 +1107,39 @@ impl Store {
 
     pub async fn close(self) {
         self.pool.close().await;
+    }
+
+    /// Copies the write-ahead log into the database file and empties the log, then keeps the file
+    /// as it is until the returned value is dropped, so a copy of the folder taken meanwhile holds
+    /// the whole database as of the checkpoint. Writers carry on into the log: the value holds a
+    /// read transaction begun while the log was empty, which reads the file alone, and SQLite
+    /// copies nothing into a file such a reader reads. Fails when other connections keep the
+    /// database busy.
+    pub async fn checkpoint(&self) -> Result<CheckpointedFile, StoreError> {
+        let mut log = self
+            .pool
+            .connect_options()
+            .get_filename()
+            .as_os_str()
+            .to_owned();
+        log.push("-wal");
+        for _ in 0..CHECKPOINT_ATTEMPTS {
+            let (busy, _, _): (i64, i64, i64) = sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")
+                .fetch_one(&self.pool)
+                .await?;
+            if busy != 0 {
+                continue;
+            }
+            let mut reading = self.pool.begin().await?;
+            sqlx::query("SELECT count(*) FROM sqlite_master")
+                .fetch_one(&mut *reading)
+                .await?;
+            // Still empty, so no write landed between the checkpoint and the read beginning.
+            if std::fs::metadata(&log).map_or(0, |log| log.len()) == 0 {
+                return Ok(CheckpointedFile { _reading: reading });
+            }
+        }
+        Err(StoreError::CheckpointBusy)
     }
 
     pub async fn create_conversation(
@@ -13975,6 +14017,44 @@ mod tests {
         assert_eq!(root_status, "running");
         assert_eq!(child_status, expected_child_status);
         assert_eq!(event_count, expected_event_count);
+    }
+
+    #[tokio::test]
+    async fn a_checkpointed_database_file_stays_unchanged_while_writes_carry_on() {
+        // 100 pages of 4 KiB in one transaction; 20 of them pass SQLite's automatic checkpoint,
+        // which copies the log into the file once it holds 1,000 pages.
+        const FILL: &str = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100) \
+                            INSERT INTO filler SELECT randomblob(4096) FROM n";
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("store.sqlite3");
+        let store = Store::open(&path).await.unwrap();
+        sqlx::query("CREATE TABLE filler (bytes BLOB)")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        let fill = || async {
+            for _ in 0..20 {
+                sqlx::query(FILL).execute(&store.pool).await.unwrap();
+            }
+        };
+
+        let checkpointed = store.checkpoint().await.unwrap();
+        let file = std::fs::read(&path).unwrap();
+        assert_eq!(
+            std::fs::metadata(folder.path().join("store.sqlite3-wal"))
+                .unwrap()
+                .len(),
+            0
+        );
+        fill().await;
+        assert!(std::fs::read(&path).unwrap() == file, "the file changed");
+
+        drop(checkpointed);
+        fill().await;
+        assert!(
+            std::fs::read(&path).unwrap() != file,
+            "the same writes change the file once it's released"
+        );
     }
 }
 #[cfg(test)]

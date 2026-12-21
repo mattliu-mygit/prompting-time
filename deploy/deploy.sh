@@ -18,21 +18,13 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 image="ghcr.io/mattliu-mygit/prompting-time-server:$version"
 tag=prompting-time
 
-secrets=(PT_BEARER_TOKEN PT_FORGE_KEY SLACK_APP_TOKEN SLACK_BOT_TOKEN SLACK_USER_TOKEN)
-egress=(
-  api.cwsandbox.com
-  api.wandb.ai
-  slack.com
-  wss-primary.slack.com
-  wss-backup.slack.com
-  github.com
-  api.github.com
-  # The AI and Devin hosts are still to be settled: these are the ones eevee lets each CLI reach
-  # (Cli::hosts), and logins may need more.
-  api.anthropic.com
-  api.devin.ai
-  app.devin.ai
-)
+# The sandbox's options besides --image: its tag, port, data folder, secrets and egress.
+sandbox=()
+while read -r line; do
+  [[ -z "$line" || "$line" == \#* ]] && continue
+  read -ra words <<< "$line"
+  sandbox+=("${words[@]}")
+done < "$root/deploy/sandbox.args"
 
 pt_cloud() {
   node "$root/tools/pt-cloud/dist/pt-cloud.mjs" "$@"
@@ -58,7 +50,7 @@ build_ca=$(mktemp)
 trap 'rm -f "$build_ca"' EXIT
 security find-certificate -a -p /Library/Keychains/System.keychain \
   /System/Library/Keychains/SystemRootCertificates.keychain > "$build_ca"
-docker build --platform linux/amd64 --build-arg "EEVEE_REV=$eevee_rev" \
+docker build --platform linux/amd64 --build-arg "EEVEE_REV=$eevee_rev" --build-arg "PT_IMAGE=$image" \
   --secret "id=build-ca,src=$build_ca" -f "$root/deploy/Dockerfile" -t "$image" "$root"
 
 read -r -p "Push $image to ghcr.io? [y/N] " answer
@@ -68,7 +60,4 @@ if [[ "$answer" != "y" && "$answer" != "Y" ]]; then
 fi
 docker push "$image"
 
-arguments=(deploy --image "$image" --tag "$tag" --port 8443 --data /data)
-for secret in "${secrets[@]}"; do arguments+=(--secret "$secret"); done
-for host in "${egress[@]}"; do arguments+=(--egress "$host"); done
-pt_cloud "${arguments[@]}"
+pt_cloud deploy --image "$image" "${sandbox[@]}"

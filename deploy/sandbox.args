@@ -1,0 +1,24 @@
+# The sandbox the cloud instance runs in: pt-cloud deploy's and replace's options besides --image
+# (and replace's --from). deploy/deploy.sh reads it on the Mac, and prompting-time-server's upkeep
+# reads it inside the image (deploy/Dockerfile). Whitespace-separated; lines starting with # are
+# comments.
+--tag prompting-time
+--port 8443
+--data /data
+--secret PT_BEARER_TOKEN
+--secret PT_FORGE_KEY
+--secret SLACK_APP_TOKEN
+--secret SLACK_BOT_TOKEN
+--secret SLACK_USER_TOKEN
+--egress api.cwsandbox.com
+--egress api.wandb.ai
+--egress slack.com
+--egress wss-primary.slack.com
+--egress wss-backup.slack.com
+--egress github.com
+--egress api.github.com
+# The AI and Devin hosts are still to be settled: these are the ones eevee lets each CLI reach
+# (Cli::hosts), and logins may need more.
+--egress api.anthropic.com
+--egress api.devin.ai
+--egress app.devin.ai

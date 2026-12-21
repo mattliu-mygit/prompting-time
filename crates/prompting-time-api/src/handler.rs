@@ -4,6 +4,7 @@ use prompting_time_core::app::PromptingTime;
 use prompting_time_core::execution::{Execution, ExecutionProduct};
 use prompting_time_core::plugins::PluginHost;
 use prompting_time_core::providers::ProviderCapabilities;
+use tokio::sync::{OwnedRwLockWriteGuard, RwLock};
 
 use super::*;
 
@@ -44,6 +45,8 @@ pub struct Handler {
     /// Where agent work runs; the environment variable at fault when eevee's paths can't be
     /// found, such as HOME when it isn't absolute.
     execution: Result<Execution, &'static str>,
+    /// Read by each request that changes a conversation while it runs; `Host::hold_writes` writes.
+    changes: Arc<RwLock<()>>,
 }
 
 impl Handler {
@@ -60,6 +63,7 @@ impl Handler {
             startup_diagnostic,
             plugins,
             execution,
+            changes: Arc::default(),
         }
     }
 
@@ -96,12 +100,23 @@ impl Handler {
         self.startup_diagnostic.as_ref()
     }
 
+    /// Waits for the requests changing conversations to finish, then holds the next ones until the
+    /// guard is dropped.
+    pub(crate) async fn hold_changes(&self) -> OwnedRwLockWriteGuard<()> {
+        Arc::clone(&self.changes).write_owned().await
+    }
+
     /// `progress` gets each line a plugin action reports; other requests never call it.
     pub async fn handle(
         &self,
         request: Request,
         progress: &(dyn Fn(String) + Sync),
     ) -> Result<Response, CommandError> {
+        let _changing = if request.changes_conversations() {
+            Some(self.changes.read().await)
+        } else {
+            None
+        };
         Ok(match request {
             Request::Bootstrap => Response::Bootstrap(BootstrapSnapshot {
                 providers: self.providers.iter().map(Into::into).collect(),

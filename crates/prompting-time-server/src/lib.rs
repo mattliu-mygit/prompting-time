@@ -3,6 +3,7 @@
 
 mod auth;
 mod client;
+pub mod upkeep;
 mod web;
 
 pub use auth::MIN_TOKEN_LENGTH;

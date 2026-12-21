@@ -31,7 +31,7 @@ use crate::runtime::{
     RuntimeError,
 };
 use crate::store::{
-    ApprovalPage, ArchivedConversation, ConversationBinding, ConversationPath,
+    ApprovalPage, ArchivedConversation, CheckpointedFile, ConversationBinding, ConversationPath,
     ConversationSettings, EventDetail, MAX_CANONICAL_MESSAGE_BYTES, NewSubmission, Page,
     ProviderEventRecord, SidebarDetails, Store, StoreChange, StoreError, TimelineRecord,
     validate_conversation_settings,
@@ -1290,6 +1290,12 @@ impl PromptingTime {
 
     pub async fn force_shutdown(&self) -> Result<(), AppError> {
         self.supervisor.force_shutdown().await.map_err(Into::into)
+    }
+
+    /// The database checkpointed into its file, which stays as it is until the value is dropped
+    /// (`Store::checkpoint`).
+    pub async fn checkpoint_database(&self) -> Result<CheckpointedFile, AppError> {
+        self.store.checkpoint().await.map_err(Into::into)
     }
 
     pub fn subscribe_changes(&self) -> tokio::sync::broadcast::Receiver<StoreChange> {
