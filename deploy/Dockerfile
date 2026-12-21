@@ -1,0 +1,68 @@
+# The cloud instance's image: prompting-time-server, Node with eevee's CoreWeave provider, and git,
+# gh, claude and devin for the logins it runs. It holds no secrets: CoreWeave sets them from Forge
+# when it starts the sandbox. Build from the repository root:
+#   docker build -f deploy/Dockerfile .
+# deploy/deploy.sh builds it for linux/amd64, which CoreWeave runs, and pushes it. Behind a proxy
+# that re-signs TLS, add `--secret id=build-ca,src=<pem>` (see deploy/build-ca.sh).
+
+# The Rust toolchain rust-toolchain.toml names, on the Debian release the runtime image uses.
+ARG RUST_IMAGE=rust:1.98.1-trixie
+ARG NODE_IMAGE=node:24.12.0-trixie-slim
+
+FROM ${RUST_IMAGE} AS server
+COPY deploy/build-ca.sh /usr/local/share/build-ca.sh
+WORKDIR /src
+COPY . .
+RUN --mount=type=secret,id=build-ca --mount=type=tmpfs,target=/run/build-ca \
+    . /usr/local/share/build-ca.sh \
+ && cargo build --release --locked -p prompting-time-server \
+ && cp target/release/prompting-time-server /usr/local/bin/
+
+# eevee's CoreWeave provider at the rev crates/prompting-time-core/Cargo.toml pins, laid out as
+# its release archive is: provider.json, bin/ and dist/.
+FROM ${NODE_IMAGE} AS provider
+ARG EEVEE_REV=e59413f7c4df85ad7634608a454882906750a7b6
+COPY deploy/build-ca.sh /usr/local/share/build-ca.sh
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git \
+ && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=secret,id=build-ca --mount=type=tmpfs,target=/run/build-ca \
+    . /usr/local/share/build-ca.sh \
+ && git clone --filter=blob:none https://github.com/mattliu-mygit/rust-eevee /eevee \
+ && git -C /eevee checkout --quiet "$EEVEE_REV"
+WORKDIR /eevee/providers/coreweave
+RUN --mount=type=secret,id=build-ca --mount=type=tmpfs,target=/run/build-ca \
+    . /usr/local/share/build-ca.sh \
+ && npm ci --no-audit --no-fund --loglevel=error && npm run --silent build \
+ && mkdir -p /out/coreweave && cp -R provider.json bin dist /out/coreweave/
+
+FROM ${NODE_IMAGE}
+# The CLI versions the Mac runs, so a session moves between the two without a format change.
+ARG GH_VERSION=2.102.0
+ARG CLAUDE_VERSION=2.1.314
+ARG DEVIN_VERSION=3000.11.234
+ARG TARGETARCH
+COPY deploy/build-ca.sh /usr/local/share/build-ca.sh
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl git procps tar \
+ && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=secret,id=build-ca --mount=type=tmpfs,target=/run/build-ca \
+    . /usr/local/share/build-ca.sh \
+ && arch="${TARGETARCH:-$(dpkg --print-architecture)}" \
+ && curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${arch}.tar.gz" \
+    | tar -xz -C /tmp \
+ && mv "/tmp/gh_${GH_VERSION}_linux_${arch}/bin/gh" /usr/local/bin/gh \
+ && rm -rf "/tmp/gh_${GH_VERSION}_linux_${arch}"
+RUN --mount=type=secret,id=build-ca --mount=type=tmpfs,target=/run/build-ca \
+    . /usr/local/share/build-ca.sh \
+ && npm install -g --no-audit --no-fund --loglevel=error \
+      "@anthropic-ai/claude-code@${CLAUDE_VERSION}" "devin@${DEVIN_VERSION}" \
+ && npm cache clean --force
+COPY --from=provider /out/coreweave /opt/eevee/providers/coreweave
+COPY --from=server /usr/local/bin/prompting-time-server /usr/local/bin/prompting-time-server
+
+# Everything the instance keeps is under /data, the folder CoreWeave's snapshots capture: its
+# database, config and transcripts, and plugins' state.
+ENV EEVEE_PROVIDERS_HOME=/opt/eevee/providers \
+    XDG_STATE_HOME=/data/state
+EXPOSE 8443
+CMD ["prompting-time-server", "serve", "--data", "/data", "--listen", "0.0.0.0:8443"]

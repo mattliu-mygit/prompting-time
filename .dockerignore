@@ -1,0 +1,10 @@
+# deploy/Dockerfile builds only the server, from the Rust workspace.
+.git
+.worktrees
+target
+src-tauri/target
+node_modules
+**/node_modules
+dist
+**/dist
+.agents
