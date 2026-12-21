@@ -6,13 +6,14 @@ use std::time::Duration;
 use prompting_time_api::{Host, HostOptions};
 use prompting_time_core::plugins::PluginHostConfig;
 use prompting_time_core::providers::provider_command;
+use prompting_time_server::MIN_TOKEN_LENGTH;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
 const USAGE: &str = "usage: prompting-time-server serve --data <dir> --listen <addr>
 
 Serves Prompting Time's commands over a WebSocket at /ws, and /health.
-PT_BEARER_TOKEN, from the environment, is the token clients must send.";
+PT_BEARER_TOKEN, from the environment, is the token clients must send, at least 32 characters.";
 /// The PRD's 5 cloud tasks running at once.
 const MAX_ROOT_RUNS: usize = 5;
 
@@ -35,9 +36,12 @@ async fn main() -> ExitCode {
     };
     let Some(token) = std::env::var("PT_BEARER_TOKEN")
         .ok()
-        .filter(|token| !token.is_empty())
+        .filter(|token| token.len() >= MIN_TOKEN_LENGTH)
     else {
-        eprintln!("prompting-time-server: set PT_BEARER_TOKEN to the token clients must send");
+        eprintln!(
+            "prompting-time-server: set PT_BEARER_TOKEN to the token clients must send, at least \
+             {MIN_TOKEN_LENGTH} characters"
+        );
         return ExitCode::from(2);
     };
     if let Err(error) = std::fs::create_dir_all(&data) {

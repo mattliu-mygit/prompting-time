@@ -5,4 +5,5 @@ mod auth;
 mod client;
 mod web;
 
+pub use auth::MIN_TOKEN_LENGTH;
 pub use web::serve;

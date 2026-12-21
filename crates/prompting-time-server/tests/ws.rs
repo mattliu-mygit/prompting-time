@@ -171,7 +171,7 @@ fn status(error: tungstenite::Error) -> u16 {
 }
 
 #[tokio::test]
-async fn a_missing_or_wrong_token_is_refused_and_the_sixth_failure_rate_limited() {
+async fn a_missing_or_wrong_token_is_refused_and_the_right_one_gets_in_after_five_failures() {
     let server = Server::start().await;
     let health = http_get(&server.address, "/health").await;
     assert!(health.starts_with("HTTP/1.1 200"), "{health}");
@@ -181,11 +181,10 @@ async fn a_missing_or_wrong_token_is_refused_and_the_sixth_failure_rate_limited(
         let refused = server.connect(Some("invented-wrong-token")).await;
         assert_eq!(status(refused.err().unwrap()), 401);
     }
-    // Five failures from this address: even the right token now gets 429.
-    assert_eq!(
-        status(server.connect(Some(TOKEN)).await.err().unwrap()),
-        429
-    );
+    let limited = server.connect(Some("invented-wrong-token")).await;
+    assert_eq!(status(limited.err().unwrap()), 429);
+    // Every client may come through one edge address, so failures never lock the right token out.
+    assert!(server.connect(Some(TOKEN)).await.is_ok());
     server.host.shutdown().await;
 }
 

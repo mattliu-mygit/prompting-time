@@ -1,10 +1,9 @@
 use std::future::Future;
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
-use axum::extract::{ConnectInfo, State, WebSocketUpgrade};
+use axum::extract::{State, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -37,12 +36,9 @@ pub async fn serve(
         .route("/health", get(health))
         .route("/ws", get(connect))
         .with_state(server);
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown)
-    .await
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown)
+        .await
 }
 
 /// 200: the server answers only once its host has started.
@@ -53,11 +49,10 @@ async fn health() -> StatusCode {
 /// Checks the bearer token before anything else, then upgrades to the client's WebSocket.
 async fn connect(
     State(server): State<Server>,
-    ConnectInfo(address): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
-    if let Err(status) = server.auth.check(address.ip(), &headers) {
+    if let Err(status) = server.auth.check(&headers) {
         return status.into_response();
     }
     match upgrade {
