@@ -1,0 +1,386 @@
+//! "sign in to <cli>" and the daily check, against the stand-in Slack, stand-in login CLIs that
+//! print a link, read what Matt pastes and leave a credential, and a stand-in for W&B's GraphQL API
+//! that records each secret saved. Nothing reaches Slack, W&B, or a real CLI's login. Every ID,
+//! token and key here is invented.
+
+mod support;
+
+use std::fs;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use axum::Router;
+use axum::extract::State;
+use axum::http::HeaderMap;
+use axum::routing::post;
+use axum::{Json, extract};
+use prompting_time_server::logins::Logins;
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+
+use support::*;
+
+const FORGE_KEY: &str = "invented-forge-key";
+/// `api:invented-forge-key`, as HTTP basic authentication sends it.
+const FORGE_AUTH: &str = "Basic YXBpOmludmVudGVkLWZvcmdlLWtleQ==";
+/// The stand-in `claude`'s turn: it answers INVENTED-ANSWER.
+const ANSWERS: &str = "assistant([{'type':'text','text':'INVENTED-ANSWER'}])\nresult()";
+const DAY: u64 = 24 * 60 * 60;
+
+/// Each GraphQL request's authorization and body.
+type Calls = Arc<Mutex<Vec<(String, Value)>>>;
+
+/// A stand-in for W&B's GraphQL API that records each request.
+struct Forge {
+    url: String,
+    calls: Calls,
+}
+
+impl Forge {
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/graphql", listener.local_addr().unwrap());
+        let calls = Arc::default();
+        let app = Router::new()
+            .route("/graphql", post(graphql))
+            .with_state(Arc::clone(&calls));
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        Self { url, calls }
+    }
+
+    fn calls(&self) -> Vec<(String, Value)> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+async fn graphql(
+    State(calls): State<Calls>,
+    headers: HeaderMap,
+    extract::Json(body): extract::Json<Value>,
+) -> Json<Value> {
+    let auth = headers["authorization"].to_str().unwrap().to_owned();
+    calls.lock().unwrap().push((auth, body));
+    Json(json!({ "data": { "upsertUserSecret": { "clientMutationId": null } } }))
+}
+
+/// The stand-in login CLIs, each recording its home in `<folder>/<name>-home`. `claude` refuses
+/// to run without a terminal, as Claude's does.
+fn login_stand_ins(folder: &Path) -> [(&'static str, String); 3] {
+    let folder = folder.display();
+    [
+        (
+            "claude",
+            format!(
+                r#"#!/bin/sh
+echo "$HOME" > '{folder}/claude-home'
+[ "$*" = setup-token ] || exit 2
+[ -t 0 ] || {{ echo 'Raw mode is not supported'; exit 1; }}
+printf '\033[1mBrowser did not open? Use the url below to sign in:\033[22m\n\nhttps://claude.example/oauth/authorize?code=true&state=INVENTED\n\nPaste code here if prompted > '
+read -r code
+[ "$code" = 'INVENTED&CODE#STATE' ] || {{ echo 'Invalid code'; exit 1; }}
+printf '\nYour OAuth token (valid for 1 year):\n\nsk-ant-oat01-INVENTED\n\nStore this token securely.\n'
+"#
+            ),
+        ),
+        (
+            "devin",
+            format!(
+                r#"#!/bin/sh
+echo "$HOME" > '{folder}/devin-home'
+[ "$*" = 'auth login --force-manual-token-flow' ] || exit 2
+printf 'Open this link to sign in:\nhttps://app.devin.example/cli-auth?invented=1\nPaste your token: '
+read -r token
+mkdir -p "$XDG_DATA_HOME/devin"
+printf 'api_key = "%s"\n' "$token" > "$XDG_DATA_HOME/devin/credentials.toml"
+echo 'Logged in.'
+"#
+            ),
+        ),
+        (
+            "gh",
+            format!(
+                r#"#!/bin/sh
+echo "$HOME" > '{folder}/gh-home'
+case "$*" in
+'auth login --web --hostname github.com --git-protocol https --insecure-storage')
+    echo '! First copy your one-time code: ABCD-1234' >&2
+    echo 'Open this URL to continue in your web browser: https://github.example/login/device' >&2
+    mkdir -p "$XDG_CONFIG_HOME/gh"
+    echo 'oauth_token: gho_INVENTED' > "$XDG_CONFIG_HOME/gh/hosts.yml"
+    echo 'Logged in as invented-user' >&2 ;;
+'auth token --hostname github.com')
+    sed -n 's/^oauth_token: //p' "$XDG_CONFIG_HOME/gh/hosts.yml" ;;
+*) exit 2 ;;
+esac
+"#
+            ),
+        ),
+    ]
+}
+
+/// The bot with the stand-in login CLIs and GraphQL API, giving a sign-in `timeout`.
+async fn bot_with_logins(timeout: Duration) -> (Bot, Forge) {
+    let (folder, host) = Bot::host(ANSWERS).await;
+    let clis = folder.path().join("login-clis");
+    for (name, body) in login_stand_ins(folder.path()) {
+        executable(&clis.join(name), &body);
+    }
+    let forge = Forge::start().await;
+    let logins = Logins {
+        graphql_url: forge.url.clone(),
+        forge_key: FORGE_KEY.to_owned(),
+        cli_dir: Some(clis),
+        timeout,
+    };
+    (Bot::start_with((folder, host), Some(logins)).await, forge)
+}
+
+fn texts(posts: &[Value]) -> Vec<String> {
+    let texts = posts.iter().map(|post| post["text"].as_str().unwrap());
+    texts.map(str::to_owned).collect()
+}
+
+/// Every file under `folder`, as bytes.
+fn files(folder: &Path) -> Vec<Vec<u8>> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(self::files(&path));
+        } else {
+            files.push(fs::read(&path).unwrap());
+        }
+    }
+    files
+}
+
+/// Matt sends "sign in to `cli`", pastes `paste` back when given, and the bot saves `value` as
+/// `secret`, posting `prompt` and then its success in the thread, and nothing else; the value
+/// appears in no message, the data folder, or anything but the one GraphQL call, and the login's
+/// home is gone.
+async fn signs_in(cli: &str, paste: Option<&str>, prompt: &str, secret: &str, value: &str) {
+    let (bot, forge) = bot_with_logins(WAIT).await;
+    let slack = &bot.slack_stand_in;
+    let thread = slack.message(MATT, &format!("sign in to {cli}"), None);
+    let in_thread = |count| {
+        let thread = thread.clone();
+        move |seen: &Seen| {
+            let posts = seen.posts.iter();
+            posts
+                .filter(|post| post["thread_ts"] == thread.as_str())
+                .count()
+                >= count
+        }
+    };
+    slack.until("the link", in_thread(1)).await;
+    if let Some(paste) = paste {
+        slack.message(MATT, paste, Some(&thread));
+    }
+    slack.until("how it ended", in_thread(2)).await;
+    let title = match cli {
+        "claude" => "Claude",
+        "devin" => "Devin",
+        _ => "GitHub",
+    };
+    assert_eq!(
+        texts(&slack.posts_in(&thread)),
+        [
+            prompt.to_owned(),
+            format!("Signed in to {title}, and saved as your personal Forge secret {secret}.")
+        ]
+    );
+
+    let calls = forge.calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    let (auth, body) = &calls[0];
+    assert_eq!(auth, FORGE_AUTH);
+    assert!(
+        body["query"]
+            .as_str()
+            .unwrap()
+            .contains("upsertUserSecret(input: $input)")
+    );
+    assert_eq!(
+        body["variables"],
+        json!({ "input": { "secretName": secret, "secretValue": value } })
+    );
+
+    let seen = slack.seen.borrow();
+    for message in seen.posts.iter().chain(&seen.updates) {
+        assert!(!message.to_string().contains(value), "{message}");
+    }
+    drop(seen);
+    let store = bot.host.handler().core().unwrap().store().clone();
+    let saved = store.saved_logins().await.unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].cli, cli);
+    bot.host.shutdown().await;
+    for file in files(&bot.path("data")) {
+        let file = String::from_utf8_lossy(&file);
+        assert!(!file.contains(value), "the data folder holds the login");
+    }
+    let home = fs::read_to_string(bot.path(&format!("{}-home", stand_in_name(cli)))).unwrap();
+    assert!(!Path::new(home.trim()).exists(), "{home} is still there");
+}
+
+fn stand_in_name(cli: &str) -> &str {
+    if cli == "github" { "gh" } else { cli }
+}
+
+#[tokio::test]
+async fn signing_in_to_claude_relays_its_link_passes_the_pasted_code_and_saves_the_token() {
+    signs_in(
+        "claude",
+        // As Slack sends `INVENTED&CODE#STATE` pasted as code.
+        Some("`INVENTED&amp;CODE#STATE`"),
+        "Sign in to Claude at <https://claude.example/oauth/authorize?code=true&amp;state=INVENTED>, \
+         then paste what the page shows here, in this thread.",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "sk-ant-oat01-INVENTED",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn signing_in_to_devin_saves_the_credentials_file_it_writes() {
+    signs_in(
+        "devin",
+        Some("INVENTED-DEVIN-TOKEN"),
+        "Sign in to Devin at <https://app.devin.example/cli-auth?invented=1>, then paste what the \
+         page shows here, in this thread.",
+        "DEVIN_CREDS",
+        "api_key = \"INVENTED-DEVIN-TOKEN\"\n",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn signing_in_to_github_relays_the_device_code_and_saves_gh_auth_token() {
+    signs_in(
+        "github",
+        None,
+        "Sign in to GitHub at <https://github.example/login/device> with the code ABCD-1234. I'll \
+         save the login once it's done.",
+        "GH_TOKEN",
+        "gho_INVENTED",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_abandoned_sign_in_stops_at_its_limit_and_removes_its_home() {
+    let (bot, forge) = bot_with_logins(Duration::from_secs(2)).await;
+    let slack = &bot.slack_stand_in;
+    let thread = slack.message(MATT, "sign in to claude", None);
+    slack
+        .until("the sign-in to stop", |seen| {
+            seen.posts.iter().any(|post| {
+                post["thread_ts"] == thread.as_str()
+                    && post["text"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("The sign-in to Claude stopped after")
+            })
+        })
+        .await;
+    let home = fs::read_to_string(bot.path("claude-home")).unwrap();
+    assert!(!Path::new(home.trim()).exists(), "{home} is still there");
+    assert!(forge.calls().is_empty());
+
+    slack.message(MATT, "INVENTED&amp;CODE#STATE", Some(&thread));
+    slack.status().await;
+    let posts = texts(&slack.posts_in(&thread));
+    assert_eq!(
+        posts.last().unwrap(),
+        "Couldn't do that: that sign-in has ended; send \"sign in to claude\" to start another"
+    );
+    bot.host.shutdown().await;
+}
+
+/// The bot on a host whose store says Claude's login was saved `claude_age` ago and GitHub's 400
+/// days ago, which has no known end.
+async fn bot_with_saved_logins(claude_age: Duration) -> Bot {
+    let (folder, host) = Bot::host(ANSWERS).await;
+    let store = host.handler().core().unwrap().store().clone();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let saved = |age: Duration| (now - age).as_secs() as i64;
+    store.save_login("claude", saved(claude_age)).await.unwrap();
+    store
+        .save_login("github", saved(Duration::from_secs(400 * DAY)))
+        .await
+        .unwrap();
+    Bot::start_with((folder, host), None).await
+}
+
+/// Reconnects the bot, which checks the logins again, and waits until it's handled a "status".
+async fn reconnect(bot: &Bot) {
+    bot.slack.close().await;
+    bot.slack.reopen();
+    let slack = &bot.slack_stand_in;
+    slack
+        .until("a second socket", |seen| seen.sockets_opened == 2)
+        .await;
+    slack.status().await;
+}
+
+fn top_level(slack: &StandIn) -> Vec<String> {
+    let seen = slack.seen.borrow();
+    let posts = seen.posts.iter().filter(|post| post["thread_ts"].is_null());
+    texts(&posts.cloned().collect::<Vec<_>>())
+}
+
+#[tokio::test]
+async fn an_ended_login_refuses_its_agents_turns_and_dms_matt_once() {
+    let bot = bot_with_saved_logins(Duration::from_secs(366 * DAY)).await;
+    let slack = &bot.slack_stand_in;
+    let ended = "Claude's login has ended, so cloud tasks can't start Claude turns. Send \
+                 \"sign in to claude\" to sign in again.";
+    slack
+        .until("the DM", |seen| {
+            seen.posts.iter().any(|post| post["text"] == ended)
+        })
+        .await;
+
+    let thread = slack.message(MATT, "Invented task", None);
+    let refused = "Couldn't do that: Sign in to claude, then try again.";
+    slack
+        .until("the refusal", |seen| {
+            seen.posts
+                .iter()
+                .any(|post| post["thread_ts"] == thread.as_str() && post["text"] == refused)
+        })
+        .await;
+
+    reconnect(&bot).await;
+    let dms = top_level(slack);
+    assert_eq!(dms.iter().filter(|dm| *dm == ended).count(), 1, "{dms:?}");
+    assert!(!dms.iter().any(|dm| dm.contains("GitHub")), "{dms:?}");
+    bot.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_login_ending_within_a_week_is_dmed_once_and_its_agent_keeps_working() {
+    let bot = bot_with_saved_logins(Duration::from_secs(360 * DAY)).await;
+    let slack = &bot.slack_stand_in;
+    let ending = "Claude's login ends in 5 days. Send \"sign in to claude\" to renew it.";
+    slack
+        .until("the DM", |seen| {
+            seen.posts.iter().any(|post| post["text"] == ending)
+        })
+        .await;
+
+    let thread = slack.message(MATT, "Invented task", None);
+    slack
+        .until("the answer", |seen| {
+            seen.posts.iter().any(|post| {
+                post["thread_ts"] == thread.as_str() && post["text"] == "Finished:\nINVENTED-ANSWER"
+            })
+        })
+        .await;
+
+    reconnect(&bot).await;
+    let dms = top_level(slack);
+    assert_eq!(dms.iter().filter(|dm| *dm == ending).count(), 1, "{dms:?}");
+    bot.host.shutdown().await;
+}

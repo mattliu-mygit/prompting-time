@@ -2,6 +2,10 @@
 //! the thread under that message: the bot keeps the task's status in its first reply, and pings
 //! him only with a question or approval to answer, and with the result. Slack reaches the instance
 //! over Socket Mode, so the instance needs no public address. Only Matt's messages and taps count.
+//!
+//! "sign in to <cli>" signs an agent in instead (`crate::logins`), in a thread of its own under the
+//! message: the bot posts the login's link there and passes Matt's reply in it to the login. Once
+//! a day, and each time it connects, it DMs Matt about a login that's ending or has ended.
 
 mod api;
 mod render;
@@ -10,6 +14,7 @@ mod threads;
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use prompting_time_api::{
     AppInvalidation, ApprovalDetailSnapshot, ApprovalQuestionPage, ApprovalStatus,
@@ -21,11 +26,14 @@ use prompting_time_api::{
     SteerRunRequest, SubmissionSnapshot, SubmitMessageRequest, TimelineItem, TimelinePage,
     TimelinePresentation, parse_conversation_id,
 };
+use prompting_time_core::app::PromptingTime;
 use prompting_time_core::domain::ConversationId;
 use prompting_time_core::store::{SlackThread, Store};
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::time::{Instant, timeout};
 
+use crate::logins::{self, Cli, Login, Logins};
 use api::{Api, Message};
 use render::Answer;
 use socket::{Incoming, Session};
@@ -49,6 +57,8 @@ pub struct SlackConfig {
     pub bot_token: String,
     /// Matt's user token (`xoxp-`), which says who Matt is.
     pub user_token: String,
+    /// Where "sign in to <cli>" saves logins; None refuses it.
+    pub logins: Option<Logins>,
 }
 
 impl SlackConfig {
@@ -61,6 +71,7 @@ impl SlackConfig {
             app_token: set("SLACK_APP_TOKEN")?,
             bot_token: set("SLACK_BOT_TOKEN")?,
             user_token: set("SLACK_USER_TOKEN")?,
+            logins: Logins::from_environment(),
         })
     }
 }
@@ -88,6 +99,13 @@ impl Slack {
             Ok(None) => threads::now_ts(),
             Err(error) => return Err(format!("can't read the Slack threads: {error}")),
         };
+        // A login past its end refuses its agent's turns from the start; Matt hears once the
+        // socket is open.
+        if let Ok(core) = host.handler().core()
+            && let Err(error) = logins::check(&core, SystemTime::now()).await
+        {
+            eprintln!("prompting-time-server: {error}");
+        }
         let mut bot = Bot {
             events: host.subscribe(),
             host,
@@ -96,6 +114,8 @@ impl Slack {
             session: None,
             last_handled,
             shown: HashMap::new(),
+            logins: config.logins.map(Arc::new),
+            sign_ins: HashMap::new(),
         };
         bot.remember_shown().await;
         let (open, open_now) = watch::channel(true);
@@ -150,15 +170,22 @@ struct Bot {
     /// The newest of Matt's messages handled, as the store keeps it.
     last_handled: String,
     shown: HashMap<ConversationId, Shown>,
+    logins: Option<Arc<Logins>>,
+    /// Each sign-in's thread, the CLI it signs in, and where Matt's replies in it go.
+    sign_ins: HashMap<String, (Cli, mpsc::UnboundedSender<String>)>,
 }
 
 impl Bot {
     async fn run(mut self, mut incoming: mpsc::UnboundedReceiver<Incoming>) {
+        let mut checks =
+            tokio::time::interval_at(Instant::now() + logins::CHECK_EVERY, logins::CHECK_EVERY);
         loop {
             tokio::select! {
+                _ = checks.tick() => self.check_logins().await,
                 received = incoming.recv() => match received {
                     Some(Incoming::Connected(session)) => {
                         self.session = Some(session);
+                        self.check_logins().await;
                         self.catch_up().await;
                         self.refresh_all().await;
                     }
@@ -237,6 +264,8 @@ impl Bot {
             self.reply(&thread_ts, &message).await
         } else if is_word(&message.text, "status") {
             self.status().await
+        } else if let Some(requested) = Cli::requested(&message.text) {
+            self.sign_in(requested, &message)
         } else {
             self.start_task(&message).await
         };
@@ -308,6 +337,17 @@ impl Bot {
     /// A reply in a task's thread goes to its agent, as the app's composer sends it: it steers a
     /// running turn the provider can steer, and starts a new turn otherwise. "stop" interrupts.
     async fn reply(&mut self, thread_ts: &str, message: &Message) -> Result<(), String> {
+        if let Some((cli, replies)) = self.sign_ins.get(thread_ts) {
+            if replies.send(message.text.clone()).is_ok() {
+                return Ok(());
+            }
+            let cli = *cli;
+            self.sign_ins.remove(thread_ts);
+            return Err(format!(
+                "that sign-in has ended; send \"sign in to {}\" to start another",
+                cli.name()
+            ));
+        }
         let Some(thread) = self.store.slack_thread(thread_ts).await.map_err(text)? else {
             // A thread with no task, such as one under "status".
             return Ok(());
@@ -341,6 +381,61 @@ impl Bot {
             return self.call::<()>(Request::SteerRun(request)).await;
         }
         self.submit(thread.conversation_id, message).await
+    }
+
+    /// "sign in to <cli>" runs the CLI's login, with the thread under the message for its link and
+    /// Matt's reply.
+    fn sign_in(&mut self, requested: Result<Cli, String>, message: &Message) -> Result<(), String> {
+        let cli = requested
+            .map_err(|name| format!("I can sign in to claude, devin or github, not {name}"))?;
+        let logins = self
+            .logins
+            .clone()
+            .ok_or("signing in needs PT_FORGE_KEY, the Forge key the instance saves logins with")?;
+        let core = self
+            .host
+            .handler()
+            .core()
+            .map_err(|_| "conversations are unavailable".to_owned())?;
+        self.sign_ins.retain(|_, (_, replies)| !replies.is_closed());
+        let (replies, received) = mpsc::unbounded_channel();
+        self.sign_ins.insert(message.ts.clone(), (cli, replies));
+        let thread = Thread {
+            api: self.api.clone(),
+            channel: self.session().channel.clone(),
+            ts: message.ts.clone(),
+        };
+        tokio::spawn(run_sign_in(thread, cli, logins, core, received));
+        Ok(())
+    }
+
+    /// Checks the saved logins, and DMs Matt what he hasn't heard about one ending or ended. A DM
+    /// that fails to post is tried again at the next check.
+    async fn check_logins(&self) {
+        let (Some(session), Ok(core)) = (&self.session, self.host.handler().core()) else {
+            return;
+        };
+        let notices = match logins::check(&core, SystemTime::now()).await {
+            Ok(notices) => notices,
+            Err(error) => {
+                eprintln!("prompting-time-server: {error}");
+                return;
+            }
+        };
+        for notice in notices {
+            let text = render::login_notice(&notice);
+            let told = match self
+                .api
+                .post_message(&session.channel, None, &text, None)
+                .await
+            {
+                Ok(_) => logins::told(&core, &notice).await,
+                Err(error) => Err(format!("Slack: can't tell Matt about a login: {error}")),
+            };
+            if let Err(error) = told {
+                eprintln!("prompting-time-server: {error}");
+            }
+        }
     }
 
     async fn can_steer(&self, provider: Option<ProviderId>) -> Result<bool, String> {
@@ -612,6 +707,56 @@ impl Bot {
         self.session
             .as_ref()
             .expect("messages arrive only after the socket connected")
+    }
+}
+
+/// A sign-in's thread.
+struct Thread {
+    api: Api,
+    channel: String,
+    ts: String,
+}
+
+impl Thread {
+    async fn post(&self, text: &str) -> Result<(), String> {
+        self.api
+            .post_message(&self.channel, Some(&self.ts), text, None)
+            .await
+            .map(drop)
+    }
+}
+
+/// One sign-in, in its thread: posts the login's link, passes Matt's reply on, saves the login,
+/// and says how it ended. The login's temporary home goes however it ends, a timeout included.
+async fn run_sign_in(
+    thread: Thread,
+    cli: Cli,
+    logins: Arc<Logins>,
+    core: Arc<PromptingTime>,
+    mut replies: mpsc::UnboundedReceiver<String>,
+) {
+    let signed_in = timeout(logins.timeout, async {
+        let mut login = Login::start(cli, &logins)?;
+        let prompt = login.prompt().await?;
+        thread.post(&render::sign_in_prompt(cli, &prompt)).await?;
+        if cli.reads_reply() {
+            let reply = replies.recv().await.ok_or("the bot stopped")?;
+            login.answer(&render::pasted(&reply)).await?;
+        }
+        let credential = login.credential().await?;
+        drop(login);
+        logins.save(&core, cli, &credential).await
+    })
+    .await;
+    // A reply from here on hears that the sign-in ended.
+    drop(replies);
+    let text = match signed_in {
+        Ok(Ok(())) => render::signed_in(cli),
+        Ok(Err(error)) => render::sign_in_failed(cli, &error),
+        Err(_) => render::sign_in_timed_out(cli, logins.timeout),
+    };
+    if let Err(error) = thread.post(&text).await {
+        eprintln!("prompting-time-server: Slack: can't say how a sign-in ended: {error}");
     }
 }
 

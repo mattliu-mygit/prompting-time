@@ -23,7 +23,9 @@ PT_BEARER_TOKEN, from the environment, is the token clients must send, at least 
 In a CoreWeave sandbox started as deploy/Dockerfile sets it up (CW_SANDBOX_ID, PT_CLOUD and
 PT_SANDBOX_ARGS set), it also snapshots <dir> every hour and replaces itself on day 28.
 With SLACK_APP_TOKEN, SLACK_BOT_TOKEN and SLACK_USER_TOKEN set, it runs the Slack bot that
-deploy/slack-manifest.yaml describes; SLACK_API_URL replaces Slack's Web API address.
+deploy/slack-manifest.yaml describes; SLACK_API_URL replaces Slack's Web API address. Its
+`sign in to <claude|devin|github>` saves the login as a personal Forge secret with PT_FORGE_KEY,
+through W&B's GraphQL API or PT_FORGE_GRAPHQL_URL.
 
 upgrade: asks the server in this sandbox to replace itself with a successor running <ref>, and
 prints the successor's sandbox_id and url.";

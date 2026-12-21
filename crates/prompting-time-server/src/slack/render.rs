@@ -7,6 +7,9 @@ use prompting_time_api::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::time::Duration;
+
+use crate::logins::{Cli, Notice, Prompt};
 
 /// The status line a new thread starts with.
 pub(super) const STARTING: &str = "Starting…";
@@ -171,6 +174,70 @@ pub(super) fn failed(failure: Option<&TimelineItem>) -> String {
 /// A request the bot couldn't carry out.
 pub(super) fn error(message: &str) -> String {
     format!("Couldn't do that: {}", escape(message))
+}
+
+/// A sign-in's link, and its code, with what Matt does next.
+pub(super) fn sign_in_prompt(cli: Cli, prompt: &Prompt) -> String {
+    let mut text = format!("Sign in to {} at <{}>", cli.title(), escape(&prompt.link));
+    if let Some(code) = &prompt.code {
+        text.push_str(&format!(" with the code {}", escape(code)));
+    }
+    text.push_str(if cli.reads_reply() {
+        ", then paste what the page shows here, in this thread."
+    } else {
+        ". I'll save the login once it's done."
+    });
+    text
+}
+
+/// What Matt pasted, as the login takes it: Slack escapes `&`, `<` and `>`, and a paste may come
+/// as code.
+pub(super) fn pasted(reply: &str) -> String {
+    reply
+        .trim()
+        .trim_matches('`')
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+pub(super) fn signed_in(cli: Cli) -> String {
+    format!(
+        "Signed in to {}, and saved as your personal Forge secret {}.",
+        cli.title(),
+        cli.secret()
+    )
+}
+
+pub(super) fn sign_in_failed(cli: Cli, error: &str) -> String {
+    format!("Couldn't sign in to {}: {}", cli.title(), escape(error))
+}
+
+pub(super) fn sign_in_timed_out(cli: Cli, limit: Duration) -> String {
+    format!(
+        "The sign-in to {} stopped after {} minutes without finishing. Send \"sign in to {}\" to start again.",
+        cli.title(),
+        limit.as_secs().div_ceil(60),
+        cli.name()
+    )
+}
+
+/// The daily check's DM about a login.
+pub(super) fn login_notice(notice: &Notice) -> String {
+    match notice {
+        Notice::Ending { cli, days } => format!(
+            "{}'s login ends in {days} day{}. Send \"sign in to {}\" to renew it.",
+            cli.title(),
+            if *days == 1 { "" } else { "s" },
+            cli.name()
+        ),
+        Notice::Ended { cli } => format!(
+            "{}'s login has ended, so cloud tasks can't start {} turns. Send \"sign in to {}\" to sign in again.",
+            cli.title(),
+            cli.title(),
+            cli.name()
+        ),
+    }
 }
 
 /// `text` cut to `chars` characters, the last an ellipsis.
