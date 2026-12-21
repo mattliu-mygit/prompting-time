@@ -95,7 +95,7 @@ pub(crate) fn load_records(plugins_dir: &Path) -> Vec<Installed> {
         else {
             continue;
         };
-        let Ok((manifest, settings_schema)) = manifest::load(&record.folder) else {
+        let Ok((manifest, settings_schema)) = manifest::load(&record.folder, record.uid) else {
             continue;
         };
         if manifest.name == name {
@@ -174,7 +174,7 @@ pub(crate) async fn prepare(
     match source {
         PluginSource::Release { .. } | PluginSource::Archive { .. } => {
             let unpacked = fetch_and_unpack(&config.downloader, &staging, source, quitting).await?;
-            let (manifest, settings_schema) = manifest::load(&unpacked.folder)?;
+            let (manifest, settings_schema) = manifest::load(&unpacked.folder, None)?;
             Ok(Prepared {
                 installed: Installed {
                     source: unpacked.source,
@@ -204,7 +204,7 @@ pub(crate) async fn prepare(
                         .to_owned(),
                 ));
             }
-            let (manifest, settings_schema) = manifest::load(&folder)?;
+            let (manifest, settings_schema) = manifest::load(&folder, None)?;
             Ok(Prepared {
                 installed: Installed {
                     source: PluginSource::Folder { path },

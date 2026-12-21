@@ -4,6 +4,7 @@
 
 use std::fs;
 use std::io::Write;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -1197,13 +1198,15 @@ async fn with_plugin_users_a_host_that_isnt_root_runs_nothing_and_says_why() {
     let folder = fixture.path("plugins").join(NAME);
     fs::create_dir_all(fixture.path("plugins")).unwrap();
     fs::rename(&source, &folder).unwrap();
-    // A plugin installed with its user, as a root host would have recorded it.
+    // A plugin installed with its user, as a root host would have recorded it: here this test's,
+    // who owns its files, as a plugin's user owns its own.
+    let uid = fs::metadata(&folder).unwrap().uid();
     fs::write(
         fixture.path("plugins").join(format!("{NAME}.json")),
         json!({
             "source": { "kind": "release", "url": "https://example.invalid/a.tar.gz", "sha256": "0".repeat(64) },
             "folder": folder,
-            "uid": 20001
+            "uid": uid
         })
         .to_string(),
     )
@@ -1221,7 +1224,8 @@ async fn with_plugin_users_a_host_that_isnt_root_runs_nothing_and_says_why() {
         panic!("the plugin didn't start");
     };
     assert!(
-        exit.output.contains("uid 20001 isn't kept apart") && exit.output.contains("root"),
+        exit.output.contains(&format!("uid {uid} isn't kept apart"))
+            && exit.output.contains("root"),
         "{}",
         exit.output
     );

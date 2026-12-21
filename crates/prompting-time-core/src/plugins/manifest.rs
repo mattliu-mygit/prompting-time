@@ -5,11 +5,14 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path};
 use std::time::Duration;
 
 use serde::Deserialize;
+
+use super::user;
 
 pub const MANIFEST_FILE: &str = "prompting-time-plugin.json";
 
@@ -393,9 +396,15 @@ impl Manifest {
 }
 
 /// Reads and checks the manifest in `folder` and the files it names. Returns the manifest and the
-/// settings schema's text, which holds a JSON object.
-pub fn load(folder: &Path) -> Result<(Manifest, String), ManifestError> {
-    let bytes = fs::read(folder.join(MANIFEST_FILE)).map_err(|error| {
+/// settings schema's text, which holds a JSON object. Both files are read as `user::open_own`
+/// opens them for `owner`, the user the folder was given to, if not PT's.
+pub fn load(folder: &Path, owner: Option<u32>) -> Result<(Manifest, String), ManifestError> {
+    let read = |name: &str| {
+        let mut bytes = Vec::new();
+        user::open_own(&folder.join(name), owner)?.read_to_end(&mut bytes)?;
+        io::Result::Ok(bytes)
+    };
+    let bytes = read(MANIFEST_FILE).map_err(|error| {
         ManifestError(format!(
             "{} has no readable {MANIFEST_FILE}: {error}",
             folder.display()
@@ -410,12 +419,14 @@ pub fn load(folder: &Path) -> Result<(Manifest, String), ManifestError> {
             &action.command[0],
         )?;
     }
-    let schema = fs::read_to_string(folder.join(&manifest.settings)).map_err(|error| {
-        ManifestError(format!(
-            "the settings schema {} is not readable: {error}",
-            manifest.settings
-        ))
-    })?;
+    let schema = read(&manifest.settings)
+        .and_then(|bytes| String::from_utf8(bytes).map_err(io::Error::other))
+        .map_err(|error| {
+            ManifestError(format!(
+                "the settings schema {} is not readable: {error}",
+                manifest.settings
+            ))
+        })?;
     if !serde_json::from_str::<serde_json::Value>(&schema).is_ok_and(|value| value.is_object()) {
         return invalid(format!(
             "the settings schema {} is not a JSON object",
@@ -612,6 +623,8 @@ fn check_executable(folder: &Path, label: &str, path: &str) -> Result<(), Manife
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::MetadataExt;
+
     use super::*;
 
     fn whooper_like() -> serde_json::Value {
@@ -640,6 +653,44 @@ mod tests {
 
     fn parse(value: &serde_json::Value) -> Result<Manifest, ManifestError> {
         Manifest::parse(&serde_json::to_vec(value).unwrap())
+    }
+
+    /// The whooper-like plugin's folder, with its programs, and its settings schema as `settings`
+    /// makes it.
+    fn folder(settings: impl FnOnce(&Path)) -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path();
+        let manifest = serde_json::to_vec(&whooper_like()).unwrap();
+        fs::write(folder.join(MANIFEST_FILE), manifest).unwrap();
+        fs::create_dir_all(folder.join("bin")).unwrap();
+        fs::create_dir_all(folder.join("schemas")).unwrap();
+        // Never run, so written plainly.
+        for program in ["bin/run", "bin/settings", "bin/submit"] {
+            fs::write(folder.join(program), "#!/bin/sh\n").unwrap();
+            fs::set_permissions(folder.join(program), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        settings(&folder.join("schemas/settings.json"));
+        root
+    }
+
+    #[test]
+    fn a_pipe_in_the_plugins_folder_is_refused_at_once_and_a_link_with_a_user() {
+        let plain = folder(|path| fs::write(path, "{}").unwrap());
+        let uid = fs::metadata(plain.path()).unwrap().uid();
+        assert!(load(plain.path(), Some(uid)).is_ok());
+        assert!(load(plain.path(), Some(uid + 1)).is_err(), "another user's");
+
+        let piped = folder(user::tests::fifo);
+        let path = piped.path().to_path_buf();
+        let error = user::tests::promptly(move || load(&path, None)).unwrap_err();
+        assert!(error.0.contains("isn't a regular file"), "{error}");
+
+        let linked = folder(|path| {
+            fs::write(path.with_file_name("real.json"), "{}").unwrap();
+            std::os::unix::fs::symlink("real.json", path).unwrap();
+        });
+        assert!(load(linked.path(), None).is_ok(), "the Mac follows a link");
+        assert!(load(linked.path(), Some(uid)).is_err());
     }
 
     #[test]

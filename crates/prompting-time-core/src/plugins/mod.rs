@@ -22,7 +22,7 @@ mod watcher;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -564,7 +564,7 @@ impl PluginHost {
             let fingerprint = printed_fingerprint(&output.stdout)
                 .ok_or_else(|| PluginError::MissingFingerprint(action.name.clone()))?;
             let state_dir = self.inner.config.state_home.join(&installed.manifest.name);
-            let preview = saved_preview(&output.stdout, &state_dir, &fingerprint)
+            let preview = saved_preview(&output.stdout, &state_dir, &fingerprint, installed.uid)
                 .ok_or(PluginError::MissingPreview(action.name))?;
             return Ok(ActionOutput {
                 fingerprint: Some(fingerprint),
@@ -577,11 +577,14 @@ impl PluginHost {
 
     /// Stops the start command PT started for `name`, as quitting does: SIGTERM to its process
     /// group, then SIGKILL after the grace period, which ends a review in progress. It stays stopped
-    /// until `start` or the next time PT opens. PT refuses to stop a copy started elsewhere, and
-    /// stopping a plugin that does not run changes nothing.
+    /// until `start` or the next time PT opens. On the Mac, PT refuses to stop a copy started
+    /// elsewhere, and stopping a plugin that does not run changes nothing. With plugin users, only
+    /// PT runs anything as the plugin's user, so a copy that holds the run lock is one that left
+    /// PT's group; every process of that user stops (`Inner::stop_started`), the plugin's running
+    /// actions too, whether or not the start command runs.
     pub async fn stop(&self, name: &str) -> Result<PluginSnapshot, PluginError> {
         let _operations = self.inner.operations.lock().await;
-        let (state_dir, start_program, started) = {
+        let (state_dir, start_program, started, uid) = {
             let plugins = self.inner.plugins();
             let plugin = plugins
                 .get(name)
@@ -590,15 +593,25 @@ impl PluginHost {
                 plugin.state_dir.clone(),
                 plugin.installed.manifest.start_program().to_owned(),
                 plugin.started.is_some(),
+                plugin.installed.uid,
             )
         };
-        if !started && let Some(pid) = run::run_lock_holder(&state_dir, &start_program).await {
+        if !started
+            && !self.inner.config.plugin_users
+            && let Some(pid) = run::run_lock_holder(&state_dir, &start_program, uid).await
+        {
             return Err(PluginError::StartedElsewhere {
                 plugin: name.to_owned(),
                 pid,
             });
         }
-        self.inner.stop_started(name).await;
+        self.inner
+            .stop_started(name)
+            .await
+            .map_err(|source| PluginError::Io {
+                context: format!("could not stop every process of {name}'s user"),
+                source,
+            })?;
         self.inner
             .snapshot(name)
             .await
@@ -688,12 +701,14 @@ impl PluginHost {
 
     /// What PT does when it quits: stop every command it runs and every start command it started,
     /// each with SIGTERM to its process group and SIGKILL after a grace period, and stop watching.
-    /// A copy started elsewhere keeps running.
+    /// A copy started elsewhere keeps running. With plugin users, every process of each plugin's
+    /// user then stops, such as one that left its group.
     pub async fn shutdown(&self) {
         let inner = &self.inner;
         inner.quitting.send_replace(true);
         drop(inner.runs_sender().take());
         let _operations = inner.operations.lock().await;
+        let uids = inner.plugin_uids();
         let (started, watchers): (Vec<Started>, Vec<StateWatcher>) = {
             let mut plugins = inner.plugins();
             let started = plugins
@@ -724,6 +739,9 @@ impl PluginHost {
             runs_finished.recv(),
         )
         .await;
+        for uid in uids {
+            let _ = user::stop_all(uid).await;
+        }
     }
 }
 
@@ -858,23 +876,43 @@ impl Inner {
         }
     }
 
-    /// Stops the start command PT started for `name`, if any, and forgets the plugin.
+    /// Stops the plugin `name` as `stop_started` does and forgets it. A process that outlives a
+    /// failed kill runs as the user of the copy that replaces it, so it gets nothing new.
     async fn remove(&self, name: &str) {
-        self.stop_started(name).await;
+        let _ = self.stop_started(name).await;
         let removed = self.plugins().remove(name);
         // Its watch stops here, outside the lock.
         drop(removed);
     }
 
-    async fn stop_started(&self, name: &str) {
-        let started = self
+    /// Stops the start command PT started for `name`, if any. With plugin users, every process of
+    /// the plugin's user then stops, after its group's grace period: one that left the group, its
+    /// running actions, and what they left.
+    async fn stop_started(&self, name: &str) -> io::Result<()> {
+        let (started, uid) = self
             .plugins()
             .get_mut(name)
-            .and_then(|plugin| plugin.started.take());
+            .map(|plugin| (plugin.started.take(), plugin.installed.uid))
+            .unwrap_or_default();
         if let Some(started) = started {
             let _ = started.stop.send(());
             let _ = started.supervisor.await;
         }
+        match uid {
+            Some(uid) if self.config.plugin_users => user::stop_all(uid).await,
+            _ => Ok(()),
+        }
+    }
+
+    /// The uids of the plugins' users, with plugin users; none on the Mac.
+    fn plugin_uids(&self) -> Vec<u32> {
+        if !self.config.plugin_users {
+            return Vec::new();
+        }
+        self.plugins()
+            .values()
+            .filter_map(|plugin| plugin.installed.uid)
+            .collect()
     }
 
     /// Checks the prerequisites and starts the start command, unless one is missing, PT is
@@ -918,9 +956,13 @@ impl Inner {
         let quitting = *self.quitting.borrow();
         if ready
             && !quitting
-            && run::run_lock_holder(&state_dir, installed.manifest.start_program())
-                .await
-                .is_none()
+            && run::run_lock_holder(
+                &state_dir,
+                installed.manifest.start_program(),
+                installed.uid,
+            )
+            .await
+            .is_none()
         {
             self.start(name, &installed, user.as_ref());
         }
@@ -1103,7 +1145,7 @@ impl Inner {
     }
 
     async fn snapshot(&self, name: &str) -> Option<PluginSnapshot> {
-        let (mut snapshot, started_pid, last_exit) = {
+        let (mut snapshot, started_pid, last_exit, uid) = {
             let plugins = self.plugins();
             let plugin = plugins.get(name)?;
             (
@@ -1125,6 +1167,7 @@ impl Inner {
                 },
                 plugin.started.as_ref().map(|started| started.pid),
                 plugin.last_exit.clone(),
+                plugin.installed.uid,
             )
         };
         snapshot.process = match started_pid {
@@ -1132,6 +1175,7 @@ impl Inner {
             None => match run::run_lock_holder(
                 &snapshot.state_folder,
                 snapshot.manifest.start_program(),
+                uid,
             )
             .await
             {
@@ -1194,8 +1238,14 @@ fn printed_fingerprint(stdout: &str) -> Option<String> {
 /// request to <path>; nothing posted`, and whose SHA-256 is the printed fingerprint. The checksum
 /// means the confirmation shows exactly the request that `--expect <fingerprint>` runs. A path is
 /// read up to the next whitespace, so a state folder whose path holds a space has no preview, and
-/// its confirm actions cannot run.
-fn saved_preview(stdout: &str, state_dir: &Path, fingerprint: &str) -> Option<String> {
+/// its confirm actions cannot run. The file is read as `user::open_own` opens it for `owner`, the
+/// plugin's user, if not PT's.
+fn saved_preview(
+    stdout: &str,
+    state_dir: &Path,
+    fingerprint: &str,
+    owner: Option<u32>,
+) -> Option<String> {
     // The state folder and the printed path can name the same place differently, such as /var
     // and /private/var on macOS.
     let root = state_dir.canonicalize().ok()?;
@@ -1205,11 +1255,18 @@ fn saved_preview(stdout: &str, state_dir: &Path, fingerprint: &str) -> Option<St
         .filter(|word| word.starts_with('/'))
         .find_map(|word| {
             let file = Path::new(word).canonicalize().ok()?;
-            let metadata = fs::metadata(&file).ok()?;
-            if !file.starts_with(&root) || !metadata.is_file() || metadata.len() > PREVIEW_LIMIT {
+            if !file.starts_with(&root) {
                 return None;
             }
-            let bytes = fs::read(&file).ok()?;
+            let mut bytes = Vec::new();
+            user::open_own(&file, owner)
+                .ok()?
+                .take(PREVIEW_LIMIT + 1)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            if bytes.len() as u64 > PREVIEW_LIMIT {
+                return None;
+            }
             if format!("{:x}", Sha256::digest(&bytes)) != fingerprint {
                 return None;
             }
@@ -1253,6 +1310,8 @@ impl Drop for UnlimitedRun {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::MetadataExt;
+
     use super::*;
 
     #[test]
@@ -1298,7 +1357,7 @@ mod tests {
             format!("{},", file.display()),
         ] {
             assert_eq!(
-                saved_preview(&stdout, &state, &fingerprint).as_deref(),
+                saved_preview(&stdout, &state, &fingerprint, None).as_deref(),
                 Some("request for run-1"),
                 "{stdout}"
             );
@@ -1306,7 +1365,13 @@ mod tests {
         // A path that names the file another way, through `..`, is the same file.
         let roundabout = state.join("runs/../runs/run-1/submit-request.json");
         assert_eq!(
-            saved_preview(&roundabout.display().to_string(), &state, &fingerprint).as_deref(),
+            saved_preview(
+                &roundabout.display().to_string(),
+                &state,
+                &fingerprint,
+                None
+            )
+            .as_deref(),
             Some("request for run-1")
         );
         for stdout in [
@@ -1316,13 +1381,13 @@ mod tests {
             format!("printed the request to {}", state.display()),
         ] {
             assert_eq!(
-                saved_preview(&stdout, &state, &fingerprint),
+                saved_preview(&stdout, &state, &fingerprint, None),
                 None,
                 "{stdout}"
             );
         }
         assert_eq!(
-            saved_preview(&file.display().to_string(), &state, &"0".repeat(64)),
+            saved_preview(&file.display().to_string(), &state, &"0".repeat(64), None),
             None,
             "a file whose SHA-256 is not the fingerprint"
         );
@@ -1330,11 +1395,32 @@ mod tests {
             saved_preview(
                 &file.display().to_string(),
                 &root.path().join("missing"),
-                &fingerprint
+                &fingerprint,
+                None
             ),
             None,
             "a state folder that does not exist"
         );
+    }
+
+    #[test]
+    fn a_preview_is_never_a_pipe_or_another_users_file() {
+        let (root, file, fingerprint) = saved(b"request for run-1");
+        let state = root.path().join("state");
+        let uid = fs::metadata(&file).unwrap().uid();
+        let named = file.display().to_string();
+        assert!(saved_preview(&named, &state, &fingerprint, Some(uid)).is_some());
+        assert_eq!(
+            saved_preview(&named, &state, &fingerprint, Some(uid + 1)),
+            None
+        );
+
+        let pipe = state.join("runs/run-1/pipe.json");
+        user::tests::fifo(&pipe);
+        let named = pipe.display().to_string();
+        let preview =
+            user::tests::promptly(move || saved_preview(&named, &state, &fingerprint, None));
+        assert_eq!(preview, None);
     }
 
     #[test]
@@ -1347,7 +1433,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside, &link).unwrap();
         for file in [&outside, &link] {
             assert_eq!(
-                saved_preview(&file.display().to_string(), &state, &fingerprint),
+                saved_preview(&file.display().to_string(), &state, &fingerprint, None),
                 None,
                 "{}",
                 file.display()
@@ -1360,7 +1446,8 @@ mod tests {
             saved_preview(
                 &file.display().to_string(),
                 &root.path().join("state"),
-                &fingerprint
+                &fingerprint,
+                None
             ),
             None,
             "larger than the preview limit"
@@ -1370,7 +1457,8 @@ mod tests {
             saved_preview(
                 &file.display().to_string(),
                 &root.path().join("state"),
-                &fingerprint
+                &fingerprint,
+                None
             ),
             None,
             "not UTF-8"

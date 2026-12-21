@@ -4,7 +4,7 @@
 //! folder in the Mac's default app for it, such as Preview.
 
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 use super::{PluginError, PluginHost, user};
@@ -65,8 +65,8 @@ impl PluginHost {
     }
 
     /// The file `file_to_open` resolves `path` to, and its bytes, for a copy sent to the Mac: read
-    /// only when it's the plugin's own, so a link it swaps in after the check reads nothing of
-    /// the server's.
+    /// only when it's the plugin's own regular file (`user::open_own`), so a link or pipe it swaps
+    /// in after the check reads nothing of the server's and holds nothing up.
     pub fn read_file_to_open(
         &self,
         plugin: &str,
@@ -78,13 +78,13 @@ impl PluginHost {
             context: format!("could not read {}", file.display()),
             source,
         };
-        let mut opened = fs::File::open(&file).map_err(io_error)?;
-        if !user::is_own(&opened, uid) {
-            return Err(PluginError::InvalidRequest(format!(
+        let mut opened = user::open_own(&file, uid).map_err(|error| match error.kind() {
+            io::ErrorKind::PermissionDenied => PluginError::InvalidRequest(format!(
                 "{} isn't the plugin's own file, so Prompting Time did not read it.",
                 file.display()
-            )));
-        }
+            )),
+            _ => io_error(error),
+        })?;
         let mut bytes = Vec::new();
         opened.read_to_end(&mut bytes).map_err(io_error)?;
         Ok((file, bytes))
@@ -121,21 +121,18 @@ impl PluginHost {
         if !file.starts_with(&folder) {
             return Err(PageFileError::Outside(path.to_owned()));
         }
-        let metadata = fs::metadata(&file).map_err(not_found)?;
-        // A folder is not a page file.
-        if !metadata.is_file() {
-            return Err(PageFileError::NotFound(path.to_owned()));
-        }
-        if metadata.len() > PAGE_FILE_LIMIT {
+        // A plugin that owns its folder could swap in a link after the check above. A folder or a
+        // pipe is not a page file.
+        let opened = user::open_own(&file, uid).map_err(|error| match error.kind() {
+            io::ErrorKind::PermissionDenied => PageFileError::Outside(path.to_owned()),
+            _ => PageFileError::NotFound(path.to_owned()),
+        })?;
+        let length = opened.metadata().map_err(not_found)?.len();
+        if length > PAGE_FILE_LIMIT {
             return Err(PageFileError::TooLarge(path.to_owned()));
         }
         // The file may grow after the size check, so the read stops just past the limit.
-        let mut bytes = Vec::with_capacity(metadata.len() as usize);
-        let opened = fs::File::open(&file).map_err(not_found)?;
-        // A plugin that owns its folder could swap in a link after the check above.
-        if !user::is_own(&opened, uid) {
-            return Err(PageFileError::Outside(path.to_owned()));
-        }
+        let mut bytes = Vec::with_capacity(length as usize);
         opened
             .take(PAGE_FILE_LIMIT + 1)
             .read_to_end(&mut bytes)
@@ -199,8 +196,11 @@ fn openable_file(
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{MetadataExt, symlink};
 
+    use super::super::install::Installed;
+    use super::super::user::tests::{fifo, promptly};
+    use super::super::{Manifest, PluginHostConfig, PluginSource};
     use super::*;
 
     /// A state folder with runs/r1/description/1.png, a PNG outside runs, and the folders a
@@ -216,6 +216,84 @@ mod tests {
 
     fn open(state: &Path, folders: &[String], path: &Path) -> Result<PathBuf, String> {
         openable_file("Fixture", state, folders, path)
+    }
+
+    /// A host with one plugin, `fixture`, in `<root>/fixture`, installed as `uid`'s, whose page is
+    /// `page/index.html` and whose page may open files in `runs` of its state folder.
+    fn host(root: &Path, uid: Option<u32>) -> PluginHost {
+        let host = PluginHost::new(PluginHostConfig::new(
+            root.join("plugins"),
+            root.join("state"),
+        ))
+        .unwrap();
+        let manifest = serde_json::json!({
+            "manifest_version": 1,
+            "name": "fixture",
+            "title": "Fixture",
+            "version": "0.1.0",
+            "description": "An invented plugin.",
+            "start": ["bin/run"],
+            "prerequisites": [],
+            "page": { "entry": "page/index.html", "protocol": 2, "open_files": ["runs"] },
+            "settings": "settings.json",
+            "actions": []
+        });
+        let folder = root.join("fixture");
+        host.inner.insert(Installed {
+            source: PluginSource::Folder {
+                path: folder.clone(),
+            },
+            folder,
+            manifest: Manifest::parse(manifest.to_string().as_bytes()).unwrap(),
+            settings_schema: "{}".to_owned(),
+            uid,
+        });
+        host
+    }
+
+    #[test]
+    fn a_pipe_in_the_page_or_state_folder_is_refused_at_once_and_another_users_file_is_outside() {
+        let root = tempfile::tempdir().unwrap();
+        let page = root.path().join("fixture/page");
+        let runs = root.path().join("state/fixture/runs");
+        fs::create_dir_all(&page).unwrap();
+        fs::create_dir_all(&runs).unwrap();
+        fs::write(page.join("index.html"), "<title>Fixture</title>").unwrap();
+        fs::write(runs.join("1.png"), b"png").unwrap();
+        fifo(&page.join("pipe.js"));
+        fifo(&runs.join("pipe.png"));
+        let uid = fs::metadata(root.path()).unwrap().uid();
+        let image = runs.join("1.png").display().to_string();
+
+        let own = host(root.path(), Some(uid));
+        assert_eq!(
+            own.page_file("fixture", "/index.html").unwrap(),
+            b"<title>Fixture</title>"
+        );
+        assert_eq!(own.read_file_to_open("fixture", &image).unwrap().1, b"png");
+        let pipe = runs.join("pipe.png").display().to_string();
+        let (page_file, to_open) = promptly(move || {
+            (
+                own.page_file("fixture", "/pipe.js"),
+                own.read_file_to_open("fixture", &pipe).map(|_| ()),
+            )
+        });
+        assert_eq!(
+            page_file,
+            Err(PageFileError::NotFound("/pipe.js".to_owned()))
+        );
+        assert!(to_open.is_err());
+
+        let other = host(root.path(), Some(uid + 1));
+        assert_eq!(
+            other.page_file("fixture", "/index.html"),
+            Err(PageFileError::Outside("/index.html".to_owned()))
+        );
+        let error = other.read_file_to_open("fixture", &image).unwrap_err();
+        assert!(
+            matches!(&error, PluginError::InvalidRequest(message) if message.contains("isn't the plugin's own file")),
+            "{error}"
+        );
     }
 
     #[test]

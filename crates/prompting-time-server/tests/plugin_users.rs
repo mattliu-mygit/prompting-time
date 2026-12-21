@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use prompting_time_api::{
     ExecutionSettingChange, Host, HostOptions, InstallPluginRequest, PluginActionRequest,
-    PluginActionResult, PluginProcess, PluginSnapshot, PluginSource, Request, Response,
-    SaveExecutionSettingsRequest,
+    PluginActionResult, PluginNameRequest, PluginProcess, PluginSnapshot, PluginSource, Request,
+    Response, SaveExecutionSettingsRequest,
 };
 use prompting_time_server::SECRET_VARIABLES;
 use prompting_time_server::upkeep::listen_for_upgrades;
@@ -34,8 +34,9 @@ const FORGE_KEY: &str = "invented-forge-key-for-plugins";
 
 /// A plugin `name` whose start command and `probe` action write what they can reach to
 /// `<state folder>/<what>`, trying each of `targets` for one byte, and the Forge key they got, and
-/// whose start command then leaves `secret` in its state folder and runs on. It asks for the Forge
-/// key when `asks`.
+/// whose start command then leaves `secret` in its state folder, starts a process in a session of
+/// its own that takes the run lock and writes its pid to `escaped`, and runs on. It asks for the
+/// Forge key when `asks`.
 fn write_plugin(folder: &Path, name: &str, server: u32, targets: &[PathBuf], asks: bool) {
     fs::create_dir_all(folder.join("page")).unwrap();
     fs::write(
@@ -80,7 +81,11 @@ state="$XDG_STATE_HOME/{name}"
   touch "$HOME/written" && echo "wrote its home"
   if [ -n "$PROMPTING_TIME_PROGRESS" ]; then printf 'Probing\n' > "$PROMPTING_TIME_PROGRESS" && echo "wrote its progress"; fi
 }} > "$state/$1.tmp" && mv "$state/$1.tmp" "$state/$1"
-if [ "$1" = start ]; then printf 'invented' > "$state/secret"; exec sleep 600; fi
+if [ "$1" = start ]; then
+  printf 'invented' > "$state/secret"
+  setsid sh -c 'mkdir "$1/run.lock" && echo $$ > "$1/run.lock/pid"; echo $$ > "$1/escaped.tmp" && mv "$1/escaped.tmp" "$1/escaped"; sleep 600' probe "$state" </dev/null >/dev/null 2>&1 &
+  exec sleep 600
+fi
 "#
     );
     executable(&folder.join("bin/probe"), &body);
@@ -150,6 +155,27 @@ fn options(data: &Path) -> HostOptions {
         cli_dir: Some(data.join("no-cli")),
         sandboxes: None,
     }
+}
+
+/// The pid in `file`, written by a plugin's process that left its group, once it leads a session
+/// of its own.
+async fn escaped(file: &Path) -> u32 {
+    let pid: u32 = report(file).await.trim().parse().unwrap();
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let fields: Vec<&str> = stat
+        .rsplit_once(')')
+        .unwrap()
+        .1
+        .split_whitespace()
+        .collect();
+    assert_eq!(fields[3], pid.to_string(), "its session: {stat}");
+    pid
+}
+
+/// Whether process `pid` runs, not counting a zombie.
+fn alive(pid: u32) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/status"))
+        .is_ok_and(|status| !status.lines().any(|line| line.starts_with("State:\tZ")))
 }
 
 fn owner_and_mode(path: &Path) -> (u32, u32) {
@@ -306,12 +332,37 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
             assert_eq!(owner_and_mode(&path), expected, "{}", path.display());
         }
 
+        // A process that left the start command's group, holding the run lock, is gone after a
+        // stop, as every process of the plugin's user is; the other plugin's runs on until the
+        // host stops.
+        let a_escaped = escaped(&data.join("state/probe-a/escaped")).await;
+        let b_escaped = escaped(&data.join("state/probe-b/escaped")).await;
+        let stopped = host
+            .handler()
+            .handle(
+                Request::StopPlugin(PluginNameRequest {
+                    plugin: "probe-a".to_owned(),
+                }),
+                &|_| {},
+            )
+            .await;
+        let Ok(Response::Plugin(stopped)) = stopped else {
+            panic!("{stopped:?}");
+        };
+        assert!(
+            matches!(stopped.process, PluginProcess::NotRunning { .. }),
+            "{stopped:?}"
+        );
+        assert!(!alive(a_escaped));
+        assert!(alive(b_escaped));
+
         // A replacement keeps the plugin's uid.
         install(&host, root, &a_folder).await;
         let record = fs::read_to_string(data.join("plugins/probe-a.json")).unwrap();
         assert!(record.contains("\"uid\": 20001"), "{record}");
         assert_eq!(owner_and_mode(&data.join("plugins/probe-a")).0, 20001);
         host.shutdown().await;
+        assert!(!alive(b_escaped));
     });
 
     // A server that isn't root can't keep a plugin's user apart, so it starts no plugin and says
@@ -322,6 +373,15 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
         .status()
         .unwrap();
     assert!(chown.success());
+    // The records name nobody, who now owns the plugins' files, as their user: PT reads a plugin's
+    // manifest only when it's its user's own.
+    for name in ["probe-a", "probe-b"] {
+        let record = data.join(format!("plugins/{name}.json"));
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        value["uid"] = NOBODY.into();
+        fs::write(&record, value.to_string()).unwrap();
+    }
     let binary = root.join("plugin_users");
     assert!(
         Command::new("cp")

@@ -10,7 +10,6 @@ use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use prompting_time_plugin::run_lock::runs_program;
-use rustix::fs::OFlags;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::watch;
@@ -210,19 +209,10 @@ impl Drop for ProgressFile {
 }
 
 /// The first line of the progress file, trimmed and cut to `PROGRESS_LIMIT` characters; None when
-/// the file is missing or blank. A file of another user's than `owner`'s, such as a link to the
-/// server's, counts as missing; so does a link, and a pipe has nothing to read.
+/// the file is missing or blank. A file `user::open_own` refuses, such as a pipe, or, with an
+/// `owner`, a link or another user's file, counts as missing.
 async fn read_progress(path: &Path, owner: Option<u32>) -> Option<String> {
-    let mut options = tokio::fs::OpenOptions::new();
-    options.read(true);
-    if owner.is_some() {
-        options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32);
-    }
-    let file = options.open(path).await.ok()?.into_std().await;
-    if !user::is_own(&file, owner) {
-        return None;
-    }
-    let file = tokio::fs::File::from_std(file);
+    let file = tokio::fs::File::from_std(user::open_own(path, owner).ok()?);
     let mut bytes = Vec::new();
     // Four bytes per character is the most UTF-8 takes, so this holds any line PT passes on.
     file.take(PROGRESS_LIMIT as u64 * 4)
@@ -255,9 +245,11 @@ pub(crate) fn spawn_start(
 }
 
 /// The last `limit` bytes of the start command's log, from its first whole line, and whether the
-/// file holds more. Empty when the file cannot be read, such as before the first start.
+/// file holds more. Empty when the file cannot be read, such as before the first start, or isn't a
+/// regular file.
 pub(crate) fn log_tail(log: &Path, limit: u64) -> (String, bool) {
-    let Ok(mut file) = File::open(log) else {
+    // A plugin can put no link or pipe in PT's folder, where the log is, so its owner isn't checked.
+    let Ok(mut file) = user::open_own(log, None) else {
         return (String::new(), false);
     };
     let length = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
@@ -276,14 +268,22 @@ pub(crate) fn log_tail(log: &Path, limit: u64) -> (String, bool) {
 /// The process holding `<state folder>/run.lock/pid`, the lock a running start command holds,
 /// when that process is alive and still runs `start_program`: Whooper's whooper-run applies the
 /// same rule to a lock it finds, since a lock outlives a `kill -9`, and its process ID can later
-/// belong to any program.
-pub(crate) async fn run_lock_holder(state_dir: &Path, start_program: &str) -> Option<u32> {
-    let pid: u32 = tokio::fs::read_to_string(state_dir.join("run.lock").join("pid"))
+/// belong to any program. The pid file is read as `user::open_own` opens it for `owner`, the
+/// plugin's user, if not PT's.
+pub(crate) async fn run_lock_holder(
+    state_dir: &Path,
+    start_program: &str,
+    owner: Option<u32>,
+) -> Option<u32> {
+    let file = user::open_own(&state_dir.join("run.lock").join("pid"), owner).ok()?;
+    let mut text = String::new();
+    // A pid has at most 10 digits.
+    tokio::fs::File::from_std(file)
+        .take(64)
+        .read_to_string(&mut text)
         .await
-        .ok()?
-        .trim()
-        .parse()
         .ok()?;
+    let pid: u32 = text.trim().parse().ok()?;
     if pid <= 1 {
         return None;
     }
@@ -335,9 +335,10 @@ fn read_tail(file: &mut File, limit: u64) -> io::Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::process::{Child, Command as StdCommand};
 
+    use super::user::tests::{fifo, promptly};
     use super::*;
 
     struct Killed(Child);
@@ -432,12 +433,71 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_pipe_where_pt_reads_the_run_lock_progress_or_log_is_refused_at_once() {
+        let root = tempfile::tempdir().unwrap();
+        let uid = fs::metadata(root.path()).unwrap().uid();
+        let state_dir = root.path().join("state");
+        fs::create_dir_all(state_dir.join("run.lock")).unwrap();
+        let progress = root.path().join("progress");
+        let log = root.path().join("fake.log");
+        for path in [&state_dir.join("run.lock/pid"), &progress, &log] {
+            fifo(path);
+        }
+        let read = promptly(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let mut read = Vec::new();
+                for owner in [None, Some(uid)] {
+                    read.push((
+                        run_lock_holder(&state_dir, "sh", owner).await,
+                        read_progress(&progress, owner).await,
+                    ));
+                }
+                (read, log_tail(&log, EXIT_LOG_LIMIT))
+            })
+        });
+        assert_eq!(read, (vec![(None, None); 2], (String::new(), false)));
+    }
+
+    #[tokio::test]
+    async fn a_link_at_the_run_lock_or_progress_is_followed_only_on_the_mac() {
+        let root = tempfile::tempdir().unwrap();
+        let uid = fs::metadata(root.path()).unwrap().uid();
+        // This test's own process holds the lock: a live process that runs its program.
+        let program = std::env::current_exe().unwrap();
+        let program = program.file_name().unwrap().to_str().unwrap();
+        let pid = root.path().join("pid");
+        fs::write(&pid, std::process::id().to_string()).unwrap();
+        let state_dir = root.path().join("state");
+        fs::create_dir_all(state_dir.join("run.lock")).unwrap();
+        std::os::unix::fs::symlink(&pid, state_dir.join("run.lock/pid")).unwrap();
+        let line = root.path().join("line");
+        fs::write(&line, "Committing fix 1 of 2\n").unwrap();
+        let progress = root.path().join("progress");
+        std::os::unix::fs::symlink(&line, &progress).unwrap();
+
+        assert_eq!(
+            run_lock_holder(&state_dir, program, None).await,
+            Some(std::process::id())
+        );
+        assert_eq!(run_lock_holder(&state_dir, program, Some(uid)).await, None);
+        assert_eq!(
+            read_progress(&progress, None).await.as_deref(),
+            Some("Committing fix 1 of 2")
+        );
+        assert_eq!(read_progress(&progress, Some(uid)).await, None);
+    }
+
     #[tokio::test]
     async fn the_run_lock_holder_is_a_live_process_running_the_start_program() {
         let root = tempfile::tempdir().unwrap();
         let state_dir = root.path().join("state");
         assert_eq!(
-            run_lock_holder(&state_dir, "fake-run").await,
+            run_lock_holder(&state_dir, "fake-run", None).await,
             None,
             "no lock"
         );
@@ -450,10 +510,10 @@ mod tests {
         let holder = Killed(StdCommand::new(&script).spawn().unwrap());
         lock(&state_dir, holder.0.id());
         assert_eq!(
-            run_lock_holder(&state_dir, "fake-run").await,
+            run_lock_holder(&state_dir, "fake-run", None).await,
             Some(holder.0.id())
         );
-        assert_eq!(run_lock_holder(&state_dir, "other-run").await, None);
+        assert_eq!(run_lock_holder(&state_dir, "other-run", None).await, None);
 
         // A reused process ID whose command line merely contains the program's name.
         let reused = Killed(
@@ -463,11 +523,15 @@ mod tests {
                 .unwrap(),
         );
         lock(&state_dir, reused.0.id());
-        assert_eq!(run_lock_holder(&state_dir, "fake-run").await, None);
+        assert_eq!(run_lock_holder(&state_dir, "fake-run", None).await, None);
 
         for pid in ["1", "0", "not a pid"] {
             fs::write(state_dir.join("run.lock/pid"), pid).unwrap();
-            assert_eq!(run_lock_holder(&state_dir, "launchd").await, None, "{pid}");
+            assert_eq!(
+                run_lock_holder(&state_dir, "launchd", None).await,
+                None,
+                "{pid}"
+            );
         }
     }
 }

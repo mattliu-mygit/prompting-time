@@ -42,9 +42,14 @@ state folder, and `HOME`, a folder of its own beside its install (`<plugins fold
 and can write `/tmp`, but nothing else of the instance's: not `XDG_STATE_HOME` beside its state
 folder, the server's process, data, or upgrade socket, or another plugin's state. Prompting Time
 creates the state folder, so a plugin there can't make it itself, and installs a plugin there only
-from a release, never a folder in place. Its page's files and the files it opens must be its own
-files, not links to another user's. When the instance can't keep a plugin's user apart, such as
-when it doesn't run as root, it runs none of that plugin's commands and says why.
+from a release, never a folder in place. The files Prompting Time reads from the plugin's folders
+(its manifest and settings schema, its page's files, the files it opens, the run lock, a saved
+request, and the progress file) must be regular files of its own: Prompting Time refuses another
+user's file, a link where it reads the manifest, settings schema, run lock, or progress, and, on
+the Mac too, a pipe or device. Stopping the plugin, replacing it, or quitting kills every process of its user after the
+start command's 5 seconds, its running actions and whatever it started in a process group or
+session of its own included. When the instance can't keep a plugin's user apart, such as when it
+doesn't run as root, it runs none of that plugin's commands and says why.
 
 ## State folder
 
@@ -63,7 +68,9 @@ after a burst of more than 100 files, it says instead that anything may have cha
   finds and take a stale one over.
 - When Prompting Time opens, installs the plugin, the user chooses Start, or the plugin's page sends
   `start`, it starts the start command unless the lock is held, a needed prerequisite is missing, or `get-settings` fails.
-  It does not stop or restart a copy it did not start, such as one started from a terminal.
+  It does not stop or restart a copy it did not start, such as one started from a terminal. In the
+  cloud instance only Prompting Time runs anything as the plugin's user, so a copy holding the lock
+  is one that left its process group, and Stop stops it.
 - The start command's output goes to `<Application Support>/plugins/<name>.log`, which each start
   empties. The Logs tab shows its last 256 KiB.
 
@@ -81,7 +88,7 @@ after a burst of more than 100 files, it says instead that anything may have cha
   6 hours, a guard against a hang rather than a bound on real work. Prompting Time kills the
   action's process group with SIGKILL once its time is up, and the caller gets "<action> took
   longer than N s and was stopped". A child the action starts in a process group or session of its
-  own keeps running. Declare `timeout_seconds` for an action whose bound you know, such as 120 for a
+  own keeps running, in the cloud instance until the plugin stops. Declare `timeout_seconds` for an action whose bound you know, such as 120 for a
   read of the state folder, so a hang releases the plugin sooner: an install waits for the actions
   that run.
 - A refusal is a nonzero exit with the reason on stderr, which the user sees.
