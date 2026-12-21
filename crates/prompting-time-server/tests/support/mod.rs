@@ -89,6 +89,7 @@ impl StandIn {
             .route("/api/chat.update", post(update))
             .route("/api/chat.delete", post(delete))
             .route("/api/conversations.history", get(history))
+            .route("/api/conversations.replies", get(replies))
             .route("/socket", get(socket))
             .with_state(stand_in.clone());
         tokio::spawn(async move { axum::serve(listener, app).await });
@@ -308,6 +309,23 @@ async fn history(
         .collect::<Vec<_>>();
     messages.reverse();
     Json(json!({ "ok": true, "messages": messages, "has_more": false }))
+}
+
+/// A thread's first message, from the DM's top-level messages.
+async fn replies(
+    State(stand_in): State<StandIn>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Json<Value> {
+    if bearer(&headers) != BOT_TOKEN || query.get("channel").map(String::as_str) != Some(CHANNEL) {
+        return refused();
+    }
+    let seen = stand_in.seen.borrow();
+    let root = seen
+        .history
+        .iter()
+        .find(|message| message["ts"].as_str() == query.get("ts").map(String::as_str));
+    Json(json!({ "ok": true, "messages": root.into_iter().collect::<Vec<_>>() }))
 }
 
 async fn socket(State(stand_in): State<StandIn>, upgrade: WebSocketUpgrade) -> Response {

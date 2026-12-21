@@ -338,26 +338,26 @@ impl Bot {
     /// running turn the provider can steer, and starts a new turn otherwise. "stop" interrupts.
     async fn reply(&mut self, thread_ts: &str, message: &Message) -> Result<(), String> {
         if let Some((cli, replies)) = self.sign_ins.get(thread_ts) {
-            if replies.send(message.text.clone()).is_ok() {
-                // What Matt pasted can be the login itself, such as Devin's token, so it doesn't
-                // stay in the DM's history.
-                return self
-                    .api
-                    .delete_matts_message(&self.session().channel, &message.ts)
-                    .await
-                    .map_err(|error| {
-                        format!("couldn't delete what you pasted, so delete it: {error}")
-                    });
+            let (cli, passed_on) = (*cli, replies.send(message.text.clone()).is_ok());
+            self.delete_paste(message).await?;
+            if passed_on {
+                return Ok(());
             }
-            let cli = *cli;
             self.sign_ins.remove(thread_ts);
-            return Err(format!(
-                "that sign-in has ended; send \"sign in to {}\" to start another",
-                cli.name()
-            ));
+            return Err(sign_in_ended(cli));
         }
         let Some(thread) = self.store.slack_thread(thread_ts).await.map_err(text)? else {
-            // A thread with no task, such as one under "status".
+            // A thread with no task: one under "status", or a sign-in this bot no longer tracks,
+            // such as one a restart ended. What Matt pastes under a sign-in can be the login.
+            let session = self.session();
+            let root = self.api.thread_root(&session.channel, thread_ts).await?;
+            if let Some(root) = root
+                && root.user.as_deref() == Some(session.matt.as_str())
+                && let Some(Ok(cli)) = Cli::requested(&root.text)
+            {
+                self.delete_paste(message).await?;
+                return Err(sign_in_ended(cli));
+            }
             return Ok(());
         };
         let task = self.load(thread.conversation_id).await?;
@@ -389,6 +389,15 @@ impl Bot {
             return self.call::<()>(Request::SteerRun(request)).await;
         }
         self.submit(thread.conversation_id, message).await
+    }
+
+    /// Deletes what Matt pasted in a sign-in's thread: it can be the login itself, such as Devin's
+    /// token, so it doesn't stay in the DM's history.
+    async fn delete_paste(&self, message: &Message) -> Result<(), String> {
+        self.api
+            .delete_matts_message(&self.session().channel, &message.ts)
+            .await
+            .map_err(|error| format!("couldn't delete what you pasted, so delete it: {error}"))
     }
 
     /// "sign in to <cli>" runs the CLI's login, with the thread under the message for its link and
@@ -766,6 +775,13 @@ async fn run_sign_in(
     if let Err(error) = thread.post(&text).await {
         eprintln!("prompting-time-server: Slack: can't say how a sign-in ended: {error}");
     }
+}
+
+fn sign_in_ended(cli: Cli) -> String {
+    format!(
+        "that sign-in has ended; send \"sign in to {}\" to start another",
+        cli.name()
+    )
 }
 
 /// Whether `text` is `word` alone, in any case, perhaps with a question mark.

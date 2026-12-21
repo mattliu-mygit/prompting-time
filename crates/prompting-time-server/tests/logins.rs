@@ -293,13 +293,22 @@ async fn an_abandoned_sign_in_stops_at_its_limit_and_removes_its_home() {
     assert!(!Path::new(home.trim()).exists(), "{home} is still there");
     assert!(forge.calls().is_empty());
 
-    slack.message(MATT, "INVENTED&amp;CODE#STATE", Some(&thread));
+    // The first late paste meets the ended sign-in; the second, a thread the bot no longer
+    // tracks, as after a restart. Both are deleted, since a paste can be the login itself.
+    let late = [
+        slack.message(MATT, "INVENTED&amp;CODE#STATE", Some(&thread)),
+        slack.message(MATT, "INVENTED-LATER", Some(&thread)),
+    ];
     slack.status().await;
+    let ended =
+        "Couldn't do that: that sign-in has ended; send \"sign in to claude\" to start another";
     let posts = texts(&slack.posts_in(&thread));
-    assert_eq!(
-        posts.last().unwrap(),
-        "Couldn't do that: that sign-in has ended; send \"sign in to claude\" to start another"
-    );
+    assert_eq!(posts[posts.len() - 2..], [ended, ended]);
+    let deleted: Vec<Value> = late
+        .iter()
+        .map(|ts| json!({ "channel": CHANNEL, "ts": ts }))
+        .collect();
+    assert_eq!(slack.seen.borrow().deletes, deleted);
     bot.host.shutdown().await;
 }
 

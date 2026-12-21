@@ -142,6 +142,30 @@ impl Api {
         Ok(())
     }
 
+    /// The first message of the thread `thread_ts` in `channel`, if Slack still has it.
+    pub async fn thread_root(
+        &self,
+        channel: &str,
+        thread_ts: &str,
+    ) -> Result<Option<Message>, String> {
+        #[derive(Deserialize)]
+        struct Page {
+            messages: Vec<Message>,
+        }
+        let mut url = self.method("conversations.replies");
+        url.query_pairs_mut()
+            .append_pair("channel", channel)
+            .append_pair("ts", thread_ts)
+            .append_pair("limit", "1");
+        let page: Page = self
+            .send(
+                "conversations.replies",
+                self.http.get(url).bearer_auth(&self.bot_token),
+            )
+            .await?;
+        Ok(page.messages.into_iter().next())
+    }
+
     /// The messages in `channel` after `oldest`, oldest first. conversations.history lists a
     /// thread's first message, not its replies.
     pub async fn history(&self, channel: &str, oldest: &str) -> Result<Vec<Message>, String> {
