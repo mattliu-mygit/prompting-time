@@ -1,5 +1,6 @@
 //! The upkeep against a stand-in `pt-cloud`, a script that records each call, reads the database
-//! the way a snapshot would see it, and answers as `pt-cloud` does. Nothing calls CoreWeave.
+//! the way a snapshot would see it, and answers as `pt-cloud` does. Nothing calls CoreWeave. Turns
+//! run on the stand-in `claude`.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -8,26 +9,52 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use prompting_time_api::{
-    ConversationWorkspaceRequest, CreateConversationRequest, Host, HostOptions,
-    InstallPluginRequest, PluginSource, Request, RoutingProfile,
+    ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest, Host,
+    HostOptions, InstallPluginRequest, LoadConversationRequest, LoadTimelineRequest, MessageRole,
+    PluginSource, ProviderId, Request, RollupStatus, RoutingProfile, SubmitMessageRequest,
+    TimelinePage,
 };
 use prompting_time_core::plugins::PluginProcess;
 use prompting_time_server::upkeep::{
-    Successor, Upkeep, listen_for_upgrades, request_upgrade, sandbox_started,
+    REPLACE_AFTER, Successor, Upkeep, listen_for_upgrades, request_upgrade, sandbox_started,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 const WAIT: Duration = Duration::from_secs(20);
+const CLAUDE: &str = include_str!("../../prompting-time-core/tests/fixtures/claude_stand_in.py");
+
+/// A turn that answers once, then waits for an interrupt or, with `finish-turn` beside it, for that
+/// file and then answers again; a prompt with `SECOND-PROMPT` is answered at once.
+const TURNS: &str = r#"
+if 'SECOND-PROMPT' in json.dumps(prompt):
+    assistant([{'type':'text','text':'SECOND-ANSWER'}], mid='m-second')
+    result(result='second done')
+else:
+    assistant([{'type':'text','text':'INVENTED-STARTED'}])
+    record('turn-started', True)
+    if (root / 'finish-on-file').exists():
+        while not (root / 'finish-turn').exists():
+            time.sleep(0.01)
+        assistant([{'type':'text','text':'INVENTED-FINISHED'}], mid='message-2')
+        result(result='done')
+    else:
+        wait_for_interrupt()
+"#;
 
 /// `pt-cloud` with the folder it works in as its first argument. Each call appends
 /// `{"args", "key"}` to `calls`. With a `gate` file, `snapshot` writes `running`, waits for `go`,
 /// and records in `seen` the log's size as it started and the conversations the database held as it
-/// finished. `replace` fails as long as `failures` holds a number above the replacements so far.
+/// finished. `replace` fails as long as `failures` holds a number above the replacements so far, and
+/// otherwise copies `data` to `snapshot-<n>`, as the snapshot the successor restores, and reports
+/// the successor in its `--successor-file`; with a `hang` file it reports it, writes its `pid`, and
+/// waits to be killed. `delete` answers as `pt-cloud` does.
 const STAND_IN: &str = r#"#!/usr/bin/env python3
-import json, os, sqlite3, sys, time
+import json, os, shutil, sqlite3, sys, time
 folder, args = sys.argv[1], sys.argv[2:]
 def path(name): return os.path.join(folder, name)
 with open(path("calls"), "a") as calls:
@@ -46,12 +73,21 @@ if args[0] == "snapshot":
             json.dump({"log": log, "conversations": held}, seen)
     print(json.dumps({"snapshot_id": f"snapshot-{count}"}))
 elif args[0] == "replace":
+    report = args[args.index("--successor-file") + 1]
+    if os.path.exists(path("hang")):
+        open(report, "w").write(f"successor-{count}\n")
+        open(path("pid"), "w").write(str(os.getpid()))
+        time.sleep(600)
     failures = int(open(path("failures")).read()) if os.path.exists(path("failures")) else 0
     if count <= failures:
         open(path(f"failed-{count}"), "w").close()
         sys.stderr.write("pt-cloud: quota exceeded\n")
         sys.exit(1)
+    shutil.copytree(path("data"), path(f"snapshot-{count}"))
+    open(report, "w").write(f"successor-{count}\n")
     print(json.dumps({"sandbox_id": f"successor-{count}", "url": "https://successor.test"}))
+elif args[0] == "delete":
+    print(json.dumps({"deleted": args[2]}))
 "#;
 
 struct Instance {
@@ -61,21 +97,22 @@ struct Instance {
 
 impl Instance {
     async fn start() -> Self {
+        Self::with_turns(None, 5).await
+    }
+
+    /// An instance whose `claude` runs `turn` after Claude's stand-in, with `max_root_runs`.
+    async fn with_turns(turn: Option<&str>, max_root_runs: usize) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let stand_in = folder.path().join("pt-cloud");
         fs::write(&stand_in, STAND_IN).unwrap();
         fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).unwrap();
-        let host = Arc::new(
-            Host::start(HostOptions {
-                data_dir: folder.path().join("data"),
-                plugin_state_dir: Some(folder.path().join("state")),
-                withheld_variables: &[],
-                max_root_runs: 5,
-                codex_signed_in: Some(false),
-                cli_dir: Some(folder.path().join("no-clis")),
-            })
-            .await,
-        );
+        if let Some(turn) = turn {
+            let claude = folder.path().join("cli/claude");
+            fs::create_dir_all(claude.parent().unwrap()).unwrap();
+            fs::write(&claude, format!("{CLAUDE}\n{turn}\n")).unwrap();
+            fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let host = Arc::new(host(&folder.path().join("data"), folder.path(), max_root_runs).await);
         Self { folder, host }
     }
 
@@ -96,15 +133,24 @@ impl Instance {
                 .to_vec(),
             replace_at,
             every,
+            turns_wait: WAIT,
             slack: None,
         }
     }
 
+    /// Each call, without `replace`'s `--successor-file`, which names a temporary file.
     fn calls(&self) -> Vec<Value> {
         fs::read_to_string(self.path("calls"))
             .unwrap_or_default()
             .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
+            .map(|line| {
+                let mut call: Value = serde_json::from_str(line).unwrap();
+                let args = call["args"].as_array_mut().unwrap();
+                if let Some(at) = args.iter().position(|arg| arg == "--successor-file") {
+                    args.drain(at..at + 2);
+                }
+                call
+            })
             .collect()
     }
 
@@ -133,6 +179,84 @@ impl Instance {
         .await
         .unwrap_or_else(|_| panic!("{name} never appeared"));
     }
+}
+
+async fn host(data: &Path, folder: &Path, max_root_runs: usize) -> Host {
+    Host::start(HostOptions {
+        data_dir: data.to_owned(),
+        plugin_state_dir: Some(folder.join("state")),
+        withheld_variables: &[],
+        max_root_runs,
+        codex_signed_in: Some(false),
+        cli_dir: Some(folder.join("cli")),
+    })
+    .await
+}
+
+async fn handle(host: &Host, request: Request) -> prompting_time_api::Response {
+    host.handler().handle(request, &|_| {}).await.unwrap()
+}
+
+/// A new conversation, with `text` submitted to Claude.
+async fn submitted(host: &Host, text: &str, command_id: &str) -> String {
+    let conversation: ConversationSummary = handle(
+        host,
+        Request::CreateConversation(CreateConversationRequest {
+            title: "Invented chat".to_owned(),
+            objective: String::new(),
+            constraints: Vec::new(),
+            workspace: ConversationWorkspaceRequest::Projectless,
+            routing_profile: RoutingProfile::Balanced,
+        }),
+    )
+    .await
+    .try_into()
+    .unwrap();
+    handle(
+        host,
+        Request::SubmitMessage(SubmitMessageRequest {
+            context_budget: None,
+            thinking: None,
+            conversation_id: conversation.id.clone(),
+            text: text.to_owned(),
+            provider_override: Some(ProviderId::Claude),
+            command_id: command_id.to_owned(),
+        }),
+    )
+    .await;
+    conversation.id
+}
+
+async fn status(host: &Host, conversation_id: &str) -> Option<RollupStatus> {
+    let summary: ConversationSummary = handle(
+        host,
+        Request::LoadConversation(LoadConversationRequest {
+            conversation_id: conversation_id.to_owned(),
+        }),
+    )
+    .await
+    .try_into()
+    .unwrap();
+    summary.rollup_status
+}
+
+async fn answers(host: &Host, conversation_id: &str) -> Vec<String> {
+    let page: TimelinePage = handle(
+        host,
+        Request::LoadTimeline(LoadTimelineRequest {
+            conversation_id: conversation_id.to_owned(),
+            cursor: None,
+            limit: 50,
+        }),
+    )
+    .await
+    .try_into()
+    .unwrap();
+    page.items
+        .into_iter()
+        .filter(|item| item.role == Some(MessageRole::Assistant))
+        .map(|item| item.content)
+        .collect()
 }
 
 fn replace_args(image: &str) -> Value {
@@ -186,7 +310,7 @@ async fn a_snapshot_checkpoints_first_and_holds_writes_until_it_finishes() {
 }
 
 #[tokio::test]
-async fn a_failed_replacement_keeps_the_instance_and_tries_again_next_period() {
+async fn a_failed_replacement_keeps_the_instance_snapshots_it_and_tries_again_next_period() {
     let instance = Instance::start().await;
     fs::write(instance.path("failures"), "1").unwrap();
     let upkeep = instance.upkeep(UNIX_EPOCH, Duration::from_secs(2));
@@ -211,12 +335,19 @@ async fn a_failed_replacement_keeps_the_instance_and_tries_again_next_period() {
             url: "https://successor.test".to_owned()
         }
     );
-    let calls = instance.calls();
-    assert_eq!(calls.len(), 2);
-    assert!(
-        calls
-            .iter()
-            .all(|call| call["args"] == replace_args("example/server:1"))
+    // The hourly snapshot keeps going between the attempts.
+    let calls: Vec<Value> = instance
+        .calls()
+        .into_iter()
+        .map(|call| call["args"].clone())
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            replace_args("example/server:1"),
+            json!(["snapshot", "--sandbox", "sandbox-old"]),
+            replace_args("example/server:1")
+        ]
     );
     // A replaced instance keeps writes held until it exits.
     let held = instance.create("after");
@@ -372,7 +503,171 @@ fn a_sandbox_keeps_its_start_across_restarts_and_a_successor_starts_its_own() {
     assert!(Path::new(&folder.path().join("sandbox-started.json")).is_file());
 }
 
+/// A recorded start that's ahead of now, or past what `SystemTime` holds, can't be trusted, so the
+/// instance is due for replacement at once rather than running past CoreWeave's 30 days.
+#[test]
+fn a_recorded_start_ahead_of_now_makes_the_replacement_due() {
+    let folder = tempfile::tempdir().unwrap();
+    for started in [u64::MAX, i64::MAX as u64, 3_000_000_000_000] {
+        fs::write(
+            folder.path().join("sandbox-started.json"),
+            json!({"sandbox_id": "sandbox-old", "started": started}).to_string(),
+        )
+        .unwrap();
+        let replace_at = sandbox_started(folder.path(), "sandbox-old") + REPLACE_AFTER;
+        assert!(replace_at <= SystemTime::now(), "{started}");
+    }
+}
+
+#[tokio::test]
+async fn an_upgrade_line_too_long_or_not_text_is_refused() {
+    let folder = tempfile::tempdir().unwrap();
+    let socket = folder.path().join("upgrade.sock");
+    let _upgrades = listen_for_upgrades(&socket).unwrap();
+    let long = format!("registry.example/invented:{}", "i".repeat(5000));
+    let asked = |image: String| {
+        let socket = socket.clone();
+        async move {
+            tokio::time::timeout(WAIT, request_upgrade(&socket, &image))
+                .await
+                .expect("the server never answered")
+        }
+    };
+    assert_eq!(
+        asked(long).await,
+        Err("the image is longer than 4095 bytes".to_owned())
+    );
+    // A two-byte character across the 4096th byte.
+    let split = format!("{}é", "i".repeat(4094));
+    assert_eq!(
+        asked(split).await,
+        Err("the image is longer than 4095 bytes".to_owned())
+    );
+    let mut stream = UnixStream::connect(&socket).await.unwrap();
+    stream.write_all(b"registry.example/\xff\n").await.unwrap();
+    let mut answer = String::new();
+    tokio::time::timeout(WAIT, stream.read_to_string(&mut answer))
+        .await
+        .expect("the server never answered")
+        .unwrap();
+    assert_eq!(answer, "error: the image isn't UTF-8 text\n");
+}
+
 /// `time` to the whole second, as the record keeps it.
 fn seconds(time: SystemTime) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(time.duration_since(UNIX_EPOCH).unwrap().as_secs())
+}
+
+#[tokio::test]
+async fn a_replacement_lets_a_running_turn_finish_before_the_snapshot() {
+    let instance = Instance::with_turns(Some(TURNS), 5).await;
+    fs::write(instance.path("cli/finish-on-file"), "").unwrap();
+    let conversation = submitted(
+        &instance.host,
+        "Hello?",
+        "019b0000-0000-7000-8000-000000000001",
+    )
+    .await;
+    instance.appears("cli/turn-started").await;
+    let upkeep = instance.upkeep(UNIX_EPOCH, WAIT);
+    let replacing = tokio::spawn({
+        let host = Arc::clone(&instance.host);
+        async move { upkeep.replace(&host, "example/server:2").await }
+    });
+    let held = instance.create("during");
+    // Time enough for the snapshot to be taken, were the replacement not waiting for the turn.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!held.is_finished(), "writes are held while the turn ends");
+    fs::write(instance.path("cli/finish-turn"), "").unwrap();
+    let replaced = tokio::time::timeout(WAIT, replacing)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(replaced.successor.sandbox_id, "successor-1");
+
+    let successor = host(&instance.path("snapshot-1"), instance.folder.path(), 5).await;
+    assert_eq!(
+        status(&successor, &conversation).await,
+        Some(RollupStatus::Completed)
+    );
+    assert_eq!(
+        answers(&successor, &conversation).await,
+        ["INVENTED-STARTED", "INVENTED-FINISHED"]
+    );
+    successor.shutdown().await;
+    held.abort();
+    drop(replaced);
+    instance.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_replacement_interrupts_the_turns_still_running_or_queued_when_its_wait_ends() {
+    let instance = Instance::with_turns(Some(TURNS), 1).await;
+    let running = submitted(
+        &instance.host,
+        "Hello?",
+        "019b0000-0000-7000-8000-000000000001",
+    )
+    .await;
+    instance.appears("cli/turn-started").await;
+    let queued = submitted(
+        &instance.host,
+        "SECOND-PROMPT",
+        "019b0000-0000-7000-8000-000000000002",
+    )
+    .await;
+    let mut upkeep = instance.upkeep(UNIX_EPOCH, WAIT);
+    upkeep.turns_wait = Duration::from_millis(100);
+    let replaced = upkeep
+        .replace(&instance.host, "example/server:2")
+        .await
+        .unwrap();
+
+    // The snapshot records both as interrupted, so the successor shows them so at once, and the
+    // queued one never reached the agent.
+    let successor = host(&instance.path("snapshot-1"), instance.folder.path(), 1).await;
+    for conversation in [&running, &queued] {
+        assert_eq!(
+            status(&successor, conversation).await,
+            Some(RollupStatus::Interrupted)
+        );
+    }
+    assert!(answers(&successor, &queued).await.is_empty());
+    let prompts = fs::read_to_string(instance.path("cli/prompts")).unwrap();
+    assert!(!prompts.contains("SECOND-PROMPT"), "{prompts}");
+    successor.shutdown().await;
+    drop(replaced);
+    instance.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_replacement_whose_pt_cloud_is_killed_deletes_the_successor_it_reported() {
+    let instance = Instance::start().await;
+    fs::write(instance.path("hang"), "").unwrap();
+    let upkeep = instance.upkeep(UNIX_EPOCH, WAIT);
+    let replacing = tokio::spawn({
+        let host = Arc::clone(&instance.host);
+        async move { upkeep.replace(&host, "example/server:2").await }
+    });
+    instance.appears("pid").await;
+    let pid = fs::read_to_string(instance.path("pid")).unwrap();
+    let killed = std::process::Command::new("kill")
+        .args(["-9", pid.trim()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let replaced = tokio::time::timeout(WAIT, replacing)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(replaced.is_err(), "the killed replacement succeeded");
+    let calls = instance.calls();
+    assert_eq!(calls[0]["args"], replace_args("example/server:2"));
+    assert_eq!(
+        calls[1..],
+        [json!({"args": ["delete", "--sandbox", "successor-1"], "key": "invented-forge-key"})]
+    );
+    instance.host.shutdown().await;
 }

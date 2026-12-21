@@ -248,6 +248,7 @@ async fn the_socket_closes_before_the_instance_is_replaced() {
         sandbox: Vec::new(),
         replace_at: SystemTime::now(),
         every: Duration::from_secs(3600),
+        turns_wait: WAIT,
         slack: Some(Arc::clone(&bot.slack)),
     };
     let replaced = upkeep.replace(&bot.host, "example/server:2").await.unwrap();

@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use prompting_time_api::{Host, WriteHold};
 use prompting_time_core::plugins::PluginProcess;
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
@@ -28,6 +28,16 @@ pub const REPLACE_AFTER: Duration = Duration::from_secs(28 * 24 * 60 * 60);
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// How long `pt-cloud replace` may take: a snapshot, starting the successor, and its health check.
 const REPLACE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// How long `pt-cloud delete` may take.
+const DELETE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// How long a replacement lets running and queued turns end before it interrupts them: most turns
+/// end well within it, and with `REPLACE_TIMEOUT`, the deletion and the snapshot after a failure,
+/// an attempt takes at most about 80 minutes, so day 28 still leaves some 35 attempts before
+/// CoreWeave's day 30. Requests that change a conversation wait meanwhile, as during the rest of
+/// the replacement.
+pub const TURNS_WAIT: Duration = Duration::from_secs(30 * 60);
+/// The longest line an `upgrade` request may send, its newline included.
+const MAX_UPGRADE_LINE: usize = 4096;
 /// Where the server records when its sandbox started, under its data folder.
 const STARTED_FILE: &str = "sandbox-started.json";
 
@@ -49,6 +59,9 @@ pub struct Upkeep {
     pub replace_at: SystemTime,
     /// How often it snapshots, and how soon it tries a failed replacement again: an hour.
     pub every: Duration,
+    /// How long a replacement lets running and queued turns end before it interrupts them:
+    /// `TURNS_WAIT`.
+    pub turns_wait: Duration,
     /// The Slack bot, whose socket a replacement closes before the successor opens its own.
     pub slack: Option<Arc<Slack>>,
 }
@@ -80,8 +93,9 @@ struct Snapshot {
 
 impl Upkeep {
     /// Snapshots every `every` until `replace_at`, then replaces the instance, trying again each
-    /// `every` until it succeeds; replaces it at once for each upgrade. Answers once a replacement
-    /// succeeded, holding writes; a failed one leaves this instance running as before.
+    /// `every` until it succeeds and snapshotting after each failure; replaces it at once for each
+    /// upgrade. Answers once a replacement succeeded, holding writes; a failed one leaves this
+    /// instance running as before.
     pub async fn run(&self, host: &Host, mut upgrades: mpsc::Receiver<Upgrade>) -> Replaced {
         let mut ticks = tokio::time::interval_at(Instant::now() + self.every, self.every);
         loop {
@@ -91,10 +105,16 @@ impl Upkeep {
                     match (due, &self.image) {
                         (true, Some(image)) => match self.replace(host, image).await {
                             Ok(replaced) => return replaced,
-                            Err(error) => eprintln!(
-                                "prompting-time-server: replacing this instance failed, so it tries again in {} minutes: {error}",
-                                self.every.as_secs() / 60
-                            ),
+                            Err(error) => {
+                                eprintln!(
+                                    "prompting-time-server: replacing this instance failed, so it tries again in {} minutes: {error}",
+                                    self.every.as_secs() / 60
+                                );
+                                // `pt-cloud replace` may have failed before its own snapshot.
+                                if let Err(error) = self.snapshot(host).await {
+                                    eprintln!("prompting-time-server: the hourly snapshot failed: {error}");
+                                }
+                            }
                         },
                         _ => {
                             if due {
@@ -135,8 +155,9 @@ impl Upkeep {
         Ok(taken.snapshot_id)
     }
 
-    /// Holds writes, checkpoints the database, and starts a successor running `image` from a
-    /// snapshot of the data folder. A failure resumes writes.
+    /// Holds writes, lets running and queued turns end within `turns_wait` and interrupts the rest,
+    /// checkpoints the database, and starts a successor running `image` from a snapshot of the data
+    /// folder. A failure resumes writes; the turns it interrupted stay interrupted.
     ///
     /// Slack's socket closes first, and reopens after a failure: Slack hands each event to one of
     /// an app's open sockets, so an event this instance took after the snapshot would be lost to
@@ -160,11 +181,29 @@ impl Upkeep {
         }
         let replaced = async {
             let mut hold = host.hold_writes().await;
+            let interrupted = hold.settle_runs(self.turns_wait).await;
+            if interrupted > 0 {
+                eprintln!(
+                    "prompting-time-server: interrupted {interrupted} turns still running or queued after {} minutes, so the successor shows them interrupted",
+                    self.turns_wait.as_secs() / 60
+                );
+            }
             hold.checkpoint().await.map_err(|error| error.message)?;
+            let reports = tempfile::tempdir()
+                .map_err(|error| format!("can't make a folder for pt-cloud's report: {error}"))?;
+            let report = reports.path().join("successor");
+            let report_arg = report.to_string_lossy();
             let mut args = vec!["replace", "--from", &self.sandbox_id, "--image", image];
             args.extend(self.sandbox.iter().map(String::as_str));
-            let successor = self.pt_cloud(&args, REPLACE_TIMEOUT).await?;
-            Ok(Replaced { successor, hold })
+            args.extend(["--successor-file", &report_arg]);
+            let successor = self.pt_cloud(&args, REPLACE_TIMEOUT).await;
+            if successor.is_err() {
+                self.delete_successor(&report).await;
+            }
+            Ok(Replaced {
+                successor: successor?,
+                hold,
+            })
         }
         .await;
         if replaced.is_err() {
@@ -178,6 +217,26 @@ impl Upkeep {
             }
         }
         replaced
+    }
+
+    /// Deletes the successor that a failed `pt-cloud replace` reported in `report`: one killed or
+    /// timed out never deleted it, and `find` would pick it over this instance.
+    async fn delete_successor(&self, report: &Path) {
+        let Ok(id) = std::fs::read_to_string(report) else {
+            return;
+        };
+        let id = id.trim();
+        if id.is_empty() {
+            return;
+        }
+        let deleted = self
+            .pt_cloud::<IgnoredAny>(&["delete", "--sandbox", id], DELETE_TIMEOUT)
+            .await;
+        if let Err(error) = deleted {
+            eprintln!(
+                "prompting-time-server: the successor {id} of a failed replacement may still run; delete it by hand: {error}"
+            );
+        }
     }
 
     /// Runs `pt-cloud <args>` and reads the JSON it prints; a failure says what `pt-cloud` said.
@@ -237,10 +296,20 @@ pub fn sandbox_started(data: &Path, sandbox_id: &str) -> SystemTime {
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Started>(&bytes).ok())
         .filter(|recorded| recorded.sandbox_id == sandbox_id);
-    if let Some(recorded) = recorded {
-        return UNIX_EPOCH + Duration::from_secs(recorded.started);
-    }
     let now = SystemTime::now();
+    if let Some(recorded) = recorded {
+        // A start ahead of now can't be trusted, and counting from now could run past day 30.
+        return UNIX_EPOCH
+            .checked_add(Duration::from_secs(recorded.started))
+            .filter(|started| *started <= now)
+            .unwrap_or_else(|| {
+                eprintln!(
+                    "prompting-time-server: {} records a start ahead of now, so this instance is due for replacement",
+                    file.display()
+                );
+                UNIX_EPOCH
+            });
+    }
     let started = Started {
         sandbox_id: sandbox_id.to_owned(),
         started: now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(),
@@ -273,26 +342,39 @@ pub fn listen_for_upgrades(path: &Path) -> std::io::Result<mpsc::Receiver<Upgrad
 
 async fn answer_upgrade(stream: UnixStream, upgrades: mpsc::Sender<Upgrade>) {
     let (read, mut write) = stream.into_split();
-    let mut image = String::new();
-    if BufReader::new(read.take(4096))
-        .read_line(&mut image)
+    let mut line = Vec::new();
+    if BufReader::new(read.take(MAX_UPGRADE_LINE as u64))
+        .read_until(b'\n', &mut line)
         .await
         .is_err()
     {
         return;
     }
-    let (reply, outcome) = oneshot::channel();
-    let upgrade = Upgrade {
-        image: image.trim().to_owned(),
-        reply,
+    let image = if line.len() == MAX_UPGRADE_LINE && line.last() != Some(&b'\n') {
+        Err(format!(
+            "the image is longer than {} bytes",
+            MAX_UPGRADE_LINE - 1
+        ))
+    } else {
+        String::from_utf8(line).map_err(|_| "the image isn't UTF-8 text".to_owned())
     };
-    let line = match upgrades.send(upgrade).await {
-        Ok(()) => match outcome.await {
-            Ok(Ok(successor)) => serde_json::to_string(&successor).unwrap_or_default(),
-            Ok(Err(error)) => format!("error: {error}"),
-            Err(_) => "error: the server stopped before replacing itself".to_owned(),
-        },
-        Err(_) => "error: the server isn't taking upgrades".to_owned(),
+    let line = match image {
+        Err(error) => format!("error: {error}"),
+        Ok(image) => {
+            let (reply, outcome) = oneshot::channel();
+            let upgrade = Upgrade {
+                image: image.trim().to_owned(),
+                reply,
+            };
+            match upgrades.send(upgrade).await {
+                Ok(()) => match outcome.await {
+                    Ok(Ok(successor)) => serde_json::to_string(&successor).unwrap_or_default(),
+                    Ok(Err(error)) => format!("error: {error}"),
+                    Err(_) => "error: the server stopped before replacing itself".to_owned(),
+                },
+                Err(_) => "error: the server isn't taking upgrades".to_owned(),
+            }
+        }
     };
     let _ = write.write_all(format!("{line}\n").as_bytes()).await;
 }

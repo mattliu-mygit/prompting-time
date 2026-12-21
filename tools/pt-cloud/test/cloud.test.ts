@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { type DeployOptions, MAX_LIFETIME_SECONDS, START_WAIT_MS, deploy, find, replace, snapshot } from "../src/cloud.js";
+import { type DeployOptions, MAX_LIFETIME_SECONDS, START_WAIT_MS, deploy, find, remove, replace, snapshot } from "../src/cloud.js";
 import { StubClient, endpoint } from "./stub.js";
 
 const OPTIONS: DeployOptions = {
@@ -177,10 +177,26 @@ describe("replace", () => {
     expect(client.deleted).toEqual(["new"]);
   });
 
+  it("reports the successor as soon as it's created, before its health check", async () => {
+    const client = replacing([0]);
+    const reported: { id: string; checks: number }[] = [];
+    await replace(client, "old", OPTIONS, FAST, (id) => reported.push({ id, checks: client.executed.length }));
+    expect(reported).toEqual([{ id: "new", checks: 0 }]);
+  });
+
   it("starts nothing when the snapshot fails", async () => {
     const client = replacing([0]);
     client.sandboxes = [{ sandboxId: "old", snapshotAnswer: new Error("snapshot failed") }];
     await expect(replace(client, "old", OPTIONS, FAST)).rejects.toThrow("snapshot failed");
     expect(client.created).toEqual([]);
+  });
+});
+
+describe("remove", () => {
+  it("deletes the sandbox", async () => {
+    const client = new StubClient();
+    client.sandboxes = [{ sandboxId: "orphan" }];
+    await remove(client, "orphan");
+    expect(client.deleted).toEqual(["orphan"]);
   });
 });

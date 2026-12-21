@@ -1326,6 +1326,37 @@ impl RunSupervisor {
         Ok(())
     }
 
+    /// Waits up to `wait` for the root runs running or queued here to end, then interrupts the
+    /// rest, the queued ones first so that none starts in a slot another frees, and waits up to
+    /// `grace` for them to record it. Answers how many it interrupted.
+    pub async fn settle(&self, wait: Duration, grace: Duration) -> usize {
+        let ended = |runs: &[Arc<ActiveRun>]| {
+            let mut states: Vec<_> = runs.iter().map(|run| run.state.subscribe()).collect();
+            async move {
+                for state in &mut states {
+                    let _ = state
+                        .wait_for(|state| is_terminal(state.status) || state.reconciliation_failed)
+                        .await;
+                }
+            }
+        };
+        let runs = unique_active_runs(&self.active);
+        if tokio::time::timeout(wait, ended(&runs)).await.is_ok() {
+            return 0;
+        }
+        let mut left: Vec<_> = runs
+            .into_iter()
+            .filter(|run| !is_terminal(run.state.borrow().status))
+            .collect();
+        left.sort_by_key(|run| run.state.borrow().status != RunStatus::Queued);
+        for run in &left {
+            let run_id = run.state.borrow().current_run_id;
+            let _ = self.interrupt(run_id).await;
+        }
+        let _ = tokio::time::timeout(grace, ended(&left)).await;
+        left.len()
+    }
+
     pub async fn shutdown(&self) -> Result<(), RuntimeError> {
         {
             let mut lifecycle = self.lifecycle.lock().await;

@@ -1,9 +1,10 @@
 // `pt-cloud`'s commands. Each prints one JSON object on stdout and answers its exit code: 0, 1
 // when it fails, 2 for a usage error, and 3 when `find` finds nothing running.
 
+import { writeFileSync } from "node:fs";
 import type { Writable } from "node:stream";
 
-import { type Client, type DeployOptions, type HealthWait, deploy, find, replace, snapshot } from "./cloud.js";
+import { type Client, type DeployOptions, type HealthWait, deploy, find, remove, replace, snapshot } from "./cloud.js";
 import { type Run, forgeKey } from "./key.js";
 
 export interface Io {
@@ -26,6 +27,8 @@ const USAGE = `usage: pt-cloud deploy --image REF --tag TAG --port PORT --data D
        pt-cloud find --tag TAG
        pt-cloud snapshot --sandbox ID
        pt-cloud replace --from ID --image REF --tag TAG --port PORT --data DIR [--secret NAME]... [--egress HOST]...
+                        [--successor-file PATH]
+       pt-cloud delete --sandbox ID
 `;
 
 class Usage extends Error {}
@@ -56,8 +59,17 @@ export async function cli(args: string[], io: Io, deps: Deps): Promise<number> {
         return 0;
       }
       case "replace": {
-        const parsed = flags(rest, ["from", "image", "tag", "port", "data"], ["secret", "egress"]);
-        answer(io, await replace(client(), parsed.single.from!, deployOptions(parsed), deps.health));
+        const parsed = flags(rest, ["from", "image", "tag", "port", "data"], ["secret", "egress"], ["successor-file"]);
+        const file = parsed.single["successor-file"];
+        // Written at once, so it's there even when this process is killed before `replace` ends.
+        const created = (id: string) => file !== undefined && writeFileSync(file, `${id}\n`);
+        answer(io, await replace(client(), parsed.single.from!, deployOptions(parsed), deps.health, created));
+        return 0;
+      }
+      case "delete": {
+        const sandbox = flags(rest, ["sandbox"], []).single.sandbox!;
+        await remove(client(), sandbox);
+        answer(io, { deleted: sandbox });
         return 0;
       }
       case "help":
@@ -88,13 +100,16 @@ interface Flags {
   repeated: Record<string, string[]>;
 }
 
-/** `--NAME VALUE` pairs: each of `single` exactly once, each of `repeated` any number of times. */
-function flags(args: string[], single: string[], repeated: string[]): Flags {
+/**
+ * `--NAME VALUE` pairs: each of `single` exactly once, each of `optional` at most once, each of
+ * `repeated` any number of times.
+ */
+function flags(args: string[], single: string[], repeated: string[], optional: string[] = []): Flags {
   const parsed: Flags = { single: {}, repeated: Object.fromEntries(repeated.map((name) => [name, []])) };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     const name = arg.startsWith("--") ? arg.slice(2) : undefined;
-    if (name === undefined || (!single.includes(name) && !repeated.includes(name))) {
+    if (name === undefined || (!single.includes(name) && !optional.includes(name) && !repeated.includes(name))) {
       throw new Usage(name === undefined ? `unexpected argument ${arg}` : `unknown flag ${arg}`);
     }
     const value = args[++i];

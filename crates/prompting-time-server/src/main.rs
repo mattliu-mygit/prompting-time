@@ -8,7 +8,8 @@ use prompting_time_core::plugins::PluginHostConfig;
 use prompting_time_core::providers::provider_command;
 use prompting_time_server::slack::{Slack, SlackConfig};
 use prompting_time_server::upkeep::{
-    REPLACE_AFTER, Replaced, Upkeep, listen_for_upgrades, request_upgrade, sandbox_started,
+    REPLACE_AFTER, Replaced, TURNS_WAIT, Upkeep, listen_for_upgrades, request_upgrade,
+    sandbox_started,
 };
 use prompting_time_server::{MIN_TOKEN_LENGTH, SECRET_VARIABLES};
 use tokio::net::TcpListener;
@@ -202,6 +203,7 @@ fn upkeep(data: &Path) -> Result<Option<Upkeep>, String> {
         replace_at: sandbox_started(data, &sandbox_id) + REPLACE_AFTER,
         sandbox_id,
         every: UPKEEP_EVERY,
+        turns_wait: TURNS_WAIT,
         slack: None,
     }))
 }

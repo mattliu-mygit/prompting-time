@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 
 import { describe, expect, it } from "vitest";
@@ -147,6 +150,16 @@ describe("replace", () => {
     expect(await run(REPLACE.filter((arg) => arg !== "--image" && arg !== "ghcr.io/example/server:1"))).toMatchObject({ code: 2, keys: [] });
   });
 
+  it("writes the successor's id to --successor-file once it's created", async () => {
+    const file = join(mkdtempSync(join(tmpdir(), "pt-cloud-")), "successor");
+    const client = new StubClient();
+    client.sandboxes = [{ sandboxId: "old" }];
+    client.createAnswer = { sandboxId: "new", serviceEndpoints: [endpoint(8443, "https://new.test")], exitCodes: [22] };
+    const ran = await run([...REPLACE, "--successor-file", file], client);
+    expect(ran.code).toBe(1);
+    expect(readFileSync(file, "utf8")).toBe("new\n");
+  });
+
   it("exits 1 when the successor never passes its health check", async () => {
     const client = new StubClient();
     client.sandboxes = [{ sandboxId: "old" }];
@@ -154,6 +167,21 @@ describe("replace", () => {
     const ran = await run(REPLACE, client);
     expect(ran).toMatchObject({ code: 1, out: "" });
     expect(ran.err).toContain("health check didn't pass");
+  });
+});
+
+describe("delete", () => {
+  it("deletes the sandbox and prints its id as JSON", async () => {
+    const client = new StubClient();
+    client.sandboxes = [{ sandboxId: "orphan" }];
+    const ran = await run(["delete", "--sandbox", "orphan"], client);
+    expect(ran).toMatchObject({ code: 0, err: "" });
+    expect(JSON.parse(ran.out)).toEqual({ deleted: "orphan" });
+    expect(client.deleted).toEqual(["orphan"]);
+  });
+
+  it("needs a sandbox", async () => {
+    expect(await run(["delete"])).toMatchObject({ code: 2, keys: [] });
   });
 });
 

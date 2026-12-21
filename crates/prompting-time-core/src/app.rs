@@ -1336,6 +1336,16 @@ impl PromptingTime {
         Ok(interrupted_roots)
     }
 
+    /// Lets the turns running or queued here end within `wait`, then interrupts the rest and
+    /// gives them `grace` to record it (`RunSupervisor::settle`); answers how many it interrupted.
+    pub async fn settle_runs(
+        &self,
+        wait: std::time::Duration,
+        grace: std::time::Duration,
+    ) -> usize {
+        self.supervisor.settle(wait, grace).await
+    }
+
     pub async fn shutdown(&self) -> Result<(), AppError> {
         let runtime_result = self.supervisor.shutdown().await;
         self.workspace_manager.wait_for_pending_preparations().await;

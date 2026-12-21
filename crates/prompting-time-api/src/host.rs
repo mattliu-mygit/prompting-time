@@ -40,6 +40,9 @@ const STALE_RECOVERY_INTERVAL: Duration = Duration::from_secs(120);
 /// archivedWorktreeDays, besides once as it opens.
 const ARCHIVED_WORKTREE_SWEEP_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const EVENT_CHANNEL_CAPACITY: usize = 256;
+/// How long `WriteHold::settle_runs` waits for interrupted turns to record it: a CLI confirms an
+/// interrupt within seconds, and Codex's grace is 30.
+const INTERRUPT_GRACE: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(
@@ -103,6 +106,17 @@ impl WriteHold {
         self.database = None;
         self.database = Some(core.checkpoint_database().await?);
         Ok(())
+    }
+
+    /// Lets the turns running or queued end within `wait`, then interrupts the rest through the
+    /// core's own interrupt, so a snapshot taken next records how each ended rather than a turn
+    /// that goes on here after it. New turns wait behind the hold meanwhile. Answers how many it
+    /// interrupted.
+    pub async fn settle_runs(&self, wait: Duration) -> usize {
+        match &self.core {
+            Some(core) => core.settle_runs(wait, INTERRUPT_GRACE).await,
+            None => 0,
+        }
     }
 }
 
