@@ -44,6 +44,8 @@ const TOKEN_PREFIXES: &[&str] = &[
     "xoxb-",
     "xoxe-",
     "xoxp-",
+    "xoxr-",
+    "xoxs-",
     "xapp-",
     "sk-ant-",
     "ghp_",
@@ -238,7 +240,27 @@ fn read_manifest(bytes: &[u8]) -> Result<BackupManifest, CommandError> {
             Some("Update Prompting Time to restore it."),
         ));
     }
-    serde_json::from_value(value).map_err(|_| damaged("The backup's manifest is damaged"))
+    checked(serde_json::from_value(value).map_err(|_| damaged("The backup's manifest is damaged"))?)
+}
+
+/// `manifest`, once each task's file has the bare `<task-id>.zst` name the cloud gives it: the
+/// Mac joins the name onto its backup folders, so another, such as `../x`, would reach outside.
+fn checked(manifest: BackupManifest) -> Result<BackupManifest, CommandError> {
+    if manifest
+        .tasks
+        .iter()
+        .all(|task| is_task_file(&task.file.name))
+    {
+        Ok(manifest)
+    } else {
+        Err(damaged("The backup's manifest is damaged"))
+    }
+}
+
+/// Whether `name` is a task's file name in a backup: `<uuid>.zst`.
+fn is_task_file(name: &str) -> bool {
+    name.strip_suffix(".zst")
+        .is_some_and(|stem| Uuid::parse_str(stem).is_ok())
 }
 
 /// The cloud's side of a sync: writes each finished task changed after `since` to a file of its
@@ -249,6 +271,9 @@ pub(crate) async fn export(
 ) -> Result<BackupManifest, CommandError> {
     // Taken before the tasks are read, so a task that changes meanwhile is in the next sync too.
     let created_at = now_millis();
+    // A `since` ahead of this clock, such as one taken before the clock was set back, would hold
+    // back every task until the clock passed it: everything is sent instead.
+    let since = since.filter(|since| *since <= created_at);
     let id = Uuid::new_v4().to_string();
     let exports = core.data_dir().join(EXPORTS_DIR);
     // Only the newest export is kept: a download cut off resumes from it, and a new sync replaces
@@ -294,11 +319,7 @@ pub(crate) fn read_chunk(
     core: &PromptingTime,
     request: &ReadBackupChunkRequest,
 ) -> Result<BackupChunk, CommandError> {
-    let named = Uuid::parse_str(&request.backup_id).is_ok()
-        && request
-            .file
-            .strip_suffix(".zst")
-            .is_some_and(|stem| Uuid::parse_str(stem).is_ok());
+    let named = Uuid::parse_str(&request.backup_id).is_ok() && is_task_file(&request.file);
     if !named {
         return Err(error(
             "invalid-request",
@@ -354,9 +375,10 @@ fn redact(value: &mut Value, secrets: &[String]) {
 }
 
 /// The Mac's side of "Sync with cloud": asks `cloud` for the finished tasks changed since the
-/// newest backup here, downloads each file in parts, and stores the backup under
+/// backup stored last, downloads each file in parts, and stores the backup under
 /// `<app data>/backups/<date>/`. A sync cut off resumes at the next one, asking only for the parts
-/// it lacks. None when no task finished since.
+/// it lacks; one that can't resume from what it left, such as a damaged manifest, starts again
+/// from a new export. None when no task finished since.
 pub async fn sync_with_cloud<F, Fut>(
     local: &Handler,
     cloud: F,
@@ -371,15 +393,22 @@ where
     let mut resumed = incoming.join(MANIFEST_FILE).exists();
     loop {
         let manifest = if resumed {
-            read_manifest(&fs::read(incoming.join(MANIFEST_FILE)).map_err(io_error)?)?
+            match fs::read(incoming.join(MANIFEST_FILE))
+                .map_err(io_error)
+                .and_then(|bytes| read_manifest(&bytes))
+            {
+                Ok(manifest) => manifest,
+                Err(_) => {
+                    resumed = false;
+                    continue;
+                }
+            }
         } else {
             let since = core
                 .store()
-                .backups()
+                .last_backup_created_at()
                 .await
-                .map_err(AppError::from)?
-                .first()
-                .map(|newest| newest.created_at);
+                .map_err(AppError::from)?;
             let request = Request::ExportBackup(ExportBackupRequest { since });
             let manifest: BackupManifest = cloud(request).await?.try_into()?;
             if manifest.format_version > BACKUP_FORMAT_VERSION {
@@ -389,32 +418,43 @@ where
                     Some("Update Prompting Time to sync with it."),
                 ));
             }
+            let manifest = checked(manifest)?;
+            let _ = fs::remove_dir_all(&incoming);
             if manifest.tasks.is_empty() {
                 return Ok(None);
             }
-            let _ = fs::remove_dir_all(&incoming);
             fs::create_dir_all(&incoming).map_err(io_error)?;
             let text = serde_json::to_vec_pretty(&manifest).expect("a manifest encodes as JSON");
-            fs::write(incoming.join(MANIFEST_FILE), text).map_err(io_error)?;
+            // Written whole or not at all, so a sync cut off here leaves no torn manifest.
+            let partial = incoming.join(MANIFEST_FILE).with_extension("partial");
+            fs::write(&partial, text).map_err(io_error)?;
+            fs::rename(partial, incoming.join(MANIFEST_FILE)).map_err(io_error)?;
             manifest
         };
         match download(&incoming, &manifest, &cloud).await {
             // The cloud made a newer export since, or was replaced: start again from a new one.
-            Err(error) if resumed && error.code == "not-found" => {
-                resumed = false;
-                continue;
-            }
-            result => result?,
+            Err(Stopped::Cloud(error)) if resumed && error.code == "not-found" => resumed = false,
+            // What the cut-off sync left can't make the backup, such as parts that join into a
+            // file other than the manifest's: start again from a new export.
+            Err(Stopped::Here(_)) if resumed => resumed = false,
+            Err(Stopped::Cloud(error) | Stopped::Here(error)) => return Err(error),
+            Ok(()) => return store(&core, &backups, &incoming, &manifest).await.map(Some),
         }
-        return store(&core, &backups, &incoming, &manifest).await.map(Some);
     }
+}
+
+/// Why a download stopped: the cloud's call failed or a part arrived damaged, which the next sync
+/// tries again, or what's here can't make the backup.
+enum Stopped {
+    Cloud(CommandError),
+    Here(CommandError),
 }
 
 async fn download<F, Fut>(
     folder: &Path,
     manifest: &BackupManifest,
     cloud: &F,
-) -> Result<(), CommandError>
+) -> Result<(), Stopped>
 where
     F: Fn(Request) -> Fut,
     Fut: Future<Output = Result<Response, CommandError>>,
@@ -429,18 +469,23 @@ where
                 file: task.file.name.clone(),
                 index: index as u32,
             });
-            let chunk: BackupChunk = cloud(request).await?.try_into()?;
+            let chunk: BackupChunk = cloud(request)
+                .await
+                .and_then(TryInto::try_into)
+                .map_err(Stopped::Cloud)?;
             transfer::store_part(folder, &task.file, index, &chunk.bytes).map_err(|_| {
-                damaged(format!(
+                Stopped::Cloud(damaged(format!(
                     "Part {} of “{}” arrived damaged",
                     index + 1,
                     task.title
-                ))
+                )))
             })?;
         }
-        transfer::assemble(folder, &task.file).map_err(|failure| match failure {
-            TransferError::Io(io) => io_error(io),
-            _ => damaged(format!("“{}” arrived damaged", task.title)),
+        transfer::assemble(folder, &task.file).map_err(|failure| {
+            Stopped::Here(match failure {
+                TransferError::Io(io) => io_error(io),
+                _ => damaged(format!("“{}” arrived damaged", task.title)),
+            })
         })?;
     }
     Ok(())
@@ -572,18 +617,26 @@ pub(crate) async fn restore(
     request: RestoreBackupRequest,
 ) -> Result<RestoreOutcome, CommandError> {
     let (backup, folder, manifest) = open(core, &request.backup_id).await?;
+    let picked = request
+        .conversation_ids
+        .iter()
+        .map(|conversation_id| {
+            let task = manifest
+                .tasks
+                .iter()
+                .find(|task| &task.conversation_id == conversation_id);
+            task.ok_or_else(|| error("invalid-request", "That task isn't in the backup.", None))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let mut tasks = Vec::new();
-    for conversation_id in &request.conversation_ids {
-        let task = manifest
-            .tasks
-            .iter()
-            .find(|task| &task.conversation_id == conversation_id)
-            .ok_or_else(|| error("invalid-request", "That task isn't in the backup.", None))?;
+    for task in picked {
         let state = copy_state(core, task).await?;
         let replace = state == CopyState::Changed && request.on_changed == OnChanged::Replace;
         let local_id = if state == CopyState::Same {
             None
         } else {
+            // Read before the copies here are archived, so a damaged file leaves them in place.
+            let rows = read_task(&folder, task)?;
             if replace {
                 for copy in core
                     .store()
@@ -594,7 +647,6 @@ pub(crate) async fn restore(
                     core.archive(copy.conversation_id).await?;
                 }
             }
-            let rows = read_task(&folder, task)?;
             let origin = RestoredOrigin {
                 backup_id: backup.id.clone(),
                 source_id: task.conversation_id.clone(),
@@ -644,12 +696,13 @@ mod tests {
     #[test]
     fn redaction_blanks_secret_values_and_token_words() {
         let mut value = Value::from(
-            "token invented-secret-value, then xoxb-invented-123 and sk-ant-invented_9. done",
+            "token invented-secret-value, then xoxb-invented-123, xoxr-invented-4 and \
+             sk-ant-invented_9. done",
         );
         redact(&mut value, &["invented-secret-value".to_owned()]);
         assert_eq!(
             value,
-            Value::from("token [redacted], then [redacted] and [redacted]. done")
+            Value::from("token [redacted], then [redacted], [redacted] and [redacted]. done")
         );
     }
 

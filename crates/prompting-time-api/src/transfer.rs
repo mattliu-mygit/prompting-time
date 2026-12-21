@@ -101,20 +101,25 @@ pub fn store_part(
 }
 
 /// Joins `file`'s parts in `folder` into `folder/<file.name>` once the whole file's SHA-256
-/// matches, and removes the parts.
+/// matches, and removes the parts. The parts are written one at a time, so the size the manifest
+/// claims allocates nothing.
 pub fn assemble(folder: &Path, file: &FileManifest) -> Result<PathBuf, TransferError> {
     let path = folder.join(&file.name);
-    let mut joined = Vec::with_capacity(file.size as usize);
+    let partial = path.with_extension("partial");
+    let mut joined = fs::File::create(&partial)?;
+    let (mut whole, mut size) = (Sha256::new(), 0);
     for index in 0..file.parts.len() {
-        joined.extend(fs::read(part_path(folder, file, index))?);
+        let part = fs::read(part_path(folder, file, index))?;
+        whole.update(&part);
+        size += part.len() as u64;
+        joined.write_all(&part)?;
     }
-    if joined.len() as u64 != file.size || sha256(&joined) != file.sha256 {
+    if size != file.size || format!("{:x}", whole.finalize()) != file.sha256 {
+        let _ = fs::remove_file(&partial);
         return Err(TransferError::DamagedFile {
             name: file.name.clone(),
         });
     }
-    let partial = path.with_extension("partial");
-    fs::File::create(&partial)?.write_all(&joined)?;
     fs::rename(partial, &path)?;
     for index in 0..file.parts.len() {
         fs::remove_file(part_path(folder, file, index))?;
@@ -156,5 +161,22 @@ mod tests {
             read_part(source.path(), "task.zst", 3),
             Err(TransferError::NoSuchPart { index: 3, .. })
         ));
+    }
+
+    #[test]
+    fn a_manifest_claiming_a_huge_file_is_refused_as_damaged() {
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join("task.zst.part0"), b"invented").unwrap();
+        let file = FileManifest {
+            name: "task.zst".to_owned(),
+            size: u64::MAX,
+            sha256: sha256(b"invented"),
+            parts: vec![sha256(b"invented")],
+        };
+        assert!(matches!(
+            assemble(folder.path(), &file),
+            Err(TransferError::DamagedFile { .. })
+        ));
+        assert!(!folder.path().join("task.zst").exists());
     }
 }

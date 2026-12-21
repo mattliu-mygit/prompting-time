@@ -319,6 +319,17 @@ impl Store {
         .await?)
     }
 
+    /// When the cloud made the backup stored last, by its clock: the next sync asks for the tasks
+    /// changed since. The one stored last rather than the newest, so a backup dated ahead of the
+    /// cloud's clock holds back only the sync after it, which the cloud answers with everything.
+    pub async fn last_backup_created_at(&self) -> Result<Option<i64>, StoreError> {
+        Ok(
+            sqlx::query_scalar("SELECT created_at FROM backups ORDER BY rowid DESC LIMIT 1")
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
     /// The local copies of the cloud task `source_id` that aren't archived.
     pub async fn restored_copies(&self, source_id: &str) -> Result<Vec<RestoredCopy>, StoreError> {
         let rows: Vec<(String, String)> = sqlx::query_as(
