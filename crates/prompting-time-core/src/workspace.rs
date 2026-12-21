@@ -2642,6 +2642,7 @@ async fn git_output_bounded_descriptor(
 #[cfg(test)]
 mod tests {
     use std::{
+        io::Write,
         os::unix::fs::{PermissionsExt, symlink},
         path::{Path, PathBuf},
         process::Command as StdCommand,
@@ -2826,14 +2827,15 @@ mod tests {
     async fn bounded_git_output_kills_and_reaps_a_hung_process_after_its_deadline() {
         let temp = tempdir().unwrap();
         let pid_path = temp.path().join("hung.pid");
-        let mut command = Command::new("/bin/sh");
-        command
-            .args([
-                "-c",
-                "echo $$ > \"$1\"; exec /bin/sleep 30",
-                "bounded-output-test",
-            ])
-            .arg(&pid_path);
+        let pid_file = std::fs::File::create(&pid_path).unwrap();
+        let mut command = Command::new("/bin/sleep");
+        command.arg("30");
+        // The child writes its ID before exec, so the ID is on disk before spawn returns and the
+        // deadline starts, however late the child runs. The write allocates nothing, as code
+        // between fork and exec must not.
+        unsafe {
+            command.pre_exec(move || write!(&pid_file, "{}", std::process::id()));
+        }
 
         let result = command_output_bounded(
             &mut command,

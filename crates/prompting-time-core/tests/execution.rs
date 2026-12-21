@@ -3,7 +3,7 @@
 //! in a temporary folder; nothing reaches a real provider.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -102,9 +102,18 @@ impl Fixture {
     }
 }
 
+/// Writes `body` to `path` as an executable through `sh`, so this process never holds `path` open
+/// for writing: a child another test thread forks meanwhile would inherit it, and Linux refuses to
+/// run a file held open for writing ("Text file busy").
 fn executable(path: &Path, body: &str) {
-    fs::write(path, body).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut sh = std::process::Command::new("sh")
+        .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    sh.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+    assert!(sh.wait().unwrap().success());
 }
 
 fn alive(pid: u32) -> bool {
@@ -1244,11 +1253,12 @@ async fn quitting_stops_a_provider_download_and_clears_its_staging_folder() {
     let fixture = Fixture::new();
     let pid_file = fixture.path("download.pid");
     // A stand-in downloader that writes part of the archive, then hangs as a slow download does.
+    // It renames the pid file into place, so the test never reads it half written.
     let downloader = fixture.path("slow-curl");
     executable(
         &downloader,
         &format!(
-            "#!/bin/sh\nwhile [ \"$1\" != --output ]; do shift; done\necho partial > \"$2\"\nsleep 600 &\necho $! > '{}'\nwait\n",
+            "#!/bin/sh\nwhile [ \"$1\" != --output ]; do shift; done\necho partial > \"$2\"\nsleep 600 &\necho $! > '{0}.tmp' && mv '{0}.tmp' '{0}'\nwait\n",
             pid_file.display()
         ),
     );

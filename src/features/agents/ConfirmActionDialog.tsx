@@ -51,9 +51,10 @@ type Step =
 const CHANGED = 13;
 
 /**
- * The actions whose confirmed request is still running, by plugin and action name. The dialog
- * closes as the user confirms, so nothing modal stops a second confirmation of the same action
- * from another host, such as the row menu, or the page opened again; this refuses it instead.
+ * The confirmed requests still running, by plugin, action name, and arguments. The dialog closes as
+ * the user confirms, so nothing modal stops a second confirmation of the same request from another
+ * host, such as the row menu, or the page opened again; this refuses it instead. The same action
+ * with other arguments, such as a submit of another review, runs beside it.
  */
 const sending = new Set<string>();
 
@@ -72,7 +73,7 @@ export function ConfirmActionDialog(props: Props) {
   const action = plugin.actions.find((item) => item.name === name);
   const title = action?.title ?? name;
   const [step, setStep] = createSignal<Step>({ kind: "previewing", note: null });
-  const key = `${plugin.name}\0${name}`;
+  const key = [plugin.name, name, ...untrack(() => props.args)].join("\0");
   const named = `${plugin.title} · ${title}`;
   let active = true;
 
