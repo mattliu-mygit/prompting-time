@@ -3,7 +3,7 @@
 
 import type { Writable } from "node:stream";
 
-import { type Client, type DeployOptions, deploy, find } from "./cloud.js";
+import { type Client, type DeployOptions, type HealthWait, deploy, find, replace, snapshot } from "./cloud.js";
 import { type Run, forgeKey } from "./key.js";
 
 export interface Io {
@@ -16,12 +16,16 @@ export interface Deps {
   /** The SDK client for a Forge API key. */
   connect: (key: string) => Client;
   run: Run;
+  /** `replace`'s wait for the successor's health check; CoreWeave's when left out. */
+  health?: HealthWait;
 }
 
 export const NONE_RUNNING = 3;
 
 const USAGE = `usage: pt-cloud deploy --image REF --tag TAG --port PORT --data DIR [--secret NAME]... [--egress HOST]...
        pt-cloud find --tag TAG
+       pt-cloud snapshot --sandbox ID
+       pt-cloud replace --from ID --image REF --tag TAG --port PORT --data DIR [--secret NAME]... [--egress HOST]...
 `;
 
 class Usage extends Error {}
@@ -44,6 +48,16 @@ export async function cli(args: string[], io: Io, deps: Deps): Promise<number> {
           return NONE_RUNNING;
         }
         answer(io, found);
+        return 0;
+      }
+      case "snapshot": {
+        const sandbox = flags(rest, ["sandbox"], []).single.sandbox!;
+        answer(io, { snapshot_id: await snapshot(client(), sandbox) });
+        return 0;
+      }
+      case "replace": {
+        const parsed = flags(rest, ["from", "image", "tag", "port", "data"], ["secret", "egress"]);
+        answer(io, await replace(client(), parsed.single.from!, deployOptions(parsed), deps.health));
         return 0;
       }
       case "help":

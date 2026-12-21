@@ -2,7 +2,7 @@
   "name": "pt-cloud",
   "version": "0.1.0",
   "private": true,
-  "description": "Starts and finds a long-running service's sandbox on CoreWeave, through @coreweave/cwsandbox",
+  "description": "Starts, finds, snapshots and replaces a long-running service's sandbox on CoreWeave, through @coreweave/cwsandbox",
   "type": "module",
   "engines": {
     "node": ">=22"

@@ -23,6 +23,7 @@ async function run(args: string[], client = new StubClient()) {
         return client;
       },
       run: () => ({ status: 44, stdout: "" }),
+      health: { waitMs: 50, everyMs: 1 },
     },
   );
   return { code, out, err, keys, client };
@@ -110,6 +111,49 @@ describe("find", () => {
   it("needs a tag", async () => {
     expect(await run(["find"])).toMatchObject({ code: 2, keys: [] });
     expect(await run(["find", "--tag", "has space"])).toMatchObject({ code: 2, keys: [] });
+  });
+});
+
+describe("snapshot", () => {
+  it("prints the snapshot's id as JSON", async () => {
+    const client = new StubClient();
+    client.sandboxes = [{ sandboxId: "sandbox-9", snapshotAnswer: "snapshot-3" }];
+    const ran = await run(["snapshot", "--sandbox", "sandbox-9"], client);
+    expect(ran).toMatchObject({ code: 0, err: "" });
+    expect(JSON.parse(ran.out)).toEqual({ snapshot_id: "snapshot-3" });
+  });
+
+  it("needs a sandbox", async () => {
+    expect(await run(["snapshot"])).toMatchObject({ code: 2, keys: [] });
+  });
+});
+
+describe("replace", () => {
+  const REPLACE = ["replace", "--from", "old", ...DEPLOY.slice(1)];
+
+  it("prints the successor's id and URL as JSON", async () => {
+    const client = new StubClient();
+    client.sandboxes = [{ sandboxId: "old" }];
+    client.createAnswer = { sandboxId: "new", serviceEndpoints: [endpoint(8443, "https://new.test")] };
+    const ran = await run(REPLACE, client);
+    expect(ran).toMatchObject({ code: 0, err: "" });
+    expect(JSON.parse(ran.out)).toEqual({ sandbox_id: "new", url: "https://new.test" });
+    expect(client.created[0]!.fileSystemSnapshot).toEqual({ mountPath: "/data", restoreFromSnapshotId: "snapshot-of-old" });
+    expect(client.created[0]!.containers![0]!.secrets!.map((secret) => secret.name)).toEqual(["SERVICE_TOKEN", "OTHER_SECRET"]);
+  });
+
+  it("refuses bad arguments before reading the key", async () => {
+    expect(await run(REPLACE.slice(2))).toMatchObject({ code: 2, keys: [] });
+    expect(await run(REPLACE.filter((arg) => arg !== "--image" && arg !== "ghcr.io/example/server:1"))).toMatchObject({ code: 2, keys: [] });
+  });
+
+  it("exits 1 when the successor never passes its health check", async () => {
+    const client = new StubClient();
+    client.sandboxes = [{ sandboxId: "old" }];
+    client.createAnswer = { sandboxId: "new", serviceEndpoints: [endpoint(8443, "https://new.test")], exitCodes: [22] };
+    const ran = await run(REPLACE, client);
+    expect(ran).toMatchObject({ code: 1, out: "" });
+    expect(ran.err).toContain("health check didn't pass");
   });
 });
 

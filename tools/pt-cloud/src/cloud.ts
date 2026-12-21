@@ -1,10 +1,12 @@
-// What `deploy` and `find` ask CoreWeave, over the few `SandboxClient` calls they use, which tests
-// replace with a stand-in.
+// What `deploy`, `find`, `snapshot` and `replace` ask CoreWeave, over the few `SandboxClient` calls
+// they use, which tests replace with a stand-in.
 
-import type { HttpsEndpointStatus, SandboxClient, SandboxRunOptions, ServiceUrl } from "@coreweave/cwsandbox";
+import { setTimeout as sleep } from "node:timers/promises";
 
-/** The calls `deploy` and `find` make. */
-export type Client = Pick<SandboxClient, "create" | "listAll">;
+import type { HttpsEndpointStatus, Sandbox, SandboxClient, SandboxRunOptions, ServiceUrl } from "@coreweave/cwsandbox";
+
+/** The calls `deploy`, `find`, `snapshot` and `replace` make. */
+export type Client = Pick<SandboxClient, "create" | "listAll" | "fromId">;
 
 /** A sandbox to start: everything about the service comes from the caller. */
 export interface DeployOptions {
@@ -39,8 +41,15 @@ export const REQUEST_TIMEOUT_SECONDS = 900;
 /** How long `deploy` waits for the sandbox to run: pulling a large image takes minutes. */
 export const START_WAIT_MS = 10 * 60 * 1000;
 
-/** The options `deploy` creates the sandbox with. */
-export function runOptions(options: DeployOptions): SandboxRunOptions {
+/** How long `replace` waits for its successor's health check to pass, and how often it checks. */
+export interface HealthWait {
+  waitMs: number;
+  everyMs: number;
+}
+export const HEALTH_WAIT: HealthWait = { waitMs: 5 * 60 * 1000, everyMs: 5 * 1000 };
+
+/** The options `deploy` creates the sandbox with, its data folder restored from a snapshot when given one. */
+export function runOptions(options: DeployOptions, restoreFromSnapshotId?: string): SandboxRunOptions {
   return {
     // One container with no command runs the image's own entrypoint; `containerImage` would run
     // CoreWeave's keep-alive command instead.
@@ -50,7 +59,7 @@ export function runOptions(options: DeployOptions): SandboxRunOptions {
         secrets: options.secrets.map((name) => ({ store: SECRET_STORE, name })),
       },
     ],
-    fileSystemSnapshot: { mountPath: options.data },
+    fileSystemSnapshot: { mountPath: options.data, ...(restoreFromSnapshotId === undefined ? {} : { restoreFromSnapshotId }) },
     services: [
       {
         name: "https",
@@ -72,13 +81,67 @@ export function runOptions(options: DeployOptions): SandboxRunOptions {
  */
 export async function deploy(client: Client, options: DeployOptions): Promise<Found> {
   const sandbox = await client.create({ ...runOptions(options), timeoutMs: START_WAIT_MS });
-  const url = endpointUrl(sandbox, options.port) ?? endpointUrl(await sandbox.inspect(), options.port);
-  if (url === undefined) {
-    throw new Error(
-      `sandbox ${sandbox.sandboxId} runs, but CoreWeave gave it no HTTPS endpoint on port ${options.port}`,
+  return { sandbox_id: sandbox.sandboxId, url: await assignedUrl(sandbox, options.port) };
+}
+
+/** Snapshots the sandbox's data folder, its file-system snapshot mount, and answers the snapshot's ID. */
+export async function snapshot(client: Client, sandboxId: string): Promise<string> {
+  return (await (await client.fromId(sandboxId)).snapshot()).snapshotId;
+}
+
+/**
+ * Snapshots `from`'s data folder, starts a successor as `deploy` does with its data folder restored
+ * from that snapshot, and waits until the successor's health check passes. `from` keeps running.
+ *
+ * The check runs `curl` inside the successor against `http://127.0.0.1:PORT/health`, not its HTTPS
+ * endpoint: the caller may be `from` itself, whose egress reaches only the hosts it names, and
+ * CoreWeave doesn't promise the endpoints' domain. A successor that never passes is deleted, so
+ * `find` never picks it.
+ */
+export async function replace(
+  client: Client,
+  from: string,
+  options: DeployOptions,
+  health: HealthWait = HEALTH_WAIT,
+): Promise<Found> {
+  const snapshotId = await snapshot(client, from);
+  const successor = await client.create({ ...runOptions(options, snapshotId), timeoutMs: START_WAIT_MS });
+  try {
+    const url = await assignedUrl(successor, options.port);
+    await healthy(successor, options.port, health);
+    return { sandbox_id: successor.sandboxId, url };
+  } catch (error) {
+    const deleted = await successor.delete({ missingOk: true }).then(
+      () => "it was deleted",
+      (failure: unknown) => `deleting it failed too: ${message(failure)}`,
     );
+    throw new Error(`successor ${successor.sandboxId} from snapshot ${snapshotId}: ${message(error)}; ${deleted}`);
   }
-  return { sandbox_id: sandbox.sandboxId, url };
+}
+
+/** The HTTPS URL CoreWeave assigned the sandbox on `port`, from its handle or else from `inspect`. */
+async function assignedUrl(sandbox: Sandbox, port: number): Promise<string> {
+  const url = endpointUrl(sandbox, port) ?? endpointUrl(await sandbox.inspect(), port);
+  if (url === undefined) {
+    throw new Error(`sandbox ${sandbox.sandboxId} runs, but CoreWeave gave it no HTTPS endpoint on port ${port}`);
+  }
+  return url;
+}
+
+/** Runs the health check in `sandbox` every `health.everyMs` until it passes, or throws after `health.waitMs`. */
+async function healthy(sandbox: Sandbox, port: number, health: HealthWait): Promise<void> {
+  const check = ["curl", "--silent", "--fail", "--max-time", "5", "--output", "/dev/null", `http://127.0.0.1:${port}/health`];
+  const deadline = Date.now() + health.waitMs;
+  for (;;) {
+    const ran = await sandbox.exec(check, { timeoutMs: 15_000 }).catch(() => undefined);
+    if (ran?.exitCode === 0) return;
+    if (Date.now() >= deadline) throw new Error(`its health check didn't pass within ${health.waitMs / 1000} s`);
+    await sleep(health.everyMs);
+  }
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 /**

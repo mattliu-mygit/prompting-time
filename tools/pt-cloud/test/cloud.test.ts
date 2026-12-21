@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { type DeployOptions, MAX_LIFETIME_SECONDS, START_WAIT_MS, deploy, find } from "../src/cloud.js";
+import { type DeployOptions, MAX_LIFETIME_SECONDS, START_WAIT_MS, deploy, find, replace, snapshot } from "../src/cloud.js";
 import { StubClient, endpoint } from "./stub.js";
 
 const OPTIONS: DeployOptions = {
@@ -124,5 +124,63 @@ describe("find", () => {
     const client = new StubClient();
     client.sandboxes = [{ sandboxId: "bare", status: "running", tags: ["example-service"], serviceEndpoints: [endpoint(8443, "")] }];
     await expect(find(client, "example-service")).rejects.toThrow("sandbox bare runs, but has no HTTPS endpoint");
+  });
+});
+
+describe("snapshot", () => {
+  it("snapshots the sandbox's data folder and answers the snapshot's ID", async () => {
+    const client = new StubClient();
+    client.sandboxes = [{ sandboxId: "running-1", snapshotAnswer: "snapshot-9" }];
+    expect(await snapshot(client, "running-1")).toBe("snapshot-9");
+    expect(client.snapshotted).toEqual(["running-1"]);
+  });
+
+  it("passes on the SDK's failure", async () => {
+    const client = new StubClient();
+    client.sandboxes = [{ sandboxId: "running-1", snapshotAnswer: new Error("snapshot failed") }];
+    await expect(snapshot(client, "running-1")).rejects.toThrow("snapshot failed");
+  });
+});
+
+describe("replace", () => {
+  const FAST = { waitMs: 50, everyMs: 1 };
+
+  function replacing(exitCodes: number[]) {
+    const client = new StubClient();
+    client.sandboxes = [{ sandboxId: "old", snapshotAnswer: "snapshot-1" }];
+    client.createAnswer = { sandboxId: "new", serviceEndpoints: [endpoint(8443, "https://new.test")], exitCodes };
+    return client;
+  }
+
+  it("starts a successor restored from a fresh snapshot of the old one, once its health check passes", async () => {
+    const client = replacing([7, 22, 0]);
+
+    expect(await replace(client, "old", OPTIONS, FAST)).toEqual({ sandbox_id: "new", url: "https://new.test" });
+    expect(client.snapshotted).toEqual(["old"]);
+    expect(client.created).toHaveLength(1);
+    expect(client.created[0]!.fileSystemSnapshot).toEqual({ mountPath: "/data", restoreFromSnapshotId: "snapshot-1" });
+    expect(client.created[0]!.containers![0]!.image).toBe("ghcr.io/example/server:1");
+    expect(client.executed).toHaveLength(3);
+    expect(client.executed[0]).toEqual({
+      sandboxId: "new",
+      command: ["curl", "--silent", "--fail", "--max-time", "5", "--output", "/dev/null", "http://127.0.0.1:8443/health"],
+    });
+    // The old sandbox keeps running: the caller ends it.
+    expect(client.deleted).toEqual([]);
+  });
+
+  it("deletes a successor whose health check never passes, so find can't pick it", async () => {
+    const client = replacing([22]);
+    await expect(replace(client, "old", OPTIONS, FAST)).rejects.toThrow(
+      "successor new from snapshot snapshot-1: its health check didn't pass within 0.05 s; it was deleted",
+    );
+    expect(client.deleted).toEqual(["new"]);
+  });
+
+  it("starts nothing when the snapshot fails", async () => {
+    const client = replacing([0]);
+    client.sandboxes = [{ sandboxId: "old", snapshotAnswer: new Error("snapshot failed") }];
+    await expect(replace(client, "old", OPTIONS, FAST)).rejects.toThrow("snapshot failed");
+    expect(client.created).toEqual([]);
   });
 });
