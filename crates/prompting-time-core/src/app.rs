@@ -1298,6 +1298,12 @@ impl PromptingTime {
         self.store.checkpoint().await.map_err(Into::into)
     }
 
+    /// The store, for what other parts of an instance keep beside its conversations, such as the
+    /// Slack bot's threads.
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
     pub fn subscribe_changes(&self) -> tokio::sync::broadcast::Receiver<StoreChange> {
         self.store.subscribe_changes()
     }
