@@ -3,8 +3,11 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use eevee_sandbox::installed;
 use prompting_time_api::{Host, HostOptions};
+use prompting_time_core::forge_key;
 use prompting_time_core::plugins::PluginHostConfig;
+use prompting_time_core::providers::eevee::Sandboxes;
 use prompting_time_core::providers::provider_command;
 use prompting_time_server::slack::{Slack, SlackConfig};
 use prompting_time_server::upkeep::{
@@ -27,6 +30,9 @@ With SLACK_APP_TOKEN, SLACK_BOT_TOKEN and SLACK_USER_TOKEN set, it runs the Slac
 deploy/slack-manifest.yaml describes; SLACK_API_URL replaces Slack's Web API address. Its
 `sign in to <claude|devin|github>` saves the login as a personal Forge secret with PT_FORGE_KEY,
 through W&B's GraphQL API or PT_FORGE_GRAPHQL_URL.
+In a CoreWeave sandbox (CW_SANDBOX_ID set), no agent runs as a process of the server: each Claude
+task runs in a sandbox of its own from the image PT_IMAGE, which eevee's installed CoreWeave
+provider makes with PT_FORGE_KEY; tasks on a repo, and Codex and Devin, are refused.
 
 upgrade: asks the server in this sandbox to replace itself with a successor running <ref>, and
 prints the successor's sandbox_id and url.";
@@ -115,6 +121,7 @@ async fn main() -> ExitCode {
             max_root_runs: MAX_ROOT_RUNS,
             codex_signed_in: codex_login_status().await,
             cli_dir: None,
+            sandboxes: sandboxes(Path::new(&data)),
         })
         .await,
     );
@@ -221,6 +228,26 @@ fn upkeep(data: &Path) -> Result<Option<Upkeep>, String> {
         turns_wait: TURNS_WAIT,
         slack: None,
     }))
+}
+
+/// Where the cloud instance's agents run when this server runs in a CoreWeave sandbox
+/// (`CW_SANDBOX_ID`, CoreWeave's own): each Claude task in a sandbox of its own, made from this
+/// sandbox's own image (`PT_IMAGE`, which holds `claude`) by eevee's CoreWeave provider installed
+/// in the image, with the instance's Forge key (`PT_FORGE_KEY`). None elsewhere, such as a server
+/// run on a Mac, whose agents run as processes, as the app's do.
+fn sandboxes(data: &Path) -> Option<Sandboxes> {
+    let set = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
+    set("CW_SANDBOX_ID")?;
+    let provider = installed::list(&installed::providers_dir())
+        .into_iter()
+        .find(|provider| provider.name == forge_key::PROVIDER);
+    Some(Sandboxes {
+        provider: provider.map(|provider| provider.command),
+        forge_key: set("PT_FORGE_KEY"),
+        image: set("PT_IMAGE"),
+        sessions: data.join("sessions"),
+        idle: None,
+    })
 }
 
 /// The value after `name` in `args`, unless that's another option.

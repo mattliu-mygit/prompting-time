@@ -3,6 +3,8 @@
 //! `claude`. Every ID and token here is invented. Each test file uses only some of it.
 #![allow(dead_code)]
 
+pub mod sandboxes;
+
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
@@ -432,6 +434,7 @@ impl Bot {
                 max_root_runs: 5,
                 codex_signed_in: Some(false),
                 cli_dir: Some(cli),
+                sandboxes: None,
             })
             .await,
         );

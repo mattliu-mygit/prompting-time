@@ -86,6 +86,7 @@ fn plugin_and_agent_commands_get_the_servers_environment_without_its_secrets() {
             max_root_runs: 5,
             codex_signed_in: Some(false),
             cli_dir: Some(cli),
+            sandboxes: None,
         })
         .await;
         let handler = host.handler();

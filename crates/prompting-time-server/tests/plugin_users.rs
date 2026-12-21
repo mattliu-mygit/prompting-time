@@ -148,6 +148,7 @@ fn options(data: &Path) -> HostOptions {
         max_root_runs: 5,
         codex_signed_in: Some(false),
         cli_dir: Some(data.join("no-cli")),
+        sandboxes: None,
     }
 }
 

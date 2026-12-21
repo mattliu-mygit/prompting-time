@@ -166,6 +166,7 @@ impl AppState {
             max_root_runs: MAX_CONCURRENT_ROOT_RUNS,
             codex_signed_in: codex_login_status().await.ok(),
             cli_dir: None,
+            sandboxes: None,
         })
         .await;
         Self::with_host(host, cloud, notifier)

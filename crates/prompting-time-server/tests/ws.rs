@@ -56,6 +56,7 @@ impl Server {
                 max_root_runs: 5,
                 codex_signed_in: Some(false),
                 cli_dir: Some(cli),
+                sandboxes: None,
             })
             .await,
         );

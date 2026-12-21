@@ -80,6 +80,7 @@ impl Pair {
                 max_root_runs: 4,
                 codex_signed_in: Some(false),
                 cli_dir: Some(cli),
+                sandboxes: None,
             })
         };
         let (cloud, mac) = tokio::join!(host("cloud"), host("mac"));

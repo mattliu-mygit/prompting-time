@@ -1064,6 +1064,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "tar",
  "toml",
  "toml_edit",
 ]
@@ -3530,6 +3531,7 @@ name = "prompting-time-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "eevee-sandbox",
  "futures-util",
  "prompting-time-api",
  "prompting-time-core",

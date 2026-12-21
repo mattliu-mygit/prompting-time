@@ -92,6 +92,59 @@ async fn a_top_level_dm_starts_a_task_in_a_thread_and_a_reply_reaches_it() {
 }
 
 #[tokio::test]
+async fn on_the_cloud_instance_a_dms_task_answers_from_its_sandbox() {
+    let folder = tempfile::tempdir().unwrap();
+    let sandboxes = sandboxes::FakeSandboxes::new(folder.path(), sandboxes::ANSWERS);
+    let host = sandboxes::host(
+        folder.path(),
+        sandboxes::ANSWERS,
+        Some(sandboxes.sandboxes(None)),
+        &[],
+    )
+    .await;
+    sandboxes::sign_in_to_claude(&host).await;
+    let bot = Bot::start_with((folder, host), None).await;
+    let slack = &bot.slack_stand_in;
+    let thread = slack.message(MATT, "Invented task", None);
+    slack
+        .until("the answer", |seen| {
+            seen.posts.iter().any(|post| {
+                post["thread_ts"] == thread.as_str() && post["text"] == "Finished:\nINVENTED-ANSWER"
+            })
+        })
+        .await;
+    slack.message(MATT, "INVENTED-REPLY", Some(&thread));
+    slack
+        .until("the second answer", |seen| {
+            let answers = seen
+                .posts
+                .iter()
+                .filter(|post| post["text"] == "Finished:\nINVENTED-ANSWER");
+            answers.count() == 2
+        })
+        .await;
+    // Both turns ran in the task's one sandbox, and no claude ran in the instance.
+    let roots: Vec<String> = sandboxes
+        .read("sandboxes")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(roots.len(), 2);
+    assert_eq!(roots[0], roots[1]);
+    assert!(
+        sandboxes
+            .read("prompts")
+            .lines()
+            .last()
+            .unwrap()
+            .contains("INVENTED-REPLY")
+    );
+    assert!(!bot.path("cli/local-runs").exists());
+    bot.host.shutdown().await;
+    assert!(sandboxes.live().is_empty());
+}
+
+#[tokio::test]
 async fn progress_edits_one_message_and_only_the_result_posts_a_new_reply() {
     let bot = Bot::start(ANSWERS).await;
     let slack = &bot.slack_stand_in;

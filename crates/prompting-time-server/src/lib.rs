@@ -14,7 +14,10 @@ pub use web::serve;
 /// The server's own secrets (deploy/sandbox.args), which the plugins and agent CLIs it runs don't
 /// get in their environment. This keeps them out of what a plugin or an agent logs or hands its own
 /// children. On Linux each plugin runs as a user of its own, which can't read them from /proc
-/// either; the agent CLIs run as the server's user and still can, so it isn't a boundary against a
+/// either. In a CoreWeave sandbox no agent CLI runs as the server's user: each runs in a sandbox of
+/// its own, which holds none of them (`main.rs`'s `sandboxes`); `PT_FORGE_KEY` reaches only the
+/// provider making those sandboxes, as `WANDB_API_KEY`. A server run elsewhere runs its agent CLIs
+/// as its own user, who can still read them, so there it isn't a boundary against a
 /// prompt-injected agent.
 pub const SECRET_VARIABLES: &[&str] = &[
     "PT_BEARER_TOKEN",

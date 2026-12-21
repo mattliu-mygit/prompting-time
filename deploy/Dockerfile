@@ -56,8 +56,12 @@ ARG TARGETARCH
 COPY deploy/build-ca.sh /usr/local/share/build-ca.sh
 # util-linux's setpriv and perl-base's Perl are how each plugin runs as a user of its own (eevee's
 # `user::as_user`); the base image has both, and naming them keeps them.
+# The image is also what each cloud task's sandbox is made from (prompting-time-server's
+# `sandboxes`): eevee's session there runs as root, switches Claude to a user of its own with
+# setpriv, id and chown, and passes Claude's output through a Perl redactor that needs `perl`'s
+# JSON::PP, which perl-base lacks.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl git perl-base procps tar \
+ && apt-get install -y --no-install-recommends ca-certificates curl git perl perl-base procps tar \
       util-linux \
  && rm -rf /var/lib/apt/lists/*
 RUN --mount=type=secret,id=build-ca --mount=type=tmpfs,target=/run/build-ca \

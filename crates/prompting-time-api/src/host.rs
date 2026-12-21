@@ -12,7 +12,7 @@ use prompting_time_core::providers::claude::ClaudeAdapter;
 use prompting_time_core::providers::codex::CodexAdapter;
 use prompting_time_core::providers::devin::DevinAdapter;
 use prompting_time_core::providers::eevee::{
-    EeveeClaudeAdapter, TRANSCRIPT_RETENTION, remove_old_transcripts,
+    EeveeClaudeAdapter, Sandboxes, TRANSCRIPT_RETENTION, remove_old_transcripts,
 };
 use prompting_time_core::providers::{
     ApprovalResponse, ProviderAdapter, ProviderCapabilities, ProviderError, ProviderErrorCategory,
@@ -85,7 +85,15 @@ pub struct HostOptions {
     /// The folder holding the `claude`, `codex` and `devin` the host runs, such as a test's
     /// stand-ins; None finds them on PATH.
     pub cli_dir: Option<PathBuf>,
+    /// Where the cloud instance's agents run: each Claude chat in a sandbox of its own, and no
+    /// agent as a process of the instance. Chats on a repo are refused, and Claude's turns until a
+    /// Claude login is saved. None on the Mac, whose agents run as today.
+    pub sandboxes: Option<Sandboxes>,
 }
+
+/// Why Codex and Devin don't run on the cloud instance: they wait on eevee's sessions
+/// (chats-on-eevee), and nothing runs there but in a sandbox.
+const ONLY_CLAUDE_IN_SANDBOXES: &str = "only-claude-runs-in-the-cloud-for-now";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "event", content = "change", rename_all = "snake_case")]
@@ -416,8 +424,58 @@ async fn try_initialize(
             .as_ref()
             .map_or_else(|| PathBuf::from(name), |folder| folder.join(name))
     };
-    let codex_installation = installation(&cli("codex").to_string_lossy(), ProviderId::Codex).await;
     let mut adapters: Vec<Arc<dyn ProviderAdapter>> = Vec::new();
+    let claude_model = config.model(ProviderId::Claude).map(str::to_owned);
+    let transcripts = app_data_dir.join(EEVEE_TRANSCRIPTS_DIR);
+    if let Some(sandboxes) = &options.sandboxes {
+        remove_old_transcripts(&transcripts, TRANSCRIPT_RETENTION);
+        let (claude_adapter, claude) = provider_with(Arc::new(EeveeClaudeAdapter::in_sandboxes(
+            claude_model,
+            transcripts,
+            sandboxes.clone(),
+        )))
+        .await;
+        adapters.extend([
+            claude_adapter,
+            Arc::new(UnavailableAdapter::new(
+                ProviderId::Codex,
+                ONLY_CLAUDE_IN_SANDBOXES,
+            )),
+            Arc::new(UnavailableAdapter::new(
+                ProviderId::Devin,
+                ONLY_CLAUDE_IN_SANDBOXES,
+            )),
+        ]);
+        let only_claude = |id| ProviderDiagnostic {
+            id,
+            installed: false,
+            available: false,
+            version: None,
+            diagnostic: Some(
+                "Only Claude runs in the cloud for now, each task in a sandbox of its own."
+                    .to_owned(),
+            ),
+            action: Some("Run this task on the Mac.".to_owned()),
+            capabilities: ProviderCapabilities::default(),
+        };
+        let app = start_app(store, config, adapters, options)
+            .await?
+            .refusing_repo_tasks();
+        // The instance holds no login: Claude's is the Forge secret a Slack sign-in saved.
+        let saved = app.store().saved_logins().await;
+        if !saved.is_ok_and(|saved| saved.iter().any(|login| login.cli == "claude")) {
+            app.set_login_failed(ProviderId::Claude, true);
+        }
+        return Ok((
+            app,
+            vec![
+                only_claude(ProviderId::Codex),
+                claude,
+                only_claude(ProviderId::Devin),
+            ],
+        ));
+    }
+    let codex_installation = installation(&cli("codex").to_string_lossy(), ProviderId::Codex).await;
     let codex = match &codex_installation {
         Ok(installation) => match options.codex_signed_in {
             Some(true) => match CodexAdapter::connect_with_model(
@@ -451,11 +509,9 @@ async fn try_initialize(
         },
         Err(diagnostic) => diagnostic.clone(),
     };
-    let claude_model = config.model(ProviderId::Claude).map(str::to_owned);
     let (claude_adapter, claude) = match config.engine(ProviderId::Claude) {
         Engine::Native => claude_provider(cli("claude"), claude_model).await,
         Engine::Eevee => {
-            let transcripts = app_data_dir.join(EEVEE_TRANSCRIPTS_DIR);
             remove_old_transcripts(&transcripts, TRANSCRIPT_RETENTION);
             provider_with(Arc::new(EeveeClaudeAdapter::new(
                 cli("claude"),
@@ -483,10 +539,21 @@ async fn try_initialize(
         )));
     }
 
+    let app = start_app(store, config, adapters, options).await?;
+    Ok((app, vec![codex, claude, devin]))
+}
+
+/// The core on `adapters`, its unfinished runs reconciled.
+async fn start_app(
+    store: Store,
+    config: AiConfig,
+    adapters: Vec<Arc<dyn ProviderAdapter>>,
+    options: &HostOptions,
+) -> Result<PromptingTime, StartupDiagnostic> {
     let app = PromptingTime::new(
         store,
         Router::with_default_provider(config.ai),
-        WorkspaceManager::new(app_data_dir),
+        WorkspaceManager::new(&options.data_dir),
         adapters,
         options.max_root_runs,
     )
@@ -512,7 +579,7 @@ async fn try_initialize(
             ),
         });
     }
-    Ok((app, vec![codex, claude, devin]))
+    Ok(app)
 }
 
 /// Reads and changes eevee's config and providers where Golem and Whooper read them.
@@ -1112,6 +1179,7 @@ mod tests {
             codex_signed_in: Some(false),
             // A folder with no CLIs, so no test runs this Mac's claude, codex or devin.
             cli_dir: Some(data_dir.join("no-clis")),
+            sandboxes: None,
             data_dir,
         }
     }
