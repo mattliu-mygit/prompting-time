@@ -192,7 +192,9 @@ async fn catch_up_handles_a_message_sent_while_disconnected_once() {
     let bot = Bot::start(ANSWERS).await;
     let slack = &bot.slack_stand_in;
     bot.slack.close().await;
-    assert_eq!(slack.seen.borrow().sockets_closed, 1);
+    slack
+        .until("the socket closed", |seen| seen.sockets_closed == 1)
+        .await;
     let missed = slack.history_message(MATT, "Invented offline task", None);
     let thread = missed["ts"].as_str().unwrap().to_owned();
 
@@ -254,7 +256,9 @@ async fn the_socket_closes_before_the_instance_is_replaced() {
     };
     let replaced = upkeep.replace(&bot.host, "example/server:2").await.unwrap();
     assert_eq!(replaced.successor.sandbox_id, "successor-1");
-    assert_eq!(bot.slack_stand_in.seen.borrow().sockets_closed, 1);
+    bot.slack_stand_in
+        .until("the socket closed", |seen| seen.sockets_closed == 1)
+        .await;
     drop(replaced);
     bot.host.shutdown().await;
 }
