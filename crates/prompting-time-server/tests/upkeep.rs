@@ -454,10 +454,15 @@ async fn plugin_runs(host: &Host) -> bool {
 async fn upgrade_replaces_the_instance_with_the_image_it_names() {
     let instance = Instance::start().await;
     fs::write(instance.path("failures"), "1").unwrap();
-    let socket = instance.path("upgrade.sock");
+    let socket = instance.path("upgrade/upgrade.sock");
     let upgrades = listen_for_upgrades(&socket).unwrap();
-    let mode = fs::metadata(&socket).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600, "only this user may ask");
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&socket), 0o600, "only this user may ask");
+    assert_eq!(
+        mode(&instance.path("upgrade")),
+        0o700,
+        "nor reach it while it's bound"
+    );
     let upkeep = instance.upkeep(SystemTime::now() + Duration::from_secs(3600), WAIT);
     let running = tokio::spawn({
         let host = Arc::clone(&instance.host);

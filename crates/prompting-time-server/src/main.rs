@@ -33,7 +33,7 @@ prints the successor's sandbox_id and url.";
 /// The PRD's 5 cloud tasks running at once.
 const MAX_ROOT_RUNS: usize = 5;
 /// Where a server with upkeep listens for `upgrade`: outside the data folder snapshots capture.
-const UPGRADE_SOCKET: &str = "/tmp/prompting-time-server.sock";
+const UPGRADE_SOCKET: &str = "/tmp/prompting-time-server/upgrade.sock";
 /// How often the upkeep snapshots the data folder.
 const UPKEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 

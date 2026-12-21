@@ -3,8 +3,9 @@
 //! 30-day limit, or when `prompting-time-server upgrade` asks for another image.
 
 use std::ffi::OsString;
-use std::fs::Permissions;
-use std::os::unix::fs::PermissionsExt;
+use std::fs::{DirBuilder, Permissions};
+use std::io::ErrorKind;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -326,8 +327,15 @@ pub fn sandbox_started(data: &Path, sandbox_id: &str) -> SystemTime {
 /// Listens for `upgrade` requests on the Unix socket at `path`, which only this user may open:
 /// one line naming the image, answered with one line, the successor as JSON or `error: <reason>`.
 /// Anyone who can open it can make the instance run an image of their choosing with its secrets,
-/// which is why it isn't on the network.
+/// which is why it isn't on the network. The socket's folder is made private first, since a
+/// socket is open to everyone between its bind and its chmod; a folder another user made can't
+/// be, so listening fails then.
 pub fn listen_for_upgrades(path: &Path) -> std::io::Result<mpsc::Receiver<Upgrade>> {
+    let folder = path.parent().unwrap_or(Path::new("/"));
+    match DirBuilder::new().mode(0o700).create(folder) {
+        Err(error) if error.kind() != ErrorKind::AlreadyExists => return Err(error),
+        _ => std::fs::set_permissions(folder, Permissions::from_mode(0o700))?,
+    }
     let _ = std::fs::remove_file(path);
     let listener = UnixListener::bind(path)?;
     std::fs::set_permissions(path, Permissions::from_mode(0o600))?;

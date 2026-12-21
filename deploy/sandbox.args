@@ -17,6 +17,9 @@
 --egress wss-backup.slack.com
 --egress github.com
 --egress api.github.com
+# Where a github.com release download redirects, for "Install from a release URL".
+--egress release-assets.githubusercontent.com
+--egress objects.githubusercontent.com
 # The AI and Devin hosts are still to be settled: these are the ones eevee lets each CLI reach
 # (Cli::hosts), and logins may need more.
 --egress api.anthropic.com

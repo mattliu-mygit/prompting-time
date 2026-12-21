@@ -362,14 +362,21 @@ fn redact(value: &mut Value, secrets: &[String]) {
             *text = text.replace(secret.as_str(), REDACTED);
         }
     }
+    let in_word = |character: char| character.is_ascii_alphanumeric() || "-_".contains(character);
     for prefix in TOKEN_PREFIXES {
-        while let Some(start) = text.find(prefix) {
+        let mut from = 0;
+        while let Some(found) = text[from..].find(prefix) {
+            let start = from + found;
+            // A prefix inside a word, such as `ghs_` in `highs_and_lows`, starts no token.
+            if text[..start].chars().next_back().is_some_and(in_word) {
+                from = start + prefix.len();
+                continue;
+            }
             let end = text[start..]
-                .find(|character: char| {
-                    !(character.is_ascii_alphanumeric() || "-_".contains(character))
-                })
+                .find(|character: char| !in_word(character))
                 .map_or(text.len(), |length| start + length);
             text.replace_range(start..end, REDACTED);
+            from = start + REDACTED.len();
         }
     }
 }
@@ -705,6 +712,12 @@ mod tests {
         assert_eq!(
             value,
             Value::from("token [redacted], then [redacted], [redacted] and [redacted]. done")
+        );
+        let mut words = Value::from("plot the highs_and_lows, then call mask-ant-fix");
+        redact(&mut words, &[]);
+        assert_eq!(
+            words,
+            Value::from("plot the highs_and_lows, then call mask-ant-fix")
         );
     }
 
