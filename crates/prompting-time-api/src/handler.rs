@@ -47,6 +47,8 @@ pub struct Handler {
     execution: Result<Execution, &'static str>,
     /// Read by each request that changes a conversation while it runs; `Host::hold_writes` writes.
     changes: Arc<RwLock<()>>,
+    /// Held by the "Sync with cloud" running, which has the backups folder's `.incoming` to itself.
+    pub(crate) syncing: tokio::sync::Mutex<()>,
 }
 
 impl Handler {
@@ -64,6 +66,7 @@ impl Handler {
             plugins,
             execution,
             changes: Arc::default(),
+            syncing: tokio::sync::Mutex::default(),
         }
     }
 

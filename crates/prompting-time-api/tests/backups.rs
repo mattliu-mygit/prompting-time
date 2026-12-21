@@ -20,6 +20,7 @@ use prompting_time_api::{
     sync_with_cloud,
 };
 use tempfile::TempDir;
+use tokio::sync::Notify;
 use tokio::time::timeout;
 
 const STAND_IN: &str = include_str!("../../prompting-time-core/tests/fixtures/claude_stand_in.py");
@@ -583,7 +584,7 @@ fn backup_folder(backups: &Path, backup_id: &str) -> PathBuf {
 }
 
 #[tokio::test]
-async fn a_manifest_naming_a_file_outside_its_folder_is_refused() {
+async fn a_manifest_naming_a_file_outside_its_folder_or_with_an_id_not_a_uuid_is_refused() {
     let pair = Pair::start().await;
     let bytes = b"invented task content".to_vec();
     let manifest = BackupManifest {
@@ -596,30 +597,134 @@ async fn a_manifest_naming_a_file_outside_its_folder_is_refused() {
             updated_at: 0,
             content_hash: transfer::sha256(&bytes),
             file: FileManifest {
-                // `.incoming`'s parent is the backups folder, whose parent is the data folder.
-                name: "../../escaped.zst".to_owned(),
+                name: format!("{}.zst", uuid::Uuid::new_v4()),
                 size: bytes.len() as u64,
                 sha256: transfer::sha256(&bytes),
                 parts: vec![transfer::sha256(&bytes)],
             },
         }],
     };
-    let seen = Mutex::new(Vec::new());
-    let refused = sync_with_cloud(pair.mac.handler(), |request| {
-        seen.lock().unwrap().push(asked(&request));
-        let answer = match request {
-            Request::ExportBackup(_) => Response::BackupManifest(manifest.clone()),
-            _ => Response::BackupChunk(BackupChunk {
-                bytes: bytes.clone(),
-            }),
-        };
-        async move { Ok(answer) }
-    })
-    .await
-    .unwrap_err();
-    assert_eq!(refused.code, "damaged");
-    assert_eq!(*seen.lock().unwrap(), ["export"]);
+    let mut escaping = manifest.clone();
+    // `.incoming`'s parent is the backups folder, whose parent is the data folder.
+    escaping.tasks[0].file.name = "../../escaped.zst".to_owned();
+    // The cloud would refuse every part of it, and a resumed sync would ask again each time.
+    let not_a_uuid = BackupManifest {
+        id: "not-a-uuid".to_owned(),
+        ..manifest
+    };
+    for manifest in [escaping, not_a_uuid] {
+        let seen = Mutex::new(Vec::new());
+        let refused = sync_with_cloud(pair.mac.handler(), |request| {
+            seen.lock().unwrap().push(asked(&request));
+            let answer = match request {
+                Request::ExportBackup(_) => Response::BackupManifest(manifest.clone()),
+                _ => Response::BackupChunk(BackupChunk {
+                    bytes: bytes.clone(),
+                }),
+            };
+            async move { Ok(answer) }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(refused.code, "damaged");
+        assert_eq!(*seen.lock().unwrap(), ["export"]);
+        assert!(!pair.backups().join(".incoming").exists());
+    }
     assert!(!pair.folder.path().join("mac/data/escaped.zst").exists());
+    pair.shutdown().await;
+}
+
+/// A sync cut off by a dropped connection while it reads `.incoming`'s first part, which it keeps
+/// for the next sync to resume.
+async fn cut_off(pair: &Pair) {
+    let cut = pair
+        .sync_through(|request, answer| match request {
+            Request::ReadBackupChunk(_) => Err(CommandError {
+                code: "outcome-unknown".into(),
+                message: "The invented connection dropped.".to_owned(),
+                action: None,
+            }),
+            _ => answer,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(cut.code, "outcome-unknown");
+}
+
+#[tokio::test]
+async fn a_resumed_download_the_cloud_refuses_gives_way_to_one_fresh_export() {
+    let pair = Pair::start().await;
+    let task = finished_task(&pair.cloud, "Invented task").await;
+    let part = format!("{}.zst part 0", task.id);
+    let seen = &Mutex::new(Vec::new());
+    let sync = |refusal: Option<&'static str>| {
+        seen.lock().unwrap().clear();
+        pair.sync_through(move |request, answer| {
+            seen.lock().unwrap().push(asked(request));
+            match (request, refusal) {
+                (Request::ReadBackupChunk(_), Some(code)) => Err(CommandError {
+                    code: code.into(),
+                    message: "Invented refusal.".to_owned(),
+                    action: None,
+                }),
+                _ => answer,
+            }
+        })
+    };
+
+    // A connection lost again keeps the download to resume.
+    cut_off(&pair).await;
+    let lost = sync(Some("cloud-unreachable")).await.unwrap_err();
+    assert_eq!(lost.code, "cloud-unreachable");
+    assert_eq!(*seen.lock().unwrap(), [part.as_str()]);
+
+    // The kept manifest names a part hash nothing the cloud sends matches, as one damaged on disk.
+    let path = pair.backups().join(".incoming/manifest.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["tasks"][0]["file"]["parts"][0] = serde_json::json!("0".repeat(64));
+    fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let backup = sync(None).await.unwrap().expect("a backup");
+    assert_eq!(backup.task_count, 1);
+    assert_eq!(*seen.lock().unwrap(), [part.as_str(), "export", &part]);
+
+    // A fresh export the cloud refuses too ends the sync, rather than exporting again.
+    finish_turn(&pair.cloud, &task.id, "Invented next question?").await;
+    cut_off(&pair).await;
+    let refused = sync(Some("invalid-request")).await.unwrap_err();
+    assert_eq!(refused.code, "invalid-request");
+    assert_eq!(*seen.lock().unwrap(), [part.as_str(), "export", &part]);
+    pair.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_second_sync_while_one_runs_is_refused_and_the_first_finishes() {
+    let pair = Pair::start().await;
+    let task = finished_task(&pair.cloud, "Invented task").await;
+    let (exporting, refused) = (&Notify::new(), &Notify::new());
+    let cloud = pair.cloud.handler();
+    let first = sync_with_cloud(pair.mac.handler(), |request| async move {
+        if matches!(request, Request::ExportBackup(_)) {
+            exporting.notify_one();
+            refused.notified().await;
+        }
+        cloud.handle(request, &|_| {}).await
+    });
+    let second = async {
+        exporting.notified().await;
+        let second = sync_with_cloud(pair.mac.handler(), |request| async move {
+            cloud.handle(request, &|_| {}).await
+        })
+        .await;
+        refused.notify_one();
+        second
+    };
+    let (first, second) = tokio::join!(first, second);
+    let error = second.unwrap_err();
+    assert_eq!(error.code, "sync-running");
+    let backup = first.unwrap().expect("a backup");
+    let contents = load_backup(&pair.mac, &backup.id).await.unwrap();
+    assert_eq!(contents.tasks[0].conversation_id, task.id);
     pair.shutdown().await;
 }
 

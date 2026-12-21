@@ -28,6 +28,9 @@ const BACKUPS_DIR: &str = "backups";
 /// Where a download in progress waits, under the backups folder, until every file has arrived.
 const INCOMING_DIR: &str = ".incoming";
 const MANIFEST_FILE: &str = "manifest.json";
+/// The codes of a cloud call whose connection failed, which a resumed download tries again at the
+/// next sync rather than starting over.
+const LOST_CONNECTION: &[&str] = &["cloud-unreachable", "outcome-unknown"];
 /// Words in the names of environment variables whose values a backup never carries.
 const SECRET_NAMES: &[&str] = &[
     "TOKEN",
@@ -243,13 +246,15 @@ fn read_manifest(bytes: &[u8]) -> Result<BackupManifest, CommandError> {
     checked(serde_json::from_value(value).map_err(|_| damaged("The backup's manifest is damaged"))?)
 }
 
-/// `manifest`, once each task's file has the bare `<task-id>.zst` name the cloud gives it: the
-/// Mac joins the name onto its backup folders, so another, such as `../x`, would reach outside.
+/// `manifest`, once its ID is a UUID, as the cloud reads parts only of such an export, and each
+/// task's file has the bare `<task-id>.zst` name the cloud gives it: the Mac joins the name onto
+/// its backup folders, so another, such as `../x`, would reach outside.
 fn checked(manifest: BackupManifest) -> Result<BackupManifest, CommandError> {
-    if manifest
-        .tasks
-        .iter()
-        .all(|task| is_task_file(&task.file.name))
+    if Uuid::parse_str(&manifest.id).is_ok()
+        && manifest
+            .tasks
+            .iter()
+            .all(|task| is_task_file(&task.file.name))
     {
         Ok(manifest)
     } else {
@@ -394,6 +399,16 @@ where
     F: Fn(Request) -> Fut,
     Fut: Future<Output = Result<Response, CommandError>>,
 {
+    // One sync at a time: a second would download into the same `.incoming`, and each would store
+    // a folder holding the other's files. The lock is this process's; take a file lock instead if
+    // another process ever syncs into the same data folder.
+    let _syncing = local.syncing.try_lock().map_err(|_| {
+        error(
+            "sync-running",
+            "A sync with the cloud is already running.",
+            Some("Wait for it to finish."),
+        )
+    })?;
     let core = local.core()?;
     let backups = core.data_dir().join(BACKUPS_DIR);
     let incoming = backups.join(INCOMING_DIR);
@@ -439,8 +454,13 @@ where
             manifest
         };
         match download(&incoming, &manifest, &cloud).await {
-            // The cloud made a newer export since, or was replaced: start again from a new one.
-            Err(Stopped::Cloud(error)) if resumed && error.code == "not-found" => resumed = false,
+            // The cloud refuses the export, such as one it replaced since, or a part arrives
+            // damaged again: start again from a new one, once.
+            Err(Stopped::Cloud(error))
+                if resumed && !LOST_CONNECTION.contains(&error.code.as_ref()) =>
+            {
+                resumed = false
+            }
             // What the cut-off sync left can't make the backup, such as parts that join into a
             // file other than the manifest's: start again from a new export.
             Err(Stopped::Here(_)) if resumed => resumed = false,
