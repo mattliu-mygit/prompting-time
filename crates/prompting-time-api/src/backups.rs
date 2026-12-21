@@ -491,7 +491,8 @@ where
     Ok(())
 }
 
-/// Moves the downloaded backup to its dated folder, makes its files read-only, and lists it.
+/// Moves the downloaded backup to its dated folder, makes its files read-only, and lists it; a
+/// backup it can't list is removed.
 async fn store(
     core: &PromptingTime,
     backups: &Path,
@@ -532,10 +533,11 @@ async fn store(
         created_at: manifest.created_at,
         task_count: manifest.tasks.len() as i64,
     };
-    core.store()
-        .record_backup(&backup)
-        .await
-        .map_err(AppError::from)?;
+    if let Err(error) = core.store().record_backup(&backup).await {
+        // Unlisted, the folder would be invisible, and the next sync would download it again.
+        let _ = fs::remove_dir_all(backups.join(&backup.folder));
+        return Err(AppError::from(error).into());
+    }
     Ok(summary(&backup))
 }
 

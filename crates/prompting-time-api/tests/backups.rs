@@ -726,3 +726,24 @@ async fn a_restore_naming_a_task_not_in_the_backup_restores_nothing() {
     assert_eq!(contents.tasks[0].copy, CopyState::None);
     pair.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_backup_the_mac_cant_record_leaves_no_dated_folder() {
+    let pair = Pair::start().await;
+    finished_task(&pair.cloud, "Invented cloud task").await;
+    // A store failure the code can't tell from a real one.
+    let refused = std::process::Command::new("sqlite3")
+        .arg(pair.folder.path().join("mac/data/prompting-time.sqlite3"))
+        .arg("CREATE TRIGGER refuse BEFORE INSERT ON backups BEGIN SELECT RAISE(ABORT, 'invented store failure'); END;")
+        .status()
+        .unwrap();
+    assert!(refused.success());
+
+    let error = pair.sync_through(|_, answer| answer).await.unwrap_err();
+    assert_eq!(error.code, "storage-error");
+    let left: Vec<_> = fs::read_dir(pair.backups())
+        .map(|entries| entries.map(|entry| entry.unwrap().file_name()).collect())
+        .unwrap_or_default();
+    assert!(left.is_empty(), "{left:?}");
+    pair.shutdown().await;
+}
