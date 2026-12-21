@@ -37,13 +37,40 @@ pub enum StateError {
     ExecutionUnavailable { variable: &'static str },
 }
 
+/// How far a replacement (`Host::hold_writes_to_replace`) has come, which decides the requests
+/// changing conversations it refuses at once.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Replacing {
+    No,
+    /// Running and queued turns are ending: only the requests that help them end run.
+    SettlingTurns,
+    /// Writes are held for the checkpoint and the successor: every one is refused.
+    Holding,
+}
+
+impl Replacing {
+    fn refuses(self, request: &Request) -> bool {
+        match self {
+            Replacing::No => false,
+            Replacing::SettlingTurns => !request.ends_turns(),
+            Replacing::Holding => true,
+        }
+    }
+}
+
 /// What `Handler::refuse_changes` returns: requests changing conversations are refused until it's
-/// dropped.
-pub(crate) struct RefusingChanges(watch::Sender<bool>);
+/// dropped, at first all but those ending turns, and every one after `hold`.
+pub(crate) struct RefusingChanges(watch::Sender<Replacing>);
+
+impl RefusingChanges {
+    pub(crate) fn hold(&self) {
+        self.0.send_replace(Replacing::Holding);
+    }
+}
 
 impl Drop for RefusingChanges {
     fn drop(&mut self) {
-        self.0.send_replace(false);
+        self.0.send_replace(Replacing::No);
     }
 }
 
@@ -57,9 +84,10 @@ pub struct Handler {
     execution: Result<Execution, &'static str>,
     /// Read by each request that changes a conversation while it runs; `Host::hold_writes` writes.
     changes: Arc<RwLock<()>>,
-    /// True while a replacement holds writes (`Host::hold_writes_to_replace`), which can last half
-    /// an hour or more: the requests that would wait for it are refused at once instead.
-    replacing: watch::Sender<bool>,
+    /// Set while a replacement waits for turns and holds writes (`Host::hold_writes_to_replace`),
+    /// which can last half an hour or more: the requests that would wait for it are refused at once
+    /// instead.
+    replacing: watch::Sender<Replacing>,
     /// Held by the "Sync with cloud" running, which has the backups folder's `.incoming` to itself.
     pub(crate) syncing: tokio::sync::Mutex<()>,
 }
@@ -79,7 +107,7 @@ impl Handler {
             plugins,
             execution,
             changes: Arc::default(),
-            replacing: watch::Sender::new(false),
+            replacing: watch::Sender::new(Replacing::No),
             syncing: tokio::sync::Mutex::default(),
         }
     }
@@ -123,10 +151,10 @@ impl Handler {
         Arc::clone(&self.changes).write_owned().await
     }
 
-    /// Refuses the requests changing conversations, those waiting included, until the returned
-    /// guard is dropped.
+    /// Until the returned guard is dropped, refuses the requests changing conversations, those
+    /// waiting included: all but those ending turns, then every one after `RefusingChanges::hold`.
     pub(crate) fn refuse_changes(&self) -> RefusingChanges {
-        self.replacing.send_replace(true);
+        self.replacing.send_replace(Replacing::SettlingTurns);
         RefusingChanges(self.replacing.clone())
     }
 
@@ -140,7 +168,9 @@ impl Handler {
             let mut replacing = self.replacing.subscribe();
             tokio::select! {
                 biased;
-                Ok(_) = replacing.wait_for(|replacing| *replacing) => return Err(cloud_restarting()),
+                Ok(_) = replacing.wait_for(|replacing| replacing.refuses(&request)) => {
+                    return Err(cloud_restarting());
+                }
                 changing = self.changes.read() => Some(changing),
             }
         } else {

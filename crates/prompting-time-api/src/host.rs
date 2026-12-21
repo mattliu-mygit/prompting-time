@@ -41,7 +41,7 @@ const STALE_RECOVERY_INTERVAL: Duration = Duration::from_secs(120);
 /// archivedWorktreeDays, besides once as it opens.
 const ARCHIVED_WORKTREE_SWEEP_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const EVENT_CHANNEL_CAPACITY: usize = 256;
-/// How long `WriteHold::settle_runs` waits for interrupted turns to record it: a CLI confirms an
+/// How long `Host::hold_writes_to_replace` waits for interrupted turns to record it: a CLI confirms an
 /// interrupt within seconds, and Codex's grace is 30.
 const INTERRUPT_GRACE: Duration = Duration::from_secs(60);
 
@@ -124,17 +124,6 @@ impl WriteHold {
         self.database = None;
         self.database = Some(core.checkpoint_database().await?);
         Ok(())
-    }
-
-    /// Lets the turns running or queued end within `wait`, then interrupts the rest through the
-    /// core's own interrupt, so a snapshot taken next records how each ended rather than a turn
-    /// that goes on here after it. New turns wait behind the hold meanwhile. Answers how many it
-    /// interrupted.
-    pub async fn settle_runs(&self, wait: Duration) -> usize {
-        match &self.core {
-            Some(core) => core.settle_runs(wait, INTERRUPT_GRACE).await,
-            None => 0,
-        }
     }
 }
 
@@ -235,16 +224,26 @@ impl Host {
         }
     }
 
-    /// Holds writes as `hold_writes` does, for a replacement, which can take an hour: the requests
-    /// that change a conversation, those already waiting included, are answered at once with
-    /// "cloud-restarting" rather than wait, so a client hears to try again soon, which reaches the
-    /// successor.
-    pub async fn hold_writes_to_replace(&self) -> WriteHold {
+    /// For a replacement, which can take an hour: lets the turns running or queued end within
+    /// `turns_wait`, then interrupts the rest through the core's own interrupt, so a snapshot taken
+    /// next records how each ended rather than a turn that goes on here after it; then holds writes
+    /// as `hold_writes` does. Answers the hold and how many turns it interrupted. Meanwhile the
+    /// requests that change a conversation, those already waiting included, are answered at once
+    /// with "cloud-restarting" rather than wait, so a client hears to try again soon, which reaches
+    /// the successor; until the hold, answers to approvals and interrupts still run, since a turn
+    /// waiting on one could otherwise only end interrupted.
+    pub async fn hold_writes_to_replace(&self, turns_wait: Duration) -> (WriteHold, usize) {
         let refusing = self.handler.refuse_changes();
-        WriteHold {
+        let interrupted = match self.handler.core() {
+            Ok(core) => core.settle_runs(turns_wait, INTERRUPT_GRACE).await,
+            Err(_) => 0,
+        };
+        refusing.hold();
+        let hold = WriteHold {
             _refusing: Some(refusing),
             ..self.hold_writes().await
-        }
+        };
+        (hold, interrupted)
     }
 
     /// The host's changes. The first subscriber also gets those since the host started, such as
@@ -1392,7 +1391,7 @@ mod tests {
         let waiting = create();
         let replacing = tokio::spawn({
             let host = Arc::clone(&host);
-            async move { host.hold_writes_to_replace().await }
+            async move { host.hold_writes_to_replace(Duration::ZERO).await }
         });
         assert_eq!(refused(waiting).await, "cloud-restarting");
         drop(snapshot);

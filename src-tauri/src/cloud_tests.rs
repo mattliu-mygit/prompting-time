@@ -420,7 +420,7 @@ async fn a_change_sent_while_the_cloud_instance_replaces_itself_hears_so_at_once
     let host = Arc::clone(&server.host);
     let replacing = server
         .runtime
-        .spawn(async move { host.hold_writes_to_replace().await })
+        .spawn(async move { host.hold_writes_to_replace(Duration::ZERO).await })
         .await
         .unwrap();
 

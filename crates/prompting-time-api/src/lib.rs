@@ -143,6 +143,16 @@ impl Request {
                 | Request::RestoreBackup(_)
         )
     }
+
+    /// Whether the request only helps a running or queued turn end, and can't start one: an
+    /// answer to its approval or question, or its interrupt. A replacement lets these run while it
+    /// waits for turns to end.
+    fn ends_turns(&self) -> bool {
+        matches!(
+            self,
+            Request::RespondToApproval(_) | Request::InterruptRun(_)
+        )
+    }
 }
 
 macro_rules! responses {

@@ -11,10 +11,11 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use prompting_time_api::{
-    ArchiveConversationRequest, ConversationSummary, ConversationWorkspaceRequest,
-    CreateConversationRequest, Host, HostOptions, InstallPluginRequest, LoadConversationRequest,
-    LoadTimelineRequest, MessageRole, PluginSource, ProviderId, Request, RollupStatus,
-    RoutingProfile, SubmitMessageRequest, TimelinePage,
+    ApprovalListKind, ApprovalPage, ApprovalResponse, ArchiveConversationRequest,
+    ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest, Host,
+    HostOptions, InstallPluginRequest, InterruptRunRequest, LoadApprovalsRequest,
+    LoadConversationRequest, LoadTimelineRequest, MessageRole, PluginSource, ProviderId, Request,
+    RespondToApprovalRequest, RollupStatus, RoutingProfile, SubmitMessageRequest, TimelinePage,
 };
 use prompting_time_core::plugins::PluginProcess;
 use prompting_time_server::upkeep::{
@@ -49,6 +50,13 @@ else:
     else:
         wait_for_interrupt()
 "#;
+
+/// A turn that asks to write a file, and answers once that's answered.
+const APPROVAL_TURN: &str = "
+permission()
+answer_to('request-1')
+assistant([{'type':'text','text':'INVENTED-APPROVED'}])
+result()";
 
 /// `pt-cloud` with the folder it works in as its first argument. Each call appends
 /// `{"args", "key"}` to `calls`. With a `gate` file, `snapshot` writes `running`, waits for `go`,
@@ -733,5 +741,88 @@ async fn a_replacement_refuses_writes_at_once_and_a_failed_one_takes_them_again(
     assert!(replaced.is_err(), "the replacement succeeded");
     writes_refused(&instance.host, false).await;
     instance.create("after").await.unwrap();
+    instance.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_replacement_waiting_for_turns_takes_an_approval_but_refuses_a_new_message() {
+    let instance = Instance::with_turns(Some(APPROVAL_TURN), 5).await;
+    let conversation = submitted(
+        &instance.host,
+        "Hello?",
+        "019b0000-0000-7000-8000-000000000001",
+    )
+    .await;
+    let approval_id = tokio::time::timeout(WAIT, async {
+        loop {
+            let pending: ApprovalPage = handle(
+                &instance.host,
+                Request::LoadApprovals(LoadApprovalsRequest {
+                    conversation_id: conversation.clone(),
+                    cursor: None,
+                    limit: 10,
+                    kind: ApprovalListKind::Pending,
+                }),
+            )
+            .await
+            .try_into()
+            .unwrap();
+            if let Some(approval) = pending.items.into_iter().next() {
+                return approval.id;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the turn never asked");
+    let upkeep = instance.upkeep(UNIX_EPOCH, WAIT);
+    let replacing = tokio::spawn({
+        let host = Arc::clone(&instance.host);
+        async move { upkeep.replace(&host, "example/server:2").await }
+    });
+    writes_refused(&instance.host, true).await;
+
+    let message = Request::SubmitMessage(SubmitMessageRequest {
+        context_budget: None,
+        thinking: None,
+        conversation_id: conversation.clone(),
+        text: "And another?".to_owned(),
+        provider_override: Some(ProviderId::Claude),
+        command_id: "019b0000-0000-7000-8000-000000000002".to_owned(),
+    });
+    let refused = instance.host.handler().handle(message, &|_| {}).await;
+    assert_eq!(refused.unwrap_err().code, "cloud-restarting");
+    handle(
+        &instance.host,
+        Request::RespondToApproval(RespondToApprovalRequest {
+            approval_id,
+            response: ApprovalResponse::Approved,
+        }),
+    )
+    .await;
+    let replaced = tokio::time::timeout(WAIT, replacing)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    // Once writes are held, an interrupt is refused too.
+    let interrupt = Request::InterruptRun(InterruptRunRequest {
+        conversation_id: conversation.clone(),
+        run_id: "invented".to_owned(),
+    });
+    let refused = instance.host.handler().handle(interrupt, &|_| {}).await;
+    assert_eq!(refused.unwrap_err().code, "cloud-restarting");
+
+    let successor = host(&instance.path("snapshot-1"), instance.folder.path(), 5).await;
+    assert_eq!(
+        status(&successor, &conversation).await,
+        Some(RollupStatus::Completed)
+    );
+    assert_eq!(
+        answers(&successor, &conversation).await,
+        ["INVENTED-APPROVED"]
+    );
+    successor.shutdown().await;
+    drop(replaced);
     instance.host.shutdown().await;
 }
