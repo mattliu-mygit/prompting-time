@@ -35,6 +35,8 @@ async fn every_envelope_is_acknowledged_and_another_users_message_changes_nothin
         ),
     ];
     assert_eq!(slack.status().await, "No cloud tasks.");
+    // The answer can post before the stand-in records the acks.
+    slack.until("every ack", |seen| seen.acks.len() >= 4).await;
     sent.push(slack.seen.borrow().acks.last().unwrap().clone());
     let acks = slack.seen.borrow().acks.clone();
     assert_eq!(acks, sent);
