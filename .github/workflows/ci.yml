@@ -13,6 +13,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@7b25afce168f9439cf99dd4cfba0408820bf4d63 # 1.98.1
+
+      - name: Test the server and its API
+        run: cargo test -p prompting-time-api -p prompting-time-server
+
   macos:
     runs-on: macos-15
     timeout-minutes: 45

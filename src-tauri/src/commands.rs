@@ -413,7 +413,7 @@ pub async fn open_plugin_file(
         .plugins()?
         .file_to_open(&request.plugin, &request.path)?;
     tauri_plugin_opener::open_path(&file, None::<&str>).map_err(|error| CommandError {
-        code: "open-failed",
+        code: "open-failed".into(),
         message: format!("macOS could not open {}: {error}", file.display()),
         action: None,
     })
@@ -562,7 +562,7 @@ pub fn update_menu_bar(
     request: UpdateMenuBarRequest,
 ) -> Result<(), CommandError> {
     menu_bar.update(&app, request).map_err(|_| CommandError {
-        code: "menu-bar-failed",
+        code: "menu-bar-failed".into(),
         message: "Prompting Time could not update its menu bar icon.".to_owned(),
         action: None,
     })

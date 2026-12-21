@@ -22,6 +22,7 @@ use prompting_time_core::providers::{
 use prompting_time_core::router::Router;
 use prompting_time_core::store::Store;
 use prompting_time_core::workspace::WorkspaceManager;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
@@ -40,7 +41,12 @@ const STALE_RECOVERY_INTERVAL: Duration = Duration::from_secs(120);
 const ARCHIVED_WORKTREE_SWEEP_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const EVENT_CHANNEL_CAPACITY: usize = 256;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
 pub enum AppInvalidation {
     Conversation {
         conversation_id: prompting_time_core::domain::ConversationId,
@@ -62,9 +68,13 @@ pub struct HostOptions {
     pub max_root_runs: usize,
     /// What `codex login status` said: whether Codex is signed in, or None when it couldn't tell.
     pub codex_signed_in: Option<bool>,
+    /// The folder holding the `claude`, `codex` and `devin` the host runs, such as a test's
+    /// stand-ins; None finds them on PATH.
+    pub cli_dir: Option<PathBuf>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "event", content = "change", rename_all = "snake_case")]
 pub enum HostEvent {
     Changed(AppInvalidation),
     Lagged,
@@ -320,12 +330,18 @@ async fn try_initialize(
             app_data_dir.display()
         )),
     })?;
-    let codex_installation = installation("codex", ProviderId::Codex).await;
+    let cli = |name: &str| {
+        options
+            .cli_dir
+            .as_ref()
+            .map_or_else(|| PathBuf::from(name), |folder| folder.join(name))
+    };
+    let codex_installation = installation(&cli("codex").to_string_lossy(), ProviderId::Codex).await;
     let mut adapters: Vec<Arc<dyn ProviderAdapter>> = Vec::new();
     let codex = match &codex_installation {
         Ok(installation) => match options.codex_signed_in {
             Some(true) => match CodexAdapter::connect_with_model(
-                PathBuf::from("codex"),
+                cli("codex"),
                 Duration::from_secs(10),
                 config.model(ProviderId::Codex),
             )
@@ -357,12 +373,12 @@ async fn try_initialize(
     };
     let claude_model = config.model(ProviderId::Claude).map(str::to_owned);
     let (claude_adapter, claude) = match config.engine(ProviderId::Claude) {
-        Engine::Native => claude_provider(PathBuf::from("claude"), claude_model).await,
+        Engine::Native => claude_provider(cli("claude"), claude_model).await,
         Engine::Eevee => {
             let transcripts = app_data_dir.join(EEVEE_TRANSCRIPTS_DIR);
             remove_old_transcripts(&transcripts, TRANSCRIPT_RETENTION);
             provider_with(Arc::new(EeveeClaudeAdapter::new(
-                PathBuf::from("claude"),
+                cli("claude"),
                 claude_model,
                 transcripts,
             )))
@@ -371,7 +387,7 @@ async fn try_initialize(
     };
     adapters.push(claude_adapter);
     let (devin_adapter, devin) = devin_provider(
-        PathBuf::from("devin"),
+        cli("devin"),
         config.model(ProviderId::Devin).map(str::to_owned),
     )
     .await;
@@ -986,6 +1002,7 @@ mod tests {
             max_root_runs: MAX_CONCURRENT_ROOT_RUNS,
             // Leaves this Mac's Codex App Server unstarted.
             codex_signed_in: Some(false),
+            cli_dir: None,
         }
     }
 

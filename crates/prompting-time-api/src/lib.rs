@@ -52,11 +52,13 @@ use uuid::Uuid;
 
 mod conversions;
 mod dto;
+mod frames;
 mod handler;
 mod host;
 pub mod plugin_pages;
 
 pub use dto::*;
+pub use frames::{ClientFrame, ServerFrame};
 pub use handler::{Handler, ProviderDiagnostic, StartupDiagnostic, StateError};
 pub use host::{AppInvalidation, Host, HostEvent, HostOptions};
 
@@ -107,7 +109,8 @@ pub enum Request {
 
 macro_rules! responses {
     ($($variant:ident($value:ty)),* $(,)?) => {
-        #[derive(Debug)]
+        #[derive(Debug, Deserialize, Serialize)]
+        #[serde(tag = "response", content = "value", rename_all = "snake_case")]
         pub enum Response {
             $($variant($value)),*
         }
@@ -119,7 +122,7 @@ macro_rules! responses {
                 match response {
                     Response::$variant(value) => Ok(value),
                     _ => Err(CommandError {
-                        code: "unexpected-response",
+                        code: "unexpected-response".into(),
                         message: "Prompting Time got an unexpected response.".to_owned(),
                         action: None,
                     }),

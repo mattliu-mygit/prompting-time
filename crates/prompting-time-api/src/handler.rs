@@ -107,7 +107,7 @@ impl Handler {
                 providers: self.providers.iter().map(Into::into).collect(),
                 startup_diagnostic: self.startup_diagnostic.as_ref().map(|diagnostic| {
                     CommandError {
-                        code: diagnostic.code,
+                        code: diagnostic.code.into(),
                         message: diagnostic.message.clone(),
                         action: diagnostic.action.clone(),
                     }
@@ -424,7 +424,7 @@ fn parse_timeline_event_id(value: &str) -> Result<TimelineEventId, CommandError>
 
 fn parse_uuid(value: &str, entity: &str) -> Result<Uuid, CommandError> {
     Uuid::parse_str(value).map_err(|_| CommandError {
-        code: "invalid-request",
+        code: "invalid-request".into(),
         message: format!("The {entity} identifier is invalid."),
         action: None,
     })

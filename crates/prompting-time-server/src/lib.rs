@@ -1,0 +1,8 @@
+//! `prompting-time-server`: a Prompting Time instance without a window, serving the app's commands
+//! and changes to a client over a WebSocket.
+
+mod auth;
+mod client;
+mod web;
+
+pub use web::serve;

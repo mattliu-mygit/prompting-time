@@ -1,0 +1,16 @@
+[package]
+name = "prompting-time-server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+axum = { version = "0.8.9", features = ["ws"] }
+prompting-time-api = { path = "../prompting-time-api" }
+prompting-time-core = { path = "../prompting-time-core" }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["net", "signal"] }
+
+[dev-dependencies]
+futures-util = { version = "0.3", features = ["sink"] }
+tempfile = "3"
+tokio-tungstenite = "0.29.0"

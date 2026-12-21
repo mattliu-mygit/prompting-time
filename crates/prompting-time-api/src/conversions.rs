@@ -909,21 +909,21 @@ impl From<StateError> for CommandError {
     fn from(error: StateError) -> Self {
         match error {
             StateError::Unavailable => Self {
-                code: "startup-unavailable",
+                code: "startup-unavailable".into(),
                 message: "Prompting Time application services are unavailable.".to_owned(),
                 action: Some(
                     "Resolve the startup diagnostic and restart Prompting Time.".to_owned(),
                 ),
             },
             StateError::PluginsUnavailable => Self {
-                code: "plugins-unavailable",
+                code: "plugins-unavailable".into(),
                 message: "Plugins are unavailable in this session.".to_owned(),
                 action: Some(
                     "Resolve any startup diagnostic and restart Prompting Time.".to_owned(),
                 ),
             },
             StateError::ExecutionUnavailable { variable } => Self {
-                code: "execution-unavailable",
+                code: "execution-unavailable".into(),
                 message: format!(
                     "Prompting Time can't find eevee's config: {variable} isn't an absolute path."
                 ),
@@ -1148,7 +1148,7 @@ impl From<PluginError> for CommandError {
             ),
         };
         Self {
-            code,
+            code: code.into(),
             message,
             action: action.map(str::to_owned),
         }
@@ -1159,7 +1159,7 @@ impl From<AppError> for CommandError {
     fn from(error: AppError) -> Self {
         match error {
             AppError::UnsupportedConversationControl { .. } => Self {
-                code: "conversation-control-unavailable",
+                code: "conversation-control-unavailable".into(),
                 message: "This provider exposes recorded child activity, not an independently controllable chat.".to_owned(),
                 action: None,
             },
@@ -1174,7 +1174,7 @@ impl From<AppError> for CommandError {
                 invalid_request("The approval response contains an unknown question.")
             }
             AppError::StaleApproval { .. } => Self {
-                code: "stale-approval",
+                code: "stale-approval".into(),
                 message: "This approval request is no longer pending.".to_owned(),
                 action: Some("Refresh the conversation before responding again.".to_owned()),
             },
@@ -1184,12 +1184,12 @@ impl From<AppError> for CommandError {
             AppError::Workspace(error) => workspace_error(error),
             AppError::Handoff(error) => handoff_error(error),
             AppError::WorktreeNotRebuilt(_) => Self {
-                code: "worktree-not-rebuilt",
+                code: "worktree-not-rebuilt".into(),
                 message: error.to_string(),
                 action: None,
             },
             AppError::ConversationPersistence { .. } => Self {
-                code: "storage-error",
+                code: "storage-error".into(),
                 message: "The conversation could not be saved; its prepared workspace was retained or safely rolled back.".to_owned(),
                 action: Some("Inspect the workspace before retrying.".to_owned()),
             },
@@ -1199,7 +1199,7 @@ impl From<AppError> for CommandError {
 
 fn invalid_request(message: &str) -> CommandError {
     CommandError {
-        code: "invalid-request",
+        code: "invalid-request".into(),
         message: message.to_owned(),
         action: None,
     }
@@ -1211,27 +1211,27 @@ fn store_error(error: StoreError) -> CommandError {
             invalid_request("The requested page is invalid.")
         }
         StoreError::NotFound { entity, .. } => CommandError {
-            code: "not-found",
+            code: "not-found".into(),
             message: format!("The requested {entity} was not found."),
             action: Some("Refresh the conversation and retry.".to_owned()),
         },
         StoreError::ConversationArchived(_) => CommandError {
-            code: "conversation-archived",
+            code: "conversation-archived".into(),
             message: "The conversation is archived.".to_owned(),
             action: None,
         },
         StoreError::ConversationBusy(_) => CommandError {
-            code: "conversation-busy",
+            code: "conversation-busy".into(),
             message: "The conversation already has an active turn.".to_owned(),
             action: Some("Wait for or interrupt the active turn before submitting.".to_owned()),
         },
         StoreError::CommandConflict { .. } => CommandError {
-            code: "command-conflict",
+            code: "command-conflict".into(),
             message: "That command identifier belongs to a different request.".to_owned(),
             action: Some("Retry with a new command identifier.".to_owned()),
         },
         _ => CommandError {
-            code: "storage-error",
+            code: "storage-error".into(),
             message: "Prompting Time could not update its local conversation data.".to_owned(),
             action: Some("Retry once; if the problem persists, restart Prompting Time.".to_owned()),
         },
@@ -1240,7 +1240,7 @@ fn store_error(error: StoreError) -> CommandError {
 
 fn routing_error(_: RoutingError) -> CommandError {
     CommandError {
-        code: "provider-unavailable",
+        code: "provider-unavailable".into(),
         message: "No eligible provider is currently available for this request.".to_owned(),
         action: Some("Check provider diagnostics or choose another provider.".to_owned()),
     }
@@ -1250,7 +1250,7 @@ fn runtime_error(error: RuntimeError) -> CommandError {
     match error {
         RuntimeError::Store(error) => store_error(error),
         RuntimeError::RunQueueFull { .. } | RuntimeError::CommandQueueFull { .. } => CommandError {
-            code: "queue-full",
+            code: "queue-full".into(),
             message: "The local run queue is full.".to_owned(),
             action: Some("Wait for or interrupt an active run, then retry.".to_owned()),
         },
@@ -1258,7 +1258,7 @@ fn runtime_error(error: RuntimeError) -> CommandError {
             invalid_request("The approval response is too large.")
         }
         RuntimeError::UnknownRun(_) | RuntimeError::UnknownApproval { .. } => CommandError {
-            code: "not-found",
+            code: "not-found".into(),
             message: "The requested active operation was not found.".to_owned(),
             action: Some("Refresh the conversation and retry.".to_owned()),
         },
@@ -1266,7 +1266,7 @@ fn runtime_error(error: RuntimeError) -> CommandError {
             evaluations: Vec::new(),
         }),
         _ => CommandError {
-            code: "runtime-error",
+            code: "runtime-error".into(),
             message: "The provider operation could not be completed.".to_owned(),
             action: Some("Inspect provider diagnostics and the conversation timeline.".to_owned()),
         },
@@ -1275,7 +1275,7 @@ fn runtime_error(error: RuntimeError) -> CommandError {
 
 fn workspace_error(_: WorkspaceError) -> CommandError {
     CommandError {
-        code: "workspace-error",
+        code: "workspace-error".into(),
         message: "The workspace operation could not be completed safely.".to_owned(),
         action: Some(
             "Inspect the selected directory and its Git state before retrying.".to_owned(),
@@ -1285,7 +1285,7 @@ fn workspace_error(_: WorkspaceError) -> CommandError {
 
 fn handoff_error(_: HandoffError) -> CommandError {
     CommandError {
-        code: "handoff-error",
+        code: "handoff-error".into(),
         message: "A bounded provider handoff could not be prepared.".to_owned(),
         action: Some("Shorten the request or conversation objective, then retry.".to_owned()),
     }
@@ -1427,7 +1427,7 @@ impl From<ExecutionError> for CommandError {
             other => sentence(&other.to_string()),
         };
         Self {
-            code,
+            code: code.into(),
             message,
             action: action.map(str::to_owned),
         }
