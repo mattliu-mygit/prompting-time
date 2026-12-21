@@ -203,6 +203,22 @@ async fn open(target: CloudTarget) -> Result<Socket, CommandError> {
             target.url
         ))
     })?;
+    // Over plain ws:// the token crosses the network readable, as config.json's `url` could name.
+    let uri = request.uri();
+    let loopback = uri.host().is_some_and(|host| {
+        host == "localhost"
+            || host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|address| address.is_loopback())
+    });
+    if uri.scheme_str() != Some("wss") && !loopback {
+        return Err(cloud_unreachable(format!(
+            "Prompting Time sends the cloud bearer token only over wss://, or over ws:// to this Mac, and {} is neither.",
+            target.url
+        )));
+    }
     request.headers_mut().insert(
         "authorization",
         format!("Bearer {}", target.token)

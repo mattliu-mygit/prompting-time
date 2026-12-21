@@ -42,7 +42,7 @@ pub use manifest::{
     ExecutionConfig, ExecutionJob, ExecutionSetting, GET_SETTINGS_ACTION, Manifest, ManifestError,
     SAVE_SETTINGS_ACTION,
 };
-pub use page::{PAGE_FILE_LIMIT, PageFileError};
+pub use page::{PAGE_FILE_LIMIT, PageFileError, is_openable};
 pub use prerequisites::PrerequisiteStatus;
 pub use run::ACTION_OUTPUT_LIMIT;
 use watcher::StateWatcher;

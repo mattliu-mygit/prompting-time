@@ -1,8 +1,8 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use prompting_time_api::*;
-use prompting_time_core::plugins::ACTION_OUTPUT_LIMIT;
+use prompting_time_core::plugins::{ACTION_OUTPUT_LIMIT, is_openable};
 use tauri::State;
 use tauri::ipc::Channel;
 
@@ -427,37 +427,52 @@ pub async fn open_plugin_file(
             .handler()
             .plugins()?
             .file_to_open(&request.plugin, &request.path)?,
-        Instance::Cloud => {
-            let name = Path::new(&request.path)
-                .file_name()
-                .map(ToOwned::to_owned)
-                .unwrap_or_default();
-            let folder = std::env::temp_dir()
-                .join("prompting-time-cloud")
-                .join(&request.plugin);
-            let file: PluginFile = state
-                .route(instance, Request::ReadPluginFile(request), &|_| {})
-                .await?
-                .try_into()?;
-            let copy = folder.join(name);
-            std::fs::create_dir_all(&folder)
-                .and_then(|()| std::fs::write(&copy, file.bytes))
-                .map_err(|error| CommandError {
-                    code: "open-failed".into(),
-                    message: format!(
-                        "Prompting Time could not save a copy at {}: {error}",
-                        copy.display()
-                    ),
-                    action: None,
-                })?;
-            copy
-        }
+        Instance::Cloud => cloud_copy(&state, request).await?,
     };
     tauri_plugin_opener::open_path(&file, None::<&str>).map_err(|error| CommandError {
         code: "open-failed".into(),
         message: format!("macOS could not open {}: {error}", file.display()),
         action: None,
     })
+}
+
+/// A copy, in this Mac's temporary folder, of the cloud plugin's file that `request` names, by the
+/// name of the file it resolves to. The cloud instance runs the plugin, so the Mac refuses a name
+/// that isn't an image or PDF's, or that leaves the folder, rather than trust its check.
+pub(crate) async fn cloud_copy(
+    state: &AppState,
+    request: OpenPluginFileRequest,
+) -> Result<PathBuf, CommandError> {
+    let folder = std::env::temp_dir()
+        .join("prompting-time-cloud")
+        .join(&request.plugin);
+    let file: PluginFile = state
+        .route(Instance::Cloud, Request::ReadPluginFile(request), &|_| {})
+        .await?
+        .try_into()?;
+    let name = Path::new(&file.name);
+    if name.file_name() != Some(name.as_os_str()) || !is_openable(name) {
+        return Err(CommandError {
+            code: "open-failed".into(),
+            message: format!(
+                "The cloud instance sent a file named {:?}, and Prompting Time opens only images and PDFs.",
+                file.name
+            ),
+            action: None,
+        });
+    }
+    let copy = folder.join(name);
+    std::fs::create_dir_all(&folder)
+        .and_then(|()| std::fs::write(&copy, file.bytes))
+        .map_err(|error| CommandError {
+            code: "open-failed".into(),
+            message: format!(
+                "Prompting Time could not save a copy at {}: {error}",
+                copy.display()
+            ),
+            action: None,
+        })?;
+    Ok(copy)
 }
 
 /// Saves settings through the plugin, which checks them; a refusal comes back as its exit code

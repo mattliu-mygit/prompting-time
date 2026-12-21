@@ -379,6 +379,7 @@ impl Handler {
             Request::PluginPageFile(request) => Response::PluginFile(PluginFile {
                 bytes: self.plugins()?.page_file(&request.plugin, &request.path)?,
                 content_type: plugin_pages::content_type(&request.path).to_owned(),
+                name: String::new(),
             }),
             Request::ReadPluginFile(request) => {
                 let file = self
@@ -389,9 +390,14 @@ impl Handler {
                     message: format!("Prompting Time could not read {}: {error}", file.display()),
                     action: None,
                 })?;
+                let name = file
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 Response::PluginFile(PluginFile {
                     bytes,
-                    content_type: plugin_pages::content_type(&request.path).to_owned(),
+                    content_type: plugin_pages::content_type(&name).to_owned(),
+                    name,
                 })
             }
             Request::LoadExecutionSettings => {

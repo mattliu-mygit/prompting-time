@@ -1151,12 +1151,17 @@ pub struct PluginPageFileRequest {
 }
 
 /// A plugin file's bytes and its type by its extension, which the Mac app reads from the cloud
-/// instance: a page file to serve, or a file the page asks to open.
+/// instance: a page file to serve, or a file the page asks to open. `name` is the last part of the
+/// path a file to open resolves to, with every symlink followed, which the Mac names its copy;
+/// empty for a page file, which the Mac serves rather than copies, and from a server that predates
+/// it, whose files the Mac then refuses to open.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PluginFile {
     #[serde(with = "base64_bytes")]
     pub bytes: Vec<u8>,
     pub content_type: String,
+    #[serde(default)]
+    pub name: String,
 }
 
 /// Bytes as base64 text on the socket, a third larger than the bytes rather than the three or four

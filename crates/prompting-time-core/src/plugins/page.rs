@@ -35,6 +35,16 @@ const OPENABLE_EXTENSIONS: [&str; 11] = [
     "png", "jpg", "jpeg", "gif", "webp", "avif", "heic", "tif", "tiff", "bmp", "pdf",
 ];
 
+/// Whether `path`'s extension is one of OPENABLE_EXTENSIONS. The Mac checks the name of a cloud
+/// plugin's file too before it saves a copy to open, as the cloud instance could send any name.
+pub fn is_openable(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            OPENABLE_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str())
+        })
+}
+
 impl PluginHost {
     /// The file at `path`, resolved, when the plugin's page may open it: see `openable_file`.
     pub fn file_to_open(&self, plugin: &str, path: &str) -> Result<PathBuf, PluginError> {
@@ -139,13 +149,7 @@ fn openable_file(
             path.display()
         ));
     }
-    let openable = file
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            OPENABLE_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str())
-        });
-    if !openable {
+    if !is_openable(&file) {
         return Err(format!(
             "Prompting Time opens only images and PDFs ({}), and {} is not one.",
             OPENABLE_EXTENSIONS.join(", "),

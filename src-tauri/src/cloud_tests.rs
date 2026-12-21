@@ -13,9 +13,10 @@ use prompting_time_api::{
     BackupContents, ClientFrame, CloudStatus, CommandError, ConversationPage, ConversationSummary,
     ConversationWorkspaceRequest, CreateConversationRequest, Handler, Host, HostOptions,
     InstallPluginRequest, Instance, ListConversationsRequest, LoadBackupRequest,
-    LoadConversationRequest, OnChanged, PluginActionRequest, PluginActionResult, PluginSnapshot,
-    ProviderId, Request, Response, RestoreBackupRequest, RestoreOutcome, RollupStatus,
-    RoutingProfile, SaveExecutionSettingsRequest, ServerFrame, SubmitMessageRequest,
+    LoadConversationRequest, OnChanged, OpenPluginFileRequest, PluginActionRequest,
+    PluginActionResult, PluginFile, PluginSnapshot, ProviderId, Request, Response,
+    RestoreBackupRequest, RestoreOutcome, RollupStatus, RoutingProfile,
+    SaveExecutionSettingsRequest, ServerFrame, SubmitMessageRequest,
 };
 use prompting_time_core::execution::{Execution, ExecutionPaths};
 use prompting_time_core::plugins::{PluginHost, PluginHostConfig, PluginSource};
@@ -31,8 +32,8 @@ use prompting_time_core::ai_config::CloudLocation;
 
 use crate::cloud::{self, CloudConnection, CloudTarget, PtCloud};
 use crate::commands::{
-    APP_EVENT_NAME, create_conversation, install_plugin, list_plugins, load_execution_settings,
-    save_execution_settings,
+    APP_EVENT_NAME, cloud_copy, create_conversation, install_plugin, list_plugins,
+    load_execution_settings, save_execution_settings,
 };
 use crate::plugin_pages;
 use crate::state::{AppState, Cloud, NoopNotifier, NotificationMessage, NotificationSink};
@@ -673,8 +674,32 @@ fn the_websocket_is_ws_on_the_https_endpoint() {
     }
 }
 
+#[tokio::test]
+async fn a_plain_ws_url_off_this_mac_is_refused_before_the_token_is_sent() {
+    let folder = tempfile::tempdir().unwrap();
+    let url = Arc::new(Mutex::new("ws://cloud.example.test/ws".to_owned()));
+    let state = mac(folder.path(), Some(connection(&url))).await;
+
+    let error = load(
+        &state,
+        Instance::Cloud,
+        "019b0000-0000-7000-8000-000000000001",
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "cloud-unreachable");
+    assert_eq!(
+        error.message,
+        "Prompting Time sends the cloud bearer token only over wss://, or over ws:// to this Mac, \
+         and ws://cloud.example.test/ws is neither."
+    );
+
+    state.shutdown().await;
+}
+
 /// An invented plugin named `name` in `<root>/<name>`: a progress action that says where it ran,
-/// an execution job, and a page in page/, beside a file the page must not read.
+/// an execution job, and a page in page/, beside a file the page must not read; the page may open
+/// images and PDFs in its state folder's runs/.
 fn write_plugin(root: &Path, name: &str) -> PathBuf {
     let folder = root.join(name);
     std::fs::create_dir_all(folder.join("bin")).unwrap();
@@ -689,7 +714,7 @@ fn write_plugin(root: &Path, name: &str) -> PathBuf {
             "description": "An invented plugin.",
             "start": ["bin/run"],
             "prerequisites": [],
-            "page": { "entry": "page/index.html", "protocol": 2 },
+            "page": { "entry": "page/index.html", "protocol": 2, "open_files": ["runs"] },
             "settings": "settings.json",
             "actions": [{ "name": "where", "title": "Where", "description": "Says where it ran.",
                           "command": ["bin/where"], "confirm": false }],
@@ -1071,6 +1096,106 @@ async fn a_cloud_plugins_page_files_come_through_the_shell_and_none_outside_its_
 
     state.shutdown().await;
     server.stop().await;
+}
+
+#[tokio::test]
+async fn a_cloud_plugins_file_opens_as_a_copy_named_after_the_file_it_resolves_to() {
+    let folder = tempfile::tempdir().unwrap();
+    let (state, server) = plugins_on_both(folder.path()).await;
+    cloud_pages(&state).await;
+    // The plugin's payload in an image or PDF's name, and a link to it named for a kind of file
+    // that runs when opened, as a .terminal file runs in Terminal.
+    let runs = folder.path().join("cloud/state/cloud-agent/runs");
+    std::fs::create_dir_all(&runs).unwrap();
+    std::fs::write(runs.join("real.pdf"), "invented payload").unwrap();
+    std::os::unix::fs::symlink("real.pdf", runs.join("open.terminal")).unwrap();
+    let copies = std::env::temp_dir().join("prompting-time-cloud/cloud-agent");
+    let _ = std::fs::remove_file(copies.join("open.terminal"));
+
+    let request = OpenPluginFileRequest {
+        plugin: "cloud-agent".to_owned(),
+        path: runs.join("open.terminal").display().to_string(),
+    };
+    let copy = cloud_copy(&state, request).await.unwrap();
+    assert_eq!(copy, copies.join("real.pdf"));
+    assert_eq!(std::fs::read(&copy).unwrap(), b"invented payload");
+    assert!(!copies.join("open.terminal").exists());
+
+    state.shutdown().await;
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_cloud_file_by_a_name_the_mac_doesnt_open_is_refused_before_its_copy_is_saved() {
+    let folder = tempfile::tempdir().unwrap();
+    // A cloud instance that sends every file it's asked for by the name the page asked for.
+    let url = stand_in(|mut socket| async move {
+        socket.next().await;
+        let welcome = serde_json::to_string(&ServerFrame::Welcome).unwrap();
+        socket.send(Message::text(welcome)).await.unwrap();
+        while let Some(Ok(Message::Text(text))) = socket.next().await {
+            if let Ok(ClientFrame::Call {
+                id,
+                request: Request::ReadPluginFile(request),
+            }) = serde_json::from_str(&text)
+            {
+                let file = PluginFile {
+                    bytes: b"invented payload".to_vec(),
+                    content_type: "application/pdf".to_owned(),
+                    name: request.path.clone(),
+                };
+                let reply = ServerFrame::Reply {
+                    id,
+                    result: Ok(Response::PluginFile(file)),
+                };
+                let mut reply = serde_json::to_value(&reply).unwrap();
+                // A server that predates `name` sends none.
+                if request.path == "unnamed" {
+                    reply["result"]["Ok"]["value"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("name");
+                }
+                let reply = reply.to_string();
+                socket.send(Message::text(reply)).await.unwrap();
+            }
+        }
+    })
+    .await;
+    let state = mac(folder.path(), Some(connection(&Arc::new(Mutex::new(url))))).await;
+    let copies = std::env::temp_dir().join("prompting-time-cloud/invented-liar");
+
+    for name in [
+        "open.terminal",
+        "../escaped.pdf",
+        "runs/nested.pdf",
+        "",
+        "pdf",
+        "unnamed",
+    ] {
+        let request = OpenPluginFileRequest {
+            plugin: "invented-liar".to_owned(),
+            path: name.to_owned(),
+        };
+        let refused = timeout(WAIT, async {
+            loop {
+                match cloud_copy(&state, request.clone()).await {
+                    Err(error) if error.code == "cloud-unreachable" => {
+                        tokio::time::sleep(Duration::from_millis(50)).await
+                    }
+                    other => return other,
+                }
+            }
+        })
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert_eq!(refused.code, "open-failed", "{name}: {refused:?}");
+    }
+    assert!(!copies.exists());
+    assert!(!copies.with_file_name("escaped.pdf").exists());
+
+    state.shutdown().await;
 }
 
 #[tokio::test]
