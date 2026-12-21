@@ -361,19 +361,32 @@ pub(crate) fn read_chunk(
 }
 
 /// The values of the environment variables whose names say they hold a secret, such as
-/// PT_BEARER_TOKEN, SLACK_BOT_TOKEN or CLAUDE_CODE_OAUTH_TOKEN. Shorter values aren't secrets
-/// worth the words they'd blank.
+/// PT_BEARER_TOKEN, SLACK_BOT_TOKEN or CLAUDE_CODE_OAUTH_TOKEN.
 fn environment_secrets() -> Vec<String> {
-    std::env::vars()
+    secrets_in(std::env::vars())
+}
+
+/// The values of `variables` whose names say they hold a secret and that look like one: one word
+/// of at least 8 characters with something other than letters in it, as the tokens these names
+/// hold have. Others, such as AUTH_MODE=production, would blank everyday words wherever they're
+/// said; a secret of letters alone, such as a passphrase run together, is let through.
+fn secrets_in(variables: impl Iterator<Item = (String, String)>) -> Vec<String> {
+    variables
         .filter(|(name, value)| {
             let name = name.to_uppercase();
-            value.len() >= 8 && SECRET_NAMES.iter().any(|word| name.contains(word))
+            value.len() >= 8
+                && !value.contains(char::is_whitespace)
+                && !value.chars().all(char::is_alphabetic)
+                && SECRET_NAMES.iter().any(|word| name.contains(word))
         })
         .map(|(_, value)| value)
         .collect()
 }
 
-/// Blanks every secret in `value`'s strings, and every word starting like a known token.
+/// Blanks every secret in `value`'s strings, the password of every `scheme://user:password@host`
+/// URL in them, such as a DATABASE_URL an agent printed, and every word starting like a known
+/// token. Secrets are matched as they're spelled, so one said another way, such as percent- or
+/// base64-encoded or split across lines, stays.
 fn redact(value: &mut Value, secrets: &[String]) {
     let Value::String(text) = value else {
         return;
@@ -381,6 +394,22 @@ fn redact(value: &mut Value, secrets: &[String]) {
     for secret in secrets {
         if text.contains(secret.as_str()) {
             *text = text.replace(secret.as_str(), REDACTED);
+        }
+    }
+    let mut from = 0;
+    while let Some(found) = text[from..].find("://") {
+        let start = from + found + 3;
+        let end = text[start..]
+            .find(|character: char| character.is_whitespace() || "/?#\"'<>`".contains(character))
+            .map_or(text.len(), |length| start + length);
+        from = end;
+        let authority = &text[start..end];
+        if let Some(at) = authority.rfind('@')
+            && let Some(colon) = authority[..at].find(':')
+            && colon + 1 < at
+        {
+            text.replace_range(start + colon + 1..start + at, REDACTED);
+            from = start + colon + 1 + REDACTED.len();
         }
     }
     let in_word = |character: char| character.is_ascii_alphanumeric() || "-_".contains(character);
@@ -817,6 +846,37 @@ mod tests {
             words,
             Value::from("plot the highs_and_lows, then call mask-ant-fix")
         );
+    }
+
+    #[test]
+    fn a_url_password_is_blanked_whatever_its_variable_and_an_ordinary_url_is_kept() {
+        let mut value = Value::from(
+            "DATABASE_URL=postgres://app:invented-pass-1@db.example.test:5432/app and \
+             redis://:invented-pass-2@cache.example.test, see https://docs.example.test/a@b \
+             or https://someone@example.test/path?x=1",
+        );
+        redact(&mut value, &[]);
+        assert_eq!(
+            value,
+            Value::from(
+                "DATABASE_URL=postgres://app:[redacted]@db.example.test:5432/app and \
+                 redis://:[redacted]@cache.example.test, see https://docs.example.test/a@b \
+                 or https://someone@example.test/path?x=1"
+            )
+        );
+    }
+
+    #[test]
+    fn only_secret_looking_values_of_secret_sounding_names_are_secrets() {
+        let variables = [
+            ("AUTH_MODE", "production"),
+            ("PT_KEY_HINT", "see the vault entry"),
+            ("PT_INVENTED_API_KEY", "invented-key-4711"),
+            ("PT_INVENTED_TOKEN", "InventedLettersOnly"),
+            ("PT_INVENTED_PASSWORD", "short-1"),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.to_owned()));
+        assert_eq!(secrets_in(variables.into_iter()), ["invented-key-4711"]);
     }
 
     #[test]
