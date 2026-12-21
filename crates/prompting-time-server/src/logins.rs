@@ -238,6 +238,8 @@ pub struct Login {
     printed: Vec<u8>,
     /// How much it had printed when Matt's reply reached it.
     answered: usize,
+    /// What the reply typed, which the terminal echoes back.
+    typed: String,
 }
 
 impl Login {
@@ -289,6 +291,7 @@ impl Login {
             output,
             printed: Vec::new(),
             answered: 0,
+            typed: String::new(),
         })
     }
 
@@ -314,10 +317,16 @@ impl Login {
         }
     }
 
-    /// Types Matt's reply into the login and presses Enter.
+    /// Types the first line of Matt's reply with text on it into the login and presses Enter: a code
+    /// pasted as a Slack code block arrives between line breaks, each of which would press Enter.
     pub async fn answer(&mut self, reply: &str) -> Result<(), String> {
         self.answered = self.printed.len();
-        let typed = format!("{reply}\r");
+        let mut lines = reply.lines().map(str::trim);
+        self.typed = lines
+            .find(|line| !line.is_empty())
+            .unwrap_or_default()
+            .to_owned();
+        let typed = format!("{}\r", self.typed);
         let written = self.input.write_all(typed.as_bytes()).await;
         written.and(self.input.flush().await).map_err(|_| {
             format!(
@@ -327,22 +336,31 @@ impl Login {
         })
     }
 
-    /// The login's credential once it has one: the token Claude prints, the `credentials.toml`
-    /// Devin writes, or the token `gh auth token` prints once `gh auth login` succeeded.
+    /// The login's credential once it has one and succeeded: the token Claude prints, the
+    /// `credentials.toml` Devin writes, or the token `gh auth token` prints once `gh auth login`
+    /// succeeded.
     pub async fn credential(&mut self) -> Result<String, String> {
         match self.cli {
-            Cli::Claude => loop {
-                let text = whole_lines(&self.printed[self.answered..]);
-                if let Some(token) = text.split_whitespace().find(|w| w.starts_with("sk-ant-")) {
-                    return Ok(token.to_owned());
-                }
-                if !self.read().await {
-                    return Err(format!(
-                        "it stopped without printing a token ({})",
-                        self.status().await
-                    ));
-                }
-            },
+            Cli::Claude => {
+                let token = loop {
+                    let text = whole_lines(&self.printed[self.answered..]);
+                    // The echo of a paste that starts like a token isn't one the CLI printed.
+                    let printed = text
+                        .split_whitespace()
+                        .find(|word| word.starts_with("sk-ant-") && !self.typed.contains(word));
+                    if let Some(token) = printed {
+                        break token.to_owned();
+                    }
+                    if !self.read().await {
+                        return Err(format!(
+                            "it stopped without printing a token ({})",
+                            self.status().await
+                        ));
+                    }
+                };
+                self.succeeded().await?;
+                Ok(token)
+            }
             Cli::Devin => {
                 self.succeeded().await?;
                 let path = self.home.path().join(DEVIN_LOGIN);

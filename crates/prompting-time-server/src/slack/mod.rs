@@ -18,13 +18,13 @@ use std::time::SystemTime;
 
 use prompting_time_api::{
     AppInvalidation, ApprovalDetailSnapshot, ApprovalQuestionPage, ApprovalStatus,
-    BootstrapSnapshot, CommandError, ConversationPage, ConversationSummary,
-    ConversationWorkspaceRequest, CreateConversationRequest, Host, HostEvent, InterruptRunRequest,
-    ListConversationsRequest, LoadApprovalDetailRequest, LoadApprovalQuestionsRequest,
-    LoadConversationRequest, LoadTimelineRequest, MessageRole, ProviderCapability, ProviderId,
-    Request, RespondToApprovalRequest, Response, RollupStatus, RoutingProfile, RunStatus,
-    SteerRunRequest, SubmissionSnapshot, SubmitMessageRequest, TimelineItem, TimelinePage,
-    TimelinePresentation, parse_conversation_id,
+    ArchiveConversationRequest, BootstrapSnapshot, CommandError, ConversationPage,
+    ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest, Host, HostEvent,
+    InterruptRunRequest, ListConversationsRequest, LoadApprovalDetailRequest,
+    LoadApprovalQuestionsRequest, LoadConversationRequest, LoadTimelineRequest, MessageRole,
+    ProviderCapability, ProviderId, Request, RespondToApprovalRequest, Response, RollupStatus,
+    RoutingProfile, RunStatus, SteerRunRequest, SubmissionSnapshot, SubmitMessageRequest,
+    TimelineItem, TimelinePage, TimelinePresentation, parse_conversation_id,
 };
 use prompting_time_core::app::PromptingTime;
 use prompting_time_core::domain::ConversationId;
@@ -367,10 +367,26 @@ impl Bot {
                     .await?;
                 let conversation_id = parse_conversation_id(&task.id).map_err(|e| e.message)?;
                 // Saved before the status reply, so handling this message again finds the task.
-                self.store
+                if let Err(error) = self
+                    .store
                     .save_slack_thread(&message.ts, conversation_id)
                     .await
-                    .map_err(text)?;
+                {
+                    // Without its thread, nothing here would follow or steer the task.
+                    let request = ArchiveConversationRequest {
+                        conversation_id: task.id.clone(),
+                    };
+                    let archived = self.call::<()>(Request::ArchiveConversation(request)).await;
+                    return Err(match archived {
+                        Ok(()) => format!(
+                            "couldn't keep track of the task ({error}), so I archived it; send it again"
+                        ),
+                        Err(archiving) => format!(
+                            "couldn't keep track of the task ({error}) or archive it ({archiving}), so archive “{}” in the app",
+                            task.title
+                        ),
+                    });
+                }
                 SlackThread {
                     thread_ts: message.ts.clone(),
                     conversation_id,
@@ -868,9 +884,12 @@ fn sign_in_ended(cli: Cli) -> String {
     )
 }
 
-/// Whether `text` is `word` alone, in any case, perhaps with a question mark.
+/// Whether `text` is `word` alone, in any case, perhaps with a question mark, an exclamation mark
+/// or a full stop, as "sign in to" takes them.
 fn is_word(text: &str, word: &str) -> bool {
-    text.trim().trim_end_matches('?').eq_ignore_ascii_case(word)
+    text.trim()
+        .trim_end_matches(['?', '!', '.'])
+        .eq_ignore_ascii_case(word)
 }
 
 fn text(error: impl std::fmt::Display) -> String {

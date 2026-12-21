@@ -20,7 +20,7 @@ use prompting_time_api::{
     Request, RoutingProfile, SubmitMessageRequest,
 };
 use prompting_time_core::providers::ProviderId as CoreProviderId;
-use prompting_time_server::logins::{self, Cli, Logins, Notice};
+use prompting_time_server::logins::{self, Cli, Login, Logins, Notice};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -250,6 +250,52 @@ async fn signing_in_to_claude_relays_its_link_passes_the_pasted_code_and_saves_t
         "sk-ant-oat01-INVENTED",
     )
     .await;
+}
+
+#[tokio::test]
+async fn signing_in_to_claude_types_only_the_code_in_a_code_block() {
+    signs_in(
+        "claude",
+        // As Slack sends `INVENTED&CODE#STATE` pasted as a code block, on a line of its own.
+        Some("```\nINVENTED&amp;CODE#STATE\n```"),
+        "Sign in to Claude at <https://claude.example/oauth/authorize?code=true&amp;state=INVENTED>, \
+         then paste what the page shows here, in this thread.",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "sk-ant-oat01-INVENTED",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_claude_sign_in_takes_only_a_token_the_cli_printed_and_succeeded_with() {
+    for (after_reading, ended) in [
+        // It refuses the paste, which the terminal echoed and which starts like a token.
+        (
+            "echo 'Invalid code'; exit 1",
+            "it stopped without printing a token (exit status: 1)",
+        ),
+        (
+            "echo 'sk-ant-oat01-INVENTED'; exit 1",
+            "it failed (exit status: 1)",
+        ),
+    ] {
+        let folder = tempfile::tempdir().unwrap();
+        let clis = folder.path().join("login-clis");
+        let claude = format!(
+            "#!/bin/sh\necho 'Sign in at https://claude.example/oauth'\nread -r code\n{after_reading}\n"
+        );
+        executable(&clis.join("claude"), &claude);
+        let logins = Logins {
+            graphql_url: "http://127.0.0.1:9/graphql".to_owned(),
+            forge_key: FORGE_KEY.to_owned(),
+            cli_dir: Some(clis),
+            timeout: WAIT,
+        };
+        let mut login = Login::start(Cli::Claude, &logins).unwrap();
+        login.prompt().await.unwrap();
+        login.answer("sk-ant-oat01-TYPO").await.unwrap();
+        assert_eq!(login.credential().await.unwrap_err(), ended);
+    }
 }
 
 #[tokio::test]

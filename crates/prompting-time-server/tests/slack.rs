@@ -8,7 +8,10 @@ use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use prompting_time_api::{LoadTimelineRequest, MessageRole, Request, TimelinePage};
+use prompting_time_api::{
+    ArchivedConversationPage, ListConversationsRequest, LoadTimelineRequest, MessageRole, Request,
+    TimelinePage,
+};
 use prompting_time_server::upkeep::Upkeep;
 use serde_json::{Value, json};
 
@@ -395,6 +398,67 @@ async fn a_failed_status_post_still_starts_the_task() {
         .await;
     let tasks = bot.tasks().await.items;
     assert_eq!(sent(&bot, &tasks[0].id).await, ["Invented task"]);
+    bot.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn status_with_an_exclamation_mark_lists_the_tasks_and_starts_none() {
+    let bot = Bot::start(ANSWERS).await;
+    let slack = &bot.slack_stand_in;
+    slack.message(MATT, "Status!", None);
+    slack
+        .until("the status list", |seen| {
+            seen.posts.iter().any(|post| post["thread_ts"].is_null())
+        })
+        .await;
+    assert_eq!(slack.seen.borrow().posts[0]["text"], "No cloud tasks.");
+    assert!(bot.tasks().await.items.is_empty());
+    bot.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_task_whose_thread_cant_be_recorded_is_archived_and_matt_hears_so() {
+    let bot = Bot::start(ANSWERS).await;
+    let slack = &bot.slack_stand_in;
+    // A store failure the code can't tell from a real one.
+    let refused = std::process::Command::new("sqlite3")
+        .arg(bot.path("data/prompting-time.sqlite3"))
+        .arg("CREATE TRIGGER refuse BEFORE INSERT ON slack_threads BEGIN SELECT RAISE(ABORT, 'invented store failure'); END;")
+        .status()
+        .unwrap();
+    assert!(refused.success());
+    let thread = slack.message(MATT, "Invented task", None);
+    slack
+        .until("the error reply", |seen| {
+            seen.posts
+                .iter()
+                .any(|post| post["thread_ts"] == thread.as_str())
+        })
+        .await;
+    assert_eq!(
+        slack.posts_in(&thread)[0]["text"],
+        "Couldn't do that: couldn't keep track of the task (SQLite operation failed), so I \
+         archived it; send it again"
+    );
+    assert!(bot.tasks().await.items.is_empty());
+    let request = Request::ListArchivedConversations(ListConversationsRequest {
+        cursor: None,
+        limit: 20,
+    });
+    let archived: ArchivedConversationPage = bot
+        .host
+        .handler()
+        .handle(request, &|_| {})
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let titles: Vec<_> = archived
+        .items
+        .iter()
+        .map(|task| task.title.as_str())
+        .collect();
+    assert_eq!(titles, ["Invented task"]);
     bot.host.shutdown().await;
 }
 
