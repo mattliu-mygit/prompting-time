@@ -52,6 +52,7 @@ impl Server {
                 plugin_state_dir: Some(folder.path().join("state")),
                 withheld_variables: &[],
                 plugin_users: false,
+                forge_key_file: None,
                 max_root_runs: 5,
                 codex_signed_in: Some(false),
                 cli_dir: Some(cli),

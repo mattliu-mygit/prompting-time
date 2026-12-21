@@ -219,7 +219,7 @@ const fixtureExecution: ExecutionSettings = {
       sharesWith: null,
     },
   ],
-  providers: [{ name: "fake", title: "Fake Sandboxes", version: "0.1.0", needsKey: true, installed: true, configured: false, runsOtherProgram: false }],
+  providers: [{ name: "fake", title: "Fake Sandboxes", version: "0.1.0", needsKey: true, installed: true, configured: false, runsOtherProgram: false, forgeKeySet: null }],
 };
 
 const fixtureApi = treeScenario ? {

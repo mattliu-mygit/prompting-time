@@ -435,6 +435,9 @@ impl Handler {
                 self.execution()?
                     .set_provider_key(&request.provider, &request.key)
                     .await?;
+                if let Ok(plugins) = self.plugins() {
+                    plugins.forge_key_changed();
+                }
                 Response::Unit(())
             }
         })

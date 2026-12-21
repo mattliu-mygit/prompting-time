@@ -76,6 +76,9 @@ pub struct HostOptions {
     /// Whether each plugin runs as a user of its own (`PluginHostConfig::plugin_users`), as on the
     /// cloud instance; false on the Mac.
     pub plugin_users: bool,
+    /// The file the cloud instance keeps the Forge key in for its CoreWeave provider and the
+    /// plugins that ask for it (`prompting_time_core::forge_key`); None on the Mac.
+    pub forge_key_file: Option<PathBuf>,
     pub max_root_runs: usize,
     /// What `codex login status` said: whether Codex is signed in, or None when it couldn't tell.
     pub codex_signed_in: Option<bool>,
@@ -140,6 +143,7 @@ impl Host {
             PluginHost::new(PluginHostConfig {
                 withheld_variables: options.withheld_variables,
                 plugin_users: options.plugin_users,
+                forge_key_file: options.forge_key_file.clone(),
                 ..PluginHostConfig::new(options.data_dir.join(PLUGINS_DIR), state_home)
             })
             .ok()
@@ -150,9 +154,11 @@ impl Host {
                 providers,
                 None,
                 plugins,
-                execution(),
+                execution(options.forge_key_file.clone()),
             )),
-            Err(diagnostic) => Self::failed(diagnostic, plugins),
+            Err(diagnostic) => {
+                Self::failed_with(diagnostic, plugins, options.forge_key_file.clone())
+            }
         };
         host.start_loops();
         host
@@ -161,12 +167,20 @@ impl Host {
     /// A host whose conversations cannot start. Plugins, if their folder could be set up, still
     /// run.
     pub fn failed(diagnostic: StartupDiagnostic, plugins: Option<PluginHost>) -> Host {
+        Self::failed_with(diagnostic, plugins, None)
+    }
+
+    fn failed_with(
+        diagnostic: StartupDiagnostic,
+        plugins: Option<PluginHost>,
+        forge_key_file: Option<PathBuf>,
+    ) -> Host {
         Self::new(Handler::new(
             None,
             unavailable_provider_diagnostics(),
             Some(diagnostic),
             plugins,
-            execution(),
+            execution(forge_key_file),
         ))
     }
 
@@ -497,8 +511,9 @@ async fn try_initialize(
 }
 
 /// Reads and changes eevee's config and providers where Golem and Whooper read them.
-fn execution() -> Result<Execution, &'static str> {
-    ExecutionPaths::from_environment().map(Execution::new)
+fn execution(forge_key_file: Option<PathBuf>) -> Result<Execution, &'static str> {
+    ExecutionPaths::from_environment()
+        .map(|paths| Execution::new(paths).with_forge_key_file(forge_key_file))
 }
 
 async fn recover_or_shutdown<F, S>(recovery: F, deadline: Duration, shutdown: S) -> bool
@@ -1080,6 +1095,7 @@ mod tests {
             plugin_state_dir: None,
             withheld_variables: &[],
             plugin_users: false,
+            forge_key_file: None,
             max_root_runs: MAX_CONCURRENT_ROOT_RUNS,
             // Leaves this Mac's Codex App Server unstarted.
             codex_signed_in: Some(false),
@@ -1156,6 +1172,7 @@ mod tests {
             downloader: PathBuf::from("/usr/bin/false"),
             withheld_variables: &[],
             plugin_users: false,
+            forge_key_file: None,
         };
         // Installing starts the plugin; stopping this host leaves it installed and not running.
         let installer = PluginHost::new(config()).unwrap();

@@ -598,7 +598,8 @@ pub async fn check_execution_provider(
 }
 
 /// Sends the key once, on its stdin, to the `set-key` of the program jobs on the provider run.
-/// Prompting Time keeps no copy.
+/// Prompting Time keeps no copy, but the cloud instance keeps its CoreWeave provider's key in a
+/// file of its own, which the plugins that ask for the Forge key get too.
 #[tauri::command]
 #[specta::specta]
 pub async fn set_execution_provider_key(
@@ -833,6 +834,7 @@ mod tests {
                 downloader: PathBuf::from("/usr/bin/false"),
                 withheld_variables: &[],
                 plugin_users: false,
+                forge_key_file: None,
             },
         )
         .unwrap();

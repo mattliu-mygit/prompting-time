@@ -40,6 +40,11 @@ const UPKEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 /// upgrade socket (`PluginHostConfig::plugin_users`): on Linux, where the cloud instance runs. A
 /// server that isn't root there starts no plugin and says why.
 const PLUGIN_USERS: bool = cfg!(target_os = "linux");
+/// Where, under the data folder, the instance keeps the Forge key Matt sets in Settings → Execution
+/// for its CoreWeave provider and the plugins that ask for it (`prompting_time_core::forge_key`):
+/// root's alone (0600, in a 0700 folder), kept only where plugins run as users of their own, who
+/// can't read it.
+const FORGE_KEY_FILE: &str = "secrets/forge-key";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -102,10 +107,11 @@ async fn main() -> ExitCode {
     };
     let host = Arc::new(
         Host::start(HostOptions {
-            data_dir: PathBuf::from(data),
+            data_dir: PathBuf::from(&data),
             plugin_state_dir: PluginHostConfig::state_home_from_environment(),
             withheld_variables: SECRET_VARIABLES,
             plugin_users: PLUGIN_USERS,
+            forge_key_file: PLUGIN_USERS.then(|| Path::new(&data).join(FORGE_KEY_FILE)),
             max_root_runs: MAX_ROOT_RUNS,
             codex_signed_in: codex_login_status().await,
             cli_dir: None,

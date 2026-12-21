@@ -126,6 +126,8 @@ export function fixturePlugin(overrides: Partial<PluginSnapshot> = {}): PluginSn
       { command: "claude", purpose: "Runs the jobs the settings give to Claude.", needed: false, path: null },
     ],
     settingsError: null,
+    usesForgeKey: false,
+    forgeKeyMissing: false,
     process: { kind: "started", pid: 4242 },
     status: whooperStatusConfig,
     ...overrides,

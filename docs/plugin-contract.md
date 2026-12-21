@@ -28,6 +28,12 @@ Every command Prompting Time runs, the start command and actions alike:
   `XDG_STATE_HOME`, the folder under which the plugin keeps its state, and the rest of Prompting
   Time's environment, except, in the cloud instance, the server's own secrets (`PT_BEARER_TOKEN`,
   `PT_FORGE_KEY`, `SLACK_APP_TOKEN`, `SLACK_BOT_TOKEN`, `SLACK_USER_TOKEN`);
+- in the cloud instance, gets `WANDB_API_KEY`, the Forge key the user sets for plugins in the
+  instance's Settings → Execution (the CoreWeave provider's key there), only when the manifest sets
+  `needs_forge_key`; no other plugin's command gets the variable. Prompting Time reads the key as it
+  starts each command, so a new key reaches the next action or settings read, and a running start
+  command once it starts again. Without a key set, the plugin starts without the variable and its
+  page says to set one. On the Mac nothing is passed: the provider reads its key from the Keychain;
 - gets SIGTERM to its process group when Prompting Time quits, and SIGKILL 5 seconds later.
 
 In the cloud instance each plugin runs as a Linux user of its own, a uid from 20001 up that it keeps

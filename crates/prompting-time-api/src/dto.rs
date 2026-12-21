@@ -1031,6 +1031,11 @@ pub struct PluginSnapshot {
     /// Why the settings that decide which programs are needed could not be read; the plugin
     /// does not start until they can be.
     pub settings_error: Option<String>,
+    /// The manifest's `needs_forge_key`: the plugin's commands use the user's Forge key.
+    pub uses_forge_key: bool,
+    /// The plugin asks for the Forge key, and this instance, the cloud one, has none set for
+    /// plugins yet; it runs without one.
+    pub forge_key_missing: bool,
     pub process: PluginProcess,
     /// The manifest's `status` key: null unless the status action prints status format 2.
     pub status: Option<PluginStatusConfig>,
@@ -1347,6 +1352,9 @@ pub struct ExecutionProvider {
     /// True for an installed provider whose config table names a program outside its folder, set
     /// by hand, so jobs, Check, and Set key run that program instead.
     pub runs_other_program: bool,
+    /// For the provider whose key the cloud instance keeps itself, and gives to the plugins that
+    /// use the Forge key, whether a key is set; null for a provider that keeps its own key.
+    pub forge_key_set: Option<bool>,
 }
 
 /// The changes one save makes, all or none.

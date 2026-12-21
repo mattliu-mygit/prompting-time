@@ -109,6 +109,8 @@ const plugin: PluginSnapshot = {
     { command: "devin", purpose: "Runs the jobs the settings give to Devin.", needed: true, path: "/synthetic/bin/devin" },
   ],
   settingsError: null,
+  usesForgeKey: false,
+  forgeKeyMissing: false,
   process: agentsScenario === "missing" ? { kind: "notRunning", exit: null } : { kind: "started", pid: 4242 },
   // Whooper's manifest `status` key.
   status: {

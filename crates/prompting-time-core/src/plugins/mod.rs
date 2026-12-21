@@ -34,6 +34,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
+use crate::forge_key;
 use crate::owned_process::OwnedProcess;
 use crate::providers::child_path;
 use install::Installed;
@@ -80,6 +81,10 @@ pub struct PluginHostConfig {
     /// from them, and sets this process's umask to 077, so the server's files made later are its
     /// own alone too.
     pub plugin_users: bool,
+    /// The file the cloud instance keeps the Forge key for plugins in (`forge_key`): with it, a
+    /// plugin whose manifest sets `needs_forge_key` gets that key as `WANDB_API_KEY`, and no other
+    /// plugin gets the variable at all. None on the Mac, where plugins get nothing new.
+    pub forge_key_file: Option<PathBuf>,
 }
 
 impl PluginHostConfig {
@@ -91,6 +96,7 @@ impl PluginHostConfig {
             downloader: PathBuf::from("curl"),
             withheld_variables: &[],
             plugin_users: false,
+            forge_key_file: None,
         }
     }
 
@@ -135,6 +141,9 @@ pub struct PluginSnapshot {
     /// Why PT could not read the settings that decide which prerequisites are needed. PT does not
     /// start a plugin whose settings it cannot read.
     pub settings_error: Option<String>,
+    /// The plugin asks for the Forge key, and this instance keeps one for plugins but has none set
+    /// yet. The plugin starts anyway, without it.
+    pub forge_key_missing: bool,
     pub process: PluginProcess,
 }
 
@@ -598,6 +607,21 @@ impl PluginHost {
             .ok_or_else(|| PluginError::UnknownPlugin(name.to_owned()))
     }
 
+    /// Tells the window of each plugin that asks for the Forge key that the key changed, so its
+    /// page stops asking for one. A running start command keeps the key it started with.
+    pub fn forge_key_changed(&self) {
+        let asking: Vec<String> = self
+            .inner
+            .plugins()
+            .iter()
+            .filter(|(_, plugin)| plugin.installed.manifest.needs_forge_key)
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in asking {
+            self.inner.notify(&name);
+        }
+    }
+
     /// The end of what the plugin's start command printed since PT last started it, for its Logs
     /// tab. A copy started elsewhere prints where it was started, not here.
     pub fn read_log(&self, name: &str) -> Result<PluginLog, PluginError> {
@@ -891,7 +915,7 @@ impl Inner {
 
     fn start(self: &Arc<Self>, name: &str, installed: &Installed, user: Option<&PluginUser>) {
         let start = &installed.manifest.start;
-        let command = run::plugin_command(
+        let mut command = run::plugin_command(
             &installed.folder.join(&start[0]),
             &start[1..],
             &installed.folder,
@@ -899,6 +923,8 @@ impl Inner {
             self.config.withheld_variables,
             user,
         );
+        // Read as it starts: a key set later reaches it only when it starts again.
+        self.give_forge_key(&installed.manifest, &mut command);
         let log = self.log_path(name);
         // The lock stays held from the spawn until Started is stored, so the supervisor cannot
         // record an exit before PT records the start.
@@ -947,6 +973,21 @@ impl Inner {
             None => {}
         }
         plugin.last_exit = exit;
+    }
+
+    /// With a Forge key file, takes any `WANDB_API_KEY` of PT's own out of `command`, and gives
+    /// one of a plugin whose `manifest` asks for it the file's key, read now, so a key set or
+    /// replaced reaches the plugin's next command. Without a key set, it runs without one.
+    fn give_forge_key(&self, manifest: &Manifest, command: &mut tokio::process::Command) {
+        let Some(file) = &self.config.forge_key_file else {
+            return;
+        };
+        command.env_remove(forge_key::VARIABLE);
+        if manifest.needs_forge_key
+            && let Some(key) = forge_key::read(file)
+        {
+            command.env(forge_key::VARIABLE, key);
+        }
     }
 
     async fn check_prerequisites(
@@ -1020,6 +1061,7 @@ impl Inner {
             self.config.withheld_variables,
             user.as_ref(),
         );
+        self.give_forge_key(&installed.manifest, &mut command);
         let staging = self.staging();
         // Declared before the run, so it outlives a run dropped at the deadline below.
         let progress =
@@ -1059,6 +1101,12 @@ impl Inner {
                     settings_schema: plugin.installed.settings_schema.clone(),
                     prerequisites: plugin.prerequisites.clone(),
                     settings_error: plugin.settings_error.clone(),
+                    forge_key_missing: plugin.installed.manifest.needs_forge_key
+                        && self
+                            .config
+                            .forge_key_file
+                            .as_deref()
+                            .is_some_and(|file| forge_key::read(file).is_none()),
                     process: PluginProcess::NotRunning { exit: None },
                 },
                 plugin.started.as_ref().map(|started| started.pid),

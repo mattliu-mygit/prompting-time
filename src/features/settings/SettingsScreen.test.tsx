@@ -43,8 +43,8 @@ function fixtureExecution(): ExecutionSettings {
       },
     ],
     providers: [
-      { name: "coreweave", title: "Fake Sandboxes", version: "0.1.0", needsKey: true, installed: true, configured: false, runsOtherProgram: false },
-      { name: "gone", title: "gone", version: null, needsKey: false, installed: false, configured: false, runsOtherProgram: false },
+      { name: "coreweave", title: "Fake Sandboxes", version: "0.1.0", needsKey: true, installed: true, configured: false, runsOtherProgram: false, forgeKeySet: null },
+      { name: "gone", title: "gone", version: null, needsKey: false, installed: false, configured: false, runsOtherProgram: false, forgeKeySet: null },
     ],
   };
 }
@@ -193,7 +193,7 @@ describe("the Settings screen", () => {
 
   it("an_installed_provider_whose_config_runs_another_program_says_so", async () => {
     const settings = fixtureExecution();
-    settings.providers.push({ name: "devbuild", title: "Dev Build", version: "0.2.0", needsKey: false, installed: true, configured: false, runsOtherProgram: true });
+    settings.providers.push({ name: "devbuild", title: "Dev Build", version: "0.2.0", needsKey: false, installed: true, configured: false, runsOtherProgram: true, forgeKeySet: null });
     renderScreen(settings);
     const providers = await screen.findByRole("region", { name: "Providers" });
     const note = "The config file runs a different program for this provider.";
@@ -210,7 +210,7 @@ describe("the Settings screen", () => {
 
   it("a_provider_set_up_in_the_config_file_can_be_chosen_and_checked", async () => {
     const settings = fixtureExecution();
-    settings.providers.push({ name: "byhand", title: "byhand", version: null, needsKey: false, installed: false, configured: true, runsOtherProgram: false });
+    settings.providers.push({ name: "byhand", title: "byhand", version: null, needsKey: false, installed: false, configured: true, runsOtherProgram: false, forgeKeySet: null });
     const actions = renderScreen(settings);
     const judge = await screen.findByRole("combobox", { name: "Judge calls" });
     expect(within(judge).getAllByRole("option").map((option) => option.textContent)).toEqual(["Default (on this Mac)", "On this Mac", "Fake Sandboxes", "byhand"]);
@@ -313,6 +313,22 @@ describe("the Settings screen", () => {
     expect(key).toHaveValue("");
     expect(await within(providers).findByText("Key saved.")).toBeInTheDocument();
     expect(document.body.innerHTML).not.toContain("fixture-key-123");
+  });
+
+  it("in the cloud, says the instance keeps the key for plugins too, and only whether one is set", async () => {
+    const settings = fixtureExecution();
+    settings.providers[0] = { ...settings.providers[0]!, forgeKeySet: false };
+    renderScreen(settings, "connected", "cloud");
+    const providers = await screen.findByRole("region", { name: "Providers" });
+    expect(within(providers).getByText("This instance keeps the key and gives it to plugins that use your Forge key. No key is set.")).toBeInTheDocument();
+    cleanup();
+    settings.providers[0] = { ...settings.providers[0]!, forgeKeySet: true };
+    renderScreen(settings, "connected", "cloud");
+    expect(await screen.findByText(/A key is set\.$/)).toBeInTheDocument();
+    cleanup();
+    renderScreen();
+    await screen.findByRole("region", { name: "Providers" });
+    expect(screen.queryByText(/This instance keeps the key/)).toBeNull();
   });
 
   it("set_key_shows_the_providers_reason_and_still_clears_the_field", async () => {

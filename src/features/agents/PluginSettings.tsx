@@ -170,6 +170,12 @@ export function PluginSettings(props: Props) {
             <h3 id="plugin-about-heading" class="section-heading">About</h3>
             <p>{props.plugin.description}</p>
             <p class="plugin-meta">Version {props.plugin.version} · {sourceText(props.plugin.source)}</p>
+            <Show when={props.plugin.usesForgeKey}>
+              <p class="plugin-note">Uses your Forge key.</p>
+              <Show when={props.plugin.forgeKeyMissing}>
+                <p class="plugin-note">Set a Forge key for plugins in Settings → Execution.</p>
+              </Show>
+            </Show>
           </section>
           <ProcessState plugin={props.plugin} status={props.status} />
           <Programs plugin={props.plugin} />

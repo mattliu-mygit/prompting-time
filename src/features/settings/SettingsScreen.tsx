@@ -407,6 +407,9 @@ function ProviderRow(props: { provider: ExecutionProvider; actions: ExecutionAct
           </div>
           <Button type="submit" disabled={key().trim() === "" || keyState().kind === "saving"}>Set key</Button>
         </form>
+        <Show when={props.provider.forgeKeySet !== null}>
+          <p class="plugin-note">This instance keeps the key and gives it to plugins that use your Forge key. {props.provider.forgeKeySet ? "A key is set." : "No key is set."}</p>
+        </Show>
         <Show when={keyState().kind !== "idle"}>
           <p class={keyState().kind === "failed" ? "inline-error" : "plugin-note"} role="status">{keyText(keyState(), props.provider.title)}</p>
         </Show>

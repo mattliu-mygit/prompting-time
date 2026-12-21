@@ -10,7 +10,8 @@
 //! `Document`, which keeps the file's comments and the keys the Settings screen doesn't know.
 //! Check speaks eevee's contract through eevee-sandbox's client, as a job does. A provider whose
 //! manifest says it needs a key gets it once on the stdin of `<provider> set-key`, which the
-//! manifest, not the contract, defines; Prompting Time keeps no copy.
+//! manifest, not the contract, defines; Prompting Time keeps no copy, except on the cloud
+//! instance, which keeps the CoreWeave provider's key in its Forge key file (`forge_key`) instead.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -26,6 +27,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::watch;
 
+use crate::forge_key;
 use crate::owned_process::OwnedProcess;
 use crate::plugins::{
     ExecutionConfig, ExecutionJob, Manifest, PluginError, PluginSource, STAGING_DIR,
@@ -212,6 +214,9 @@ pub struct ProviderEntry {
     /// True for an installed provider whose `[providers.<name>]` table names a program outside
     /// its folder, set by hand, so jobs, Check, and Set key run that program instead.
     pub runs_other_program: bool,
+    /// For the provider whose key this instance keeps in its Forge key file (`forge_key`), on the
+    /// cloud instance, whether a key is set; None for a provider that keeps its own key.
+    pub forge_key_set: Option<bool>,
 }
 
 /// The changes one save makes, all or none.
@@ -317,6 +322,9 @@ pub struct Execution {
     changes: tokio::sync::Mutex<()>,
     /// Never set yet; downloads and unpacking stop when it is.
     quitting: watch::Sender<bool>,
+    /// The file the cloud instance keeps the CoreWeave provider's key in (`forge_key`); None on
+    /// the Mac, where the provider's `set-key` keeps it.
+    forge_key_file: Option<PathBuf>,
 }
 
 impl Execution {
@@ -326,7 +334,22 @@ impl Execution {
             check_limit: CHECK_LIMIT,
             changes: tokio::sync::Mutex::new(()),
             quitting: watch::channel(false).0,
+            forge_key_file: None,
         }
+    }
+
+    /// Keeps the CoreWeave provider's key in `file` rather than through its `set-key`, and gives
+    /// it to the provider's check, as the cloud instance does.
+    pub fn with_forge_key_file(mut self, file: Option<PathBuf>) -> Self {
+        self.forge_key_file = file;
+        self
+    }
+
+    /// The Forge key file, when this instance keeps the key of the provider `name`.
+    fn forge_key_file(&self, name: &str) -> Option<&Path> {
+        self.forge_key_file
+            .as_deref()
+            .filter(|_| name == forge_key::PROVIDER)
     }
 
     /// The limit for a provider's `initialize` and `check`, and its `set-key`, `CHECK_LIMIT`
@@ -359,7 +382,14 @@ impl Execution {
         let installed = installed::list(&self.paths.providers_dir);
         let mut providers: BTreeMap<String, ProviderEntry> = installed
             .into_iter()
-            .map(|provider| (provider.name.clone(), entry(provider, &document)))
+            .map(|provider| {
+                let mut entry = entry(provider, &document);
+                entry.forge_key_set = self
+                    .forge_key_file(&entry.name)
+                    .filter(|_| entry.needs_key)
+                    .map(|file| forge_key::read(file).is_some());
+                (entry.name.clone(), entry)
+            })
             .collect();
         let products: Vec<ProductSettings> = owners(products)
             .into_iter()
@@ -433,6 +463,7 @@ impl Execution {
                     needs_key: false,
                     installed: false,
                     runs_other_program: false,
+                    forge_key_set: None,
                 });
         }
         Ok(ExecutionSettings {
@@ -710,11 +741,15 @@ impl Execution {
         let timed_out = |error: &eevee_sandbox::error::Error, since: Instant| {
             error.kind == ErrorKind::NoResponse && since.elapsed() >= limit
         };
+        let mut env = vec![(
+            "PATH".to_owned(),
+            child_path().to_string_lossy().into_owned(),
+        )];
+        if let Some(key) = self.forge_key_file(name).and_then(forge_key::read) {
+            env.push((forge_key::VARIABLE.to_owned(), key));
+        }
         let started_at = Instant::now();
-        let start = tokio::task::spawn_blocking(move || {
-            let path = child_path().to_string_lossy().into_owned();
-            Provider::spawn(&command, &options, &[("PATH".to_owned(), path)])
-        });
+        let start = tokio::task::spawn_blocking(move || Provider::spawn(&command, &options, &env));
         // eevee's client gives `initialize` its own 60 seconds and then stops the provider; this
         // limit is the same but for tests, and a provider that answers after it is stopped when
         // the client returns it here, dropped.
@@ -743,7 +778,9 @@ impl Execution {
     /// `set-key`; a provider's manifest says it takes one with `needs_key`, so only an installed
     /// provider whose manifest says so gets a key, and any other is refused. It goes only to the
     /// program a job on the provider runs, found as `check_provider` finds it, so a provider
-    /// that keeps its key beside its own program keeps it where jobs read it.
+    /// that keeps its key beside its own program keeps it where jobs read it. On the cloud
+    /// instance the CoreWeave provider's key goes to the Forge key file instead, since its
+    /// `set-key` stores only in the macOS Keychain.
     pub async fn set_provider_key(&self, name: &str, key: &str) -> Result<(), ExecutionError> {
         let key = key.trim();
         if key.is_empty() {
@@ -762,6 +799,13 @@ impl Execution {
             return Err(ExecutionError::Invalid(format!(
                 "{name} doesn't take a key: only an installed provider whose provider.json sets needs_key does."
             )));
+        }
+        if let Some(file) = self.forge_key_file(name) {
+            let _changing = self.changes.lock().await;
+            return forge_key::write(file, key).map_err(|source| ExecutionError::Io {
+                context: format!("could not save the key in {}", file.display()),
+                source,
+            });
         }
         let document = self.document()?;
         let program = program(&document, name, installed)?;
@@ -901,6 +945,7 @@ fn entry(provider: InstalledProvider, document: &Document) -> ProviderEntry {
         needs_key: provider.needs_key,
         installed: true,
         configured: false,
+        forge_key_set: None,
     }
 }
 

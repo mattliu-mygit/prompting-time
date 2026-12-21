@@ -82,6 +82,7 @@ fn plugin_and_agent_commands_get_the_servers_environment_without_its_secrets() {
             plugin_state_dir: Some(root.join("state")),
             withheld_variables: SECRET_VARIABLES,
             plugin_users: false,
+            forge_key_file: None,
             max_root_runs: 5,
             codex_signed_in: Some(false),
             cli_dir: Some(cli),

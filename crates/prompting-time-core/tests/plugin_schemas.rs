@@ -33,6 +33,7 @@ fn manifest() -> Value {
             "item_actions": ["rerun"]
         },
         "settings": "schemas/settings.json",
+        "needs_forge_key": true,
         "execution": {
             "section": "fixture-agent",
             "jobs": [
@@ -71,6 +72,17 @@ fn the_manifest_schema_agrees_with_what_prompting_time_reads() {
     assert!(
         schema.is_valid(&no_execution_settings) && parses(&no_execution_settings),
         "execution settings are optional"
+    );
+    let reads = |value: &Value| Manifest::parse(&serde_json::to_vec(value).unwrap()).unwrap();
+    assert!(reads(&valid).needs_forge_key);
+    let mut no_forge_key = manifest();
+    no_forge_key
+        .as_object_mut()
+        .unwrap()
+        .remove("needs_forge_key");
+    assert!(
+        schema.is_valid(&no_forge_key) && !reads(&no_forge_key).needs_forge_key,
+        "needs_forge_key is optional and false when left out"
     );
     let mut unlimited = manifest();
     unlimited["actions"][1]["timeout_seconds"] = Value::Null;
@@ -213,6 +225,9 @@ fn the_manifest_schema_agrees_with_what_prompting_time_reads() {
         }),
         ("an extra job field", |m| {
             m["execution"]["jobs"][0]["editable"] = true.into()
+        }),
+        ("a needs_forge_key that isn't true or false", |m| {
+            m["needs_forge_key"] = "yes".into()
         }),
     ];
     for (what, change) in refused {

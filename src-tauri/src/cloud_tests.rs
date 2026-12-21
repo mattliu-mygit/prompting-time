@@ -33,7 +33,7 @@ use prompting_time_core::ai_config::CloudLocation;
 use crate::cloud::{self, CloudConnection, CloudTarget, PtCloud};
 use crate::commands::{
     APP_EVENT_NAME, cloud_copy, create_conversation, install_plugin, list_plugins,
-    load_execution_settings, save_execution_settings,
+    load_execution_settings, save_execution_settings, set_execution_provider_key,
 };
 use crate::plugin_pages;
 use crate::state::{AppState, Cloud, NoopNotifier, NotificationMessage, NotificationSink};
@@ -103,6 +103,7 @@ fn host_options(folder: &Path, name: &str) -> HostOptions {
         plugin_state_dir: None,
         withheld_variables: &[],
         plugin_users: false,
+        forge_key_file: None,
         max_root_runs: 4,
         codex_signed_in: Some(false),
         cli_dir: Some(cli),
@@ -744,26 +745,41 @@ fn write_plugin(root: &Path, name: &str) -> PathBuf {
     folder
 }
 
+/// Writes `body` to `path` as an executable through `sh`, so this process never holds `path` open
+/// for writing while another test forks ("Text file busy" on Linux).
 fn executable(path: &Path, body: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::write(path, body).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    use std::io::Write;
+    let mut sh = std::process::Command::new("sh")
+        .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    sh.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+    assert!(sh.wait().unwrap().success());
 }
 
 /// A host on `root` without conversations, with `plugins` installed and its execution settings in
 /// `<root>/config.toml`.
 async fn plugin_host(root: PathBuf, plugins: &[&str]) -> Host {
-    plugin_host_downloading(root, plugins, PathBuf::from("/usr/bin/false")).await
+    plugin_host_downloading(root, plugins, PathBuf::from("/usr/bin/false"), None).await
 }
 
-/// `plugin_host`, downloading release archives with `downloader`.
-async fn plugin_host_downloading(root: PathBuf, plugins: &[&str], downloader: PathBuf) -> Host {
+/// `plugin_host`, downloading release archives with `downloader`, and keeping the Forge key in
+/// `forge_key_file`, as the cloud instance does, when given.
+async fn plugin_host_downloading(
+    root: PathBuf,
+    plugins: &[&str],
+    downloader: PathBuf,
+    forge_key_file: Option<PathBuf>,
+) -> Host {
     let host = PluginHost::new(PluginHostConfig {
         plugins_dir: root.join("plugins"),
         state_home: root.join("state"),
         downloader,
         withheld_variables: &[],
         plugin_users: false,
+        forge_key_file: forge_key_file.clone(),
     })
     .unwrap();
     for name in plugins {
@@ -778,7 +794,8 @@ async fn plugin_host_downloading(root: PathBuf, plugins: &[&str], downloader: Pa
         providers_dir: root.join("providers"),
         downloader: PathBuf::from("/usr/bin/false"),
         check_like_eevee: false,
-    });
+    })
+    .with_forge_key_file(forge_key_file);
     Host::new(Handler::new(
         None,
         Vec::new(),
@@ -896,6 +913,127 @@ async fn plugin_and_execution_calls_go_to_the_instance_they_name() {
     server.stop().await;
 }
 
+/// A stand-in CoreWeave provider in `<root>/providers`, whose `set-key` writes the key it got to
+/// `<root>/keychain`, as the real one stores it in the Mac's Keychain.
+fn coreweave_stand_in(root: &Path) {
+    let folder = root.join("providers/coreweave");
+    std::fs::create_dir_all(folder.join("bin")).unwrap();
+    std::fs::write(
+        folder.join("provider.json"),
+        serde_json::json!({
+            "manifest_version": 1, "name": "coreweave", "title": "Invented Sandboxes",
+            "version": "0.1.0", "contract_versions": [1], "command": ["bin/provider"],
+            "options": { "type": "object" }, "needs_key": true
+        })
+        .to_string(),
+    )
+    .unwrap();
+    executable(
+        &folder.join("bin/provider"),
+        &format!(
+            "#!/bin/sh\n[ \"$1\" = set-key ] || exit 1\nIFS= read -r key\nprintf '%s' \"$key\" > '{}'\n",
+            root.join("keychain").display()
+        ),
+    );
+}
+
+#[tokio::test]
+async fn in_cloud_mode_the_coreweave_key_goes_to_the_cloud_instances_file_and_the_mac_keeps_its_keychain()
+ {
+    use std::os::unix::fs::PermissionsExt;
+    const CLOUD_KEY: &str = "invented-cloud-forge-key";
+    const MAC_KEY: &str = "invented-mac-forge-key";
+    let folder = tempfile::tempdir().unwrap();
+    let cloud_root = folder.path().join("cloud");
+    let mac_root = folder.path().join("mac");
+    coreweave_stand_in(&cloud_root);
+    coreweave_stand_in(&mac_root);
+    let key_file = cloud_root.join("secrets/forge-key");
+    let server = CloudServer::serve({
+        let (cloud_root, key_file) = (cloud_root.clone(), key_file.clone());
+        async move {
+            plugin_host_downloading(
+                cloud_root,
+                &[],
+                PathBuf::from("/usr/bin/false"),
+                Some(key_file),
+            )
+            .await
+        }
+    })
+    .await;
+    let url = Arc::new(Mutex::new(server.url()));
+    let host = plugin_host(mac_root.clone(), &[]).await;
+    let state = AppState::with_host(host, Some(connection(&url)), Arc::new(NoopNotifier));
+    let (app, mut events) = window_events(&state);
+    app.manage(Arc::clone(&state));
+    let set = |instance, key: &str| {
+        set_execution_provider_key(
+            app.state(),
+            instance,
+            serde_json::from_value(serde_json::json!({ "provider": "coreweave", "key": key }))
+                .unwrap(),
+        )
+    };
+    // Connecting may take a moment.
+    timeout(WAIT, async {
+        while set(Instance::Cloud, CLOUD_KEY).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    // The cloud keeps the key in its file, root's alone there, and runs no `set-key`.
+    assert_eq!(
+        std::fs::read_to_string(&key_file).unwrap().trim(),
+        CLOUD_KEY
+    );
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode(&key_file), 0o600);
+    assert_eq!(mode(key_file.parent().unwrap()), 0o700);
+    assert!(!cloud_root.join("keychain").exists());
+    assert!(!mac_root.join("keychain").exists());
+
+    // The Mac's key still goes to the provider's `set-key`, and the Mac keeps no file.
+    set(Instance::Local, MAC_KEY).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(mac_root.join("keychain")).unwrap(),
+        MAC_KEY
+    );
+    assert!(!mac_root.join("secrets").exists());
+    assert_eq!(
+        std::fs::read_to_string(&key_file).unwrap().trim(),
+        CLOUD_KEY
+    );
+
+    // The settings say only whether the cloud has a key, and no reply or event holds one.
+    let cloud = load_execution_settings(app.state(), Instance::Cloud)
+        .await
+        .unwrap();
+    let mac = load_execution_settings(app.state(), Instance::Local)
+        .await
+        .unwrap();
+    assert_eq!(cloud.providers[0].forge_key_set, Some(true));
+    assert_eq!(mac.providers[0].forge_key_set, None);
+    let mut seen = vec![
+        serde_json::to_string(&cloud).unwrap(),
+        serde_json::to_string(&mac).unwrap(),
+    ];
+    while let Ok(event) = events.try_recv() {
+        seen.push(event.to_string());
+    }
+    for text in &seen {
+        assert!(
+            !text.contains(CLOUD_KEY) && !text.contains(MAC_KEY),
+            "{text}"
+        );
+    }
+
+    state.shutdown().await;
+    server.stop().await;
+}
+
 /// A stand-in release server on 127.0.0.1 that answers every request with `body`, and the request
 /// lines it got.
 async fn release_server(body: Vec<u8>) -> (String, Arc<Mutex<Vec<String>>>) {
@@ -962,11 +1100,10 @@ async fn a_release_url_install_in_the_cloud_downloads_there_and_installs_nothing
         ),
     );
     let cloud_root = root.join("cloud");
-    let server =
-        CloudServer::serve(
-            async move { plugin_host_downloading(cloud_root, &[], downloader).await },
-        )
-        .await;
+    let server = CloudServer::serve(async move {
+        plugin_host_downloading(cloud_root, &[], downloader, None).await
+    })
+    .await;
     let url = Arc::new(Mutex::new(server.url()));
     let host = plugin_host(root.join("mac"), &[]).await;
     let state = AppState::with_host(host, Some(connection(&url)), Arc::new(NoopNotifier));

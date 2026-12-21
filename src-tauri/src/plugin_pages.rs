@@ -174,6 +174,7 @@ mod tests {
             downloader: root.join("no-curl"),
             withheld_variables: &[],
             plugin_users: false,
+            forge_key_file: None,
         })
         .unwrap();
         let folder = root.join("source/page-agent");
