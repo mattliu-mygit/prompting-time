@@ -17,7 +17,7 @@ use prompting_time_core::providers::eevee::{
 use prompting_time_core::providers::{
     ApprovalResponse, ProviderAdapter, ProviderCapabilities, ProviderError, ProviderErrorCategory,
     ProviderHealth, ProviderId, ProviderInstallation, ProviderSession, ProviderTurn, ResumeSession,
-    StartSession, TurnRequest, discover_provider,
+    StartSession, TurnRequest, discover_provider, withhold_from_providers,
 };
 use prompting_time_core::router::Router;
 use prompting_time_core::store::{CheckpointedFile, Store};
@@ -65,9 +65,11 @@ pub struct HostOptions {
     pub data_dir: PathBuf,
     /// The XDG state home plugins keep their state under; None leaves plugins unavailable.
     pub plugin_state_dir: Option<PathBuf>,
-    /// Variables of this process's environment that plugin commands don't get
-    /// (`PluginHostConfig::withheld_variables`).
-    pub plugin_withheld_variables: &'static [&'static str],
+    /// Variables of this process's environment that plugin commands
+    /// (`PluginHostConfig::withheld_variables`) and the agent CLIs (`withhold_from_providers`)
+    /// don't get. Withholding keeps them out of what those log or hand their children; it isn't a
+    /// boundary while they run as this process's user, who can read them from /proc.
+    pub withheld_variables: &'static [&'static str],
     pub max_root_runs: usize,
     /// What `codex login status` said: whether Codex is signed in, or None when it couldn't tell.
     pub codex_signed_in: Option<bool>,
@@ -115,10 +117,11 @@ pub struct Host {
 
 impl Host {
     pub async fn start(options: HostOptions) -> Host {
+        withhold_from_providers(options.withheld_variables);
         // Plugins stay unavailable when their folder cannot be set up; conversations work.
         let plugins = options.plugin_state_dir.clone().and_then(|state_home| {
             PluginHost::new(PluginHostConfig {
-                withheld_variables: options.plugin_withheld_variables,
+                withheld_variables: options.withheld_variables,
                 ..PluginHostConfig::new(options.data_dir.join(PLUGINS_DIR), state_home)
             })
             .ok()
@@ -1038,7 +1041,7 @@ mod tests {
     fn options(data_dir: PathBuf) -> HostOptions {
         HostOptions {
             plugin_state_dir: None,
-            plugin_withheld_variables: &[],
+            withheld_variables: &[],
             max_root_runs: MAX_CONCURRENT_ROOT_RUNS,
             // Leaves this Mac's Codex App Server unstarted.
             codex_signed_in: Some(false),

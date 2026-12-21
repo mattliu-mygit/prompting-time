@@ -88,7 +88,7 @@ async fn main() -> ExitCode {
         Host::start(HostOptions {
             data_dir: PathBuf::from(data),
             plugin_state_dir: PluginHostConfig::state_home_from_environment(),
-            plugin_withheld_variables: SECRET_VARIABLES,
+            withheld_variables: SECRET_VARIABLES,
             max_root_runs: MAX_ROOT_RUNS,
             codex_signed_in: codex_login_status().await,
             cli_dir: None,
@@ -225,9 +225,13 @@ async fn stopped() {
 }
 
 /// Whether `codex login status` says Codex is signed in, as the Mac app asks; None when it
-/// couldn't tell, such as when Codex isn't installed.
+/// couldn't tell, such as when Codex isn't installed. It runs before the host withholds the
+/// secrets from provider commands, so it withholds them itself.
 async fn codex_login_status() -> Option<bool> {
     let mut command = provider_command("codex");
+    for name in SECRET_VARIABLES {
+        command.env_remove(name);
+    }
     command.args(["login", "status"]).kill_on_drop(true);
     let output = tokio::time::timeout(Duration::from_secs(5), command.output())
         .await

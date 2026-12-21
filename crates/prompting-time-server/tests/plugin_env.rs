@@ -1,6 +1,6 @@
-//! What a plugin's commands get of the cloud instance's environment: everything but the server's
-//! own secrets. This file holds one test because it sets the (invented) secrets for its whole
-//! process.
+//! What a plugin's commands and the agent CLIs get of the cloud instance's environment: everything
+//! but the server's own secrets. This file holds one test because it sets the (invented) secrets
+//! for its whole process.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -59,7 +59,7 @@ fn names(environment: &str) -> Vec<&str> {
 }
 
 #[test]
-fn plugin_commands_get_the_servers_environment_without_its_secrets() {
+fn plugin_and_agent_commands_get_the_servers_environment_without_its_secrets() {
     // SAFETY: this test is alone in its process and sets the variables before starting a thread.
     unsafe {
         for name in SECRET_VARIABLES {
@@ -70,7 +70,11 @@ fn plugin_commands_get_the_servers_environment_without_its_secrets() {
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path();
     let cli = root.join("cli");
-    fs::create_dir(&cli).unwrap();
+    // A stand-in `claude` that writes down its environment when the host asks its version.
+    executable(
+        &cli.join("claude"),
+        "#!/bin/sh\nenv > \"$0.env\"\necho '2.0.0 (Claude Code)'\n",
+    );
     let plugin = root.join("source/env-agent");
     fs::create_dir_all(&plugin).unwrap();
     write_plugin(&plugin);
@@ -79,7 +83,7 @@ fn plugin_commands_get_the_servers_environment_without_its_secrets() {
         let host = Host::start(HostOptions {
             data_dir: root.join("data"),
             plugin_state_dir: Some(root.join("state")),
-            plugin_withheld_variables: SECRET_VARIABLES,
+            withheld_variables: SECRET_VARIABLES,
             max_root_runs: 5,
             codex_signed_in: Some(false),
             cli_dir: Some(cli),
@@ -120,8 +124,12 @@ fn plugin_commands_get_the_servers_environment_without_its_secrets() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
 
-        for file in ["action", "start"] {
-            let environment = fs::read_to_string(root.join("state/env-agent").join(file))
+        for file in [
+            "state/env-agent/action",
+            "state/env-agent/start",
+            "cli/claude.env",
+        ] {
+            let environment = fs::read_to_string(root.join(file))
                 .unwrap_or_else(|error| panic!("the {file} command wrote no environment: {error}"));
             let names = names(&environment);
             for secret in SECRET_VARIABLES {
@@ -131,7 +139,8 @@ fn plugin_commands_get_the_servers_environment_without_its_secrets() {
                     "{file}"
                 );
             }
-            for kept in [KEPT, "PATH", "HOME", "XDG_STATE_HOME"] {
+            let plugin = file.starts_with("state/").then_some("XDG_STATE_HOME");
+            for kept in [KEPT, "PATH", "HOME"].into_iter().chain(plugin) {
                 assert!(names.contains(&kept), "{file} lacks {kept}: {names:?}");
             }
         }

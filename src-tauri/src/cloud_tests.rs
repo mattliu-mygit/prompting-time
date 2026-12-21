@@ -100,7 +100,7 @@ fn host_options(folder: &Path, name: &str) -> HostOptions {
     HostOptions {
         data_dir: folder.join(name),
         plugin_state_dir: None,
-        plugin_withheld_variables: &[],
+        withheld_variables: &[],
         max_root_runs: 4,
         codex_signed_in: Some(false),
         cli_dir: Some(cli),

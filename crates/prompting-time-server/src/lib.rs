@@ -11,10 +11,10 @@ mod web;
 pub use auth::MIN_TOKEN_LENGTH;
 pub use web::serve;
 
-/// The server's own secrets (deploy/sandbox.args), which the plugins it runs don't get in their
-/// environment. This keeps them out of what a plugin logs or hands its own children; a plugin runs
-/// as the server's user and can still read them from /proc, so it isn't a boundary against a
-/// hostile plugin.
+/// The server's own secrets (deploy/sandbox.args), which the plugins and agent CLIs it runs don't
+/// get in their environment. This keeps them out of what a plugin or an agent logs or hands its own
+/// children; both run as the server's user and can still read them from /proc, so it isn't a
+/// boundary against a hostile plugin or a prompt-injected agent until they run as another user.
 pub const SECRET_VARIABLES: &[&str] = &[
     "PT_BEARER_TOKEN",
     "PT_FORGE_KEY",

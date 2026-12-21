@@ -1,10 +1,27 @@
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 
 use tokio::process::Command;
 
-/// Builds a provider command with desktop CLI/runtime locations added to its child-only PATH.
+/// Variables of this process's environment that no provider command gets, added by
+/// `withhold_from_providers`. Process-wide because every adapter builds its commands through the
+/// free function `provider_command`, and a process runs one host.
+static WITHHELD: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+/// Keeps `names` out of the environment of every provider command built from now on.
+pub fn withhold_from_providers(names: &[&'static str]) {
+    let mut withheld = WITHHELD.lock().unwrap_or_else(PoisonError::into_inner);
+    for name in names {
+        if !withheld.contains(name) {
+            withheld.push(name);
+        }
+    }
+}
+
+/// Builds a provider command with desktop CLI/runtime locations added to its child-only PATH and
+/// without the variables `withhold_from_providers` named.
 pub fn provider_command(binary: impl AsRef<OsStr>) -> Command {
     command_with_environment(
         binary,
@@ -29,6 +46,13 @@ fn command_with_environment(
 ) -> Command {
     let mut command = Command::new(binary);
     command.env("PATH", path_with_environment(inherited_path, home));
+    for name in WITHHELD
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+    {
+        command.env_remove(name);
+    }
     command
 }
 
