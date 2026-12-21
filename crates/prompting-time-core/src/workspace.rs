@@ -2724,12 +2724,10 @@ mod tests {
     async fn inspector_git_output_rejects_oversized_stderr() {
         let temp = tempdir().unwrap();
         let executable = temp.path().join("git-oversized-stderr");
-        std::fs::write(
+        write_executable(
             &executable,
             "#!/bin/sh\nhead -c 2048 /dev/zero | tr '\\0' e >&2\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let directory = open(
             temp.path(),
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
@@ -2856,23 +2854,30 @@ mod tests {
         let started = repo._temp.path().join("hook-started");
         let hook_pid = repo._temp.path().join("hook.pid");
         let marker = repo._temp.path().join("late-hook-mutation");
-        let hook = repo.path().join(".git/hooks/post-checkout");
-        std::fs::write(
-            &hook,
-            format!(
+        write_executable(
+            &repo.path().join(".git/hooks/post-checkout"),
+            &format!(
                 "#!/bin/sh\necho $$ > '{}'\n: > '{}'\nsleep 60\n: > '{}'\n",
                 hook_pid.display(),
                 started.display(),
                 marker.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let manager = WorkspaceManager::new(repo.app_data_dir())
-            .with_worktree_add_timeout(Duration::from_secs(3));
-        let result = manager
-            .prepare(WorkspaceRequest::isolated(repo.path()))
-            .await;
+        );
+        let limit = Duration::from_secs(3600);
+        let manager = WorkspaceManager::new(repo.app_data_dir()).with_worktree_add_timeout(limit);
+        // Time passes the limit only once the hook has started, however long git takes to get there.
+        let result = tokio::select! {
+            result = manager.prepare(WorkspaceRequest::isolated(repo.path())) => result,
+            () = async {
+                while !started.exists() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                tokio::time::pause();
+                tokio::time::advance(limit).await;
+                tokio::time::resume();
+                std::future::pending().await
+            } => unreachable!(),
+        };
         assert!(matches!(
             result,
             Err(WorkspaceError::GitCommandTimedOut { .. })
@@ -2923,6 +2928,20 @@ mod tests {
         assert!(task.await.unwrap_err().is_cancelled());
         // The sleep outlasts the wait, so only the cancelled command's cleanup can end it.
         assert_process_was_reaped(&descendant).await;
+    }
+
+    /// Writes `body` to `path` as an executable through `sh`, so this process never holds `path`
+    /// open for writing: a child another test thread forks meanwhile would inherit it, and Linux
+    /// refuses to run a file held open for writing ("Text file busy").
+    fn write_executable(path: &Path, body: &str) {
+        let mut sh = StdCommand::new("sh")
+            .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        sh.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+        assert!(sh.wait().unwrap().success());
     }
 
     async fn assert_process_was_reaped(pid_path: &Path) {
@@ -4622,18 +4641,14 @@ mod tests {
         let release = repo._temp.path().join("create-swap-release");
         std::fs::create_dir(&hooks).unwrap();
         let hook = hooks.join("post-checkout");
-        std::fs::write(
+        write_executable(
             &hook,
-            format!(
+            &format!(
                 "#!/bin/sh\n: > '{}'\nwhile [ ! -e '{}' ]; do sleep 0.01; done\n",
                 started.display(),
                 release.display()
             ),
-        )
-        .unwrap();
-        let mut permissions = std::fs::metadata(&hook).unwrap().permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(&hook, permissions).unwrap();
+        );
         git(
             repo.path(),
             &["config", "core.hooksPath", hooks.to_string_lossy().as_ref()],
@@ -4753,18 +4768,14 @@ mod tests {
         let release = repo._temp.path().join("release-checkout");
         std::fs::create_dir(&hooks).unwrap();
         let hook = hooks.join("post-checkout");
-        std::fs::write(
+        write_executable(
             &hook,
-            format!(
+            &format!(
                 "#!/bin/sh\n: > '{}'\nwhile [ ! -e '{}' ]; do sleep 0.01; done\n",
                 started.display(),
                 release.display()
             ),
-        )
-        .unwrap();
-        let mut permissions = std::fs::metadata(&hook).unwrap().permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(&hook, permissions).unwrap();
+        );
         git(
             repo.path(),
             &["config", "core.hooksPath", hooks.to_string_lossy().as_ref()],
@@ -4923,18 +4934,14 @@ mod tests {
         let release = repo._temp.path().join("release-checkout");
         std::fs::create_dir(&hooks).unwrap();
         let hook = hooks.join("post-checkout");
-        std::fs::write(
+        write_executable(
             &hook,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf 'valuable\\n' > valuable.txt\ngit add valuable.txt\ngit commit -m 'hook commit' >/dev/null\n: > '{}'\nwhile [ ! -e '{}' ]; do sleep 0.01; done\n",
                 started.display(),
                 release.display()
             ),
-        )
-        .unwrap();
-        let mut permissions = std::fs::metadata(&hook).unwrap().permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(&hook, permissions).unwrap();
+        );
         git(
             repo.path(),
             &["config", "core.hooksPath", hooks.to_string_lossy().as_ref()],

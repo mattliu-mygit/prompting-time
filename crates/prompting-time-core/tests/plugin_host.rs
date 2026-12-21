@@ -3,7 +3,7 @@
 // nothing here reaches the network, GitHub, Slack, or a model.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -299,10 +299,19 @@ impl Fixture {
     }
 }
 
+/// Writes `body` to `path` as an executable through `sh`, so this process never holds `path` open
+/// for writing: a child another test thread forks meanwhile would inherit it, and Linux refuses to
+/// run a file held open for writing ("Text file busy").
 fn executable(path: &Path, body: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, body).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut sh = std::process::Command::new("sh")
+        .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    sh.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+    assert!(sh.wait().unwrap().success());
 }
 
 fn alive(pid: u32) -> bool {
