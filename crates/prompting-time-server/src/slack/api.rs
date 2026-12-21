@@ -133,6 +133,15 @@ impl Api {
         Ok(())
     }
 
+    /// Deletes Matt's own message `ts` with his user token, since the bot can delete only its own.
+    pub async fn delete_matts_message(&self, channel: &str, ts: &str) -> Result<(), String> {
+        let request = self
+            .post("chat.delete", &self.user_token)
+            .json(&json!({ "channel": channel, "ts": ts }));
+        self.send::<Value>("chat.delete", request).await?;
+        Ok(())
+    }
+
     /// The messages in `channel` after `oldest`, oldest first. conversations.history lists a
     /// thread's first message, not its replies.
     pub async fn history(&self, channel: &str, oldest: &str) -> Result<Vec<Message>, String> {

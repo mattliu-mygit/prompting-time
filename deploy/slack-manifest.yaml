@@ -28,7 +28,8 @@ oauth_config:
       - im:write # opens the DM with Matt (conversations.open)
       - users:read
     user:
-      # A user token needs one scope; agents acting as Matt add the scopes they use.
+      # Agents acting as Matt add the scopes they use.
+      - chat:write # deletes what Matt pastes into a sign-in thread (chat.delete), such as a token
       - users:read
 settings:
   event_subscriptions:

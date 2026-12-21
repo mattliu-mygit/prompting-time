@@ -45,6 +45,8 @@ pub struct Seen {
     pub posts: Vec<Value>,
     /// Each chat.update body.
     pub updates: Vec<Value>,
+    /// Each chat.delete body, sent with Matt's user token.
+    pub deletes: Vec<Value>,
     /// The DM's top-level messages, which conversations.history serves.
     pub history: Vec<Value>,
     pub sockets_opened: usize,
@@ -85,6 +87,7 @@ impl StandIn {
             .route("/api/conversations.open", post(conversations_open))
             .route("/api/chat.postMessage", post(post_message))
             .route("/api/chat.update", post(update))
+            .route("/api/chat.delete", post(delete))
             .route("/api/conversations.history", get(history))
             .route("/socket", get(socket))
             .with_state(stand_in.clone());
@@ -272,6 +275,18 @@ async fn update(
         return refused();
     }
     stand_in.seen.send_modify(|seen| seen.updates.push(body));
+    Json(json!({ "ok": true }))
+}
+
+async fn delete(
+    State(stand_in): State<StandIn>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    if bearer(&headers) != USER_TOKEN {
+        return refused();
+    }
+    stand_in.seen.send_modify(|seen| seen.deletes.push(body));
     Json(json!({ "ok": true }))
 }
 

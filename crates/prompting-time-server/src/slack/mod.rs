@@ -339,7 +339,15 @@ impl Bot {
     async fn reply(&mut self, thread_ts: &str, message: &Message) -> Result<(), String> {
         if let Some((cli, replies)) = self.sign_ins.get(thread_ts) {
             if replies.send(message.text.clone()).is_ok() {
-                return Ok(());
+                // What Matt pasted can be the login itself, such as Devin's token, so it doesn't
+                // stay in the DM's history.
+                return self
+                    .api
+                    .delete_matts_message(&self.session().channel, &message.ts)
+                    .await
+                    .map_err(|error| {
+                        format!("couldn't delete what you pasted, so delete it: {error}")
+                    });
             }
             let cli = *cli;
             self.sign_ins.remove(thread_ts);

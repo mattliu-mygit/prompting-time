@@ -174,10 +174,15 @@ async fn signs_in(cli: &str, paste: Option<&str>, prompt: &str, secret: &str, va
         }
     };
     slack.until("the link", in_thread(1)).await;
-    if let Some(paste) = paste {
-        slack.message(MATT, paste, Some(&thread));
-    }
+    let pasted = paste.map(|paste| slack.message(MATT, paste, Some(&thread)));
     slack.until("how it ended", in_thread(2)).await;
+    let deleted: Vec<Value> = pasted
+        .iter()
+        .map(|ts| json!({ "channel": CHANNEL, "ts": ts }))
+        .collect();
+    slack
+        .until("what Matt pasted deleted", |seen| seen.deletes == deleted)
+        .await;
     let title = match cli {
         "claude" => "Claude",
         "devin" => "Devin",
