@@ -126,11 +126,12 @@ pub struct StoredBackup {
     pub task_count: i64,
 }
 
-/// A local copy, not archived, of a cloud task.
+/// A local copy, not archived, of a cloud task, and whether a turn of it is queued or running.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RestoredCopy {
     pub conversation_id: ConversationId,
     pub content_hash: String,
+    pub running: bool,
 }
 
 impl Store {
@@ -231,6 +232,18 @@ impl Store {
                     .or_insert_with(|| Uuid::new_v4().to_string());
             }
         }
+        for (table, row) in rows
+            .iter()
+            .flat_map(|(table, rows)| rows.iter().map(move |row| (table, row)))
+        {
+            for (column, value) in row {
+                if let Some(text) = value.as_str()
+                    && !readable(column, text)
+                {
+                    return Err(damaged(&format!("{table}.{column} can't be read")));
+                }
+            }
+        }
         let now = now_millis();
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         sqlx::query(
@@ -253,14 +266,32 @@ impl Store {
             .bind(conversation_id.to_string())
             .execute(&mut *transaction)
             .await?;
-        for (table, ..) in &TABLES[1..] {
-            let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?)")
-                .bind(*table)
-                .fetch_all(&mut *transaction)
-                .await?;
+        for (table, _, left_out) in &TABLES[1..] {
+            let columns: HashMap<String, String> =
+                sqlx::query_as("SELECT name, type FROM pragma_table_info(?)")
+                    .bind(*table)
+                    .fetch_all(&mut *transaction)
+                    .await?
+                    .into_iter()
+                    .collect();
             for row in rows.get(*table).into_iter().flatten() {
-                if let Some(column) = row.keys().find(|column| !columns.contains(column)) {
-                    return Err(damaged(&format!("unknown column {table}.{column}")));
+                for (column, value) in row {
+                    match columns.get(column) {
+                        // One a backup leaves out, such as the provider's session on the machine
+                        // that ran it, is never this Mac's to take.
+                        _ if left_out.contains(&column.as_str()) => {
+                            return Err(damaged(&format!(
+                                "{table}.{column} is left out of backups"
+                            )));
+                        }
+                        None => return Err(damaged(&format!("unknown column {table}.{column}"))),
+                        // The readers decode an INTEGER column as an i64, which a REAL or TEXT
+                        // value there fails, failing every list that shows the chat.
+                        Some(kind) if kind == "INTEGER" && !value.is_null() && !value.is_i64() => {
+                            return Err(damaged(&format!("{table}.{column} isn't an integer")));
+                        }
+                        Some(_) => {}
+                    }
                 }
                 let mut insert = QueryBuilder::<Sqlite>::new(format!("INSERT INTO {table} ("));
                 let mut names = insert.separated(", ");
@@ -281,7 +312,19 @@ impl Store {
                     };
                 }
                 insert.push(")");
-                insert.build().execute(&mut *transaction).await?;
+                // A value the schema refuses, such as a status it doesn't know, is damage too.
+                insert
+                    .build()
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(
+                        |error| match error.as_database_error().map(|error| error.kind()) {
+                            Some(sqlx::error::ErrorKind::Other) | None => StoreError::from(error),
+                            Some(_) => {
+                                damaged(&format!("a row of {table} breaks a rule of its table"))
+                            }
+                        },
+                    )?;
             }
         }
         sqlx::query(
@@ -332,8 +375,10 @@ impl Store {
 
     /// The local copies of the cloud task `source_id` that aren't archived.
     pub async fn restored_copies(&self, source_id: &str) -> Result<Vec<RestoredCopy>, StoreError> {
-        let rows: Vec<(String, String)> = sqlx::query_as(
-            "SELECT restored_conversations.conversation_id, restored_conversations.content_hash \
+        let rows: Vec<(String, String, bool)> = sqlx::query_as(
+            "SELECT restored_conversations.conversation_id, restored_conversations.content_hash, \
+             EXISTS(SELECT 1 FROM provider_runs WHERE provider_runs.conversation_id = conversations.id \
+                    AND provider_runs.status IN ('queued', 'running', 'waiting')) \
              FROM restored_conversations \
              JOIN conversations ON conversations.id = restored_conversations.conversation_id \
              WHERE restored_conversations.source_id = ? AND conversations.status = 'active' \
@@ -343,13 +388,31 @@ impl Store {
         .fetch_all(&self.pool)
         .await?;
         rows.into_iter()
-            .map(|(id, content_hash)| {
+            .map(|(id, content_hash, running)| {
                 Ok(RestoredCopy {
                     conversation_id: parse_uuid("conversation", &id)?.into(),
                     content_hash,
+                    running,
                 })
             })
             .collect()
+    }
+}
+
+/// Whether `text`, a restored `column`'s value, reads as what Prompting Time parses there: JSON in
+/// every `_json` column, and in those the task list parses for each chat it shows, the value it
+/// wants, since one it can't read fails the whole list rather than one chat.
+fn readable(column: &str, text: &str) -> bool {
+    fn reads<T: serde::de::DeserializeOwned>(text: &str) -> bool {
+        serde_json::from_str::<T>(text).is_ok()
+    }
+    match column {
+        "context_budget_json" => serde_json::from_str::<ContextBudget>(text)
+            .is_ok_and(|budget| budget.validate().is_ok()),
+        "thinking_preference_json" => reads::<ThinkingPreference>(text),
+        "thinking_decision_json" => reads::<ThinkingDecision>(text),
+        "thinking_configuration_json" => reads::<ThinkingConfiguration>(text),
+        column => !column.ends_with("_json") || reads::<serde::de::IgnoredAny>(text),
     }
 }
 

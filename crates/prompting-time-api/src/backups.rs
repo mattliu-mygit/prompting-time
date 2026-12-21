@@ -5,12 +5,13 @@
 use std::collections::HashSet;
 use std::fs;
 use std::future::Future;
+use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use prompting_time_core::app::{AppError, PromptingTime};
-use prompting_time_core::store::{BackupRows, RestoredOrigin, StoredBackup};
+use prompting_time_core::store::{BackupRows, RestoredOrigin, StoreError, StoredBackup};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use specta::Type;
@@ -36,6 +37,12 @@ const MANIFEST_FILE: &str = "manifest.json";
 /// a stamp up to about 35 seconds before the export's `created_at`. A task sent again that a backup
 /// here already holds is dropped before it downloads.
 const SINCE_MARGIN: i64 = 60_000;
+/// The most a task's file decompresses to: past it the restore refuses the file as damaged, as the
+/// SHA-256s cover only the compressed bytes and a few KiB of zstd can expand to many GiB. A chat's
+/// rows are bounded each (an event's detail at 256 KiB), so this holds 2,000 of the largest events,
+/// far past the chats seen so far, and keeps a restore's memory to a couple of GiB. Raise it if a
+/// real chat's backup is refused for its size.
+const TASK_CONTENT_LIMIT: u64 = 512 * 1024 * 1024;
 /// The codes of a cloud call whose connection failed, which a resumed download tries again at the
 /// next sync rather than starting over.
 const LOST_CONNECTION: &[&str] = &["cloud-unreachable", "outcome-unknown"];
@@ -705,24 +712,42 @@ pub(crate) async fn restore(
         let local_id = if state == CopyState::Same {
             None
         } else {
-            // Read before the copies here are archived, so a damaged file leaves them in place.
             let rows = read_task(&folder, task)?;
-            if replace {
-                for copy in core
-                    .store()
+            let replaced = if replace {
+                core.store()
                     .restored_copies(&task.conversation_id)
                     .await
                     .map_err(AppError::from)?
-                {
-                    core.archive(copy.conversation_id).await?;
-                }
+            } else {
+                Vec::new()
+            };
+            // A copy with a turn running can't be archived, so the restore stops before it makes
+            // a new one.
+            if let Some(copy) = replaced.iter().find(|copy| copy.running) {
+                return Err(
+                    AppError::from(StoreError::ConversationBusy(copy.conversation_id)).into(),
+                );
             }
             let origin = RestoredOrigin {
                 backup_id: backup.id.clone(),
                 source_id: task.conversation_id.clone(),
                 content_hash: task.content_hash.clone(),
             };
-            Some(core.restore_copy(&rows, &origin).await?.to_string())
+            let restored = match core.restore_copy(&rows, &origin).await {
+                Err(AppError::ConversationPersistence {
+                    source:
+                        StoreError::InvalidData {
+                            entity: "backup", ..
+                        },
+                    ..
+                }) => return Err(damaged_task(task)),
+                restored => restored?,
+            };
+            // Archived only once the new copy is made: a failure here leaves both, not neither.
+            for copy in replaced {
+                core.archive(copy.conversation_id).await?;
+            }
+            Some(restored.to_string())
         };
         tasks.push(RestoredTask {
             conversation_id: task.conversation_id.clone(),
@@ -738,25 +763,37 @@ pub(crate) async fn restore(
     Ok(RestoreOutcome { tasks })
 }
 
+fn damaged_task(task: &BackupTask) -> CommandError {
+    error(
+        "damaged",
+        format!("The backup's copy of “{}” is damaged.", task.title),
+        Some("Sync with cloud again and restore it from the new backup."),
+    )
+}
+
 /// A task's rows, once its file and content match the manifest's SHA-256s.
 fn read_task(folder: &Path, task: &BackupTask) -> Result<BackupRows, CommandError> {
-    let damaged = || {
-        error(
-            "damaged",
-            format!("The backup's copy of “{}” is damaged.", task.title),
-            Some("Sync with cloud again and restore it from the new backup."),
-        )
-    };
     let compressed = fs::read(folder.join(&task.file.name)).map_err(io_error)?;
     if transfer::sha256(&compressed) != task.file.sha256 {
-        return Err(damaged());
+        return Err(damaged_task(task));
     }
-    let content = zstd::decode_all(compressed.as_slice()).map_err(|_| damaged())?;
+    let content = decompress(&compressed, TASK_CONTENT_LIMIT).ok_or_else(|| damaged_task(task))?;
     if transfer::sha256(&content) != task.content_hash {
-        return Err(damaged());
+        return Err(damaged_task(task));
     }
-    let file: TaskFile = serde_json::from_slice(&content).map_err(|_| damaged())?;
+    let file: TaskFile = serde_json::from_slice(&content).map_err(|_| damaged_task(task))?;
     Ok(file.rows)
+}
+
+/// `compressed` decompressed, or None when it isn't zstd or decompresses past `limit` bytes.
+fn decompress(compressed: &[u8], limit: u64) -> Option<Vec<u8>> {
+    let mut content = Vec::new();
+    zstd::stream::read::Decoder::new(compressed)
+        .ok()?
+        .take(limit + 1)
+        .read_to_end(&mut content)
+        .ok()?;
+    (content.len() as u64 <= limit).then_some(content)
 }
 
 #[cfg(test)]
@@ -780,6 +817,16 @@ mod tests {
             words,
             Value::from("plot the highs_and_lows, then call mask-ant-fix")
         );
+    }
+
+    #[test]
+    fn a_task_file_decompressing_past_the_limit_is_refused() {
+        let content = vec![b'x'; 64 * 1024];
+        let compressed = zstd::encode_all(content.as_slice(), 3).unwrap();
+        let length = |limit| decompress(&compressed, limit).map(|content| content.len());
+        assert_eq!(length(64 * 1024), Some(content.len()));
+        assert_eq!(length(64 * 1024 - 1), None);
+        assert!(decompress(b"not zstd", 64 * 1024).is_none());
     }
 
     #[test]

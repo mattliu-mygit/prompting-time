@@ -12,12 +12,12 @@ use std::time::Duration;
 use prompting_time_api::transfer::{self, FileManifest};
 use prompting_time_api::{
     ApprovalListKind, ApprovalPage, ApprovalResponse, BackupChunk, BackupContents, BackupManifest,
-    BackupSummary, BackupTask, CommandError, ConversationSummary, ConversationWorkspaceRequest,
-    CopyState, CreateConversationRequest, Host, HostOptions, LoadApprovalsRequest,
-    LoadBackupRequest, LoadConversationRequest, LoadTimelineRequest, OnChanged, ProviderId,
-    Request, RespondToApprovalRequest, Response, RestoreBackupRequest, RestoreOutcome,
-    RestoreResult, RollupStatus, RoutingProfile, SubmitMessageRequest, TimelinePage,
-    sync_with_cloud,
+    BackupSummary, BackupTask, CommandError, ConversationPage, ConversationSummary,
+    ConversationWorkspaceRequest, CopyState, CreateConversationRequest, Host, HostOptions,
+    ListConversationsRequest, LoadApprovalsRequest, LoadBackupRequest, LoadConversationRequest,
+    LoadTimelineRequest, OnChanged, ProviderId, Request, RespondToApprovalRequest, Response,
+    RestoreBackupRequest, RestoreOutcome, RestoreResult, RollupStatus, RoutingProfile,
+    SubmitMessageRequest, TimelinePage, sync_with_cloud,
 };
 use tempfile::TempDir;
 use tokio::sync::Notify;
@@ -921,5 +921,187 @@ async fn a_change_stamped_before_the_last_backup_but_committed_after_it_is_in_th
     // The cloud sends it again at the sync after, but the Mac holds it already.
     let again = pair.sync_through(|_, answer| answer).await.unwrap();
     assert_eq!(again, None);
+    pair.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_replace_the_store_cant_finish_leaves_the_copy_it_would_replace_in_place() {
+    let pair = Pair::start().await;
+    let task = finished_task(&pair.cloud, "Invented task").await;
+    let first = pair.sync().await;
+    let restored = restore(&pair.mac, &first.id, &task.id, OnChanged::KeepBoth)
+        .await
+        .unwrap();
+    let first_copy = restored.tasks[0].local_id.clone().unwrap();
+    finish_turn(&pair.cloud, &task.id, "Invented second question?").await;
+    let second = pair.sync().await;
+
+    // The new copy's last insert fails, as any store error partway would.
+    sql(
+        &pair,
+        "mac",
+        "CREATE TRIGGER refuse BEFORE INSERT ON restored_conversations \
+         BEGIN SELECT RAISE(ABORT, 'invented store failure'); END;",
+    );
+    let refused = restore(&pair.mac, &second.id, &task.id, OnChanged::Replace)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "storage-error");
+    assert!(!load(&pair.mac, &first_copy).await.archived);
+    let contents = load_backup(&pair.mac, &second.id).await.unwrap();
+    assert_eq!(contents.tasks[0].copy, CopyState::Changed);
+
+    // Archiving the old copy fails once the new one is made: both stay.
+    sql(
+        &pair,
+        "mac",
+        "DROP TRIGGER refuse; CREATE TRIGGER refuse BEFORE UPDATE OF status ON conversations \
+         WHEN NEW.status = 'archived' BEGIN SELECT RAISE(ABORT, 'invented store failure'); END;",
+    );
+    let refused = restore(&pair.mac, &second.id, &task.id, OnChanged::Replace)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "storage-error");
+    assert!(!load(&pair.mac, &first_copy).await.archived);
+    let contents = load_backup(&pair.mac, &second.id).await.unwrap();
+    assert_eq!(contents.tasks[0].copy, CopyState::Same);
+    pair.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_replace_while_a_copy_it_would_replace_runs_is_refused_before_a_new_copy_is_made() {
+    let pair = Pair::start().await;
+    let task = finished_task(&pair.cloud, "Invented task").await;
+    let first = pair.sync().await;
+    let restored = restore(&pair.mac, &first.id, &task.id, OnChanged::KeepBoth)
+        .await
+        .unwrap();
+    let first_copy = restored.tasks[0].local_id.clone().unwrap();
+    finish_turn(&pair.cloud, &task.id, "Invented second question?").await;
+    let second = pair.sync().await;
+    // A turn on the copy waits for its approval, which nobody gives.
+    let submit = Request::SubmitMessage(SubmitMessageRequest {
+        context_budget: None,
+        thinking: None,
+        conversation_id: first_copy.clone(),
+        text: "Invented waiting question?".to_owned(),
+        provider_override: Some(ProviderId::Claude),
+        command_id: uuid::Uuid::now_v7().to_string(),
+    });
+    pair.mac.handler().handle(submit, &|_| {}).await.unwrap();
+
+    let refused = restore(&pair.mac, &second.id, &task.id, OnChanged::Replace)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "conversation-busy");
+    assert!(!load(&pair.mac, &first_copy).await.archived);
+    let contents = load_backup(&pair.mac, &second.id).await.unwrap();
+    assert_eq!(contents.tasks[0].copy, CopyState::Changed);
+    pair.shutdown().await;
+}
+
+/// Syncs the Mac with a cloud that answers with one backup of `task_id`'s rows in `backup` as
+/// `alter` changes them, every SHA-256 matching.
+async fn sync_altered(
+    pair: &Pair,
+    backup: &BackupSummary,
+    task_id: &str,
+    alter: impl FnOnce(&mut serde_json::Value),
+) -> BackupSummary {
+    let file = backup_folder(&pair.backups(), &backup.id).join(format!("{task_id}.zst"));
+    let content = zstd::decode_all(fs::read(&file).unwrap().as_slice()).unwrap();
+    let mut content: serde_json::Value = serde_json::from_slice(&content).unwrap();
+    alter(&mut content["rows"]);
+    let content = serde_json::to_vec(&content).unwrap();
+    let compressed = zstd::encode_all(content.as_slice(), 3).unwrap();
+    let manifest = BackupManifest {
+        format_version: 1,
+        id: uuid::Uuid::new_v4().to_string(),
+        created_at: 1,
+        tasks: vec![BackupTask {
+            conversation_id: task_id.to_owned(),
+            title: "Invented altered task".to_owned(),
+            updated_at: 1,
+            content_hash: transfer::sha256(&content),
+            file: FileManifest {
+                name: format!("{task_id}.zst"),
+                size: compressed.len() as u64,
+                sha256: transfer::sha256(&compressed),
+                parts: vec![transfer::sha256(&compressed)],
+            },
+        }],
+    };
+    sync_with_cloud(pair.mac.handler(), |request| {
+        let answer = match request {
+            Request::ExportBackup(_) => Response::BackupManifest(manifest.clone()),
+            _ => Response::BackupChunk(BackupChunk {
+                bytes: compressed.clone(),
+            }),
+        };
+        async move { Ok(answer) }
+    })
+    .await
+    .unwrap()
+    .expect("a backup")
+}
+
+#[tokio::test]
+async fn a_restored_value_the_mac_cant_read_or_must_not_take_is_refused_as_damaged() {
+    let pair = Pair::start().await;
+    let task = finished_task(&pair.cloud, "Invented task").await;
+    let backup = pair.sync().await;
+    let not_json = serde_json::Value::from("this is not JSON");
+    let unreadable = [
+        (
+            "conversations",
+            "thinking_preference_json",
+            not_json.clone(),
+        ),
+        ("conversations", "context_budget_json", not_json.clone()),
+        // JSON, but not a context budget.
+        ("conversations", "context_budget_json", "{}".into()),
+        ("provider_runs", "context_budget_json", not_json.clone()),
+        ("provider_runs", "thinking_decision_json", not_json.clone()),
+        ("provider_runs", "thinking_configuration_json", "[]".into()),
+        ("events", "operation_json", not_json.clone()),
+        ("approvals", "details_json", not_json.clone()),
+        ("provider_runs", "created_at", 1.5.into()),
+        ("provider_runs", "status", "invented-status".into()),
+        // A column a backup leaves out, such as the provider's session on the cloud, which a
+        // copy here would try to continue.
+        (
+            "provider_runs",
+            "provider_session_id",
+            "invented-session".into(),
+        ),
+        ("messages", "sequence", 7.into()),
+        ("messages", "created_at", "yesterday".into()),
+    ];
+    for (table, column, value) in unreadable {
+        let altered = sync_altered(&pair, &backup, &task.id, |rows| {
+            rows[table][0][column] = value.clone();
+        })
+        .await;
+        let refused = restore(&pair.mac, &altered.id, &task.id, OnChanged::KeepBoth).await;
+        assert_eq!(
+            refused.as_ref().err().map(|error| &*error.code),
+            Some("damaged"),
+            "{table}.{column} = {value}: {refused:?}"
+        );
+        let list = Request::ListConversations(ListConversationsRequest {
+            cursor: None,
+            limit: 20,
+        });
+        let page: ConversationPage = call(&pair.mac, list).await;
+        assert!(page.items.is_empty(), "{table}.{column} = {value}");
+    }
+    // With only a readable value changed, the same rows restore.
+    let unaltered = sync_altered(&pair, &backup, &task.id, |rows| {
+        rows["conversations"][0]["title"] = "Invented task, retitled".into();
+    })
+    .await;
+    restore(&pair.mac, &unaltered.id, &task.id, OnChanged::KeepBoth)
+        .await
+        .unwrap();
     pair.shutdown().await;
 }
