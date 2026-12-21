@@ -50,7 +50,7 @@ const PROMPTING_TIME: &str = "prompting-time";
 pub struct ExecutionPaths {
     pub config: PathBuf,
     pub providers_dir: PathBuf,
-    /// `/usr/bin/curl`, or a fake in tests.
+    /// `curl`, found on the PATH plugin commands get, or a fake in tests.
     pub downloader: PathBuf,
     /// True for the paths eevee's products find from the environment: then every load first runs
     /// eevee's own loader, `Config::load`, so the screen shows what the products refuse, such as a
@@ -96,7 +96,7 @@ impl ExecutionPaths {
         Ok(Self {
             config,
             providers_dir,
-            downloader: PathBuf::from("/usr/bin/curl"),
+            downloader: PathBuf::from("curl"),
             check_like_eevee: true,
         })
     }

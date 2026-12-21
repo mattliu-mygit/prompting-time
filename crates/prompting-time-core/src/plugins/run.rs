@@ -42,12 +42,14 @@ const PROGRESS_POLL: Duration = Duration::from_millis(250);
 const PROGRESS_LIMIT: usize = 200;
 
 /// `program` with `args`, run in the plugin's folder, with the PATH PT gives every CLI it starts and
-/// the XDG state home PT watches, so the plugin and PT agree on its state folder.
+/// the XDG state home PT watches, so the plugin and PT agree on its state folder, and without the
+/// `withheld` variables of PT's own environment.
 pub(crate) fn plugin_command(
     program: &Path,
     args: &[String],
     folder: &Path,
     state_home: &Path,
+    withheld: &[&str],
 ) -> Command {
     let mut command = Command::new(program);
     command
@@ -55,6 +57,9 @@ pub(crate) fn plugin_command(
         .current_dir(folder)
         .env("PATH", child_path())
         .env("XDG_STATE_HOME", state_home);
+    for name in withheld {
+        command.env_remove(name);
+    }
     command
 }
 
@@ -239,8 +244,9 @@ pub(crate) async fn run_lock_holder(state_dir: &Path, start_program: &str) -> Op
     if pid <= 1 {
         return None;
     }
-    let output = Command::new("/bin/ps")
+    let output = Command::new("ps")
         .args([OsStr::new("-o"), OsStr::new("command="), OsStr::new("-p")])
+        .env("PATH", child_path())
         .arg(pid.to_string())
         .stdin(Stdio::null())
         .stderr(Stdio::null())

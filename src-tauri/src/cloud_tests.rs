@@ -11,10 +11,10 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use prompting_time_api::{
     BackupContents, ClientFrame, CloudStatus, CommandError, ConversationPage, ConversationSummary,
-    ConversationWorkspaceRequest, CreateConversationRequest, Handler, Host, HostOptions, Instance,
-    ListConversationsRequest, LoadBackupRequest, LoadConversationRequest, OnChanged,
-    PluginActionRequest, PluginActionResult, PluginSnapshot, ProviderId, Request,
-    RestoreBackupRequest, RestoreOutcome, RollupStatus, RoutingProfile,
+    ConversationWorkspaceRequest, CreateConversationRequest, Handler, Host, HostOptions,
+    InstallPluginRequest, Instance, ListConversationsRequest, LoadBackupRequest,
+    LoadConversationRequest, OnChanged, PluginActionRequest, PluginActionResult, PluginSnapshot,
+    ProviderId, Request, RestoreBackupRequest, RestoreOutcome, RollupStatus, RoutingProfile,
     SaveExecutionSettingsRequest, ServerFrame, SubmitMessageRequest,
 };
 use prompting_time_core::execution::{Execution, ExecutionPaths};
@@ -31,7 +31,7 @@ use prompting_time_core::ai_config::CloudLocation;
 
 use crate::cloud::{self, CloudConnection, CloudTarget, PtCloud};
 use crate::commands::{
-    APP_EVENT_NAME, create_conversation, list_plugins, load_execution_settings,
+    APP_EVENT_NAME, create_conversation, install_plugin, list_plugins, load_execution_settings,
     save_execution_settings,
 };
 use crate::plugin_pages;
@@ -100,6 +100,7 @@ fn host_options(folder: &Path, name: &str) -> HostOptions {
     HostOptions {
         data_dir: folder.join(name),
         plugin_state_dir: None,
+        plugin_withheld_variables: &[],
         max_root_runs: 4,
         codex_signed_in: Some(false),
         cli_dir: Some(cli),
@@ -667,10 +668,16 @@ fn executable(path: &Path, body: &str) {
 /// A host on `root` without conversations, with `plugins` installed and its execution settings in
 /// `<root>/config.toml`.
 async fn plugin_host(root: PathBuf, plugins: &[&str]) -> Host {
+    plugin_host_downloading(root, plugins, PathBuf::from("/usr/bin/false")).await
+}
+
+/// `plugin_host`, downloading release archives with `downloader`.
+async fn plugin_host_downloading(root: PathBuf, plugins: &[&str], downloader: PathBuf) -> Host {
     let host = PluginHost::new(PluginHostConfig {
         plugins_dir: root.join("plugins"),
         state_home: root.join("state"),
-        downloader: PathBuf::from("/usr/bin/false"),
+        downloader,
+        withheld_variables: &[],
     })
     .unwrap();
     for name in plugins {
@@ -798,6 +805,145 @@ async fn plugin_and_execution_calls_go_to_the_instance_they_name() {
     let config = |name: &str| std::fs::read_to_string(folder.path().join(name).join("config.toml"));
     assert!(config("cloud").unwrap().contains("review = \"local\""));
     assert!(config("mac").is_err(), "the Mac's settings changed");
+
+    state.shutdown().await;
+    server.stop().await;
+}
+
+/// A stand-in release server on 127.0.0.1 that answers every request with `body`, and the request
+/// lines it got.
+async fn release_server(body: Vec<u8>) -> (String, Arc<Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&requests);
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut request = Vec::new();
+            let mut buffer = [0; 1024];
+            while !request.ends_with(b"\r\n\r\n") {
+                match stream.read(&mut buffer).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => request.extend_from_slice(&buffer[..read]),
+                }
+            }
+            let text = String::from_utf8_lossy(&request);
+            seen.lock()
+                .unwrap()
+                .push(text.lines().next().unwrap_or_default().to_owned());
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes()).await;
+            let _ = stream.write_all(&body).await;
+        }
+    });
+    (address, requests)
+}
+
+#[tokio::test]
+async fn a_release_url_install_in_the_cloud_downloads_there_and_installs_nothing_on_the_mac() {
+    use sha2::{Digest, Sha256};
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    write_plugin(&root.join("release"), "url-agent");
+    let archive = root.join("url-agent.tar.gz");
+    let packed = std::process::Command::new("tar")
+        .env("COPYFILE_DISABLE", "1")
+        .arg("-czf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(root.join("release"))
+        .arg("url-agent")
+        .status()
+        .unwrap();
+    assert!(packed.success());
+    let bytes = std::fs::read(&archive).unwrap();
+    let sha256 = format!("{:x}", Sha256::digest(&bytes));
+    let (address, requests) = release_server(bytes).await;
+    // Stands in for curl: writes down its arguments, then fetches the https URL's path from the
+    // stand-in release server over plain HTTP, so nothing leaves this machine.
+    let downloader = root.join("fake-curl");
+    executable(
+        &downloader,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{args}'\n\
+             while [ $# -gt 1 ]; do [ \"$1\" = --output ] && out=\"$2\"; shift; done\n\
+             exec curl --fail --silent --show-error --output \"$out\" \"http://{address}/${{1#https://*/}}\"\n",
+            args = root.join("curl-args").display(),
+        ),
+    );
+    let cloud_root = root.join("cloud");
+    let server =
+        CloudServer::serve(
+            async move { plugin_host_downloading(cloud_root, &[], downloader).await },
+        )
+        .await;
+    let url = Arc::new(Mutex::new(server.url()));
+    let host = plugin_host(root.join("mac"), &[]).await;
+    let state = AppState::with_host(host, Some(connection(&url)), Arc::new(NoopNotifier));
+    let app = tauri::test::mock_app();
+    app.manage(Arc::clone(&state));
+    let release = |sha256: &str| InstallPluginRequest {
+        source: prompting_time_api::PluginSource::Release {
+            url: "https://releases.example.test/url-agent/url-agent-0.1.0.tar.gz".to_owned(),
+            sha256: sha256.to_owned(),
+        },
+    };
+    // Connecting may take a moment; a wrong checksum installs nothing.
+    let refused = timeout(WAIT, async {
+        loop {
+            match install_plugin(app.state(), Instance::Cloud, release(&"0".repeat(64))).await {
+                Err(error) if error.code == "cloud-unreachable" => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                other => return other,
+            }
+        }
+    })
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(refused.code, "plugin-checksum-mismatch");
+    assert!(refused.message.contains(&sha256), "{refused:?}");
+    assert!(
+        list_plugins(app.state(), Instance::Cloud)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let installed = install_plugin(app.state(), Instance::Cloud, release(&sha256))
+        .await
+        .unwrap();
+    assert_eq!(installed.name, "url-agent");
+    assert_eq!(
+        names(&list_plugins(app.state(), Instance::Cloud).await.unwrap()),
+        ["url-agent"]
+    );
+    assert!(
+        list_plugins(app.state(), Instance::Local)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        root.join("cloud/plugins/url-agent/prompting-time-plugin.json")
+            .exists()
+    );
+    assert!(!root.join("mac/plugins/url-agent").exists());
+    assert_eq!(
+        *requests.lock().unwrap(),
+        ["GET /url-agent/url-agent-0.1.0.tar.gz HTTP/1.1"; 2]
+    );
+    let args = std::fs::read_to_string(root.join("curl-args")).unwrap();
+    assert!(
+        args.lines().all(|line| line.contains("--proto =https")
+            && line.ends_with(" https://releases.example.test/url-agent/url-agent-0.1.0.tar.gz")),
+        "{args}"
+    );
 
     state.shutdown().await;
     server.stop().await;

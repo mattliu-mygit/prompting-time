@@ -160,6 +160,7 @@ impl AppState {
         let host = Host::start(HostOptions {
             data_dir: app_data_dir,
             plugin_state_dir: PluginHostConfig::state_home_from_environment(),
+            plugin_withheld_variables: &[],
             max_root_runs: MAX_CONCURRENT_ROOT_RUNS,
             codex_signed_in: codex_login_status().await.ok(),
             cli_dir: None,

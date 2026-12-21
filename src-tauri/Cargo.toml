@@ -32,5 +32,6 @@ tokio-tungstenite = { version = "0.29.0", features = ["native-tls"] }
 
 [dev-dependencies]
 prompting-time-server = { path = "../crates/prompting-time-server" }
+sha2 = "0.10"
 tauri = { version = "2", features = ["test"] }
 tempfile = "3"

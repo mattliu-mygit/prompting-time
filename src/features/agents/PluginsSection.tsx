@@ -1,22 +1,35 @@
 import { createUniqueId, For, Show } from "solid-js";
 import { BotIcon, EllipsisIcon, Menu, StatusDot, type MenuItem } from "solid-ditto";
 import type { PluginsSnapshot, PluginStatusRead } from "../../app/store";
-import type { ExecutionSettings, PluginSnapshot } from "../../bridge/types";
+import type { ExecutionSettings, Instance, PluginSnapshot } from "../../bridge/types";
 import { CloudIcon } from "../../app/CloudIcon";
 import { runsOnProvider } from "../settings/executionFields";
 import { agentMenuItems, type AgentAction } from "./agentMenu";
 import { describeAgent } from "./status";
 
-export type InstallKind = "archive" | "folder";
+export type InstallKind = "release" | "archive" | "folder";
 
-/** The two ways to add a plugin: the Plugins section's Add plugin menu and the palette's commands. */
-export const INSTALL_ITEMS: readonly (MenuItem & { value: InstallKind })[] = [
-  { value: "archive", label: "Install from a release archive…" },
-  { value: "folder", label: "Run a plugin folder in place…" },
-];
+/** Why the cloud instance can't install from an archive or folder the Mac's picker chooses. */
+const MAC_FILES_ONLY = "The cloud instance can't read files on this Mac.";
+
+/**
+ * The ways to add a plugin to `instance`, for the Plugins section's Add plugin menu and the
+ * palette's commands: a release URL anywhere, and an archive or folder on this Mac only for the
+ * Mac's instance.
+ */
+export function installItems(instance: Instance): readonly (MenuItem & { value: InstallKind })[] {
+  const macFiles = instance === "local" ? {} : { disabled: true, description: MAC_FILES_ONLY };
+  return [
+    { value: "release", label: "Install from a release URL…" },
+    { value: "archive", label: "Install from a release archive…", ...macFiles },
+    { value: "folder", label: "Run a plugin folder in place…", ...macFiles },
+  ];
+}
 
 type Props = {
   plugins: PluginsSnapshot;
+  /** The instance whose plugins these are, which decides how Add plugin installs. */
+  instance: Instance;
   /** Where the instance's jobs run, for the cloud mark on a plugin whose jobs run on a provider; null while unknown. */
   execution: ExecutionSettings | null;
   /** The plugin whose screen, or page at its home route, the workspace shows. */
@@ -58,7 +71,7 @@ export function PluginsSection(props: Props) {
           </ul>
         </Show>
         <div class="plugin-add">
-          <Menu label="Add plugin" text="Add plugin…" items={INSTALL_ITEMS} onSelect={(value) => props.onInstall(value as InstallKind)} />
+          <Menu label="Add plugin" text="Add plugin…" items={installItems(props.instance)} onSelect={(value) => props.onInstall(value as InstallKind)} />
         </div>
       </section>
     </Show>

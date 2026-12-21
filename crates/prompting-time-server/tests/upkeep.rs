@@ -68,6 +68,7 @@ impl Instance {
             Host::start(HostOptions {
                 data_dir: folder.path().join("data"),
                 plugin_state_dir: None,
+                plugin_withheld_variables: &[],
                 max_root_runs: 5,
                 codex_signed_in: Some(false),
                 cli_dir: Some(folder.path().join("no-clis")),

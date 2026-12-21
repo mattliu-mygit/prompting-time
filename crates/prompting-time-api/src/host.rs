@@ -65,6 +65,9 @@ pub struct HostOptions {
     pub data_dir: PathBuf,
     /// The XDG state home plugins keep their state under; None leaves plugins unavailable.
     pub plugin_state_dir: Option<PathBuf>,
+    /// Variables of this process's environment that plugin commands don't get
+    /// (`PluginHostConfig::withheld_variables`).
+    pub plugin_withheld_variables: &'static [&'static str],
     pub max_root_runs: usize,
     /// What `codex login status` said: whether Codex is signed in, or None when it couldn't tell.
     pub codex_signed_in: Option<bool>,
@@ -114,10 +117,10 @@ impl Host {
     pub async fn start(options: HostOptions) -> Host {
         // Plugins stay unavailable when their folder cannot be set up; conversations work.
         let plugins = options.plugin_state_dir.clone().and_then(|state_home| {
-            PluginHost::new(PluginHostConfig::new(
-                options.data_dir.join(PLUGINS_DIR),
-                state_home,
-            ))
+            PluginHost::new(PluginHostConfig {
+                withheld_variables: options.plugin_withheld_variables,
+                ..PluginHostConfig::new(options.data_dir.join(PLUGINS_DIR), state_home)
+            })
             .ok()
         });
         let host = match try_initialize(&options).await {
@@ -1032,6 +1035,7 @@ mod tests {
     fn options(data_dir: PathBuf) -> HostOptions {
         HostOptions {
             plugin_state_dir: None,
+            plugin_withheld_variables: &[],
             max_root_runs: MAX_CONCURRENT_ROOT_RUNS,
             // Leaves this Mac's Codex App Server unstarted.
             codex_signed_in: Some(false),
@@ -1107,6 +1111,7 @@ mod tests {
             plugins_dir: app_data_dir.join(PLUGINS_DIR),
             state_home: temporary.path().join("state"),
             downloader: PathBuf::from("/usr/bin/false"),
+            withheld_variables: &[],
         };
         // Installing starts the plugin; stopping this host leaves it installed and not running.
         let installer = PluginHost::new(config()).unwrap();

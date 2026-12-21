@@ -10,3 +10,34 @@ mod web;
 
 pub use auth::MIN_TOKEN_LENGTH;
 pub use web::serve;
+
+/// The server's own secrets (deploy/sandbox.args), which the plugins it runs don't get in their
+/// environment. This keeps them out of what a plugin logs or hands its own children; a plugin runs
+/// as the server's user and can still read them from /proc, so it isn't a boundary against a
+/// hostile plugin.
+pub const SECRET_VARIABLES: &[&str] = &[
+    "PT_BEARER_TOKEN",
+    "PT_FORGE_KEY",
+    "SLACK_APP_TOKEN",
+    "SLACK_BOT_TOKEN",
+    "SLACK_USER_TOKEN",
+];
+
+#[cfg(test)]
+mod tests {
+    /// Every secret the sandbox is given is one plugins don't get.
+    #[test]
+    fn the_withheld_variables_are_the_secrets_the_sandbox_is_given() {
+        let words: Vec<&str> = include_str!("../../../deploy/sandbox.args")
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .flat_map(str::split_whitespace)
+            .collect();
+        let given: Vec<&str> = words
+            .windows(2)
+            .filter(|pair| pair[0] == "--secret")
+            .map(|pair| pair[1])
+            .collect();
+        assert_eq!(given, super::SECRET_VARIABLES);
+    }
+}

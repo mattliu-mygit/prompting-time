@@ -29,6 +29,9 @@ jobs:
       - name: Test the server and its API
         run: cargo test -p prompting-time-api -p prompting-time-server
 
+      - name: Test the plugin host
+        run: cargo test -p prompting-time-core --test plugin_host
+
   macos:
     runs-on: macos-15
     timeout-minutes: 45

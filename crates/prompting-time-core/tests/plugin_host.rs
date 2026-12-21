@@ -168,6 +168,7 @@ impl Fixture {
             plugins_dir: self.path("plugins"),
             state_home: self.path("state"),
             downloader: self.path("fake-curl"),
+            withheld_variables: &[],
         }
     }
 
@@ -260,7 +261,7 @@ impl Fixture {
     /// Packs the plugin folder the way Whooper's build-release does: one folder in a .tar.gz.
     fn archive(&self, folder: &Path) -> (PathBuf, String) {
         let archive = self.path("fake-agent-0.1.0.tar.gz");
-        let status = std::process::Command::new("/usr/bin/tar")
+        let status = std::process::Command::new("tar")
             .env("COPYFILE_DISABLE", "1")
             .arg("-czf")
             .arg(&archive)

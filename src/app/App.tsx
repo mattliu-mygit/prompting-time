@@ -4,7 +4,7 @@ import type { ArchivedConversation, Instance, MenuBarCommand, PluginSnapshot, Pl
 import { ACTIONS, messageOf, runPluginAction } from "../features/agents/actions";
 import { AgentScreen } from "../features/agents/AgentScreen";
 import { agentMenuItems, itemsInProgress, type AgentAction, type AgentTab } from "../features/agents/agentMenu";
-import { INSTALL_ITEMS, PluginsSection, type InstallKind } from "../features/agents/PluginsSection";
+import { installItems, PluginsSection, type InstallKind } from "../features/agents/PluginsSection";
 import { InstallPluginDialog } from "../features/agents/InstallPluginDialog";
 import { menuBarRequest, readMenuBarEnabled, saveMenuBarEnabled } from "../features/agents/menuBar";
 import { SettingsScreen } from "../features/settings/SettingsScreen";
@@ -108,7 +108,7 @@ export function App(props: { store: AppStore }) {
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   // What the workspace showed when Settings opened, which Close and Escape go back to.
   let beforeSettings: { pluginView: PluginView | null; railed: boolean } = { pluginView: null, railed: false };
-  const [installTarget, setInstallTarget] = createSignal<{ kind: InstallKind; path: string } | null>(null);
+  const [installTarget, setInstallTarget] = createSignal<{ kind: InstallKind; path: string | null } | null>(null);
   // The control that runs for each agent, the last one's failure, and the agent Stop asks about.
   const [agentPending, setAgentPending] = createSignal<Readonly<Record<string, AgentAction>>>({});
   const [agentError, setAgentError] = createSignal<{ plugin: string; text: string } | null>(null);
@@ -449,9 +449,14 @@ export function App(props: { store: AppStore }) {
   }
 
   const pluginNamed = (name: string) => snapshot().plugins.items.find((plugin) => plugin.name === name) ?? null;
-  /** Picks the archive or folder, then asks in the install dialog; a cancelled pick does nothing. */
+  /** Picks the archive or folder, then asks in the install dialog; a cancelled pick does nothing. A release URL is asked for in the dialog. */
   async function startInstall(kind: InstallKind) {
     setLifecycleError(null);
+    if (kind === "release") {
+      setInstallTarget({ kind, path: null });
+      return;
+    }
+    if (snapshot().instance !== "local") return;
     try {
       const path = kind === "archive" ? await store.pickPluginArchive() : await store.pickPluginFolder();
       if (path) setInstallTarget({ kind, path });
@@ -837,6 +842,7 @@ export function App(props: { store: AppStore }) {
             </Show>
             <PluginsSection
               plugins={snapshot().plugins}
+              instance={snapshot().instance}
               execution={snapshot().execution}
               selected={currentKey() === null ? selectedPlugin()?.name ?? null : null}
               pending={agentPending()}
@@ -1004,7 +1010,7 @@ export function App(props: { store: AppStore }) {
           )}
         </Show>
         <Show when={installTarget()} keyed>
-          {(target) => <InstallPluginDialog kind={target.kind} path={target.path} onInstall={install} onCancel={() => setInstallTarget(null)} />}
+          {(target) => <InstallPluginDialog kind={target.kind} path={target.path} instance={snapshot().instance} onInstall={install} onCancel={() => setInstallTarget(null)} />}
         </Show>
         <Show when={entryConfirmation()} keyed>
           {(confirmation: EntryConfirmation) => (
@@ -1099,7 +1105,7 @@ export function App(props: { store: AppStore }) {
                 { id: "command:next-waiting", label: "Next item waiting on you (⌘J)", disabled: waiting().length === 0 },
                 { id: "command:parent", label: "Go to parent conversation", disabled: !parent() },
                 { id: "command:sidebar", label: folded() ? "Unfold All work" : "Fold All work" },
-                ...INSTALL_ITEMS.map((item) => ({ id: `command:install-${item.value}`, label: `Add plugin: ${item.label}` })),
+                ...installItems(snapshot().instance).map((item) => ({ id: `command:install-${item.value}`, label: `Add plugin: ${item.label}`, disabled: item.disabled === true })),
                 { id: "command:menu-bar", label: menuBarEnabled() ? "Hide plugins from the menu bar" : "Show plugins in the menu bar" },
                 { id: "command:theme-switch", label: themeMode() === "dark" ? "Switch to light mode (⇧⌘L)" : "Switch to dark mode (⇧⌘L)" },
                 { id: "command:theme-system", label: "Appearance: System, which follows macOS", disabled: themeChoice() === "system" },

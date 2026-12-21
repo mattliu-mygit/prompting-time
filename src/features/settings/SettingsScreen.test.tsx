@@ -380,6 +380,26 @@ describe("the Settings screen", () => {
     expect(actions.installExecutionProvider).toHaveBeenCalledWith({ source: { kind: "archive", path: "/synthetic/release/fake-provider.tar.gz", sha256: "a".repeat(64) } });
   });
 
+  it("in the cloud, installs a provider only from a release URL, since the cloud can't read files on this Mac", async () => {
+    const actions = renderScreen(fixtureExecution(), "connected", "cloud");
+    fireEvent.click(await screen.findByRole("button", { name: "Install provider…" }));
+    flush();
+    const dialog = screen.getByRole("alertdialog", { name: "Install a provider" });
+    expect(within(dialog).queryByRole("button", { name: "Choose file…" })).toBeNull();
+    const location = within(dialog).getByRole("textbox", { name: "Release URL" });
+    input(location, "/synthetic/release/fake-provider.tar.gz");
+    input(within(dialog).getByRole("textbox", { name: "SHA-256" }), "a".repeat(64));
+    const install = within(dialog).getByRole("button", { name: "Install" });
+    expect(install).toBeDisabled();
+
+    input(location, "https://example.test/fake-provider-0.1.0.tar.gz");
+    fireEvent.click(install);
+    flush();
+    await waitFor(() => expect(actions.installExecutionProvider).toHaveBeenCalledExactlyOnceWith({
+      source: { kind: "release", url: "https://example.test/fake-provider-0.1.0.tar.gz", sha256: "a".repeat(64) },
+    }));
+  });
+
   it("shows why the settings can't be read, such as a config left at its old path", async () => {
     const actions = renderScreen();
     actions.loadExecutionSettings.mockRejectedValueOnce(new BridgeError("execution-config-error", "the eevee config is now ~/.config/eevee/config.toml, but there is none there and one is left at its old path.", "Fix the eevee config file, then try again."));

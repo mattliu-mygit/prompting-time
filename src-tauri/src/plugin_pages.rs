@@ -172,6 +172,7 @@ mod tests {
             plugins_dir: root.join("plugins"),
             state_home: root.join("state"),
             downloader: root.join("no-curl"),
+            withheld_variables: &[],
         })
         .unwrap();
         let folder = root.join("source/page-agent");

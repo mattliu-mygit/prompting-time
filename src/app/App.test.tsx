@@ -1615,6 +1615,40 @@ describe("the cloud switch", () => {
     expect(listArchivedConversations.mock.calls.map(([request]) => request.instance)).toEqual(["cloud"]);
   });
 
+  it("in the cloud, installs a plugin from a release URL there, and offers no archive or folder on this Mac", async () => {
+    window.localStorage.setItem("prompting-time.run-in-cloud", "true");
+    const installed = fixturePlugin({ title: "Cloud Whooper", source: { kind: "release", url: "https://releases.example.test/whooper-0.1.0.tar.gz", sha256: "d".repeat(64) } });
+    const api = cloudApi({ installPlugin: vi.fn().mockResolvedValue(installed) });
+    renderApp(api);
+    const plugins = await screen.findByRole("region", { name: "Plugins" });
+    click(within(plugins).getByRole("button", { name: "Add plugin…" }));
+    for (const name of ["Install from a release archive…", "Run a plugin folder in place…"]) {
+      const item = await screen.findByRole("menuitem", { name: new RegExp(name) });
+      expect(item).toHaveAttribute("aria-disabled", "true");
+      expect(item).toHaveTextContent("The cloud instance can't read files on this Mac.");
+    }
+    click(screen.getByRole("menuitem", { name: /^Install from a release URL…/ }));
+
+    const dialog = await screen.findByRole("alertdialog", { name: "Install from a release URL" });
+    expect(dialog).toHaveTextContent("The cloud instance downloads the archive");
+    const install = within(dialog).getByRole("button", { name: "Install" });
+    fireEvent.input(within(dialog).getByRole("textbox", { name: "Release URL" }), { target: { value: "http://releases.example.test/whooper-0.1.0.tar.gz" } });
+    fireEvent.input(within(dialog).getByRole("textbox", { name: "SHA-256" }), { target: { value: "D".repeat(64) } });
+    flush();
+    expect(install).toBeDisabled();
+    fireEvent.input(within(dialog).getByRole("textbox", { name: "Release URL" }), { target: { value: " https://releases.example.test/whooper-0.1.0.tar.gz " } });
+    flush();
+    click(install);
+
+    await waitFor(() => expect(api.installPlugin).toHaveBeenCalledExactlyOnceWith({
+      instance: "cloud",
+      source: { kind: "release", url: "https://releases.example.test/whooper-0.1.0.tar.gz", sha256: "d".repeat(64) },
+    }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(api.pickPluginArchive).not.toHaveBeenCalled();
+    expect(api.pickPluginFolder).not.toHaveBeenCalled();
+  });
+
   it("shows no switch while no cloud instance is set up", async () => {
     renderApp(createApi());
     await screen.findByRole("treeitem", { name: /Auth refactor/ });

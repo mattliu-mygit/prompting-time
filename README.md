@@ -366,8 +366,9 @@ checks, starts, and stops them, and the window shows them.
   Open page in that menu goes back to the page. Everything else the plugin shows, such as its
   history, is on its page. Stop asks first and names the items whose dot says they run now.
   **Add plugin…**, always at the end of the Plugins section, and the palette install a plugin:
-  from a release archive on this Mac, checked by its SHA-256, or by running a plugin folder in
-  place, for development.
+  from a release URL or a release archive on this Mac, checked by its SHA-256, or by running a
+  plugin folder in place, for development. In the cloud, only a release URL works, which the cloud
+  instance downloads; the choices on this Mac are off, since the cloud can't read its files.
 - **Menu bar.** While a plugin is installed, Prompting Time puts a clock in the macOS menu
   bar, a template image that macOS draws in the menu bar's own color, with a dot at its top right
   while a plugin's row is red, its status lists a blocker, or it can't start. Its menu repeats the
@@ -380,7 +381,7 @@ checks, starts, and stops them, and the window shows them.
 - **Install.** A plugin is a release archive holding one folder with `prompting-time-plugin.json`,
   in the format of [`docs/prompting-time-plugin.schema.json`](docs/prompting-time-plugin.schema.json),
   and the commands it names; [`docs/plugin-contract.md`](docs/plugin-contract.md) says what
-  Prompting Time expects of those commands. Prompting Time downloads it over HTTPS with macOS's `curl` and
+  Prompting Time expects of those commands. Prompting Time downloads it over HTTPS with the `curl` on its `PATH` and
   refuses it unless its SHA-256 matches the one given. For development, a local archive (with
   the same check) or a local folder, which runs in place, works too. Installed copies live in
   `<Application Support>/plugins/<name>/`, beside a record of where each came from. Installing

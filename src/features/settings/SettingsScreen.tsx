@@ -202,6 +202,7 @@ export function SettingsScreen(props: Props) {
       <Show when={installing()}>
         <InstallProviderDialog
           actions={actions}
+          instance={props.instance}
           onInstalled={() => {
             setInstalling(false);
             void load();
@@ -442,7 +443,9 @@ function keyText(state: KeyState, title: string): string {
  * against the SHA-256 the user gives, as a plugin installs. A refusal stays in the dialog; an
  * install replaces a provider of the same name whole, or leaves it as it was.
  */
-function InstallProviderDialog(props: { actions: ExecutionActions; onInstalled(): void; onCancel(): void }) {
+function InstallProviderDialog(props: { actions: ExecutionActions; instance: Instance; onInstalled(): void; onCancel(): void }) {
+  // The cloud instance can't read an archive on this Mac, so it takes only a release URL.
+  const onMac = untrack(() => props.instance === "local");
   const [location, setLocation] = createSignal("");
   const [sha256, setSha256] = createSignal("");
   const [busy, setBusy] = createSignal(false);
@@ -452,7 +455,7 @@ function InstallProviderDialog(props: { actions: ExecutionActions; onInstalled()
     const where = location().trim();
     if (!/^[0-9a-f]{64}$/.test(checksum())) return null;
     if (where.startsWith("https://")) return { kind: "release", url: where, sha256: checksum() };
-    if (where.startsWith("/")) return { kind: "archive", path: where, sha256: checksum() };
+    if (onMac && where.startsWith("/")) return { kind: "archive", path: where, sha256: checksum() };
     return null;
   };
 
@@ -492,15 +495,17 @@ function InstallProviderDialog(props: { actions: ExecutionActions; onInstalled()
       <p>Prompting Time installs the archive only if its SHA-256 matches and the provider speaks contract version 1. It replaces an installed provider of the same name. A program the config file names for it by hand stays the one jobs run.</p>
       <div class="install-provider-location">
         <TextField
-          label="Release URL or archive file"
-          hint="An https URL, or the path of a .tar.gz on this Mac."
+          label={onMac ? "Release URL or archive file" : "Release URL"}
+          hint={onMac ? "An https URL, or the path of a .tar.gz on this Mac." : "An https URL. The cloud instance downloads it; it can't read files on this Mac."}
           value={location()}
           spellcheck={false}
           autocomplete="off"
           disabled={busy()}
           onInput={(event) => setLocation(event.currentTarget.value)}
         />
-        <Button disabled={busy()} onClick={() => void choose()}>Choose file…</Button>
+        <Show when={onMac}>
+          <Button disabled={busy()} onClick={() => void choose()}>Choose file…</Button>
+        </Show>
       </div>
       <TextField
         label="SHA-256"

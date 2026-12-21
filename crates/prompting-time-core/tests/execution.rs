@@ -87,7 +87,7 @@ impl Fixture {
     /// Packs `folder` as a release archive does: one folder in a .tar.gz.
     fn archive(&self, folder: &Path, name: &str) -> (PathBuf, String) {
         let archive = self.path(name);
-        let status = std::process::Command::new("/usr/bin/tar")
+        let status = std::process::Command::new("tar")
             .env("COPYFILE_DISABLE", "1")
             .arg("-czf")
             .arg(&archive)

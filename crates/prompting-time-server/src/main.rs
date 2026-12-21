@@ -6,11 +6,11 @@ use std::time::Duration;
 use prompting_time_api::{Host, HostOptions};
 use prompting_time_core::plugins::PluginHostConfig;
 use prompting_time_core::providers::provider_command;
-use prompting_time_server::MIN_TOKEN_LENGTH;
 use prompting_time_server::slack::{Slack, SlackConfig};
 use prompting_time_server::upkeep::{
     REPLACE_AFTER, Replaced, Upkeep, listen_for_upgrades, request_upgrade, sandbox_started,
 };
+use prompting_time_server::{MIN_TOKEN_LENGTH, SECRET_VARIABLES};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
@@ -88,6 +88,7 @@ async fn main() -> ExitCode {
         Host::start(HostOptions {
             data_dir: PathBuf::from(data),
             plugin_state_dir: PluginHostConfig::state_home_from_environment(),
+            plugin_withheld_variables: SECRET_VARIABLES,
             max_root_runs: MAX_ROOT_RUNS,
             codex_signed_in: codex_login_status().await,
             cli_dir: None,

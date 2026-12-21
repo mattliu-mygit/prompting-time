@@ -28,7 +28,7 @@ pub fn runs_program(command: &str, program: &str) -> bool {
 /// outlives a `kill -9`, and its process ID can later belong to any program.
 pub fn holder(state: &Path, program: &str) -> Option<u32> {
     let pid = pid_in(&state.join(DIR)).filter(|&pid| pid > 1)?;
-    let output = Command::new("/bin/ps")
+    let output = Command::new("ps")
         .args(["-o", "command=", "-p", &pid.to_string()])
         .stdin(Stdio::null())
         .stderr(Stdio::null())

@@ -15,6 +15,7 @@ use tokio::sync::watch;
 use super::manifest::{self, Manifest};
 use super::run::run_to_end;
 use super::{PluginError, PluginHostConfig, PluginSource};
+use crate::providers::child_path;
 
 /// Downloads and unpacked archives wait here until they are installed; PT empties it when it opens.
 pub(crate) const STAGING_DIR: &str = ".staging";
@@ -278,6 +279,7 @@ async fn download(
 ) -> Result<(), PluginError> {
     let mut command = Command::new(downloader);
     command
+        .env("PATH", child_path())
         .args([
             "--fail",
             "--silent",
@@ -340,8 +342,13 @@ async fn unpack(
     })?;
     // macOS's bsdtar refuses entries with absolute paths or `..`, and writing through symlinks,
     // unless it is given -P.
-    let mut command = Command::new("/usr/bin/tar");
-    command.arg("-xf").arg(archive).arg("-C").arg(&target);
+    let mut command = Command::new("tar");
+    command
+        .env("PATH", child_path())
+        .arg("-xf")
+        .arg(archive)
+        .arg("-C")
+        .arg(&target);
     let finished = run_to_end(command, staging, quitting).await?;
     if !finished.status.success() {
         return Err(PluginError::Archive(failure_text(

@@ -8,7 +8,8 @@ README's Plugins section describes what the user sees.
 
 ## Install
 
-- A release is a `.tar.gz` (or any archive macOS's `tar` reads) holding exactly one folder, such as
+- A release is a `.tar.gz` (or any archive the `tar` on Prompting Time's `PATH` reads: macOS's
+  bsdtar, or GNU tar on Linux) holding exactly one folder, such as
   `whooper-0.1.0/`, with the manifest and the files it names. Prompting Time refuses an archive whose
   SHA-256 is not the one the user gives, a download over 256 MiB, and an archive that unpacks to more
   than 1 GiB or 100,000 files, folders, and links.
@@ -24,7 +25,9 @@ Every command Prompting Time runs, the start command and actions alike:
 
 - runs in the plugin's folder, in a process group of its own, with stdin closed;
 - gets Prompting Time's `PATH` (the README's Development prerequisites list it) and
-  `XDG_STATE_HOME`, the folder under which the plugin keeps its state;
+  `XDG_STATE_HOME`, the folder under which the plugin keeps its state, and the rest of Prompting
+  Time's environment, except, in the cloud instance, the server's own secrets (`PT_BEARER_TOKEN`,
+  `PT_FORGE_KEY`, `SLACK_APP_TOKEN`, `SLACK_BOT_TOKEN`, `SLACK_USER_TOKEN`);
 - gets SIGTERM to its process group when Prompting Time quits, and SIGKILL 5 seconds later.
 
 ## State folder

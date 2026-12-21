@@ -67,17 +67,22 @@ pub struct PluginHostConfig {
     pub plugins_dir: PathBuf,
     /// The XDG state home under which each plugin keeps its state folder.
     pub state_home: PathBuf,
-    /// The program that downloads release archives: `/usr/bin/curl`, or a fake in tests.
+    /// The program that downloads release archives: `curl`, found on the PATH plugin commands get,
+    /// or a fake in tests.
     pub downloader: PathBuf,
+    /// Variables of PT's environment that plugin commands don't get, such as the cloud instance's
+    /// own secrets; none on the Mac.
+    pub withheld_variables: &'static [&'static str],
 }
 
 impl PluginHostConfig {
-    /// State folders under `state_home`, and downloads with macOS's curl.
+    /// State folders under `state_home`, and downloads with curl.
     pub fn new(plugins_dir: PathBuf, state_home: PathBuf) -> Self {
         Self {
             plugins_dir,
             state_home,
-            downloader: PathBuf::from("/usr/bin/curl"),
+            downloader: PathBuf::from("curl"),
+            withheld_variables: &[],
         }
     }
 
@@ -800,6 +805,7 @@ impl Inner {
             &start[1..],
             &installed.folder,
             &self.config.state_home,
+            self.config.withheld_variables,
         );
         let log = self.log_path(name);
         // The lock stays held from the spawn until Started is stored, so the supervisor cannot
@@ -915,6 +921,7 @@ impl Inner {
             &args,
             folder,
             &self.config.state_home,
+            self.config.withheld_variables,
         );
         let staging = self.staging();
         // Declared before the run, so it outlives a run dropped at the deadline below.
