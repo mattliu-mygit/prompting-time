@@ -79,8 +79,9 @@ COPY --from=server /usr/local/bin/prompting-time-server /usr/local/bin/prompting
 # passes, is what a day-28 successor runs.
 ARG PT_IMAGE=
 # Everything the instance keeps is under /data, the folder CoreWeave's snapshots capture: its
-# database, config and transcripts, and plugins' state.
+# database, config and transcripts, plugins' state, and eevee's execution settings.
 ENV EEVEE_PROVIDERS_HOME=/opt/eevee/providers \
+    EEVEE_CONFIG=/data/eevee/config.toml \
     XDG_STATE_HOME=/data/state \
     PT_CLOUD=/opt/pt-cloud/pt-cloud.mjs \
     PT_SANDBOX_ARGS=/opt/pt-cloud/sandbox.args \
