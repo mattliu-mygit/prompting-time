@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use prompting_time_api::{Handler, ProviderDiagnostic, StartupDiagnostic};
 use prompting_time_core::ai_config::{AiConfig, Engine};
 use prompting_time_core::app::{ConversationOverview, PromptingTime};
 use prompting_time_core::domain::{ConversationId, RollupStatus};
@@ -59,48 +60,13 @@ enum AppInvalidation {
     },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ProviderDiagnostic {
-    pub id: ProviderId,
-    pub installed: bool,
-    pub available: bool,
-    pub version: Option<String>,
-    pub diagnostic: Option<String>,
-    pub action: Option<String>,
-    pub capabilities: ProviderCapabilities,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StartupDiagnostic {
-    pub code: &'static str,
-    pub message: String,
-    pub action: Option<String>,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum StateError {
-    #[error("application services are unavailable")]
-    Unavailable,
-    #[error("plugins are unavailable")]
-    PluginsUnavailable,
-    /// `variable` is the environment variable that keeps eevee's paths from being found.
-    #[error("execution settings are unavailable: {variable} isn't an absolute path")]
-    ExecutionUnavailable { variable: &'static str },
-}
-
 pub struct AppState {
-    service: Mutex<Option<Arc<PromptingTime>>>,
-    providers: Vec<ProviderDiagnostic>,
-    startup_diagnostic: Option<StartupDiagnostic>,
+    handler: Handler,
     shutting_down: AtomicBool,
     event_shutdown: watch::Sender<bool>,
     event_task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     focused: AtomicBool,
     notifications: Mutex<NotificationTracker>,
-    plugins: Option<PluginHost>,
-    /// Where agent work runs; the environment variable at fault when eevee's paths can't be
-    /// found, such as HOME when it isn't absolute.
-    execution: Result<Execution, &'static str>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -210,16 +176,18 @@ impl AppState {
     pub fn failed(diagnostic: StartupDiagnostic, plugins: Option<PluginHost>) -> Arc<Self> {
         let (event_shutdown, _) = watch::channel(false);
         Arc::new(Self {
-            service: Mutex::new(None),
-            providers: unavailable_provider_diagnostics(),
-            startup_diagnostic: Some(diagnostic),
+            handler: Handler::new(
+                None,
+                unavailable_provider_diagnostics(),
+                Some(diagnostic),
+                plugins,
+                execution(),
+            ),
             shutting_down: AtomicBool::new(false),
             event_shutdown,
             event_task: Mutex::new(None),
             focused: AtomicBool::new(true),
             notifications: Mutex::new(NotificationTracker::new(Arc::new(NoopNotifier))),
-            plugins,
-            execution: execution(),
         })
     }
 
@@ -232,16 +200,18 @@ impl AppState {
     ) -> Arc<Self> {
         let (event_shutdown, _) = watch::channel(false);
         Arc::new(Self {
-            service: Mutex::new(None),
-            providers: unavailable_provider_diagnostics(),
-            startup_diagnostic: None,
+            handler: Handler::new(
+                None,
+                unavailable_provider_diagnostics(),
+                None,
+                plugins,
+                Ok(execution),
+            ),
             shutting_down: AtomicBool::new(false),
             event_shutdown,
             event_task: Mutex::new(None),
             focused: AtomicBool::new(true),
             notifications: Mutex::new(NotificationTracker::new(Arc::new(NoopNotifier))),
-            plugins,
-            execution: Ok(execution),
         })
     }
 
@@ -267,15 +237,11 @@ impl AppState {
         match Self::try_initialize(app_data_dir).await {
             Ok((service, providers)) => Arc::new(Self {
                 event_shutdown: watch::channel(false).0,
-                service: Mutex::new(Some(Arc::new(service))),
-                providers,
-                startup_diagnostic: None,
+                handler: Handler::new(Some(service), providers, None, plugins, execution()),
                 shutting_down: AtomicBool::new(false),
                 event_task: Mutex::new(None),
                 focused: AtomicBool::new(true),
                 notifications: Mutex::new(NotificationTracker::new(notifier)),
-                plugins,
-                execution: execution(),
             }),
             Err(diagnostic) => Self::failed(diagnostic, plugins),
         }
@@ -403,30 +369,8 @@ impl AppState {
         Ok((app, vec![codex, claude, devin]))
     }
 
-    pub fn service(&self) -> Result<Arc<PromptingTime>, StateError> {
-        self.service
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-            .ok_or(StateError::Unavailable)
-    }
-
-    pub fn plugins(&self) -> Result<&PluginHost, StateError> {
-        self.plugins.as_ref().ok_or(StateError::PluginsUnavailable)
-    }
-
-    pub fn execution(&self) -> Result<&Execution, StateError> {
-        self.execution
-            .as_ref()
-            .map_err(|&variable| StateError::ExecutionUnavailable { variable })
-    }
-
-    pub fn providers(&self) -> &[ProviderDiagnostic] {
-        &self.providers
-    }
-
-    pub fn startup_diagnostic(&self) -> Option<&StartupDiagnostic> {
-        self.startup_diagnostic.as_ref()
+    pub fn handler(&self) -> &Handler {
+        &self.handler
     }
 
     /// Forwards conversation and plugin changes to the window and starts the installed plugins,
@@ -440,16 +384,16 @@ impl AppState {
         if event_task.is_some() {
             return;
         }
-        let service = self.service().ok();
-        if service.is_none() && self.plugins.is_none() {
+        let service = self.handler.core().ok();
+        let plugins = self.handler.plugins().ok();
+        if service.is_none() && plugins.is_none() {
             return;
         }
         let mut changes = service.as_ref().map(|service| service.subscribe_changes());
-        let mut plugin_changes = self.plugins.as_ref().map(PluginHost::subscribe);
+        let mut plugin_changes = plugins.map(PluginHost::subscribe);
         // Plugins start once the window can hear about them, as Prompting Time opens.
-        let mut plugin_start = self
-            .plugins
-            .clone()
+        let mut plugin_start = plugins
+            .cloned()
             .map(|plugins| Box::pin(async move { plugins.start_installed().await }));
         let mut shutdown = self.event_shutdown.subscribe();
         let state = Arc::clone(self);
@@ -627,11 +571,7 @@ impl AppState {
         if let Some(event_task) = event_task {
             let _ = finish_owned_task(event_task, SHUTDOWN_TIMEOUT).await;
         }
-        let service = self
-            .service
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+        let service = self.handler.take_core();
         let service_shutdown = async {
             if let Some(service) = service {
                 let shutdown_service = Arc::clone(&service);
@@ -644,13 +584,13 @@ impl AppState {
         };
         // Plugins stop the process groups Prompting Time started, within their own grace period.
         let plugin_shutdown = async {
-            if let Some(plugins) = &self.plugins {
+            if let Ok(plugins) = self.handler.plugins() {
                 plugins.shutdown().await;
             }
         };
         // A provider install stops its download or unpacking and removes its staging folder.
         let execution_shutdown = async {
-            if let Ok(execution) = &self.execution {
+            if let Ok(execution) = self.handler.execution() {
                 execution.shutdown().await;
             }
         };
@@ -1088,7 +1028,7 @@ mod tests {
             }),
         );
 
-        let install = state.execution().unwrap().install_provider(
+        let install = state.handler().execution().unwrap().install_provider(
             prompting_time_core::plugins::PluginSource::Release {
                 url: "https://example.test/fake-provider.tar.gz".to_owned(),
                 sha256: "a".repeat(64),
@@ -1336,16 +1276,12 @@ mod tests {
         let notifier = Arc::new(FakeNotifier::default());
         let (event_shutdown, _) = watch::channel(false);
         let state = AppState {
-            service: Mutex::new(None),
-            providers: Vec::new(),
-            startup_diagnostic: None,
+            handler: Handler::new(None, Vec::new(), None, None, Err("HOME")),
             shutting_down: AtomicBool::new(false),
             event_shutdown,
             event_task: Mutex::new(None),
             focused: AtomicBool::new(false),
             notifications: Mutex::new(NotificationTracker::new(notifier.clone())),
-            plugins: None,
-            execution: Err("HOME"),
         };
 
         state.resync_notifications(&service, false).await;
@@ -1465,12 +1401,12 @@ mod tests {
 
         let state = AppState::initialize(not_a_directory).await;
 
-        assert!(state.service().is_err());
+        assert!(state.handler().core().is_err());
         assert_eq!(
-            state.startup_diagnostic().map(|error| error.code),
+            state.handler().startup_diagnostic().map(|error| error.code),
             Some("storage-error")
         );
-        assert_eq!(state.providers().len(), 3);
+        assert_eq!(state.handler().providers().len(), 3);
     }
 
     #[tokio::test]
@@ -1480,8 +1416,8 @@ mod tests {
 
         let state = AppState::initialize(temporary.path().to_path_buf()).await;
 
-        assert!(state.service().is_err());
-        let diagnostic = state.startup_diagnostic().unwrap();
+        assert!(state.handler().core().is_err());
+        let diagnostic = state.handler().startup_diagnostic().unwrap();
         assert_eq!(diagnostic.code, "config-error");
         assert!(
             diagnostic.message.contains("\"gemini\""),
@@ -1538,9 +1474,9 @@ mod tests {
             Some(PluginHost::new(config()).unwrap()),
         )
         .await;
-        assert!(state.service().is_err());
+        assert!(state.handler().core().is_err());
         assert_eq!(
-            state.startup_diagnostic().map(|error| error.code),
+            state.handler().startup_diagnostic().map(|error| error.code),
             Some("storage-error")
         );
         let app = tauri::test::mock_app();
@@ -1548,7 +1484,7 @@ mod tests {
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
-            let plugins = state.plugins().unwrap().list().await;
+            let plugins = state.handler().plugins().unwrap().list().await;
             if matches!(
                 plugins[0].process,
                 prompting_time_core::plugins::PluginProcess::Started { .. }

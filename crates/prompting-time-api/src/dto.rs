@@ -35,14 +35,14 @@ pub struct BootstrapSnapshot {
     pub startup_diagnostic: Option<CommandError>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ListConversationsRequest {
     pub cursor: Option<String>,
     pub limit: u32,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ListChildConversationsRequest {
     pub parent_id: String,
@@ -50,7 +50,7 @@ pub struct ListChildConversationsRequest {
     pub limit: u32,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LoadConversationRequest {
     pub conversation_id: String,
@@ -80,7 +80,7 @@ pub struct ThinkingConfiguration {
     pub configured_effort: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SetThinkingPreferenceRequest {
     pub conversation_id: String,
@@ -94,7 +94,7 @@ pub enum ContextBudget {
     Tokens { tokens: u32 },
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SetContextBudgetRequest {
     pub conversation_id: String,
@@ -166,7 +166,7 @@ pub struct ConversationPage {
     pub next_cursor: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LoadTimelineRequest {
     pub conversation_id: String,
@@ -244,7 +244,7 @@ pub struct DiagnosticsPage {
     pub next_cursor: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LoadEventDetailRequest {
     pub event_id: String,
@@ -306,7 +306,7 @@ pub enum RoutingProfile {
     UsageBalance,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(
     rename_all = "camelCase",
     rename_all_fields = "camelCase",
@@ -318,7 +318,7 @@ pub enum ConversationWorkspaceRequest {
     Direct { path: String },
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateConversationRequest {
     pub title: String,
@@ -328,7 +328,7 @@ pub struct CreateConversationRequest {
     pub routing_profile: RoutingProfile,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct InspectProjectRequest {
     pub path: String,
@@ -340,7 +340,7 @@ pub struct ProjectPathSnapshot {
     pub is_git: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SubmitMessageRequest {
     #[specta(optional)]
@@ -375,7 +375,7 @@ pub struct SubmissionSnapshot {
     pub routing_explanation: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SteerRunRequest {
     pub conversation_id: String,
@@ -383,7 +383,7 @@ pub struct SteerRunRequest {
     pub text: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase", tag = "kind", content = "value")]
 pub enum ApprovalResponse {
     Approved,
@@ -392,7 +392,7 @@ pub enum ApprovalResponse {
     Answers(BTreeMap<String, Vec<String>>),
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RespondToApprovalRequest {
     pub approval_id: String,
@@ -546,14 +546,14 @@ pub struct ApprovalSnapshot {
     pub agent_path_truncated: bool,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum ApprovalListKind {
     Pending,
     History,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LoadApprovalsRequest {
     pub conversation_id: String,
@@ -569,13 +569,13 @@ pub struct ApprovalPage {
     pub next_cursor: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LoadApprovalDetailRequest {
     pub approval_id: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LoadApprovalQuestionsRequest {
     pub approval_id: String,
@@ -619,26 +619,26 @@ pub struct ApprovalQuestionPage {
     pub next_cursor: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct InterruptRunRequest {
     pub conversation_id: String,
     pub run_id: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ArchiveConversationRequest {
     pub conversation_id: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RestoreConversationRequest {
     pub conversation_id: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RebuildWorktreeRequest {
     pub conversation_id: String,
@@ -684,7 +684,7 @@ pub struct ArchivedConversationPage {
     pub next_cursor: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct InspectWorkspaceRequest {
     pub conversation_id: String,
@@ -875,7 +875,7 @@ pub struct InspectorSnapshot {
     pub active_descendant_count: u32,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ListRunAuditsRequest {
     pub conversation_id: String,
@@ -883,7 +883,7 @@ pub struct ListRunAuditsRequest {
     pub limit: u32,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LoadRunAuditRequest {
     pub conversation_id: String,
@@ -964,7 +964,7 @@ pub enum PluginSource {
     Folder { path: String },
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallPluginRequest {
     pub source: PluginSource,
@@ -1068,7 +1068,7 @@ pub struct PluginExit {
     pub output: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginActionRequest {
     pub plugin: String,
@@ -1105,7 +1105,7 @@ pub struct OpenPluginFileRequest {
 }
 
 /// Names the plugin to stop, start, or read the log of.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginNameRequest {
     pub plugin: String,
@@ -1123,7 +1123,7 @@ pub struct PluginLog {
     pub truncated: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SavePluginSettingsRequest {
     pub plugin: String,
@@ -1272,14 +1272,14 @@ pub struct ExecutionProvider {
 }
 
 /// The changes one save makes, all or none.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveExecutionSettingsRequest {
     pub changes: Vec<ExecutionSettingChange>,
 }
 
 /// One change; null removes the key, so a job falls back to the defaults.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(
     rename_all = "camelCase",
     rename_all_fields = "camelCase",
@@ -1311,21 +1311,21 @@ pub enum ExecutionSettingChange {
 
 /// Where a provider comes from: a release archive over HTTPS or an archive file on this Mac,
 /// each refused unless its SHA-256 (64 hexadecimal digits) matches. Paths are absolute.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ProviderSource {
     Release { url: String, sha256: String },
     Archive { path: String, sha256: String },
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallExecutionProviderRequest {
     pub source: ProviderSource,
 }
 
 /// Names the provider to check.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecutionProviderRequest {
     pub provider: String,
@@ -1333,7 +1333,7 @@ pub struct ExecutionProviderRequest {
 
 /// A provider's API key, which Prompting Time sends once to the provider's `set-key` and never
 /// keeps. Its Debug output leaves the key out.
-#[derive(Clone, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SetExecutionProviderKeyRequest {
     pub provider: String,

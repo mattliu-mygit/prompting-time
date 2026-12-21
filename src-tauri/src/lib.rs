@@ -5,7 +5,8 @@ pub mod state;
 
 use std::sync::Arc;
 
-use state::{AppState, StartupDiagnostic};
+use prompting_time_api::StartupDiagnostic;
+use state::AppState;
 use tauri::Manager;
 
 pub fn run() {
@@ -28,7 +29,9 @@ pub fn run() {
                 // Reading a file can wait on the disk, and this runs on the thread that draws the
                 // window.
                 tauri::async_runtime::spawn_blocking(move || {
-                    let plugins = state.as_ref().and_then(|state| state.plugins().ok());
+                    let plugins = state
+                        .as_ref()
+                        .and_then(|state| state.handler().plugins().ok());
                     responder.respond(plugin_pages::respond(plugins, &request));
                 });
             },

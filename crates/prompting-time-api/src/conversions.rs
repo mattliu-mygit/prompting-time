@@ -1,7 +1,7 @@
 use super::*;
 
-impl From<&StateProviderDiagnostic> for ProviderInstallation {
-    fn from(value: &StateProviderDiagnostic) -> Self {
+impl From<&ProviderDiagnostic> for ProviderInstallation {
+    fn from(value: &ProviderDiagnostic) -> Self {
         let diagnostic = match (&value.diagnostic, &value.action) {
             (Some(diagnostic), Some(action)) => Some(format!("{diagnostic} {action}")),
             (Some(diagnostic), None) => Some(diagnostic.clone()),

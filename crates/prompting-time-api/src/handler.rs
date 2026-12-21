@@ -1,0 +1,431 @@
+use std::sync::{Arc, Mutex};
+
+use prompting_time_core::app::PromptingTime;
+use prompting_time_core::execution::{Execution, ExecutionProduct};
+use prompting_time_core::plugins::PluginHost;
+use prompting_time_core::providers::ProviderCapabilities;
+
+use super::*;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProviderDiagnostic {
+    pub id: CoreProviderId,
+    pub installed: bool,
+    pub available: bool,
+    pub version: Option<String>,
+    pub diagnostic: Option<String>,
+    pub action: Option<String>,
+    pub capabilities: ProviderCapabilities,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StartupDiagnostic {
+    pub code: &'static str,
+    pub message: String,
+    pub action: Option<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StateError {
+    #[error("application services are unavailable")]
+    Unavailable,
+    #[error("plugins are unavailable")]
+    PluginsUnavailable,
+    /// `variable` is the environment variable that keeps eevee's paths from being found.
+    #[error("execution settings are unavailable: {variable} isn't an absolute path")]
+    ExecutionUnavailable { variable: &'static str },
+}
+
+pub struct Handler {
+    core: Mutex<Option<Arc<PromptingTime>>>,
+    providers: Vec<ProviderDiagnostic>,
+    startup_diagnostic: Option<StartupDiagnostic>,
+    plugins: Option<PluginHost>,
+    /// Where agent work runs; the environment variable at fault when eevee's paths can't be
+    /// found, such as HOME when it isn't absolute.
+    execution: Result<Execution, &'static str>,
+}
+
+impl Handler {
+    pub fn new(
+        core: Option<PromptingTime>,
+        providers: Vec<ProviderDiagnostic>,
+        startup_diagnostic: Option<StartupDiagnostic>,
+        plugins: Option<PluginHost>,
+        execution: Result<Execution, &'static str>,
+    ) -> Self {
+        Self {
+            core: Mutex::new(core.map(Arc::new)),
+            providers,
+            startup_diagnostic,
+            plugins,
+            execution,
+        }
+    }
+
+    pub fn core(&self) -> Result<Arc<PromptingTime>, StateError> {
+        self.core
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+            .ok_or(StateError::Unavailable)
+    }
+
+    pub fn take_core(&self) -> Option<Arc<PromptingTime>> {
+        self.core
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
+
+    pub fn plugins(&self) -> Result<&PluginHost, StateError> {
+        self.plugins.as_ref().ok_or(StateError::PluginsUnavailable)
+    }
+
+    pub fn execution(&self) -> Result<&Execution, StateError> {
+        self.execution
+            .as_ref()
+            .map_err(|&variable| StateError::ExecutionUnavailable { variable })
+    }
+
+    pub fn providers(&self) -> &[ProviderDiagnostic] {
+        &self.providers
+    }
+
+    pub fn startup_diagnostic(&self) -> Option<&StartupDiagnostic> {
+        self.startup_diagnostic.as_ref()
+    }
+
+    /// `progress` gets each line a plugin action reports; other requests never call it.
+    pub async fn handle(
+        &self,
+        request: Request,
+        progress: &(dyn Fn(String) + Sync),
+    ) -> Result<Response, CommandError> {
+        Ok(match request {
+            Request::Bootstrap => Response::Bootstrap(BootstrapSnapshot {
+                providers: self.providers.iter().map(Into::into).collect(),
+                startup_diagnostic: self.startup_diagnostic.as_ref().map(|diagnostic| {
+                    CommandError {
+                        code: diagnostic.code,
+                        message: diagnostic.message.clone(),
+                        action: diagnostic.action.clone(),
+                    }
+                }),
+            }),
+            Request::ListConversations(request) => Response::ConversationPage(
+                self.core()?
+                    .list_conversation_overviews(request.cursor, request.limit)
+                    .await?
+                    .into(),
+            ),
+            Request::ListChildConversations(request) => Response::ConversationPage(
+                self.core()?
+                    .list_child_conversation_overviews(
+                        parse_conversation_id(&request.parent_id)?,
+                        request.cursor,
+                        request.limit,
+                    )
+                    .await?
+                    .into(),
+            ),
+            Request::LoadConversation(request) => Response::ConversationSummary(
+                self.core()?
+                    .load_conversation_overview(parse_conversation_id(&request.conversation_id)?)
+                    .await?
+                    .into(),
+            ),
+            Request::LoadConversationPath(request) => Response::ConversationPath(
+                self.core()?
+                    .load_conversation_path(parse_conversation_id(&request.conversation_id)?)
+                    .await?
+                    .into(),
+            ),
+            Request::LoadTimeline(request) => {
+                let conversation_id = parse_conversation_id(&request.conversation_id)?;
+                Response::TimelinePage(
+                    self.core()?
+                        .load_timeline_snapshot(conversation_id, request.cursor, request.limit)
+                        .await?
+                        .into(),
+                )
+            }
+            Request::LoadDiagnostics(request) => {
+                let conversation_id = parse_conversation_id(&request.conversation_id)?;
+                Response::DiagnosticsPage(
+                    self.core()?
+                        .load_diagnostics(conversation_id, request.cursor, request.limit)
+                        .await?
+                        .into(),
+                )
+            }
+            Request::LoadEventDetail(request) => Response::EventDetail(
+                self.core()?
+                    .load_event_detail(parse_timeline_event_id(&request.event_id)?)
+                    .await?
+                    .into(),
+            ),
+            Request::LoadApprovals(request) => Response::ApprovalPage(
+                self.core()?
+                    .load_approvals(
+                        parse_conversation_id(&request.conversation_id)?,
+                        request.cursor,
+                        matches!(request.kind, ApprovalListKind::Pending),
+                        request.limit,
+                    )
+                    .await?
+                    .into(),
+            ),
+            Request::LoadApprovalDetail(request) => {
+                Response::ApprovalDetail(ApprovalDetailSnapshot::from_core(
+                    self.core()?
+                        .load_approval_detail(parse_approval_id(&request.approval_id)?)
+                        .await?,
+                ))
+            }
+            Request::LoadApprovalQuestions(request) => Response::ApprovalQuestionPage(
+                self.core()?
+                    .load_approval_questions(
+                        parse_approval_id(&request.approval_id)?,
+                        request.cursor,
+                        request.limit,
+                    )
+                    .await?
+                    .into(),
+            ),
+            Request::CreateConversation(request) => Response::ConversationSummary(
+                self.core()?
+                    .create_conversation_overview(request.into())
+                    .await?
+                    .into(),
+            ),
+            Request::SubmitMessage(request) => {
+                let conversation_id = parse_conversation_id(&request.conversation_id)?;
+                let submission = self
+                    .core()?
+                    .submit(CoreSubmitRequest {
+                        context_budget: request.context_budget.map(Into::into),
+                        thinking: request.thinking.map(Into::into),
+                        command_id: request.command_id,
+                        conversation_id,
+                        content: request.text,
+                        provider_override: request.provider_override.map(Into::into),
+                    })
+                    .await?;
+                Response::Submission(SubmissionSnapshot {
+                    thinking_decision: submission.thinking_decision.into(),
+                    run_id: submission.handle.run_id().to_string(),
+                    status: submission.handle.status().into(),
+                    provider: submission.decision.provider.into(),
+                    duplicate: submission.duplicate,
+                    routing_explanation: submission.decision.explanation,
+                })
+            }
+            Request::SetThinkingPreference(request) => {
+                self.core()?
+                    .set_thinking_preference(
+                        parse_conversation_id(&request.conversation_id)?,
+                        request.preference.into(),
+                    )
+                    .await?;
+                Response::Unit(())
+            }
+            Request::SetContextBudget(request) => {
+                self.core()?
+                    .set_context_budget(
+                        parse_conversation_id(&request.conversation_id)?,
+                        request.preference.into(),
+                    )
+                    .await?;
+                Response::Unit(())
+            }
+            Request::SteerRun(request) => {
+                self.core()?
+                    .steer_conversation(
+                        parse_conversation_id(&request.conversation_id)?,
+                        parse_run_id(&request.run_id)?,
+                        &request.text,
+                    )
+                    .await?;
+                Response::Unit(())
+            }
+            Request::RespondToApproval(request) => {
+                self.core()?
+                    .respond_to_approval_id(
+                        parse_approval_id(&request.approval_id)?,
+                        request.response.into(),
+                    )
+                    .await?;
+                Response::Unit(())
+            }
+            Request::InterruptRun(request) => {
+                self.core()?
+                    .interrupt_conversation(
+                        parse_conversation_id(&request.conversation_id)?,
+                        parse_run_id(&request.run_id)?,
+                    )
+                    .await?;
+                Response::Unit(())
+            }
+            Request::ArchiveConversation(request) => {
+                self.core()?
+                    .archive(parse_conversation_id(&request.conversation_id)?)
+                    .await?;
+                Response::Unit(())
+            }
+            Request::ListArchivedConversations(request) => Response::ArchivedConversationPage(
+                self.core()?
+                    .list_archived_conversations(request.cursor, request.limit)
+                    .await?
+                    .into(),
+            ),
+            Request::RestoreConversation(request) => {
+                let worktree = self
+                    .core()?
+                    .restore(parse_conversation_id(&request.conversation_id)?)
+                    .await?;
+                Response::RestoredConversation(RestoredConversation {
+                    worktree: worktree.into(),
+                })
+            }
+            Request::RebuildWorktree(request) => Response::RestoredWorktree(
+                self.core()?
+                    .rebuild_worktree(parse_conversation_id(&request.conversation_id)?)
+                    .await?
+                    .into(),
+            ),
+            Request::InspectWorkspace(request) => Response::Inspector(
+                self.core()?
+                    .inspect_conversation(parse_conversation_id(&request.conversation_id)?)
+                    .await?
+                    .into(),
+            ),
+            Request::InspectProject(request) => {
+                let is_git = self
+                    .core()?
+                    .is_git_project(std::path::Path::new(&request.path))
+                    .await?;
+                Response::ProjectPath(ProjectPathSnapshot { is_git })
+            }
+            Request::ListRunAudits(request) => Response::RunAuditPage(
+                self.core()?
+                    .load_run_audits(
+                        parse_conversation_id(&request.conversation_id)?,
+                        request.cursor,
+                        request.limit,
+                    )
+                    .await?
+                    .into(),
+            ),
+            Request::LoadRunAudit(request) => Response::RunAuditDetail(
+                self.core()?
+                    .load_run_audit(
+                        parse_conversation_id(&request.conversation_id)?,
+                        parse_run_id(&request.run_id)?,
+                    )
+                    .await?
+                    .into(),
+            ),
+            Request::InstallPlugin(request) => {
+                Response::Plugin(self.plugins()?.install(request.source.into()).await?.into())
+            }
+            Request::ListPlugins => Response::Plugins(
+                self.plugins()?
+                    .list()
+                    .await
+                    .into_iter()
+                    .map(Into::into)
+                    .collect(),
+            ),
+            Request::PluginRequest(request) => Response::PluginActionResult(
+                self.plugins()?
+                    .run_action_with_progress(request.into(), progress)
+                    .await?
+                    .into(),
+            ),
+            Request::SavePluginSettings(request) => Response::PluginActionResult(
+                self.plugins()?
+                    .save_settings(&request.plugin, &request.values)
+                    .await?
+                    .into(),
+            ),
+            Request::StopPlugin(request) => {
+                Response::Plugin(self.plugins()?.stop(&request.plugin).await?.into())
+            }
+            Request::StartPlugin(request) => {
+                Response::Plugin(self.plugins()?.start(&request.plugin).await?.into())
+            }
+            Request::ReadPluginLog(request) => {
+                Response::PluginLog(self.plugins()?.read_log(&request.plugin)?.into())
+            }
+            Request::LoadExecutionSettings => {
+                let products = self.execution_products().await;
+                Response::ExecutionSettings(self.execution()?.load_settings(&products)?.into())
+            }
+            Request::SaveExecutionSettings(request) => {
+                let products = self.execution_products().await;
+                Response::ExecutionSettings(
+                    self.execution()?
+                        .save_settings(&products, &request.into())
+                        .await?
+                        .into(),
+                )
+            }
+            Request::InstallExecutionProvider(request) => Response::ExecutionProvider(
+                self.execution()?
+                    .install_provider(request.source.into())
+                    .await?
+                    .into(),
+            ),
+            Request::CheckExecutionProvider(request) => {
+                self.execution()?.check_provider(&request.provider).await?;
+                Response::Unit(())
+            }
+            Request::SetExecutionProviderKey(request) => {
+                self.execution()?
+                    .set_provider_key(&request.provider, &request.key)
+                    .await?;
+                Response::Unit(())
+            }
+        })
+    }
+
+    /// The products whose jobs the Settings screen lists: Prompting Time's own, then each installed
+    /// plugin whose manifest declares an `execution` block. Without plugins, only Prompting Time's.
+    async fn execution_products(&self) -> Vec<ExecutionProduct> {
+        let manifests = match self.plugins() {
+            Ok(plugins) => plugins
+                .list()
+                .await
+                .into_iter()
+                .map(|plugin| plugin.manifest)
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        prompting_time_core::execution::products(&manifests)
+    }
+}
+
+pub(crate) fn parse_conversation_id(value: &str) -> Result<ConversationId, CommandError> {
+    parse_uuid(value, "conversation").map(Into::into)
+}
+
+fn parse_run_id(value: &str) -> Result<RunId, CommandError> {
+    parse_uuid(value, "run").map(Into::into)
+}
+
+fn parse_approval_id(value: &str) -> Result<ApprovalId, CommandError> {
+    parse_uuid(value, "approval").map(Into::into)
+}
+
+fn parse_timeline_event_id(value: &str) -> Result<TimelineEventId, CommandError> {
+    parse_uuid(value, "timeline event").map(Into::into)
+}
+
+fn parse_uuid(value: &str, entity: &str) -> Result<Uuid, CommandError> {
+    Uuid::parse_str(value).map_err(|_| CommandError {
+        code: "invalid-request",
+        message: format!("The {entity} identifier is invalid."),
+        action: None,
+    })
+}

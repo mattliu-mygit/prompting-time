@@ -10,14 +10,11 @@
 //! token; another page could load them, but only as its own code. An SVG image, which a frame can
 //! also open as a document, runs no script.
 
-use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex, PoisonError};
-
-use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
+use percent_encoding::percent_decode_str;
+use prompting_time_api::plugin_pages::has_token;
+pub use prompting_time_api::plugin_pages::{SCHEME, page_url};
 use prompting_time_core::plugins::{PageFileError, PluginHost};
 use tauri::http::{Method, Request, Response, StatusCode, header};
-
-pub const SCHEME: &str = "pt-plugin";
 
 /// What a plugin's page may load: its own files, styles it sets inline, and images and fonts as
 /// data URLs. It may fetch nothing, so the page reaches no network, and submits no forms. The frame's
@@ -28,53 +25,6 @@ pub const PAGE_CSP: &str = "default-src 'none'; script-src pt-plugin:; style-src
 /// script as an HTML document does, so it runs none and loads only inline styles and data URLs.
 const SVG_CSP: &str =
     "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
-
-/// Characters a file name cannot hold as they are in a URL path segment.
-const SEGMENT: &AsciiSet = &CONTROLS
-    .add(b' ')
-    .add(b'"')
-    .add(b'#')
-    .add(b'%')
-    .add(b'/')
-    .add(b'<')
-    .add(b'>')
-    .add(b'?')
-    .add(b'`')
-    .add(b'{')
-    .add(b'}');
-
-/// The query parameter that carries a page's token.
-const TOKEN_PARAMETER: &str = "pt";
-
-/// Each plugin's token, made the first time PT gives the window its page URL, for as long as PT runs.
-static TOKENS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
-
-/// The URL of a plugin's page entry, such as `pt-plugin://whooper/index.html?pt=<token>`.
-pub fn page_url(plugin: &str, entry_file_name: &str) -> String {
-    let token = TOKENS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .entry(plugin.to_owned())
-        .or_insert_with(|| uuid::Uuid::new_v4().simple().to_string())
-        .clone();
-    format!(
-        "{SCHEME}://{plugin}/{}?{TOKEN_PARAMETER}={token}",
-        utf8_percent_encode(entry_file_name, SEGMENT)
-    )
-}
-
-/// Whether `query` holds the token of `plugin`'s page.
-fn has_token(plugin: &str, query: Option<&str>) -> bool {
-    let tokens = TOKENS.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(token) = tokens.get(plugin) else {
-        return false;
-    };
-    query.is_some_and(|query| {
-        query
-            .split('&')
-            .any(|pair| pair.split_once('=') == Some((TOKEN_PARAMETER, token.as_str())))
-    })
-}
 
 /// Answers one request from a plugin's page. Each answer allows the origin "null", the origin of a
 /// sandboxed frame, since the page's module scripts and fonts load as cross-origin requests.

@@ -1,79 +1,24 @@
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
-use prompting_time_core::app::{
-    AppError, ApprovalDetail as CoreApprovalDetail, ConversationOverview,
-    ConversationRequest as CoreConversationRequest, ConversationWorkspace,
-    InspectorSnapshot as CoreInspectorSnapshot, RestoredWorktree as CoreRestoredWorktree,
-    SubmitRequest as CoreSubmitRequest, TimelineSnapshot as CoreTimelineSnapshot,
-};
-use prompting_time_core::domain::{
-    ApprovalId, ApprovalRequestDetails as CoreApprovalRequestDetails,
-    ApprovalStatus as CoreApprovalStatus, ConversationId, FileChangeKind as CoreFileChangeKind,
-    MessageRole as CoreMessageRole, RequestedFileSystemAccess as CoreFileSystemAccess,
-    RequestedFileSystemPath as CoreFileSystemPath, RequestedSpecialPath as CoreSpecialPath,
-    RollupStatus as CoreRollupStatus, RunId, RunStatus as CoreRunStatus, TimelineEventId,
-    TimelineEventKind as CoreTimelineEventKind,
-};
-use prompting_time_core::execution::{
-    ExecutionError, ExecutionProduct, ExecutionSettings as CoreExecutionSettings,
-    ExecutionSettingsChange as CoreExecutionSettingsChange, ProviderEntry as CoreProviderEntry,
-    SettingChange as CoreSettingChange,
-};
-use prompting_time_core::handoff::HandoffError;
-use prompting_time_core::plugins::{
-    ACTION_OUTPUT_LIMIT, ActionOutput as CoreActionOutput, ActionRequest as CoreActionRequest,
-    PluginError, PluginLog as CorePluginLog, PluginProcess as CorePluginProcess,
-    PluginSnapshot as CorePluginSnapshot, PluginSource as CorePluginSource,
-};
-use prompting_time_core::providers::{
-    ApprovalResponse as CoreApprovalResponse, ProviderId as CoreProviderId,
-};
-use prompting_time_core::router::{
-    ProviderCapability as CoreProviderCapability, ProviderEvaluation as CoreProviderEvaluation,
-    ProviderRank as CoreProviderRank, ProviderUnavailability as CoreProviderUnavailability,
-    RoutingBlocker as CoreRoutingBlocker, RoutingCriterion as CoreRoutingCriterion, RoutingError,
-    RoutingProfile as CoreRoutingProfile, RoutingReason as CoreRoutingReason,
-    TaskKind as CoreTaskKind,
-};
-use prompting_time_core::runtime::RuntimeError;
-use prompting_time_core::store::{
-    ArchivedConversation as CoreArchivedConversation, EventDetail as CoreEventDetail, Page,
-    StoreError, TimelinePresentation as CoreTimelinePresentation, TimelineRecord,
-};
-use prompting_time_core::workspace::{
-    CleanupEligibility as CoreCleanupEligibility, WorkspaceBlocker as CoreWorkspaceBlocker,
-    WorkspaceChangeKind as CoreWorkspaceChangeKind, WorkspaceError,
-    WorkspaceMode as CoreWorkspaceMode, WorkspaceSnapshot as CoreWorkspaceSnapshot,
-};
-use serde::{Deserialize, Serialize};
-use specta::Type;
+pub use prompting_time_api::*;
+use prompting_time_core::plugins::ACTION_OUTPUT_LIMIT;
 use tauri::State;
 use tauri::ipc::Channel;
-use uuid::Uuid;
 
 use crate::menu_bar::MenuBar;
-use crate::state::{AppState, ProviderDiagnostic as StateProviderDiagnostic, StateError};
-
-mod conversions;
-mod dto;
-
-pub use dto::*;
+use crate::state::AppState;
 
 pub const APP_EVENT_NAME: &str = "prompting-time://app-event";
 
 #[tauri::command]
 #[specta::specta]
 pub async fn bootstrap(state: State<'_, Arc<AppState>>) -> Result<BootstrapSnapshot, CommandError> {
-    Ok(BootstrapSnapshot {
-        providers: state.providers().iter().map(Into::into).collect(),
-        startup_diagnostic: state.startup_diagnostic().map(|diagnostic| CommandError {
-            code: diagnostic.code,
-            message: diagnostic.message.clone(),
-            action: diagnostic.action.clone(),
-        }),
-    })
+    state
+        .handler()
+        .handle(Request::Bootstrap, &|_| {})
+        .await?
+        .try_into()
 }
 
 #[tauri::command]
@@ -82,11 +27,11 @@ pub async fn list_conversations(
     state: State<'_, Arc<AppState>>,
     request: ListConversationsRequest,
 ) -> Result<ConversationPage, CommandError> {
-    let page = state
-        .service()?
-        .list_conversation_overviews(request.cursor, request.limit)
-        .await?;
-    Ok(page.into())
+    state
+        .handler()
+        .handle(Request::ListConversations(request), &|_| {})
+        .await?
+        .try_into()
 }
 
 #[tauri::command]
@@ -95,15 +40,11 @@ pub async fn list_child_conversations(
     state: State<'_, Arc<AppState>>,
     request: ListChildConversationsRequest,
 ) -> Result<ConversationPage, CommandError> {
-    Ok(state
-        .service()?
-        .list_child_conversation_overviews(
-            parse_conversation_id(&request.parent_id)?,
-            request.cursor,
-            request.limit,
-        )
+    state
+        .handler()
+        .handle(Request::ListChildConversations(request), &|_| {})
         .await?
-        .into())
+        .try_into()
 }
 
 #[tauri::command]
@@ -112,11 +53,11 @@ pub async fn load_conversation(
     state: State<'_, Arc<AppState>>,
     request: LoadConversationRequest,
 ) -> Result<ConversationSummary, CommandError> {
-    Ok(state
-        .service()?
-        .load_conversation_overview(parse_conversation_id(&request.conversation_id)?)
+    state
+        .handler()
+        .handle(Request::LoadConversation(request), &|_| {})
         .await?
-        .into())
+        .try_into()
 }
 
 #[tauri::command]
@@ -125,11 +66,11 @@ pub async fn load_conversation_path(
     state: State<'_, Arc<AppState>>,
     request: LoadConversationRequest,
 ) -> Result<ConversationPath, CommandError> {
-    Ok(state
-        .service()?
-        .load_conversation_path(parse_conversation_id(&request.conversation_id)?)
+    state
+        .handler()
+        .handle(Request::LoadConversationPath(request), &|_| {})
         .await?
-        .into())
+        .try_into()
 }
 
 #[tauri::command]
@@ -138,12 +79,11 @@ pub async fn load_timeline(
     state: State<'_, Arc<AppState>>,
     request: LoadTimelineRequest,
 ) -> Result<TimelinePage, CommandError> {
-    let conversation_id = parse_conversation_id(&request.conversation_id)?;
-    let page = state
-        .service()?
-        .load_timeline_snapshot(conversation_id, request.cursor, request.limit)
-        .await?;
-    Ok(page.into())
+    state
+        .handler()
+        .handle(Request::LoadTimeline(request), &|_| {})
+        .await?
+        .try_into()
 }
 
 #[tauri::command]
@@ -152,12 +92,11 @@ pub async fn load_diagnostics(
     state: State<'_, Arc<AppState>>,
     request: LoadTimelineRequest,
 ) -> Result<DiagnosticsPage, CommandError> {
-    let conversation_id = parse_conversation_id(&request.conversation_id)?;
-    Ok(state
-        .service()?
-        .load_diagnostics(conversation_id, request.cursor, request.limit)
+    state
+        .handler()
+        .handle(Request::LoadDiagnostics(request), &|_| {})
         .await?
-        .into())
+        .try_into()
 }
 
 #[tauri::command]
@@ -166,11 +105,11 @@ pub async fn load_event_detail(
     state: State<'_, Arc<AppState>>,
     request: LoadEventDetailRequest,
 ) -> Result<EventDetailSnapshot, CommandError> {
-    Ok(state
-        .service()?
-        .load_event_detail(parse_timeline_event_id(&request.event_id)?)
+    state
+        .handler()
+        .handle(Request::LoadEventDetail(request), &|_| {})
         .await?
-        .into())
+        .try_into()
 }
 
 #[tauri::command]
@@ -179,16 +118,11 @@ pub async fn load_approvals(
     state: State<'_, Arc<AppState>>,
     request: LoadApprovalsRequest,
 ) -> Result<ApprovalPage, CommandError> {
-    Ok(state
-        .service()?
-        .load_approvals(
-            parse_conversation_id(&request.conversation_id)?,
-            request.cursor,
-            matches!(request.kind, ApprovalListKind::Pending),
-            request.limit,
-        )
+    state
+        .handler()
+        .handle(Request::LoadApprovals(request), &|_| {})
         .await?
-        .into())
+        .try_into()
 }
 
 #[tauri::command]
@@ -197,12 +131,11 @@ pub async fn load_approval_detail(
     state: State<'_, Arc<AppState>>,
     request: LoadApprovalDetailRequest,
 ) -> Result<ApprovalDetailSnapshot, CommandError> {
-    Ok(ApprovalDetailSnapshot::from_core(
-        state
-            .service()?
-            .load_approval_detail(parse_approval_id(&request.approval_id)?)
-            .await?,
-    ))
+    state
+        .handler()
+        .handle(Request::LoadApprovalDetail(request), &|_| {})
+        .await?
+        .try_into()
 }
 
 #[tauri::command]
@@ -211,15 +144,11 @@ pub async fn load_approval_questions(
     state: State<'_, Arc<AppState>>,
     request: LoadApprovalQuestionsRequest,
 ) -> Result<ApprovalQuestionPage, CommandError> {
-    Ok(state
-        .service()?
-        .load_approval_questions(
-            parse_approval_id(&request.approval_id)?,
-            request.cursor,
-            request.limit,
-        )
+    state
+        .handler()
+        .handle(Request::LoadApprovalQuestions(request), &|_| {})
         .await?
-        .into())
+        .try_into()
 }
 
 #[tauri::command]
@@ -228,11 +157,11 @@ pub async fn create_conversation(
     state: State<'_, Arc<AppState>>,
     request: CreateConversationRequest,
 ) -> Result<ConversationSummary, CommandError> {
-    let conversation = state
-        .service()?
-        .create_conversation_overview(request.into())
-        .await?;
-    Ok(conversation.into())
+    state
+        .handler()
+        .handle(Request::CreateConversation(request), &|_| {})
+        .await?
+        .try_into()
 }
 
 #[tauri::command]
@@ -241,27 +170,11 @@ pub async fn submit_message(
     state: State<'_, Arc<AppState>>,
     request: SubmitMessageRequest,
 ) -> Result<SubmissionSnapshot, CommandError> {
-    let conversation_id = parse_conversation_id(&request.conversation_id)?;
-    let submission = state
-        .service()?
-        .submit(CoreSubmitRequest {
-            context_budget: request.context_budget.map(Into::into),
-            thinking: request.thinking.map(Into::into),
-            command_id: request.command_id,
-            conversation_id,
-            content: request.text,
-            provider_override: request.provider_override.map(Into::into),
-        })
-        .await?;
-    let snapshot = SubmissionSnapshot {
-        thinking_decision: submission.thinking_decision.into(),
-        run_id: submission.handle.run_id().to_string(),
-        status: submission.handle.status().into(),
-        provider: submission.decision.provider.into(),
-        duplicate: submission.duplicate,
-        routing_explanation: submission.decision.explanation,
-    };
-    Ok(snapshot)
+    state
+        .handler()
+        .handle(Request::SubmitMessage(request), &|_| {})
+        .await?
+        .try_into()
 }
 
 #[tauri::command]
@@ -271,13 +184,10 @@ pub async fn set_thinking_preference(
     request: SetThinkingPreferenceRequest,
 ) -> Result<(), CommandError> {
     state
-        .service()?
-        .set_thinking_preference(
-            parse_conversation_id(&request.conversation_id)?,
-            request.preference.into(),
-        )
-        .await?;
-    Ok(())
+        .handler()
+        .handle(Request::SetThinkingPreference(request), &|_| {})
+        .await?
+        .try_into()
 }
 
 #[tauri::command]
@@ -287,13 +197,10 @@ pub async fn set_context_budget(
     request: SetContextBudgetRequest,
 ) -> Result<(), CommandError> {
     state
-        .service()?
-        .set_context_budget(
-            parse_conversation_id(&request.conversation_id)?,
-            request.preference.into(),
-        )
-        .await?;
-    Ok(())
+        .handler()
+        .handle(Request::SetContextBudget(request), &|_| {})
+        .await?
+        .try_into()
 }
 
 #[tauri::command]
@@ -303,14 +210,10 @@ pub async fn steer_run(
     request: SteerRunRequest,
 ) -> Result<(), CommandError> {
     state
-        .service()?
-        .steer_conversation(
-            parse_conversation_id(&request.conversation_id)?,
-            parse_run_id(&request.run_id)?,
-            &request.text,
-        )
-        .await?;
-    Ok(())
+        .handler()
+        .handle(Request::SteerRun(request), &|_| {})
+        .await?
+        .try_into()
 }
 
 #[tauri::command]
@@ -320,13 +223,10 @@ pub async fn respond_to_approval(
     request: RespondToApprovalRequest,
 ) -> Result<(), CommandError> {
     state
-        .service()?
-        .respond_to_approval_id(
-            parse_approval_id(&request.approval_id)?,
-            request.response.into(),
-        )
-        .await?;
-    Ok(())
+        .handler()
+        .handle(Request::RespondToApproval(request), &|_| {})
+        .await?
+        .try_into()
 }
 
 #[tauri::command]
@@ -336,13 +236,10 @@ pub async fn interrupt_run(
     request: InterruptRunRequest,
 ) -> Result<(), CommandError> {
     state
-        .service()?
-        .interrupt_conversation(
-            parse_conversation_id(&request.conversation_id)?,
-            parse_run_id(&request.run_id)?,
-        )
-        .await?;
-    Ok(())
+        .handler()
+        .handle(Request::InterruptRun(request), &|_| {})
+        .await?
+        .try_into()
 }
 
 #[tauri::command]
@@ -352,10 +249,10 @@ pub async fn archive_conversation(
     request: ArchiveConversationRequest,
 ) -> Result<(), CommandError> {
     state
-        .service()?
-        .archive(parse_conversation_id(&request.conversation_id)?)
-        .await?;
-    Ok(())
+        .handler()
+        .handle(Request::ArchiveConversation(request), &|_| {})
+        .await?
+        .try_into()
 }
 
 /// Archived chats, most recently archived first, for the sidebar's Archived list.
@@ -365,11 +262,11 @@ pub async fn list_archived_conversations(
     state: State<'_, Arc<AppState>>,
     request: ListConversationsRequest,
 ) -> Result<ArchivedConversationPage, CommandError> {
-    Ok(state
-        .service()?
-        .list_archived_conversations(request.cursor, request.limit)
+    state
+        .handler()
+        .handle(Request::ListArchivedConversations(request), &|_| {})
         .await?
-        .into())
+        .try_into()
 }
 
 /// Puts an archived chat back in the sidebar, rebuilding its worktree if it was removed meanwhile,
@@ -380,13 +277,11 @@ pub async fn restore_conversation(
     state: State<'_, Arc<AppState>>,
     request: RestoreConversationRequest,
 ) -> Result<RestoredConversation, CommandError> {
-    let worktree = state
-        .service()?
-        .restore(parse_conversation_id(&request.conversation_id)?)
-        .await?;
-    Ok(RestoredConversation {
-        worktree: worktree.into(),
-    })
+    state
+        .handler()
+        .handle(Request::RestoreConversation(request), &|_| {})
+        .await?
+        .try_into()
 }
 
 /// Tries again to rebuild the worktree of a restored chat that is read-only because its rebuild
@@ -397,11 +292,11 @@ pub async fn rebuild_worktree(
     state: State<'_, Arc<AppState>>,
     request: RebuildWorktreeRequest,
 ) -> Result<RestoredWorktree, CommandError> {
-    Ok(state
-        .service()?
-        .rebuild_worktree(parse_conversation_id(&request.conversation_id)?)
+    state
+        .handler()
+        .handle(Request::RebuildWorktree(request), &|_| {})
         .await?
-        .into())
+        .try_into()
 }
 
 #[tauri::command]
@@ -410,11 +305,11 @@ pub async fn inspect_workspace(
     state: State<'_, Arc<AppState>>,
     request: InspectWorkspaceRequest,
 ) -> Result<InspectorSnapshot, CommandError> {
-    let snapshot = state
-        .service()?
-        .inspect_conversation(parse_conversation_id(&request.conversation_id)?)
-        .await?;
-    Ok(snapshot.into())
+    state
+        .handler()
+        .handle(Request::InspectWorkspace(request), &|_| {})
+        .await?
+        .try_into()
 }
 
 #[tauri::command]
@@ -423,11 +318,11 @@ pub async fn inspect_project(
     state: State<'_, Arc<AppState>>,
     request: InspectProjectRequest,
 ) -> Result<ProjectPathSnapshot, CommandError> {
-    let is_git = state
-        .service()?
-        .is_git_project(std::path::Path::new(&request.path))
-        .await?;
-    Ok(ProjectPathSnapshot { is_git })
+    state
+        .handler()
+        .handle(Request::InspectProject(request), &|_| {})
+        .await?
+        .try_into()
 }
 
 #[tauri::command]
@@ -436,15 +331,11 @@ pub async fn list_run_audits(
     state: State<'_, Arc<AppState>>,
     request: ListRunAuditsRequest,
 ) -> Result<RunAuditPage, CommandError> {
-    Ok(state
-        .service()?
-        .load_run_audits(
-            parse_conversation_id(&request.conversation_id)?,
-            request.cursor,
-            request.limit,
-        )
+    state
+        .handler()
+        .handle(Request::ListRunAudits(request), &|_| {})
         .await?
-        .into())
+        .try_into()
 }
 
 #[tauri::command]
@@ -453,14 +344,11 @@ pub async fn load_run_audit(
     state: State<'_, Arc<AppState>>,
     request: LoadRunAuditRequest,
 ) -> Result<RunAuditDetailSnapshot, CommandError> {
-    Ok(state
-        .service()?
-        .load_run_audit(
-            parse_conversation_id(&request.conversation_id)?,
-            parse_run_id(&request.run_id)?,
-        )
+    state
+        .handler()
+        .handle(Request::LoadRunAudit(request), &|_| {})
         .await?
-        .into())
+        .try_into()
 }
 
 /// Installs a plugin in place of any plugin of the same name and starts it as Prompting Time does
@@ -471,11 +359,11 @@ pub async fn install_plugin(
     state: State<'_, Arc<AppState>>,
     request: InstallPluginRequest,
 ) -> Result<PluginSnapshot, CommandError> {
-    Ok(state
-        .plugins()?
-        .install(request.source.into())
+    state
+        .handler()
+        .handle(Request::InstallPlugin(request), &|_| {})
         .await?
-        .into())
+        .try_into()
 }
 
 #[tauri::command]
@@ -483,13 +371,11 @@ pub async fn install_plugin(
 pub async fn list_plugins(
     state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<PluginSnapshot>, CommandError> {
-    Ok(state
-        .plugins()?
-        .list()
-        .await
-        .into_iter()
-        .map(Into::into)
-        .collect())
+    state
+        .handler()
+        .handle(Request::ListPlugins, &|_| {})
+        .await?
+        .try_into()
 }
 
 /// Runs one of a plugin's actions to its end. A failure the plugin reports, such as a refused
@@ -507,11 +393,11 @@ pub async fn plugin_request(
         // A window that went away no longer needs the step.
         let _ = progress.send(line);
     };
-    Ok(state
-        .plugins()?
-        .run_action_with_progress(request.into(), &report)
+    state
+        .handler()
+        .handle(Request::PluginRequest(request), &report)
         .await?
-        .into())
+        .try_into()
 }
 
 /// Opens an image or PDF in the plugin's state folder in the Mac's default app for it, such as
@@ -523,6 +409,7 @@ pub async fn open_plugin_file(
     request: OpenPluginFileRequest,
 ) -> Result<(), CommandError> {
     let file = state
+        .handler()
         .plugins()?
         .file_to_open(&request.plugin, &request.path)?;
     tauri_plugin_opener::open_path(&file, None::<&str>).map_err(|error| CommandError {
@@ -540,11 +427,11 @@ pub async fn save_plugin_settings(
     state: State<'_, Arc<AppState>>,
     request: SavePluginSettingsRequest,
 ) -> Result<PluginActionResult, CommandError> {
-    Ok(state
-        .plugins()?
-        .save_settings(&request.plugin, &request.values)
+    state
+        .handler()
+        .handle(Request::SavePluginSettings(request), &|_| {})
         .await?
-        .into())
+        .try_into()
 }
 
 /// Stops the start command Prompting Time started for a plugin, which ends a review in progress;
@@ -556,7 +443,11 @@ pub async fn stop_plugin(
     state: State<'_, Arc<AppState>>,
     request: PluginNameRequest,
 ) -> Result<PluginSnapshot, CommandError> {
-    Ok(state.plugins()?.stop(&request.plugin).await?.into())
+    state
+        .handler()
+        .handle(Request::StopPlugin(request), &|_| {})
+        .await?
+        .try_into()
 }
 
 /// Starts a stopped or exited plugin as Prompting Time does when it opens: not while a needed
@@ -567,7 +458,11 @@ pub async fn start_plugin(
     state: State<'_, Arc<AppState>>,
     request: PluginNameRequest,
 ) -> Result<PluginSnapshot, CommandError> {
-    Ok(state.plugins()?.start(&request.plugin).await?.into())
+    state
+        .handler()
+        .handle(Request::StartPlugin(request), &|_| {})
+        .await?
+        .try_into()
 }
 
 /// The end of what a plugin's start command printed since Prompting Time last started it.
@@ -577,22 +472,11 @@ pub async fn read_plugin_log(
     state: State<'_, Arc<AppState>>,
     request: PluginNameRequest,
 ) -> Result<PluginLog, CommandError> {
-    Ok(state.plugins()?.read_log(&request.plugin)?.into())
-}
-
-/// The products whose jobs the Settings screen lists: Prompting Time's own, then each installed
-/// plugin whose manifest declares an `execution` block. Without plugins, only Prompting Time's.
-async fn execution_products(state: &AppState) -> Vec<ExecutionProduct> {
-    let manifests = match state.plugins() {
-        Ok(plugins) => plugins
-            .list()
-            .await
-            .into_iter()
-            .map(|plugin| plugin.manifest)
-            .collect(),
-        Err(_) => Vec::new(),
-    };
-    prompting_time_core::execution::products(&manifests)
+    state
+        .handler()
+        .handle(Request::ReadPluginLog(request), &|_| {})
+        .await?
+        .try_into()
 }
 
 /// Where agent work runs, as eevee's config and providers folder say now.
@@ -601,8 +485,11 @@ async fn execution_products(state: &AppState) -> Vec<ExecutionProduct> {
 pub async fn load_execution_settings(
     state: State<'_, Arc<AppState>>,
 ) -> Result<ExecutionSettings, CommandError> {
-    let products = execution_products(&state).await;
-    Ok(state.execution()?.load_settings(&products)?.into())
+    state
+        .handler()
+        .handle(Request::LoadExecutionSettings, &|_| {})
+        .await?
+        .try_into()
 }
 
 /// Makes every change or none, keeping the config's comments and the keys the screen doesn't
@@ -613,12 +500,11 @@ pub async fn save_execution_settings(
     state: State<'_, Arc<AppState>>,
     request: SaveExecutionSettingsRequest,
 ) -> Result<ExecutionSettings, CommandError> {
-    let products = execution_products(&state).await;
-    Ok(state
-        .execution()?
-        .save_settings(&products, &request.into())
+    state
+        .handler()
+        .handle(Request::SaveExecutionSettings(request), &|_| {})
         .await?
-        .into())
+        .try_into()
 }
 
 /// Installs a provider in place of any of the same name and names its command in the config.
@@ -629,11 +515,11 @@ pub async fn install_execution_provider(
     state: State<'_, Arc<AppState>>,
     request: InstallExecutionProviderRequest,
 ) -> Result<ExecutionProvider, CommandError> {
-    Ok(state
-        .execution()?
-        .install_provider(request.source.into())
+    state
+        .handler()
+        .handle(Request::InstallExecutionProvider(request), &|_| {})
         .await?
-        .into())
+        .try_into()
 }
 
 /// Runs the provider's `check`; its reason comes back as the error when it fails, and a provider
@@ -644,7 +530,11 @@ pub async fn check_execution_provider(
     state: State<'_, Arc<AppState>>,
     request: ExecutionProviderRequest,
 ) -> Result<(), CommandError> {
-    Ok(state.execution()?.check_provider(&request.provider).await?)
+    state
+        .handler()
+        .handle(Request::CheckExecutionProvider(request), &|_| {})
+        .await?
+        .try_into()
 }
 
 /// Sends the key once, on its stdin, to the `set-key` of the program jobs on the provider run.
@@ -655,10 +545,11 @@ pub async fn set_execution_provider_key(
     state: State<'_, Arc<AppState>>,
     request: SetExecutionProviderKeyRequest,
 ) -> Result<(), CommandError> {
-    Ok(state
-        .execution()?
-        .set_provider_key(&request.provider, &request.key)
-        .await?)
+    state
+        .handler()
+        .handle(Request::SetExecutionProviderKey(request), &|_| {})
+        .await?
+        .try_into()
 }
 
 /// Shows the background agents' status in the menu bar extra as the window's sidebar shows it, or
@@ -745,148 +636,13 @@ pub fn export_typescript(path: &Path) -> Result<(), BindingExportError> {
     Ok(())
 }
 
-fn parse_conversation_id(value: &str) -> Result<ConversationId, CommandError> {
-    parse_uuid(value, "conversation").map(Into::into)
-}
-
-fn parse_run_id(value: &str) -> Result<RunId, CommandError> {
-    parse_uuid(value, "run").map(Into::into)
-}
-
-fn parse_approval_id(value: &str) -> Result<ApprovalId, CommandError> {
-    parse_uuid(value, "approval").map(Into::into)
-}
-
-fn parse_timeline_event_id(value: &str) -> Result<TimelineEventId, CommandError> {
-    parse_uuid(value, "timeline event").map(Into::into)
-}
-
-fn parse_uuid(value: &str, entity: &str) -> Result<Uuid, CommandError> {
-    Uuid::parse_str(value).map_err(|_| CommandError {
-        code: "invalid-request",
-        message: format!("The {entity} identifier is invalid."),
-        action: None,
-    })
-}
-
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use prompting_time_core::plugins::PluginSource as CorePluginSource;
+
     use super::*;
-
-    fn application_approval_detail(
-        approval: prompting_time_core::domain::Approval,
-    ) -> CoreApprovalDetail {
-        let question_count = approval
-            .input
-            .as_ref()
-            .map_or(0, |input| input.questions.len() as u32);
-        prompting_time_core::store::ApprovalDetailRecord {
-            id: approval.id,
-            status: approval.status,
-            response_pending: false,
-            agent_path: vec!["Root".to_owned()],
-            agent_path_truncated: false,
-            operation: approval.operation,
-            scope: approval.scope,
-            input: approval.input,
-            details: approval.details,
-            question_count,
-            truncated: false,
-        }
-        .into()
-    }
-
-    #[test]
-    fn invalid_identifiers_are_rejected_at_the_boundary() {
-        let error = parse_conversation_id("not-a-uuid").unwrap_err();
-
-        assert_eq!(error.code, "invalid-request");
-        assert_eq!(error.message, "The conversation identifier is invalid.");
-        assert_eq!(error.action, None);
-    }
-
-    #[test]
-    fn unified_conversation_controls_require_the_selected_conversation() {
-        assert!(
-            serde_json::from_value::<SteerRunRequest>(serde_json::json!({
-                "runId": "run", "text": "Continue"
-            }))
-            .is_err()
-        );
-        assert!(
-            serde_json::from_value::<InterruptRunRequest>(serde_json::json!({
-                "runId": "run"
-            }))
-            .is_err()
-        );
-        assert!(
-            serde_json::from_value::<SteerRunRequest>(serde_json::json!({
-                "conversationId": "selected", "runId": "run", "text": "Continue"
-            }))
-            .is_ok()
-        );
-        assert!(
-            serde_json::from_value::<InterruptRunRequest>(serde_json::json!({
-                "conversationId": "selected", "runId": "run"
-            }))
-            .is_ok()
-        );
-    }
-
-    #[tokio::test]
-    async fn unified_conversation_summary_exposes_shared_navigation_and_capabilities() {
-        use prompting_time_core::{
-            app::PromptingTime, router::Router, store::Store, workspace::WorkspaceManager,
-        };
-        let directory = tempfile::tempdir().unwrap();
-        let store = Store::open_in_memory().await.unwrap();
-        let app = PromptingTime::new(
-            store,
-            Router::default(),
-            WorkspaceManager::new(directory.path()),
-            vec![],
-        )
-        .unwrap();
-        let overview = app
-            .create_conversation_overview(CoreConversationRequest::projectless(
-                "Shared conversation",
-            ))
-            .await
-            .unwrap();
-        let id = overview.conversation.id.to_string();
-        let json = serde_json::to_value(ConversationSummary::from(overview)).unwrap();
-        assert_eq!(json["id"], id);
-        assert_eq!(
-            json["contextBudget"],
-            serde_json::json!({ "kind": "tokens", "tokens": 300000 })
-        );
-        assert!(
-            json.get("runContextBudget")
-                .is_some_and(serde_json::Value::is_null)
-        );
-        assert_eq!(
-            json["thinkingPreference"],
-            serde_json::json!({ "kind": "auto" })
-        );
-        assert!(
-            json.get("thinkingDecision")
-                .is_some_and(serde_json::Value::is_null)
-        );
-        assert!(
-            json.get("thinkingConfiguration")
-                .is_some_and(serde_json::Value::is_null)
-        );
-        assert!(json.get("parentId").is_some_and(serde_json::Value::is_null));
-        assert_eq!(json["hasChildren"], false);
-        assert!(json.get("summary").is_some_and(serde_json::Value::is_null));
-        assert!(json["capabilities"]["canSend"].is_boolean());
-        assert!(json["capabilities"]["canInterrupt"].is_boolean());
-        assert!(json["capabilities"]["canArchive"].is_boolean());
-        assert!(json["capabilities"]["canRoute"].is_boolean());
-        assert!(json.get("agents").is_none());
-        assert!(json.get("agentsTruncated").is_none());
-        app.shutdown().await.unwrap();
-    }
 
     #[test]
     fn unified_conversation_bindings_have_no_parallel_agent_navigation_surface() {
@@ -913,558 +669,6 @@ mod tests {
         assert!(generated.contains("setContextBudget"));
         assert!(generated.contains("export type ContextBudget"));
         assert!(generated.contains("activeCompaction: CompactionActivity | null"));
-    }
-
-    #[tokio::test]
-    async fn unified_conversation_child_path_keeps_bounded_ancestry_and_omits_native_identity() {
-        use prompting_time_core::{
-            app::PromptingTime,
-            router::Router,
-            store::{ProviderEventRecord, Store},
-            workspace::WorkspaceManager,
-        };
-        let directory = tempfile::tempdir().unwrap();
-        let store = Store::open_in_memory().await.unwrap();
-        let app = PromptingTime::new(
-            store.clone(),
-            Router::default(),
-            WorkspaceManager::new(directory.path()),
-            vec![],
-        )
-        .unwrap();
-        let conversation = app
-            .create_conversation(CoreConversationRequest::projectless("Canonical root"))
-            .await
-            .unwrap();
-        let (run, root) = store
-            .create_run(conversation.id, CoreProviderId::Codex)
-            .await
-            .unwrap();
-        store
-            .bind_native_session(run.id, "private-native-root")
-            .await
-            .unwrap();
-        store
-            .append_run_event(run.id, root.id, ProviderEventRecord::started())
-            .await
-            .unwrap();
-        let mut parent = conversation.id;
-        let mut native_parent = "private-native-root".to_owned();
-        for index in 0..66 {
-            let native_child = format!("private-native-child-{index}");
-            store
-                .append_run_event(
-                    run.id,
-                    root.id,
-                    ProviderEventRecord::child_agent(
-                        format!("spawn-{index}"),
-                        &native_parent,
-                        vec![native_child.clone()],
-                        vec![],
-                        "spawn",
-                        "running",
-                    ),
-                )
-                .await
-                .unwrap();
-            let page = app
-                .list_child_conversation_overviews(parent, None, 1)
-                .await
-                .unwrap();
-            assert_eq!(page.items.len(), 1);
-            let expected_parent = parent;
-            parent = page.items[0].conversation.id;
-            let child = serde_json::to_value(ConversationPage::from(page)).unwrap();
-            assert_eq!(child["items"][0]["parentId"], expected_parent.to_string());
-            assert_eq!(
-                child["items"][0]["capabilities"],
-                serde_json::json!({
-                    "canSend": false, "canInterrupt": false, "canArchive": false, "canRoute": false,
-                    "canRebuildWorktree": false,
-                    "unavailableReason": "This provider exposes recorded child activity, not an independently controllable chat."
-                })
-            );
-            assert!(!child.to_string().contains("private-native"));
-            native_parent = native_child;
-        }
-        let path = ConversationPath::from(app.load_conversation_path(parent).await.unwrap());
-        assert!(path.truncated);
-        assert_eq!(path.items.len(), 64);
-        assert_eq!(path.owner_conversation_id, conversation.id.to_string());
-        assert_eq!(path.items.last().unwrap().id, parent.to_string());
-        assert!(path.items[0].parent_id.is_some());
-        assert_ne!(path.items[0].id, conversation.id.to_string());
-        for pair in path.items.windows(2) {
-            assert_eq!(pair[1].parent_id.as_deref(), Some(pair[0].id.as_str()));
-            assert!(pair[0].has_children);
-        }
-        assert!(!path.items.last().unwrap().has_children);
-        let json = serde_json::to_value(path).unwrap();
-        assert_eq!(json["ownerConversationId"], conversation.id.to_string());
-        assert!(
-            json["items"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|item| item["title"].as_str().unwrap().len() <= 256)
-        );
-        assert!(!json.to_string().contains("private-native"));
-        app.shutdown().await.unwrap();
-    }
-
-    #[test]
-    fn unified_conversation_control_errors_are_specific_without_echoing_execution_ids() {
-        let conversation_id = ConversationId::new();
-        let run_id = RunId::new();
-        let unsupported =
-            CommandError::from(AppError::UnsupportedConversationControl { conversation_id });
-        assert_eq!(unsupported.code, "conversation-control-unavailable");
-        assert_eq!(
-            unsupported.message,
-            "This provider exposes recorded child activity, not an independently controllable chat."
-        );
-        assert_eq!(unsupported.action, None);
-        let mismatch = CommandError::from(AppError::RunConversationMismatch {
-            conversation_id,
-            run_id,
-        });
-        assert_eq!(mismatch.code, "invalid-request");
-        assert_eq!(
-            mismatch.message,
-            "The run does not belong to the selected conversation."
-        );
-        for error in [unsupported, mismatch] {
-            let json = serde_json::to_string(&error).unwrap();
-            assert!(!json.contains(&conversation_id.to_string()));
-            assert!(!json.contains(&run_id.to_string()));
-        }
-    }
-
-    #[test]
-    fn internal_paths_are_not_exposed_in_command_errors() {
-        let error = CommandError::from(AppError::Store(StoreError::CreateParent {
-            path: PathBuf::from("sensitive-storage-fixture"),
-            source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "private detail"),
-        }));
-        let encoded = serde_json::to_string(&error).unwrap();
-
-        assert_eq!(error.code, "storage-error");
-        assert!(!encoded.contains("sensitive-storage-fixture"));
-        assert!(!encoded.contains("private detail"));
-    }
-
-    #[test]
-    fn not_found_errors_never_echo_internal_provider_identifiers() {
-        let error = CommandError::from(AppError::Store(StoreError::NotFound {
-            entity: "approval",
-            id: "opaque-provider-request-secret".to_owned(),
-        }));
-        let encoded = serde_json::to_string(&error).unwrap();
-
-        assert_eq!(error.code, "not-found");
-        assert!(!encoded.contains("opaque-provider-request-secret"));
-    }
-
-    #[test]
-    fn bootstrap_distinguishes_availability_and_exposes_adapter_capabilities() {
-        let provider = ProviderInstallation::from(&StateProviderDiagnostic {
-            id: CoreProviderId::Codex,
-            installed: true,
-            available: true,
-            version: Some("fixture".to_owned()),
-            diagnostic: None,
-            action: None,
-            capabilities: [
-                CoreProviderCapability::Streaming,
-                CoreProviderCapability::Steering,
-            ]
-            .into(),
-        });
-
-        assert!(provider.available);
-        assert_eq!(
-            provider.capabilities,
-            [ProviderCapability::Streaming, ProviderCapability::Steering]
-        );
-    }
-
-    #[test]
-    fn ordinary_timeline_items_have_no_provider_native_fields() {
-        let json = serde_json::to_value(TimelineItem {
-            operation: None,
-            id: "event-1".to_owned(),
-            conversation_id: "conversation-1".to_owned(),
-            run_id: "run-1".to_owned(),
-            agent_id: "agent-1".to_owned(),
-            sequence: "1".to_owned(),
-            kind: TimelineItemKind::Progress,
-            presentation: TimelinePresentation::Normal,
-            role: None,
-            content: "Working".to_owned(),
-            content_bytes: "7".to_owned(),
-            truncated: false,
-            provider: ProviderId::Codex,
-        })
-        .unwrap();
-        let encoded = json.to_string().to_ascii_lowercase();
-
-        assert!(!encoded.contains("native"));
-        assert!(!encoded.contains("payload"));
-    }
-
-    #[tokio::test]
-    async fn diagnostic_projection_preserves_requested_conversation_and_canonical_ownership() {
-        use prompting_time_core::store::{NewConversation, ProviderEventRecord, Store};
-        let store = Store::open_in_memory().await.unwrap();
-        let mut owners = Vec::new();
-        for title in ["selected", "other"] {
-            let conversation = store
-                .create_conversation(NewConversation::projectless(title))
-                .await
-                .unwrap();
-            let (run, root) = store
-                .create_run(conversation.id, CoreProviderId::Codex)
-                .await
-                .unwrap();
-            store
-                .append_run_event(run.id, root.id, ProviderEventRecord::started())
-                .await
-                .unwrap();
-            let event = store
-                .append_run_event(
-                    run.id,
-                    root.id,
-                    ProviderEventRecord::unrecognized("notification/example"),
-                )
-                .await
-                .unwrap();
-            owners.push((conversation.id, run.id, root.id, event.id));
-        }
-        let (conversation_id, run_id, agent_id, event_id) = owners[0];
-        let request: LoadTimelineRequest = serde_json::from_value(serde_json::json!({
-            "conversationId": conversation_id.to_string(), "cursor": null, "limit": 30,
-        }))
-        .unwrap();
-        let parsed_id = parse_conversation_id(&request.conversation_id).unwrap();
-        let page: DiagnosticsPage = store
-            .load_diagnostics(parsed_id, request.cursor, request.limit)
-            .await
-            .unwrap()
-            .into();
-        assert_eq!(page.items.len(), 1);
-        let item = &page.items[0];
-        assert_eq!(item.conversation_id, conversation_id.to_string());
-        assert_eq!(item.run_id, run_id.to_string());
-        assert_eq!(item.agent_id, agent_id.to_string());
-        assert_eq!(item.id, event_id.to_string());
-        assert_eq!(item.presentation, TimelinePresentation::Telemetry);
-        let encoded = serde_json::to_value(page).unwrap();
-        assert_eq!(encoded["items"][0]["presentation"], "telemetry");
-        assert!(encoded.get("approvals").is_none());
-        assert!(encoded.get("workspace").is_none());
-        assert!(!encoded.to_string().contains("payload"));
-        assert!(!encoded.to_string().contains("native"));
-    }
-
-    #[test]
-    fn approval_boundary_replaces_provider_question_ids_with_canonical_ordinals() {
-        let mut approval = prompting_time_core::domain::Approval::new(
-            RunId::new(),
-            prompting_time_core::domain::AgentId::new(),
-            CoreProviderId::Codex,
-            "provider-native-request-secret",
-            "questions",
-            "user",
-        );
-        approval.input = Some(prompting_time_core::domain::UserInputRequest {
-            questions: vec![prompting_time_core::domain::UserInputQuestion {
-                id: "provider-native-question-secret".to_owned(),
-                header: "Choice".to_owned(),
-                question: "Choose".to_owned(),
-                options: None,
-                is_other: false,
-                is_secret: false,
-            }],
-            auto_resolution_ms: None,
-        });
-
-        let detail = ApprovalDetailSnapshot::from_core(application_approval_detail(approval));
-        let detail_json = serde_json::to_string(&detail).unwrap();
-
-        assert!(!detail_json.contains("provider-native"));
-        assert_eq!(
-            detail.input.unwrap().questions[0].id,
-            "question-1".to_owned()
-        );
-    }
-
-    #[test]
-    fn reasonless_codex_approval_snapshot_is_actionable_without_native_ids() {
-        let snapshot = ApprovalSnapshot::from(prompting_time_core::store::ApprovalSummary {
-            id: ApprovalId::new(),
-            run_id: RunId::new(),
-            agent_id: prompting_time_core::domain::AgentId::new(),
-            provider: CoreProviderId::Codex,
-            operation: "command execution".to_owned(),
-            scope: "command execution".to_owned(),
-            status: prompting_time_core::domain::ApprovalStatus::Pending,
-            response_pending: false,
-            agent_path: vec!["orchestrator".to_owned()],
-            agent_path_truncated: false,
-        });
-        let encoded = serde_json::to_string(&snapshot).unwrap();
-
-        assert_eq!(snapshot.status, ApprovalStatus::Pending);
-        assert_eq!(snapshot.scope, "command execution");
-        assert!(!encoded.contains("provider-native-item-secret"));
-        assert!(!encoded.to_ascii_lowercase().contains("native"));
-    }
-
-    #[test]
-    fn provider_run_audit_boundary_exposes_only_app_owned_ids_and_bounded_content() {
-        let snapshot = RunAuditDetailSnapshot {
-            thinking_decision: prompting_time_core::thinking::ThinkingDecision::provider_default()
-                .into(),
-            thinking_configuration: None,
-            id: RunId::new().to_string(),
-            provider: ProviderId::Claude,
-            status: RunStatus::Completed,
-            routing: None,
-            reason: Some(RoutingReason::ManualOverride),
-            routing_truncated: false,
-            handoff: Some("bounded canonical handoff".to_owned()),
-            handoff_truncated: false,
-        };
-        let encoded = serde_json::to_string(&snapshot).unwrap();
-
-        assert!(encoded.contains("bounded canonical handoff"));
-        assert!(!encoded.to_ascii_lowercase().contains("native"));
-        assert!(!encoded.contains("sessionId"));
-        assert!(!encoded.contains("providerRequestId"));
-    }
-
-    #[test]
-    fn oversized_approval_detail_returns_an_explicit_bounded_truncation() {
-        let mut approval = prompting_time_core::domain::Approval::new(
-            RunId::new(),
-            prompting_time_core::domain::AgentId::new(),
-            CoreProviderId::Codex,
-            "opaque-request",
-            "questions",
-            "user",
-        );
-        approval.input = Some(prompting_time_core::domain::UserInputRequest {
-            questions: vec![prompting_time_core::domain::UserInputQuestion {
-                id: "opaque-question".to_owned(),
-                header: "Large".to_owned(),
-                question: "🦀".repeat(100_000),
-                options: None,
-                is_other: false,
-                is_secret: false,
-            }],
-            auto_resolution_ms: None,
-        });
-
-        let detail = ApprovalDetailSnapshot::from_core(application_approval_detail(approval));
-        let encoded = serde_json::to_vec(&detail).unwrap();
-
-        assert!(detail.truncated);
-        assert!(encoded.len() <= 256 * 1024);
-        assert!(detail.input.is_none());
-    }
-
-    #[test]
-    fn context_budget_requests_round_trip_all_choices_and_legacy_omission() {
-        let legacy: SubmitMessageRequest = serde_json::from_value(serde_json::json!({
-            "conversationId": "fixture", "text": "hello", "providerOverride": null, "commandId": "command"
-        })).unwrap();
-        assert!(legacy.context_budget.is_none());
-        for preference in [
-            serde_json::json!({"kind": "providerDefault"}),
-            serde_json::json!({"kind": "tokens", "tokens": 200000}),
-            serde_json::json!({"kind": "tokens", "tokens": 300000}),
-            serde_json::json!({"kind": "tokens", "tokens": 400000}),
-            serde_json::json!({"kind": "tokens", "tokens": 500000}),
-        ] {
-            let request: SetContextBudgetRequest = serde_json::from_value(serde_json::json!({
-                "conversationId": "fixture", "preference": preference
-            }))
-            .unwrap();
-            let core: prompting_time_core::context_budget::ContextBudget =
-                request.preference.into();
-            assert_eq!(
-                serde_json::to_value(ContextBudget::from(core)).unwrap(),
-                preference
-            );
-            let submission: SubmitMessageRequest = serde_json::from_value(serde_json::json!({
-                "conversationId": "fixture", "text": "hello", "providerOverride": null,
-                "commandId": "command", "contextBudget": preference
-            }))
-            .unwrap();
-            assert_eq!(
-                serde_json::to_value(submission.context_budget.unwrap()).unwrap(),
-                preference
-            );
-        }
-    }
-
-    #[test]
-    fn timeline_page_preserves_unpaged_compaction_owner() {
-        let run_id = RunId::new();
-        let agent_id = prompting_time_core::domain::AgentId::new();
-        let snapshot = CoreTimelineSnapshot {
-            events: Page {
-                items: vec![],
-                next_cursor: None,
-            },
-            approvals: prompting_time_core::store::ApprovalPage {
-                items: vec![],
-                truncated: false,
-                next_cursor: None,
-            },
-            active_compaction: Some(
-                prompting_time_core::context_compaction::CompactionActivity {
-                    run_id,
-                    agent_id,
-                    provider: CoreProviderId::Claude,
-                },
-            ),
-        };
-        let json = serde_json::to_value(TimelinePage::from(snapshot.clone())).unwrap();
-        assert_eq!(
-            json["activeCompaction"],
-            serde_json::json!({
-                "runId": run_id.to_string(), "agentId": agent_id.to_string(), "provider": "claude"
-            })
-        );
-        let json = serde_json::to_value(TimelinePage::from(CoreTimelineSnapshot {
-            active_compaction: None,
-            ..snapshot
-        }))
-        .unwrap();
-        assert!(
-            json.get("activeCompaction")
-                .is_some_and(serde_json::Value::is_null)
-        );
-    }
-
-    #[test]
-    fn thinking_requests_preserve_manual_levels_and_legacy_omission() {
-        let legacy: SubmitMessageRequest = serde_json::from_value(serde_json::json!({
-            "conversationId": "fixture", "text": "hello", "providerOverride": null, "commandId": "command"
-        })).unwrap();
-        assert!(legacy.thinking.is_none());
-        for preference in [
-            serde_json::json!({"kind": "auto"}),
-            serde_json::json!({"kind": "providerDefault"}),
-            serde_json::json!({"kind": "manual", "level": "xhigh"}),
-        ] {
-            let request: SetThinkingPreferenceRequest = serde_json::from_value(serde_json::json!({
-                "conversationId": "fixture", "preference": preference
-            }))
-            .unwrap();
-            let core: prompting_time_core::thinking::ThinkingPreference = request.preference.into();
-            assert_eq!(
-                serde_json::to_value(ThinkingPreference::from(core)).unwrap(),
-                preference
-            );
-        }
-        let decision = prompting_time_core::thinking::ThinkingDecision::resolve(
-            prompting_time_core::thinking::ThinkingPreference::Manual {
-                level: "high".into(),
-            },
-            "fixture",
-        )
-        .unwrap();
-        let json = serde_json::to_value(ThinkingDecision::from(decision.clone())).unwrap();
-        assert_eq!(json["requestedEffort"], "high");
-        assert_eq!(json["reason"], decision.reason);
-        let configuration = prompting_time_core::thinking::ThinkingConfiguration {
-            model: "fixture-model".into(),
-            supported_efforts: vec!["high".into()],
-            configured_effort: None,
-        };
-        assert_eq!(
-            serde_json::to_value(ThinkingConfiguration::from(configuration)).unwrap(),
-            serde_json::json!({
-                "model": "fixture-model", "supportedEfforts": ["high"], "configuredEffort": null
-            })
-        );
-    }
-
-    #[test]
-    fn unavailable_execution_names_the_variable_at_fault() {
-        for variable in ["HOME", "EEVEE_CONFIG", "EEVEE_PROVIDERS_HOME"] {
-            let error = CommandError::from(StateError::ExecutionUnavailable { variable });
-            assert_eq!(error.code, "execution-unavailable");
-            assert_eq!(
-                error.message,
-                format!(
-                    "Prompting Time can't find eevee's config: {variable} isn't an absolute path."
-                )
-            );
-        }
-    }
-
-    #[test]
-    fn execution_errors_read_as_sentences_and_a_key_request_hides_its_key() {
-        let error = CommandError::from(ExecutionError::NoAnswer {
-            provider: "Fake Cloud".to_owned(),
-            step: "check",
-            limit: prompting_time_core::execution::CHECK_LIMIT,
-        });
-        assert_eq!(error.code, "execution-no-answer");
-        assert_eq!(
-            error.message,
-            "Fake Cloud didn't answer check within 60 seconds."
-        );
-        let error = CommandError::from(ExecutionError::Failed {
-            provider: "Fake Cloud".to_owned(),
-            command: "set-key",
-            reason: "the key ••• was refused".to_owned(),
-        });
-        assert_eq!(error.code, "execution-provider-failed");
-        assert_eq!(
-            error.message,
-            "Fake Cloud's set-key failed: the key ••• was refused."
-        );
-
-        let request: SetExecutionProviderKeyRequest = serde_json::from_value(serde_json::json!({
-            "provider": "fake", "key": "secret-789"
-        }))
-        .unwrap();
-        assert_eq!(request.key, "secret-789");
-        assert!(!format!("{request:?}").contains("secret-789"));
-
-        let change: SaveExecutionSettingsRequest = serde_json::from_value(serde_json::json!({
-            "changes": [
-                { "kind": "default", "provider": null },
-                { "kind": "job", "section": "golem", "job": "draft_calls", "provider": "fake" },
-                { "kind": "productDefault", "section": "golem", "provider": "local" },
-                { "kind": "setting", "section": "golem", "key": "tools_image", "value": "registry.example/t:1" },
-            ]
-        }))
-        .unwrap();
-        assert_eq!(
-            CoreExecutionSettingsChange::from(change).changes,
-            [
-                CoreSettingChange::Default(None),
-                CoreSettingChange::Job {
-                    section: "golem".to_owned(),
-                    job: "draft_calls".to_owned(),
-                    provider: Some("fake".to_owned()),
-                },
-                CoreSettingChange::ProductDefault {
-                    section: "golem".to_owned(),
-                    provider: Some("local".to_owned()),
-                },
-                CoreSettingChange::Setting {
-                    section: "golem".to_owned(),
-                    key: "tools_image".to_owned(),
-                    value: Some("registry.example/t:1".to_owned()),
-                },
-            ]
-        );
     }
 
     /// The execution commands list Prompting Time's chats and the jobs an installed plugin's
@@ -1620,33 +824,5 @@ mod tests {
         let expected = std::fs::read_to_string(expected_path).unwrap();
         let actual = std::fs::read_to_string(generated).unwrap();
         assert_eq!(actual, expected, "regenerate src/bridge/types.ts from Rust");
-    }
-
-    #[test]
-    fn operation_dto_preserves_empty_output_and_excludes_private_identity() {
-        use prompting_time_core::tool_operation::{
-            ToolOperation, ToolOperationDetail, ToolOperationStatus,
-        };
-        let mut operation = ToolOperation::new("Run fixture", ToolOperationStatus::Succeeded);
-        operation.output = Some(String::new());
-        operation.context = Some("invented workspace".into());
-        let summary = ToolOperationSummary::from(operation.summary(2));
-        let detail = ToolOperationDetailSnapshot::from(ToolOperationDetail {
-            operation,
-            revision: 2,
-        });
-        let summary_json = serde_json::to_value(summary).unwrap();
-        let detail_json = serde_json::to_value(detail).unwrap();
-        assert_eq!(summary_json["hasDetails"], true);
-        assert_eq!(summary_json["detailRevision"], "2");
-        assert!(summary_json.get("output").is_none());
-        assert_eq!(detail_json["output"], "");
-        assert!(detail_json["error"].is_null());
-        assert_eq!(detail_json["truncated"], false);
-        for json in [summary_json, detail_json] {
-            let encoded = json.to_string();
-            assert!(!encoded.contains("native"));
-            assert!(!encoded.contains("session"));
-        }
     }
 }
