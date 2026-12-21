@@ -130,14 +130,16 @@ const QUIET: &str = "#!/bin/sh\nexit 0\n";
 /// A stand-in provider that speaks eevee's contract as `<program> serve`, as eevee's fake
 /// provider does: it answers `initialize` with contract version 1, then runs `on_check`, shell
 /// with the request's id in `$id`, for each `check`. `log`, when given, gets its arguments, one
-/// per line, then each `initialize` request as it came.
+/// per line, then each `initialize` request as it came. It reads each request's id with the shell's
+/// own expansions, so answering `initialize` starts no process a loaded machine is slow to start.
 fn contract_provider(log: Option<&Path>, on_check: &str) -> String {
     let log = log.map_or_else(|| "/dev/null".to_owned(), |log| log.display().to_string());
     format!(
         r#"#!/bin/sh
 printf '%s\n' "$@" > '{log}'
 while IFS= read -r line; do
-  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  id=${{line##*'"id":'}}
+  id=${{id%%[!0-9]*}}
   case "$line" in
     *'"method":"initialize"'*)
       printf '%s\n' "$line" >> '{log}'
@@ -396,10 +398,12 @@ async fn check_stops_a_provider_that_doesnt_answer_within_60_seconds() {
     assert_eq!(CHECK_LIMIT, Duration::from_secs(60));
     let fixture = Fixture::new();
     let pid_file = fixture.path("sleeper.pid");
-    // It stops reading its stdin and never answers `check`.
-    fixture.installed(&contract_provider(
-        None,
-        &format!("echo $$ > '{}'; exec sleep 600", pid_file.display()),
+    // It writes its pid before it answers `initialize`, so the pid is whole once Check returns,
+    // then stops reading its stdin and never answers `check`.
+    fixture.installed(&contract_provider(None, "exec sleep 600").replacen(
+        "#!/bin/sh\n",
+        &format!("#!/bin/sh\necho $$ > '{}'\n", pid_file.display()),
+        1,
     ));
     let execution = fixture.execution().with_check_limit(Duration::from_secs(1));
 
@@ -442,12 +446,12 @@ async fn check_stops_a_provider_that_doesnt_answer_within_60_seconds() {
     execution.load_settings(&products()).unwrap();
 }
 
-/// A stand-in provider that takes `initialize_delay` to answer `initialize`, then runs
+/// A stand-in provider that runs `on_initialize` before it answers `initialize`, then runs
 /// `on_check` for each `check`, as `contract_provider`'s does.
-fn slow_provider(initialize_delay: &str, on_check: &str) -> String {
+fn slow_provider(on_initialize: &str, on_check: &str) -> String {
     contract_provider(None, on_check).replace(
         "      printf '%s\\n' \"$line\" >> '/dev/null'\n",
-        &format!("      printf '%s\\n' \"$line\" >> '/dev/null'\n      sleep {initialize_delay}\n"),
+        &format!("      printf '%s\\n' \"$line\" >> '/dev/null'\n      {on_initialize}\n"),
     )
 }
 
@@ -456,12 +460,35 @@ async fn check_gives_initialize_and_check_each_the_contracts_limit() {
     // eevee gives each request its own limit, so neither counts against the other: a provider
     // that takes most of the limit for each works for jobs and passes Check.
     let fixture = Fixture::new();
-    // Each delay leaves 2 s for the provider to start and answer on a loaded Mac, and together
-    // they pass the limit.
-    fixture.installed(&slow_provider("3", &format!("sleep 3; {READY}")));
+    // The provider answers each request once it reads a line from a FIFO the test writes 3 s and
+    // 6 s in: whatever it took to start and read a request counts toward its 3 s rather than adding
+    // to it, check's limit starts after initialize's answer, and together they pass the limit.
+    let gate = fixture.path("gate");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&gate)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let wait = format!("read -r _ < '{}'", gate.display());
+    fixture.installed(&slow_provider(&wait, &format!("{wait}; {READY}")));
     let execution = fixture.execution().with_check_limit(Duration::from_secs(5));
-    let started = Instant::now();
+    // Open for reading too, so opening it doesn't wait for the provider.
+    let mut gate = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&gate)
+        .unwrap();
+    let started = tokio::time::Instant::now();
+    let opener = tokio::spawn(async move {
+        for at in [3, 6] {
+            tokio::time::sleep_until(started + Duration::from_secs(at)).await;
+            gate.write_all(b"\n").unwrap();
+        }
+    });
     execution.check_provider("fake").await.unwrap();
+    opener.await.unwrap();
     assert!(started.elapsed() >= Duration::from_secs(6));
 }
 
@@ -469,7 +496,7 @@ async fn check_gives_initialize_and_check_each_the_contracts_limit() {
 async fn check_says_which_request_the_provider_didnt_answer() {
     let fixture = Fixture::new();
     // It answers `initialize` after the limit, and is stopped once it does.
-    fixture.installed(&slow_provider("3", READY));
+    fixture.installed(&slow_provider("sleep 3", READY));
     let execution = fixture.execution().with_check_limit(Duration::from_secs(1));
     let started = Instant::now();
     let error = execution.check_provider("fake").await.unwrap_err();

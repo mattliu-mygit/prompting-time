@@ -312,7 +312,7 @@ fn executable(path: &Path, body: &str) {
     let mut sh = std::process::Command::new("sh")
         .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
         .arg(path)
-        .stdin(std::process::Stdio::piped())
+        .stdin(Stdio::piped())
         .spawn()
         .unwrap();
     sh.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
