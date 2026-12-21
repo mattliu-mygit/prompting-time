@@ -27,7 +27,7 @@ pub mod devin;
 pub mod eevee;
 pub mod process;
 
-pub(crate) use command::child_path;
+pub(crate) use command::{child_path, withheld};
 pub use command::{provider_command, withhold_from_providers};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -545,6 +545,31 @@ impl ProviderErrorCode {
     }
 }
 
+/// Why a cloud instance's Claude chat couldn't get its sandbox (`eevee::Sandboxes`), as the
+/// chat shows it.
+const SANDBOX_CODES: [(&str, &str); 5] = [
+    (
+        "claude-sandbox-no-provider",
+        "Claude's sandbox can't start: the cloud instance has no CoreWeave provider installed.",
+    ),
+    (
+        "claude-sandbox-no-forge-key",
+        "Claude's sandbox can't start: the cloud instance has no Forge key (PT_FORGE_KEY).",
+    ),
+    (
+        "claude-sandbox-no-image",
+        "Claude's sandbox can't start: the cloud instance doesn't know its image (PT_IMAGE).",
+    ),
+    (
+        "claude-sandbox-provider-failed",
+        "Claude's sandbox can't start: CoreWeave's provider didn't start. Check the cloud instance's Forge key.",
+    ),
+    (
+        "claude-sandbox-refused",
+        "CoreWeave refused or lost Claude's sandbox. Try again.",
+    ),
+];
+
 impl ProviderError {
     pub fn diagnostic_code(&self) -> Option<ProviderErrorCode> {
         let Self::Protocol { category } = self else {
@@ -560,6 +585,9 @@ impl ProviderError {
                     _ => None,
                 }
             };
+        }
+        if let Some(&(code, content)) = SANDBOX_CODES.iter().find(|(code, _)| code == category) {
+            return Some(ProviderErrorCode { code, content });
         }
         allow_codes!(
             "claude-invalid-compaction-status",

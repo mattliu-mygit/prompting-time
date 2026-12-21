@@ -20,6 +20,14 @@ pub fn withhold_from_providers(names: &[&'static str]) {
     }
 }
 
+/// The variables `withhold_from_providers` named.
+pub(crate) fn withheld() -> Vec<&'static str> {
+    WITHHELD
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
 /// Builds a provider command with desktop CLI/runtime locations added to its child-only PATH and
 /// without the variables `withhold_from_providers` named.
 pub fn provider_command(binary: impl AsRef<OsStr>) -> Command {
@@ -46,11 +54,7 @@ fn command_with_environment(
 ) -> Command {
     let mut command = Command::new(binary);
     command.env("PATH", path_with_environment(inherited_path, home));
-    for name in WITHHELD
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-    {
+    for name in withheld() {
         command.env_remove(name);
     }
     command

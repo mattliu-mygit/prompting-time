@@ -24,6 +24,13 @@
 //!   Claude at once, as the native adapter kills its process; the next turn opens the session
 //!   again under its id, resuming it once a message reached Claude.
 //!
+//! - On the cloud instance ([`EeveeClaudeAdapter::in_sandboxes`]) each session runs in a sandbox
+//!   of its own that eevee's provider makes ([`Sandboxes`]), never as a process of the instance:
+//!   Claude signs in there from the Forge secret `CLAUDE_CODE_OAUTH_TOKEN`, which the provider
+//!   resolves, and the session's archive is kept here while its sandbox is gone. eevee keeps the
+//!   sandbox across turns and deletes it after `Sandboxes::idle` between turns, saving the
+//!   session; the next turn resumes it in a new sandbox. A stop saves and deletes it too.
+//!
 //! Where this differs from `claude.rs` is written in the chats-on-eevee design
 //! (`docs/superpowers/specs/2026-12-19-chats-on-eevee-design.md`).
 
@@ -39,8 +46,10 @@ use eevee::events::{EndReason, Event, StepStatus, ToolCall};
 use eevee::registry::Cli;
 use eevee::session::{Answer, Session, Turn, TurnOptions};
 use eevee::spec::{
-    Additions, Agent, ClaudeOptions, Effort, Level, Login, Placement, Profile, RunSpec, Settings,
+    Additions, Agent, ClaudeOptions, DEFAULT_SETUP_TIMEOUT, Effort, Level, Login, Placement,
+    Profile, ProviderPlacement, RunSpec, SessionCarry, Settings,
 };
+use eevee_sandbox::client::Provider;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -54,7 +63,7 @@ use super::{
     ProviderAdapter, ProviderCapabilities, ProviderCapability, ProviderError,
     ProviderErrorCategory, ProviderEvent, ProviderHealth, ProviderId, ProviderSession,
     ProviderTurn, ProviderTurnOwner, ResumeSession, StartSession, TurnRequest, UserInputOption,
-    UserInputQuestion, child_path,
+    UserInputQuestion, child_path, withheld,
 };
 use crate::context_compaction::{CompactionObservation, CompactionPhase};
 use crate::domain::{ConversationId, MutationState};
@@ -67,6 +76,31 @@ const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(20);
 /// Where a request's scope is when Claude names no file, as `claude.rs` says it.
 const WORKSPACE_SCOPE: &str = "Current Claude session workspace";
+
+/// How long a turn may run in a sandbox. eevee refuses a turn without a deadline there, as its
+/// sandbox must end within the provider's longest lifetime (30 days on CoreWeave); on this machine
+/// a chat's turn has none. Raise it if a cloud turn ever needs longer.
+const SANDBOX_TURN_LIMIT: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// Where a cloud instance's Claude chats run: each chat's session in a sandbox of its own, which
+/// eevee's provider makes from `image`.
+#[derive(Clone)]
+pub struct Sandboxes {
+    /// The provider's command (eevee adds `serve`), such as eevee's CoreWeave provider's; None
+    /// when it isn't installed.
+    pub provider: Option<Vec<String>>,
+    /// The instance's own Forge key, which the provider gets as `WANDB_API_KEY`: the variables
+    /// withheld from providers (`withhold_from_providers`) stay out of the provider, and the
+    /// sandboxes get only the login secret it names. None when the instance has none.
+    pub forge_key: Option<String>,
+    /// The image each sandbox is made from, holding `claude`; None when it isn't known.
+    pub image: Option<String>,
+    /// Where each session's archive is kept while its sandbox is gone.
+    pub sessions: PathBuf,
+    /// How long a session sits between turns before its sandbox is deleted; None is eevee's
+    /// 15 minutes (`eevee::spec::DEFAULT_IDLE`), the TDD's.
+    pub idle: Option<Duration>,
+}
 
 /// How long eevee's transcripts are kept: long enough to look into a turn that went wrong.
 pub const TRANSCRIPT_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -117,6 +151,10 @@ struct Inner {
     transcripts: PathBuf,
     sessions: Mutex<HashMap<String, Arc<Binding>>>,
     stopped: AtomicBool,
+    sandboxes: Option<Sandboxes>,
+    /// The provider making the sandboxes, started at the first session that needs it and again
+    /// once it has exited.
+    provider: Mutex<Option<Arc<Provider>>>,
 }
 
 struct Binding {
@@ -251,9 +289,21 @@ impl EeveeClaudeAdapter {
                 transcripts,
                 sessions: Mutex::new(HashMap::new()),
                 stopped: AtomicBool::new(false),
+                sandboxes: None,
+                provider: Mutex::new(None),
             }),
             start_timeout: OPERATION_TIMEOUT,
         }
+    }
+
+    /// Claude's chats each in a sandbox of its own (`sandboxes`), as on the cloud instance,
+    /// where no `claude` runs as a process of the instance.
+    pub fn in_sandboxes(model: Option<String>, transcripts: PathBuf, sandboxes: Sandboxes) -> Self {
+        let mut adapter = Self::new(PathBuf::from("claude"), model, transcripts);
+        Arc::get_mut(&mut adapter.inner)
+            .expect("the adapter isn't shared yet")
+            .sandboxes = Some(sandboxes);
+        adapter
     }
 
     /// How long a turn's start waits for Claude, `OPERATION_TIMEOUT` unless tests shorten it.
@@ -392,16 +442,97 @@ impl EeveeClaudeAdapter {
         dispatched: bool,
     ) -> Result<Session, ProviderError> {
         let mut spec = self.spec(workspace);
+        // A sandboxed session's archive is named after its id, so a new one's is chosen here.
+        let id = id.or_else(|| {
+            self.inner
+                .sandboxes
+                .as_ref()
+                .map(|_| Uuid::new_v4().to_string())
+        });
         if !dispatched && let Agent::Claude { options, .. } = &mut spec.agent {
             options.session_id = id.clone();
         }
-        tokio::task::spawn_blocking(move || match id {
-            Some(id) if dispatched => Session::resume(&spec, &id),
-            _ => Session::start(&spec),
+        let adapter = self.clone();
+        tokio::task::spawn_blocking(move || {
+            if let (Some(sandboxes), Some(id)) = (&adapter.inner.sandboxes, &id) {
+                adapter.place(&mut spec, sandboxes, id, dispatched)?;
+            }
+            match id {
+                Some(id) if dispatched => Session::resume(&spec, &id),
+                _ => Session::start(&spec),
+            }
+            .map_err(|error| start_error(&error))
         })
         .await
         .map_err(|_| protocol_error("session-start-stopped"))?
-        .map_err(|error| start_error(&error))
+    }
+
+    /// Moves `spec` into a sandbox of its own on `sandboxes`' provider, session `id` carried
+    /// between sandboxes in an archive in `sandboxes.sessions`, restored from it when `resuming`.
+    /// Blocks while the provider starts.
+    fn place(
+        &self,
+        spec: &mut RunSpec,
+        sandboxes: &Sandboxes,
+        id: &str,
+        resuming: bool,
+    ) -> Result<(), ProviderError> {
+        let image = (sandboxes.image.clone()).ok_or_else(|| protocol_error("sandbox-no-image"))?;
+        let provider = self.provider(sandboxes)?;
+        std::fs::create_dir_all(&sandboxes.sessions).map_err(|_| rejected())?;
+        let archive = sandboxes.sessions.join(format!("{id}.tar.gz"));
+        spec.placement = Placement::Provider(ProviderPlacement {
+            provider,
+            image,
+            labels: BTreeMap::from([("product".to_owned(), "prompting-time".to_owned())]),
+            // The TDD's assumed size for a task's sandbox.
+            cpu: "2".into(),
+            memory: "4Gi".into(),
+            read_only: Vec::new(),
+            mounts: Vec::new(),
+            outputs: Vec::new(),
+            from_snapshot: None,
+            environment: None,
+            setup_timeout: DEFAULT_SETUP_TIMEOUT,
+            start_in: None,
+            session: Some(SessionCarry {
+                restore: (resuming && archive.exists()).then(|| archive.clone()),
+                save: archive,
+                outputs: None,
+            }),
+            idle: sandboxes.idle,
+        });
+        spec.login = Login::Secret;
+        // The image's PATH applies there.
+        spec.additions.env.remove("PATH");
+        spec.timeout = SANDBOX_TURN_LIMIT;
+        Ok(())
+    }
+
+    /// The provider making the sandboxes, started when none runs. `Provider::spawn` passes on
+    /// this process's environment, so `env` takes out the variables withheld from providers, and
+    /// the Forge key goes in alone.
+    fn provider(&self, sandboxes: &Sandboxes) -> Result<Arc<Provider>, ProviderError> {
+        let mut provider = self.inner.provider.lock().unwrap();
+        if let Some(running) = provider.as_ref().filter(|running| !running.is_closed()) {
+            return Ok(Arc::clone(running));
+        }
+        let program =
+            (sandboxes.provider.as_ref()).ok_or_else(|| protocol_error("sandbox-no-provider"))?;
+        let key =
+            (sandboxes.forge_key.clone()).ok_or_else(|| protocol_error("sandbox-no-forge-key"))?;
+        let mut command = vec!["/usr/bin/env".to_owned()];
+        for name in withheld() {
+            command.extend(["-u".to_owned(), name.to_owned()]);
+        }
+        command.extend(program.iter().cloned());
+        let started = Provider::spawn(
+            &command,
+            &json!({}),
+            &[(crate::forge_key::VARIABLE.to_owned(), key)],
+        )
+        .map_err(|_| protocol_error("sandbox-provider-failed"))?;
+        Ok(Arc::clone(provider.insert(Arc::new(started))))
     }
 
     /// The binding's eevee session, opened again under its id when a stop ended it.
@@ -495,8 +626,15 @@ impl ProviderAdapter for EeveeClaudeAdapter {
         .into()
     }
 
-    /// The native adapter's check (version and login), with eevee's own version floor.
+    /// The native adapter's check (version and login), with eevee's own version floor. In
+    /// sandboxes no `claude` runs here: the instance's routing knows whether a login is saved
+    /// (`PromptingTime::set_login_failed`), and a turn says why its sandbox can't start.
     async fn health(&self) -> Result<ProviderHealth, ProviderError> {
+        if self.inner.sandboxes.is_some() {
+            return Ok(ProviderHealth::Healthy {
+                version: "sandboxed".into(),
+            });
+        }
         let health = ClaudeAdapter::new(self.inner.binary.clone())
             .health()
             .await?;
@@ -825,7 +963,16 @@ fn start_error(error: &EeveeError) -> ProviderError {
         Kind::CliMissing => ProviderError::NotDispatched {
             category: ProviderErrorCategory::NotInstalled,
         },
+        Kind::Sandbox(_) => protocol_error("sandbox-refused"),
         _ => rejected(),
+    }
+}
+
+/// An eevee error the turn can't say better: a sandbox's provider's as the chat shows it.
+fn eevee_error(kind: Kind) -> ProviderError {
+    match kind {
+        Kind::Sandbox(_) => protocol_error("sandbox-refused"),
+        kind => protocol_error(&format!("eevee-{kind}")),
     }
 }
 
@@ -857,7 +1004,7 @@ fn turn_error(error: &EeveeError, options: TurnOptions) -> ProviderError {
         {
             protocol_error("native-session-missing-start-new-conversation")
         }
-        kind => protocol_error(&format!("eevee-{kind}")),
+        kind => eevee_error(kind),
     }
 }
 
@@ -969,7 +1116,7 @@ impl Pump {
                     Ok(EndReason::Failed) => Err(protocol_error("result-failed-or-deferred")),
                     Err(error) => Err(match error.kind {
                         Kind::Cancelled => ProviderError::StreamClosed,
-                        kind => protocol_error(&format!("eevee-{kind}")),
+                        kind => eevee_error(kind),
                     }),
                 };
                 // A stop ends the turn as the native adapter's does: its stream closed.
