@@ -27,6 +27,12 @@ pub(super) fn is_plausible(ts: &str) -> bool {
     ts_order(ts).0 <= (now + AHEAD_LIMIT).as_secs()
 }
 
+/// The ts `by` before `ts`.
+pub(super) fn ts_before(ts: &str, by: Duration) -> String {
+    let (seconds, micros) = ts_order(ts);
+    format!("{}.{micros:06}", seconds.saturating_sub(by.as_secs()))
+}
+
 /// Now, as a Slack ts.
 pub(super) fn now_ts() -> String {
     let now = SystemTime::now()
@@ -53,6 +59,9 @@ mod tests {
         assert!(is_new("1700000000.000100", "1700000000.000099"));
         assert!(is_new("1700000001.000000", "1700000000.999999"));
         assert!(!is_new("1700000000.000100", "1700000000.000100"));
+        let minute = Duration::from_secs(60);
+        assert_eq!(ts_before("1700000060.000100", minute), "1700000000.000100");
+        assert_eq!(ts_before("30.000100", minute), "0.000100");
         assert_eq!(
             thread_link(
                 "https://invented.slack.com/",

@@ -106,6 +106,17 @@ impl StandIn {
         stand_in
     }
 
+    /// What a bot signs in to this stand-in with, saving logins with `logins`.
+    pub fn config(&self, logins: Option<Logins>) -> SlackConfig {
+        SlackConfig {
+            api_url: format!("http://{}/api/", self.address),
+            app_token: APP_TOKEN.to_owned(),
+            bot_token: BOT_TOKEN.to_owned(),
+            user_token: USER_TOKEN.to_owned(),
+            logins,
+        }
+    }
+
     pub fn next_ts(&self) -> String {
         let mut micros = 0;
         self.seen.send_modify(|seen| {
@@ -444,13 +455,7 @@ impl Bot {
     /// The bot on `host`, saving logins with `logins`, connected to a new stand-in Slack.
     pub async fn start_with((folder, host): (TempDir, Arc<Host>), logins: Option<Logins>) -> Self {
         let stand_in = StandIn::start(folder.path()).await;
-        let config = SlackConfig {
-            api_url: format!("http://{}/api/", stand_in.address),
-            app_token: APP_TOKEN.to_owned(),
-            bot_token: BOT_TOKEN.to_owned(),
-            user_token: USER_TOKEN.to_owned(),
-            logins,
-        };
+        let config = stand_in.config(logins);
         let slack = Arc::new(Slack::start(Arc::clone(&host), config).await.unwrap());
         stand_in
             .until("the socket open", |seen| seen.sockets_opened == 1)

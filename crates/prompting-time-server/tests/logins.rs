@@ -21,6 +21,7 @@ use prompting_time_api::{
 };
 use prompting_time_core::providers::ProviderId as CoreProviderId;
 use prompting_time_server::logins::{self, Cli, Login, Logins, Notice};
+use prompting_time_server::slack::Slack;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -392,6 +393,75 @@ async fn closing_the_bot_ends_a_running_sign_in_and_asks_for_it_again() {
     assert!(forge.calls().is_empty());
     let store = bot.host.handler().core().unwrap().store().clone();
     assert!(store.saved_logins().await.unwrap().is_empty());
+    bot.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_paste_sent_while_the_bot_was_disconnected_reaches_its_sign_in() {
+    let (bot, forge) = bot_with_logins(WAIT).await;
+    let slack = &bot.slack_stand_in;
+    let thread = slack.message(MATT, "sign in to claude", None);
+    slack
+        .until("the link", |seen| {
+            seen.posts
+                .iter()
+                .any(|post| post["thread_ts"] == thread.as_str())
+        })
+        .await;
+
+    // Slack drops the socket, as when it moves it, and Matt pastes before the bot reconnects.
+    let pasted = slack.history_message(MATT, "`INVENTED&amp;CODE#STATE`", Some(&thread));
+    slack.envelope("disconnect", json!({}));
+    let deleted = vec![json!({ "channel": CHANNEL, "ts": pasted["ts"] })];
+    slack
+        .until("what Matt pasted deleted", |seen| seen.deletes == deleted)
+        .await;
+    slack
+        .until("the login saved", |seen| {
+            seen.posts.iter().any(|post| {
+                post["thread_ts"] == thread.as_str()
+                    && post["text"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("Signed in to Claude")
+            })
+        })
+        .await;
+    assert_eq!(slack.seen.borrow().sockets_opened, 2);
+    assert_eq!(forge.calls().len(), 1);
+    bot.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_paste_caught_up_after_a_restart_ended_its_sign_in_is_deleted() {
+    let (bot, _forge) = bot_with_logins(WAIT).await;
+    let slack = &bot.slack_stand_in;
+    let thread = slack.message(MATT, "sign in to claude", None);
+    slack
+        .until("the link", |seen| {
+            seen.posts
+                .iter()
+                .any(|post| post["thread_ts"] == thread.as_str())
+        })
+        .await;
+    bot.slack.close().await;
+
+    // Matt pastes while the instance restarts; a new bot on its data knows nothing of the
+    // sign-in, but finds the thread as it catches up.
+    let pasted = slack.history_message(MATT, "INVENTED-DEVIN-TOKEN", Some(&thread));
+    let _restarted = Slack::start(Arc::clone(&bot.host), slack.config(None))
+        .await
+        .unwrap();
+    slack
+        .until("a second socket", |seen| seen.sockets_opened == 2)
+        .await;
+    slack.status().await;
+    let deleted = vec![json!({ "channel": CHANNEL, "ts": pasted["ts"] })];
+    assert_eq!(slack.seen.borrow().deletes, deleted);
+    assert_eq!(
+        texts(&slack.posts_in(&thread)).last().unwrap(),
+        "Couldn't do that: that sign-in has ended; send \"sign in to claude\" to start another"
+    );
     bot.host.shutdown().await;
 }
 

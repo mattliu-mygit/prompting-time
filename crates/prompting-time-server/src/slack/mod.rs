@@ -244,22 +244,31 @@ impl Bot {
     }
 
     /// Handles the messages Matt sent while the bot was disconnected, in the order he sent them:
-    /// the top-level ones (conversations.history), and the replies in the newest
-    /// `CAUGHT_UP_THREADS` tasks' threads (conversations.replies), which history doesn't list. A
-    /// reply in an older task's thread, or in a sign-in's, is missed; read more threads, or those
-    /// with a task still running, if Matt loses one that way.
+    /// the top-level ones (conversations.history), and the replies (conversations.replies, which
+    /// history doesn't list) in the newest `CAUGHT_UP_THREADS` tasks' threads and in the threads
+    /// of the sign-ins that may have been running. A sign-in runs at most
+    /// `logins::SIGN_IN_TIMEOUT` from Matt's request, so those are the ones he asked for within
+    /// that of the newest message handled, or since. A reply in an older task's thread, or in an
+    /// older sign-in's, is missed; read more threads, or those with a task still running, if Matt
+    /// loses one that way.
     async fn catch_up(&mut self) {
         let Some(session) = &self.session else {
             return;
         };
-        let channel = session.channel.clone();
-        let mut messages = match self.api.history(&channel, &self.last_handled).await {
+        let (channel, matt) = (session.channel.clone(), session.matt.clone());
+        let since = threads::ts_before(&self.last_handled, logins::SIGN_IN_TIMEOUT);
+        let mut messages = match self.api.history(&channel, &since).await {
             Ok(messages) => messages,
             Err(error) => {
                 eprintln!("prompting-time-server: Slack: can't catch up: {error}");
                 return;
             }
         };
+        let sign_ins = messages.iter().filter(|message| {
+            message.user.as_deref() == Some(matt.as_str())
+                && matches!(Cli::requested(&message.text), Some(Ok(_)))
+        });
+        let sign_ins: Vec<String> = sign_ins.map(|message| message.ts.clone()).collect();
         let tracked = match self.store.slack_threads().await {
             Ok(threads) => threads,
             Err(error) => {
@@ -269,17 +278,16 @@ impl Bot {
                 Vec::new()
             }
         };
-        for thread in tracked.iter().rev().take(CAUGHT_UP_THREADS) {
+        let tasks = tracked.iter().rev().take(CAUGHT_UP_THREADS);
+        for thread_ts in tasks.map(|thread| &thread.thread_ts).chain(&sign_ins) {
             match self
                 .api
-                .replies(&channel, &thread.thread_ts, &self.last_handled)
+                .replies(&channel, thread_ts, &self.last_handled)
                 .await
             {
-                Ok(replies) => messages.extend(
-                    replies
-                        .into_iter()
-                        .filter(|reply| reply.ts != thread.thread_ts),
-                ),
+                Ok(replies) => {
+                    messages.extend(replies.into_iter().filter(|reply| reply.ts != *thread_ts))
+                }
                 Err(error) => eprintln!(
                     "prompting-time-server: Slack: can't catch up on a thread's replies: {error}"
                 ),

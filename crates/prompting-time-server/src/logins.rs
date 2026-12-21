@@ -25,7 +25,7 @@ const UPSERT_USER_SECRET: &str = "mutation UpsertUserSecret($input: UpsertUserSe
     upsertUserSecret(input: $input) { clientMutationId } }";
 /// How long a sign-in waits for Matt: a GitHub device code lasts 15 minutes, after which `gh`
 /// gives up anyway, and that's time enough to open a link on the phone and paste a code back.
-const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// How often the instance checks the logins it saved.
 pub const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long before a login's known end Matt hears about it.
