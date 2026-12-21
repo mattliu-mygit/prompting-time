@@ -997,12 +997,13 @@ mod tests {
 
     fn options(data_dir: PathBuf) -> HostOptions {
         HostOptions {
-            data_dir,
             plugin_state_dir: None,
             max_root_runs: MAX_CONCURRENT_ROOT_RUNS,
             // Leaves this Mac's Codex App Server unstarted.
             codex_signed_in: Some(false),
-            cli_dir: None,
+            // A folder with no CLIs, so no test runs this Mac's claude, codex or devin.
+            cli_dir: Some(data_dir.join("no-clis")),
+            data_dir,
         }
     }
 
