@@ -14,8 +14,8 @@ use prompting_time_api::{
     ConversationWorkspaceRequest, CreateConversationRequest, Handler, Host, HostOptions,
     InstallPluginRequest, Instance, ListConversationsRequest, LoadBackupRequest,
     LoadConversationRequest, OnChanged, PluginActionRequest, PluginActionResult, PluginSnapshot,
-    ProviderId, Request, RestoreBackupRequest, RestoreOutcome, RollupStatus, RoutingProfile,
-    SaveExecutionSettingsRequest, ServerFrame, SubmitMessageRequest,
+    ProviderId, Request, Response, RestoreBackupRequest, RestoreOutcome, RollupStatus,
+    RoutingProfile, SaveExecutionSettingsRequest, ServerFrame, SubmitMessageRequest,
 };
 use prompting_time_core::execution::{Execution, ExecutionPaths};
 use prompting_time_core::plugins::{PluginHost, PluginHostConfig, PluginSource};
@@ -402,6 +402,65 @@ async fn a_submit_whose_reply_is_lost_has_an_unknown_outcome() {
         .await
         .unwrap_err();
     assert_eq!(error.code, "outcome-unknown");
+
+    state.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_cloud_row_the_list_cant_place_is_skipped_and_a_page_of_only_those_is_unreachable() {
+    let folder = tempfile::tempdir().unwrap();
+    let rows = Arc::new(Mutex::new(Vec::new()));
+    let served = Arc::clone(&rows);
+    // Welcomes the shell and answers each call with a page of `rows`.
+    let url = stand_in(move |mut socket| {
+        let rows = Arc::clone(&served);
+        async move {
+            socket.next().await;
+            let welcome = serde_json::to_string(&ServerFrame::Welcome).unwrap();
+            socket.send(Message::text(welcome)).await.unwrap();
+            while let Some(Ok(Message::Text(text))) = socket.next().await {
+                let Ok(ClientFrame::Call { id, .. }) = serde_json::from_str(&text) else {
+                    continue;
+                };
+                let page = ConversationPage {
+                    items: rows.lock().unwrap().clone(),
+                    next_cursor: None,
+                    cloud: CloudStatus::Connected,
+                };
+                let reply = ServerFrame::Reply {
+                    id,
+                    result: Ok(Response::ConversationPage(page)),
+                };
+                let reply = serde_json::to_string(&reply).unwrap();
+                socket.send(Message::text(reply)).await.unwrap();
+            }
+        }
+    })
+    .await;
+    let state = mac(folder.path(), Some(connection(&Arc::new(Mutex::new(url))))).await;
+    let local = create(&state, Instance::Local, "Mac chat").await;
+    let cloud_row = |id: &str, updated_at: &str| ConversationSummary {
+        id: id.to_owned(),
+        title: "Cloud chat".to_owned(),
+        updated_at: updated_at.to_owned(),
+        ..local.clone()
+    };
+    let ids = |page: ConversationPage| page.items.into_iter().map(|row| row.id).collect::<Vec<_>>();
+    let unordered = cloud_row("019b0000-0000-7000-8000-000000000002", "not-a-number");
+    let placed = cloud_row("019b0000-0000-7000-8000-000000000001", "1");
+    *rows.lock().unwrap() = vec![
+        unordered.clone(),
+        cloud_row("not-a-uuid", "2"),
+        placed.clone(),
+    ];
+    let page = list(&state, None, 20).await;
+    assert_eq!(page.cloud, CloudStatus::Connected);
+    assert_eq!(ids(page), [local.id.clone(), placed.id]);
+
+    *rows.lock().unwrap() = vec![unordered];
+    let page = list(&state, None, 20).await;
+    assert_eq!(page.cloud, CloudStatus::Unreachable);
+    assert_eq!(ids(page), [local.id]);
 
     state.shutdown().await;
 }

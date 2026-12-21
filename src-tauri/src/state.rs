@@ -257,9 +257,9 @@ impl AppState {
 
     /// One list of both instances' root chats, newest change first, ties by id as each store
     /// orders them. The cursor keeps each instance's own cursor after the last row this page took
-    /// from it. A cloud instance that doesn't answer within 5 s leaves the Mac's rows, with
-    /// `cloud: "unreachable"`, and the rest of this listing skips it. With `instance` Cloud, the app
-    /// is in the cloud, and the list leaves the Mac's chats out.
+    /// from it. A cloud instance that doesn't answer within 5 s, or answers only rows the list can't
+    /// place, leaves the Mac's rows, with `cloud: "unreachable"`, and the rest of this listing skips
+    /// it. With `instance` Cloud, the app is in the cloud, and the list leaves the Mac's chats out.
     pub async fn list_conversations(
         &self,
         instance: Instance,
@@ -295,7 +295,11 @@ impl AppState {
             (Some(connection), Ok(Ok(None))) if !connection.is_connected() => {
                 (None, CloudStatus::Unreachable)
             }
-            (Some(_), Ok(Ok(page))) => (page, CloudStatus::Connected),
+            (Some(_), Ok(Ok(Some(page)))) => match placeable(page) {
+                Some(page) => (Some(page), CloudStatus::Connected),
+                None => (None, CloudStatus::Unreachable),
+            },
+            (Some(_), Ok(Ok(None))) => (None, CloudStatus::Connected),
             (Some(_), _) => (None, CloudStatus::Unreachable),
         };
         let mut sources = [
@@ -607,6 +611,23 @@ impl Source {
             self.position
         }
     }
+}
+
+/// The cloud's `page` without the rows the merge can't place, such as one whose `updated_at`
+/// isn't a number, each logged; None when it had rows and none of them can be placed.
+fn placeable(mut page: ConversationPage) -> Option<ConversationPage> {
+    let had_rows = !page.items.is_empty();
+    page.items.retain(|row| {
+        let placed = sort_key(row).is_ok() && parse_conversation_id(&row.id).is_ok();
+        if !placed {
+            eprintln!(
+                "prompting-time: skipped a cloud task the list can't place: id {:?}, updated_at {:?}",
+                row.id, row.updated_at
+            );
+        }
+        placed
+    });
+    (!had_rows || !page.items.is_empty()).then_some(page)
 }
 
 /// A row's place in its store's order: its `updated_at`, then its id.
