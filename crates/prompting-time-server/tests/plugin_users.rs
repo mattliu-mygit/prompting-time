@@ -1,8 +1,9 @@
 //! On Linux, as root, as the cloud instance runs: each plugin's commands run as a user of its own,
 //! which can't reach the server's process, files, the Forge key file, or upgrade socket, or another
-//! plugin's state, and gets the Forge key only when its manifest asks; and a server that can't keep
-//! that user apart starts no plugin and says why. Needs root and Linux, so
-//! it's ignored elsewhere; CI's `linux` job runs it with sudo. Every name and value is invented.
+//! plugin's state, but reads eevee's config, and gets the Forge key only when its manifest asks;
+//! and a server that can't keep that user apart starts no plugin and says why. Needs root and
+//! Linux, so it's ignored elsewhere; CI's `linux` job runs it with sudo. Every name and value is
+//! invented.
 
 mod support;
 
@@ -13,8 +14,9 @@ use std::process::Command;
 use std::time::Duration;
 
 use prompting_time_api::{
-    Host, HostOptions, InstallPluginRequest, PluginActionRequest, PluginActionResult,
-    PluginProcess, PluginSnapshot, PluginSource, Request, Response,
+    ExecutionSettingChange, Host, HostOptions, InstallPluginRequest, PluginActionRequest,
+    PluginActionResult, PluginProcess, PluginSnapshot, PluginSource, Request, Response,
+    SaveExecutionSettingsRequest,
 };
 use prompting_time_server::SECRET_VARIABLES;
 use prompting_time_server::upkeep::listen_for_upgrades;
@@ -72,6 +74,8 @@ state="$XDG_STATE_HOME/{name}"
     if head -c 1 "$target" >/dev/null 2>&1; then echo "read $target"; else echo "refused $target"; fi
   done
   if ls "$(dirname "$XDG_STATE_HOME")/../socket" >/dev/null 2>&1; then echo "listed the socket's folder"; fi
+  if head -c 1 "$(dirname "$XDG_STATE_HOME")/eevee/config.toml" >/dev/null 2>&1; then echo "read eevee's config"; fi
+  if ls "$(dirname "$XDG_STATE_HOME")/eevee" >/dev/null 2>&1; then echo "listed eevee's folder"; fi
   if touch "$(dirname "$XDG_STATE_HOME")/planted" 2>/dev/null; then echo "planted in the data folder"; fi
   touch "$HOME/written" && echo "wrote its home"
   if [ -n "$PROMPTING_TIME_PROGRESS" ]; then printf 'Probing\n' > "$PROMPTING_TIME_PROGRESS" && echo "wrote its progress"; fi
@@ -164,7 +168,19 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
     // The way to /data, as / is in the image.
     fs::set_permissions(root, fs::Permissions::from_mode(0o755)).unwrap();
     let data = root.join("data");
-    fs::create_dir_all(&data).unwrap();
+    let eevee = data.join("eevee");
+    fs::create_dir_all(&eevee).unwrap();
+    // As a save under the server's umask left them, beside a file plugins mustn't read.
+    for (file, mode) in [("config.toml", 0o600), ("other", 0o644)] {
+        fs::write(eevee.join(file), "# invented\n").unwrap();
+        fs::set_permissions(eevee.join(file), fs::Permissions::from_mode(mode)).unwrap();
+    }
+    // SAFETY: the only other test in this process reads the environment through std alone, which
+    // locks it.
+    unsafe {
+        std::env::set_var("EEVEE_CONFIG", eevee.join("config.toml"));
+        std::env::set_var("EEVEE_PROVIDERS_HOME", root.join("providers"));
+    }
     let server = std::process::id();
     let a_folder = root.join("source/probe-a-0.1.0");
     let b_folder = root.join("source/probe-b-0.1.0");
@@ -174,6 +190,7 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
         data.join("plugins/probe-b.json"),
         data.join("state/probe-b/secret"),
         data.join("secrets/forge-key"),
+        eevee.join("other"),
         socket.clone(),
     ];
     write_plugin(&a_folder, "probe-a", server, &targets, true);
@@ -184,6 +201,22 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
         let _upgrades = listen_for_upgrades(&socket).unwrap();
         let host = Host::start(options(&data)).await;
         assert!(data.join("prompting-time.sqlite3").exists());
+        // A save of the execution settings, which plugins read again after.
+        let saved = host
+            .handler()
+            .handle(
+                Request::SaveExecutionSettings(SaveExecutionSettingsRequest {
+                    changes: vec![ExecutionSettingChange::Default {
+                        provider: Some("local".to_owned()),
+                    }],
+                }),
+                &|_| {},
+            )
+            .await;
+        assert!(
+            matches!(saved, Ok(Response::ExecutionSettings(_))),
+            "{saved:?}"
+        );
 
         // Each install gets the next uid; the start command runs as it.
         let a = install(&host, root, &a_folder).await;
@@ -236,6 +269,8 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
         for text in [&start, &action] {
             assert!(text.contains("wrote its home\n"), "{text}");
             assert!(!text.contains("listed the socket's folder"), "{text}");
+            assert!(text.contains("read eevee's config\n"), "{text}");
+            assert!(!text.contains("listed eevee's folder"), "{text}");
             assert!(!text.contains("planted"), "{text}");
             assert!(
                 text.contains(&format!("refused /proc/{server}/environ\n")),
@@ -257,6 +292,9 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
             (data.join("prompting-time.sqlite3"), (0, 0o600)),
             (data.join("secrets"), (0, 0o700)),
             (data.join("secrets/forge-key"), (0, 0o600)),
+            (eevee.clone(), (0, 0o711)),
+            (eevee.join("config.toml"), (0, 0o644)),
+            (eevee.join("other"), (0, 0o600)),
             (data.join("plugins/probe-a.json"), (0, 0o600)),
             (data.join("plugins/probe-a"), (20001, 0o700)),
             (data.join("plugins/probe-a.home"), (20001, 0o700)),

@@ -31,7 +31,7 @@ use crate::forge_key;
 use crate::owned_process::OwnedProcess;
 use crate::plugins::{
     ExecutionConfig, ExecutionJob, Manifest, PluginError, PluginSource, STAGING_DIR,
-    fetch_and_unpack,
+    fetch_and_unpack, user,
 };
 use crate::providers::child_path;
 
@@ -325,6 +325,8 @@ pub struct Execution {
     /// The file the cloud instance keeps the CoreWeave provider's key in (`forge_key`); None on
     /// the Mac, where the provider's `set-key` keeps it.
     forge_key_file: Option<PathBuf>,
+    /// Whether plugins run as users of their own, who read the config, as on the cloud instance.
+    plugin_users: bool,
 }
 
 impl Execution {
@@ -335,6 +337,7 @@ impl Execution {
             changes: tokio::sync::Mutex::new(()),
             quitting: watch::channel(false).0,
             forge_key_file: None,
+            plugin_users: false,
         }
     }
 
@@ -342,6 +345,13 @@ impl Execution {
     /// it to the provider's check, as the cloud instance does.
     pub fn with_forge_key_file(mut self, file: Option<PathBuf>) -> Self {
         self.forge_key_file = file;
+        self
+    }
+
+    /// Lets plugin users read the config again after each save, as the cloud instance does, where
+    /// each plugin runs as a user of its own (`PluginHostConfig::readable_files`).
+    pub fn with_plugin_users(mut self, plugin_users: bool) -> Self {
+        self.plugin_users = plugin_users;
         self
     }
 
@@ -618,6 +628,7 @@ impl Execution {
         document
             .save(&self.paths.config)
             .map_err(|error| ExecutionError::Config(error.message))?;
+        self.saved()?;
         self.load_settings(products)
     }
 
@@ -699,6 +710,7 @@ impl Execution {
                     provider.name, error.message
                 ))
             })?;
+            self.saved()?;
         }
         Ok(entry(provider, &document))
     }
@@ -817,6 +829,18 @@ impl Execution {
             Some(key),
         )
         .await
+    }
+
+    /// What follows each save: with plugin users, they can read the config again, which a save
+    /// that creates it leaves the server's alone.
+    fn saved(&self) -> Result<(), ExecutionError> {
+        if !self.plugin_users {
+            return Ok(());
+        }
+        user::let_read(&self.paths.config).map_err(|source| ExecutionError::Io {
+            context: format!("could not let plugins read {}", self.paths.config.display()),
+            source,
+        })
     }
 
     fn installed(&self, name: &str) -> Result<InstalledProvider, ExecutionError> {

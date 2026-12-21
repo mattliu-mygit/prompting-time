@@ -57,17 +57,23 @@ pub(crate) async fn kept_apart(uid: u32) -> Result<(), String> {
     eevee::user::apart_refusal(uid, code).map_or(Ok(()), Err)
 }
 
-/// Makes `folder` traverse-only (0711) and keeps its entries from plugin users: each entry on the
-/// way to one of `passages` becomes traverse-only too, and every other one the server's alone
-/// (0700, or 0600 for a file). Links keep their modes, which nothing reads, and whatever they point
-/// to is sealed where it is.
-pub(crate) fn seal(folder: &Path, passages: &[&Path]) -> io::Result<()> {
+/// Makes `folder` traverse-only (0711) and keeps its entries from plugin users: each of `readable`,
+/// files plugins may read, becomes 0644, each entry on the way to one of `passages` or `readable`
+/// traverse-only, and every other one the server's alone (0700, or 0600 for a file). Links keep
+/// their modes, which nothing reads, and whatever they point to is sealed where it is.
+pub(crate) fn seal(folder: &Path, passages: &[&Path], readable: &[&Path]) -> io::Result<()> {
     fs::set_permissions(folder, Permissions::from_mode(0o711))?;
+    let ways = || {
+        let folders = readable.iter().filter_map(|file| file.parent());
+        passages.iter().copied().chain(folders)
+    };
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
         let path = entry.path();
         let kind = entry.file_type()?;
-        let mode = if passages.iter().any(|passage| passage.starts_with(&path)) {
+        let mode = if kind.is_file() && readable.contains(&path.as_path()) {
+            0o644
+        } else if ways().any(|way| way.starts_with(&path)) {
             0o711
         } else if kind.is_dir() {
             0o700
@@ -79,6 +85,16 @@ pub(crate) fn seal(folder: &Path, passages: &[&Path]) -> io::Result<()> {
         fs::set_permissions(&path, Permissions::from_mode(mode))?;
     }
     Ok(())
+}
+
+/// Lets plugin users read `file`, which the server has just written, such as eevee's config, which
+/// a save that creates it makes 0600 in a 0700 folder under the server's umask: the file becomes
+/// 0644 and its folder traverse-only. Its folder's other entries were sealed as the host started.
+pub(crate) fn let_read(file: &Path) -> io::Result<()> {
+    if let Some(folder) = file.parent() {
+        fs::set_permissions(folder, Permissions::from_mode(0o711))?;
+    }
+    fs::set_permissions(file, Permissions::from_mode(0o644))
 }
 
 /// Gives `path` and everything in it to `uid`, never following a link, deepest first: the plugin
@@ -145,7 +161,7 @@ mod tests {
         fs::set_permissions(&outside, Permissions::from_mode(0o644)).unwrap();
         std::os::unix::fs::symlink(&outside, data.join("link")).unwrap();
 
-        seal(&data, &[&plugins, &state]).unwrap();
+        seal(&data, &[&plugins, &state], &[]).unwrap();
 
         let mode = |path: &Path| fs::symlink_metadata(path).unwrap().mode() & 0o7777;
         assert_eq!(mode(&data), 0o711);
@@ -158,6 +174,30 @@ mod tests {
         assert_eq!(mode(&data.join("eevee")), 0o700);
         assert_eq!(mode(&data.join("prompting-time.sqlite3")), 0o600);
         assert_eq!(mode(&outside), 0o644, "a link isn't followed");
+    }
+
+    #[test]
+    fn sealing_lets_plugins_read_only_the_readable_file_in_its_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        let eevee = data.join("eevee");
+        fs::create_dir_all(&eevee).unwrap();
+        let config = eevee.join("config.toml");
+        let sibling = eevee.join("other.toml");
+        for (file, mode) in [(&config, 0o600), (&sibling, 0o644)] {
+            fs::write(file, "invented").unwrap();
+            fs::set_permissions(file, Permissions::from_mode(mode)).unwrap();
+        }
+        fs::set_permissions(&eevee, Permissions::from_mode(0o700)).unwrap();
+
+        seal(&data, &[], &[&config]).unwrap();
+        seal(&eevee, &[], &[&config]).unwrap();
+
+        let mode = |path: &Path| fs::symlink_metadata(path).unwrap().mode() & 0o7777;
+        assert_eq!(mode(&data), 0o711);
+        assert_eq!(mode(&eevee), 0o711);
+        assert_eq!(mode(&config), 0o644);
+        assert_eq!(mode(&sibling), 0o600);
     }
 
     /// Making it the user's needs root, which the integration test `plugin_users` has.

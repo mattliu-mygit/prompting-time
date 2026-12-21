@@ -138,27 +138,32 @@ pub struct Host {
 impl Host {
     pub async fn start(options: HostOptions) -> Host {
         withhold_from_providers(options.withheld_variables);
+        // Plugins read eevee's config, which says where their jobs run.
+        let eevee_config = ExecutionPaths::from_environment()
+            .ok()
+            .filter(|_| options.plugin_users)
+            .map(|paths| paths.config);
         // Plugins stay unavailable when their folder cannot be set up; conversations work.
         let plugins = options.plugin_state_dir.clone().and_then(|state_home| {
             PluginHost::new(PluginHostConfig {
                 withheld_variables: options.withheld_variables,
                 plugin_users: options.plugin_users,
                 forge_key_file: options.forge_key_file.clone(),
+                readable_files: eevee_config.into_iter().collect(),
                 ..PluginHostConfig::new(options.data_dir.join(PLUGINS_DIR), state_home)
             })
             .ok()
         });
+        let execution = execution(options.forge_key_file.clone(), options.plugin_users);
         let host = match try_initialize(&options).await {
             Ok((service, providers)) => Self::new(Handler::new(
                 Some(service),
                 providers,
                 None,
                 plugins,
-                execution(options.forge_key_file.clone()),
+                execution,
             )),
-            Err(diagnostic) => {
-                Self::failed_with(diagnostic, plugins, options.forge_key_file.clone())
-            }
+            Err(diagnostic) => Self::failed_with(diagnostic, plugins, execution),
         };
         host.start_loops();
         host
@@ -167,20 +172,20 @@ impl Host {
     /// A host whose conversations cannot start. Plugins, if their folder could be set up, still
     /// run.
     pub fn failed(diagnostic: StartupDiagnostic, plugins: Option<PluginHost>) -> Host {
-        Self::failed_with(diagnostic, plugins, None)
+        Self::failed_with(diagnostic, plugins, execution(None, false))
     }
 
     fn failed_with(
         diagnostic: StartupDiagnostic,
         plugins: Option<PluginHost>,
-        forge_key_file: Option<PathBuf>,
+        execution: Result<Execution, &'static str>,
     ) -> Host {
         Self::new(Handler::new(
             None,
             unavailable_provider_diagnostics(),
             Some(diagnostic),
             plugins,
-            execution(forge_key_file),
+            execution,
         ))
     }
 
@@ -511,9 +516,15 @@ async fn try_initialize(
 }
 
 /// Reads and changes eevee's config and providers where Golem and Whooper read them.
-fn execution(forge_key_file: Option<PathBuf>) -> Result<Execution, &'static str> {
-    ExecutionPaths::from_environment()
-        .map(|paths| Execution::new(paths).with_forge_key_file(forge_key_file))
+fn execution(
+    forge_key_file: Option<PathBuf>,
+    plugin_users: bool,
+) -> Result<Execution, &'static str> {
+    ExecutionPaths::from_environment().map(|paths| {
+        Execution::new(paths)
+            .with_forge_key_file(forge_key_file)
+            .with_plugin_users(plugin_users)
+    })
 }
 
 async fn recover_or_shutdown<F, S>(recovery: F, deadline: Duration, shutdown: S) -> bool
@@ -1173,6 +1184,7 @@ mod tests {
             withheld_variables: &[],
             plugin_users: false,
             forge_key_file: None,
+            readable_files: Vec::new(),
         };
         // Installing starts the plugin; stopping this host leaves it installed and not running.
         let installer = PluginHost::new(config()).unwrap();

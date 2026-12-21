@@ -16,7 +16,7 @@ pub mod manifest;
 mod page;
 mod prerequisites;
 mod run;
-mod user;
+pub(crate) mod user;
 mod watcher;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -85,6 +85,10 @@ pub struct PluginHostConfig {
     /// plugin whose manifest sets `needs_forge_key` gets that key as `WANDB_API_KEY`, and no other
     /// plugin gets the variable at all. None on the Mac, where plugins get nothing new.
     pub forge_key_file: Option<PathBuf>,
+    /// Files under the plugins folder's parent that plugin users may read, such as eevee's config,
+    /// which says where each plugin's jobs run: with users, each becomes 0644, the folders on the
+    /// way to it traverse-only, and their other entries the server's alone. Empty on the Mac.
+    pub readable_files: Vec<PathBuf>,
 }
 
 impl PluginHostConfig {
@@ -97,6 +101,7 @@ impl PluginHostConfig {
             withheld_variables: &[],
             plugin_users: false,
             forge_key_file: None,
+            readable_files: Vec::new(),
         }
     }
 
@@ -326,12 +331,21 @@ impl PluginHost {
             rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
             fs::create_dir_all(&config.state_home)?;
             let passages = [config.plugins_dir.as_path(), config.state_home.as_path()];
+            let readable: Vec<&Path> = config.readable_files.iter().map(PathBuf::as_path).collect();
             if let Some(data) = config.plugins_dir.parent() {
-                user::seal(data, &passages)?;
+                user::seal(data, &passages, &readable)?;
+                for file in &readable {
+                    let below = |folder: &&Path| folder.starts_with(data) && *folder != data;
+                    for folder in file.ancestors().skip(1).take_while(below) {
+                        if folder.is_dir() {
+                            user::seal(folder, &[], &[file])?;
+                        }
+                    }
+                }
             }
-            user::seal(&config.plugins_dir, &[staging.as_path()])?;
-            user::seal(&staging, &[])?;
-            user::seal(&config.state_home, &[])?;
+            user::seal(&config.plugins_dir, &[staging.as_path()], &[])?;
+            user::seal(&staging, &[], &[])?;
+            user::seal(&config.state_home, &[], &[])?;
         }
         let (changes, _) = broadcast::channel(CHANGE_CHANNEL_CAPACITY);
         let (runs, runs_finished) = mpsc::channel(1);

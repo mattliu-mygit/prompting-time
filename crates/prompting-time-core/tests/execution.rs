@@ -979,6 +979,50 @@ async fn saving_a_products_default_sets_and_clears_its_key() {
 }
 
 #[tokio::test]
+async fn each_save_lets_plugin_users_read_the_config_and_otherwise_keeps_its_mode() {
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    for plugin_users in [true, false] {
+        let fixture = Fixture::new();
+        fixture.installed(QUIET);
+        let folder = fixture.path("eevee");
+        let config = folder.join("config.toml");
+        fs::create_dir(&folder).unwrap();
+        fs::write(&config, "[providers.fake]\ncommand = \"/somewhere/fake\"\n").unwrap();
+        // As the first save under the cloud server's umask, 077, leaves them.
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        let execution = Execution::new(ExecutionPaths {
+            config: config.clone(),
+            providers_dir: fixture.providers(),
+            downloader: PathBuf::from("/usr/bin/false"),
+            check_like_eevee: false,
+        })
+        .with_plugin_users(plugin_users);
+        let expected = if plugin_users {
+            (0o711, 0o644)
+        } else {
+            (0o700, 0o600)
+        };
+        for provider in [Some("fake"), None] {
+            execution
+                .save_settings(
+                    &products(),
+                    &ExecutionSettingsChange {
+                        changes: vec![product_default_change("whooper", provider)],
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                (mode(&folder), mode(&config)),
+                expected,
+                "plugin users: {plugin_users}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn saving_a_job_on_an_installed_provider_without_a_table_writes_its_command() {
     let fixture = Fixture::new();
     let folder = fixture.installed(QUIET);
