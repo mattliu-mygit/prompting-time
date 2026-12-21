@@ -3,6 +3,7 @@
 
 mod auth;
 mod client;
+pub mod slack;
 pub mod upkeep;
 mod web;
 

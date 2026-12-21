@@ -1,0 +1,42 @@
+# The Slack app Matt DMs to start and answer cloud tasks, for one-time manual setup: on
+# api.slack.com/apps, "Create New App" → "From an app manifest", pick the workspace, and paste this.
+# Then:
+#   - Basic Information → App-Level Tokens: generate one with the connections:write scope. It is
+#     SLACK_APP_TOKEN (xapp-), which opens the Socket Mode socket.
+#   - Install App: install to the workspace. The Bot User OAuth Token is SLACK_BOT_TOKEN (xoxb-), and
+#     the User OAuth Token, Matt's own, is SLACK_USER_TOKEN (xoxp-); the bot answers only the user
+#     that token belongs to.
+# All three go to the cloud instance as secrets; none belongs in this file or the image.
+display_information:
+  name: Prompting Time
+  description: Starts and answers Matt's cloud tasks, one thread per task.
+features:
+  app_home:
+    home_tab_enabled: false
+    # Matt writes to the bot in its Messages tab, the DM.
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
+  bot_user:
+    display_name: Prompting Time
+    always_online: true
+oauth_config:
+  scopes:
+    bot:
+      - chat:write # posts in the DM, and edits each thread's status line
+      - im:history # reads the DM: message.im events, and catching up with conversations.history
+      - im:read # the DM's details
+      - im:write # opens the DM with Matt (conversations.open)
+      - users:read
+    user:
+      # A user token needs one scope; agents acting as Matt add the scopes they use.
+      - users:read
+settings:
+  event_subscriptions:
+    bot_events:
+      - message.im
+  # Button taps on questions and approvals arrive over the socket as block_actions.
+  interactivity:
+    is_enabled: true
+  org_deploy_enabled: false
+  socket_mode_enabled: true
+  token_rotation_enabled: false

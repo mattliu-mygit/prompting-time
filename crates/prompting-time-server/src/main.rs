@@ -7,6 +7,7 @@ use prompting_time_api::{Host, HostOptions};
 use prompting_time_core::plugins::PluginHostConfig;
 use prompting_time_core::providers::provider_command;
 use prompting_time_server::MIN_TOKEN_LENGTH;
+use prompting_time_server::slack::{Slack, SlackConfig};
 use prompting_time_server::upkeep::{
     REPLACE_AFTER, Replaced, Upkeep, listen_for_upgrades, request_upgrade, sandbox_started,
 };
@@ -21,6 +22,8 @@ serve: serves Prompting Time's commands over a WebSocket at /ws, and /health.
 PT_BEARER_TOKEN, from the environment, is the token clients must send, at least 32 characters.
 In a CoreWeave sandbox started as deploy/Dockerfile sets it up (CW_SANDBOX_ID, PT_CLOUD and
 PT_SANDBOX_ARGS set), it also snapshots <dir> every hour and replaces itself on day 28.
+With SLACK_APP_TOKEN, SLACK_BOT_TOKEN and SLACK_USER_TOKEN set, it runs the Slack bot that
+deploy/slack-manifest.yaml describes; SLACK_API_URL replaces Slack's Web API address.
 
 upgrade: asks the server in this sandbox to replace itself with a successor running <ref>, and
 prints the successor's sandbox_id and url.";
@@ -95,8 +98,19 @@ async fn main() -> ExitCode {
             diagnostic.message
         );
     }
+    let slack = match SlackConfig::from_environment() {
+        Some(config) => match Slack::start(Arc::clone(&host), config).await {
+            Ok(slack) => Some(Arc::new(slack)),
+            Err(error) => {
+                eprintln!("prompting-time-server: the Slack bot is off: {error}");
+                None
+            }
+        },
+        None => None,
+    };
     let (done, replaced) = oneshot::channel();
-    if let Some(upkeep) = upkeep {
+    if let Some(mut upkeep) = upkeep {
+        upkeep.slack = slack;
         let upgrades = match listen_for_upgrades(Path::new(UPGRADE_SOCKET)) {
             Ok(upgrades) => upgrades,
             Err(error) => {
@@ -185,6 +199,7 @@ fn upkeep(data: &Path) -> Result<Option<Upkeep>, String> {
         replace_at: sandbox_started(data, &sandbox_id) + REPLACE_AFTER,
         sandbox_id,
         every: UPKEEP_EVERY,
+        slack: None,
     }))
 }
 

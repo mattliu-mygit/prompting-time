@@ -7,6 +7,7 @@ use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use prompting_time_api::{Host, WriteHold};
@@ -17,6 +18,8 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, timeout};
+
+use crate::slack::Slack;
 
 /// How long the instance runs before replacing itself: two days inside CoreWeave's 30.
 pub const REPLACE_AFTER: Duration = Duration::from_secs(28 * 24 * 60 * 60);
@@ -45,6 +48,8 @@ pub struct Upkeep {
     pub replace_at: SystemTime,
     /// How often it snapshots, and how soon it tries a failed replacement again: an hour.
     pub every: Duration,
+    /// The Slack bot, whose socket a replacement closes before the successor opens its own.
+    pub slack: Option<Arc<Slack>>,
 }
 
 /// The successor `pt-cloud replace` started, as it printed it.
@@ -131,13 +136,27 @@ impl Upkeep {
 
     /// Holds writes, checkpoints the database, and starts a successor running `image` from a
     /// snapshot of the data folder. A failure resumes writes.
+    ///
+    /// Slack's socket closes first, and reopens after a failure: Slack hands each event to one of
+    /// an app's open sockets, so an event this instance took after the snapshot would be lost to
+    /// the successor, which catches up on the DM from the snapshot instead.
     pub async fn replace(&self, host: &Host, image: &str) -> Result<Replaced, String> {
-        let mut hold = host.hold_writes().await;
-        hold.checkpoint().await.map_err(|error| error.message)?;
-        let mut args = vec!["replace", "--from", &self.sandbox_id, "--image", image];
-        args.extend(self.sandbox.iter().map(String::as_str));
-        let successor = self.pt_cloud(&args, REPLACE_TIMEOUT).await?;
-        Ok(Replaced { successor, hold })
+        if let Some(slack) = &self.slack {
+            slack.close().await;
+        }
+        let replaced = async {
+            let mut hold = host.hold_writes().await;
+            hold.checkpoint().await.map_err(|error| error.message)?;
+            let mut args = vec!["replace", "--from", &self.sandbox_id, "--image", image];
+            args.extend(self.sandbox.iter().map(String::as_str));
+            let successor = self.pt_cloud(&args, REPLACE_TIMEOUT).await?;
+            Ok(Replaced { successor, hold })
+        }
+        .await;
+        if let (Err(_), Some(slack)) = (&replaced, &self.slack) {
+            slack.reopen();
+        }
+        replaced
     }
 
     /// Runs `pt-cloud <args>` and reads the JSON it prints; a failure says what `pt-cloud` said.

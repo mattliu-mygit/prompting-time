@@ -94,6 +94,7 @@ impl Instance {
                 .to_vec(),
             replace_at,
             every,
+            slack: None,
         }
     }
 
