@@ -26,6 +26,10 @@ type Answer = PluginActionResult | Promise<PluginActionResult> | (() => Promise<
 
 /** Renders the confirmation for the fixture's submit of run-1, answering requests in order. */
 function renderConfirmation(...answers: Answer[]) {
+  return renderConfirmationFor(["run-1"], ...answers);
+}
+
+function renderConfirmationFor(args: string[], ...answers: Answer[]) {
   const pluginRequest = vi.fn<(request: PluginActionRequest, onProgress?: (step: string) => void) => Promise<PluginActionResult>>();
   for (const answer of answers) pluginRequest.mockImplementationOnce(() => (typeof answer === "function" ? answer() : Promise.resolve(answer)));
   const onClose = vi.fn();
@@ -36,7 +40,7 @@ function renderConfirmation(...answers: Answer[]) {
     <ConfirmActionDialog
       plugin={fixturePlugin()}
       action="submit"
-      args={["run-1"]}
+      args={args}
       actions={{ pluginRequest, savePluginSettings: vi.fn(), openUrl: vi.fn(), openPluginFile: vi.fn(), startPlugin: vi.fn() }}
       onClose={onClose}
       onRunFailed={onRunFailed}
@@ -199,6 +203,27 @@ describe("confirming a plugin action", () => {
     await settle();
     const later = renderConfirmation(preview(second));
     await waitFor(() => expect(later.pluginRequest).toHaveBeenCalledExactlyOnceWith(call(null)));
+  });
+
+  it("confirms the same action for another request while the first still runs, each with its own progress", async () => {
+    const run = deferred<PluginActionResult>();
+    const first_ = renderConfirmation(preview(first), run.promise);
+    await confirmShown();
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+
+    const other = deferred<PluginActionResult>();
+    const again = renderConfirmationFor(["run-2"], preview(second), other.promise);
+    await confirmShown();
+    await waitFor(() => expect(again.pluginRequest).toHaveBeenLastCalledWith(call(second, ["run-2"]), expect.any(Function)));
+    const [firstRun] = first_.onProgress.mock.calls.at(-1)!;
+    const [otherRun] = again.onProgress.mock.calls.at(-1)!;
+    expect(otherRun).not.toBe(firstRun);
+
+    other.resolve(actionResult());
+    await waitFor(() => expect(again.onProgress).toHaveBeenLastCalledWith(otherRun, null));
+    expect(first_.onProgress).not.toHaveBeenCalledWith(firstRun, null);
+    run.resolve(actionResult());
+    await waitFor(() => expect(first_.onProgress).toHaveBeenLastCalledWith(firstRun, null));
   });
 
   it("closes with the reason when Prompting Time could not run the preview", async () => {
