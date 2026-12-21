@@ -1,9 +1,11 @@
 use crate::tool_operation::{ToolOperation, ToolOperationDetail, ToolOperationSummary};
 mod context_compaction;
 mod conversations;
+mod logins;
 mod operations;
 mod slack;
 pub use conversations::{ArchivedConversation, ConversationBinding, ConversationPath};
+pub use logins::SavedLogin;
 pub use slack::SlackThread;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
