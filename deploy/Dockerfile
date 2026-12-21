@@ -62,7 +62,7 @@ COPY deploy/build-ca.sh /usr/local/share/build-ca.sh
 # JSON::PP, which perl-base lacks.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl git perl perl-base procps tar \
-      util-linux \
+      tini util-linux \
  && rm -rf /var/lib/apt/lists/*
 RUN --mount=type=secret,id=build-ca --mount=type=tmpfs,target=/run/build-ca \
     . /usr/local/share/build-ca.sh \
@@ -95,4 +95,9 @@ ENV EEVEE_PROVIDERS_HOME=/opt/eevee/providers \
     PT_SANDBOX_ARGS=/opt/pt-cloud/sandbox.args \
     PT_IMAGE=${PT_IMAGE}
 EXPOSE 8443
+# tini runs as PID 1 and reaps the processes left to it, such as a plugin's that a per-uid stop
+# orphaned, which the server, reaping only its own children, would leave as zombies. It passes
+# signals on to the server and exits with its status, so exit 0 still completes the sandbox.
+# pt-cloud gives its container no command, so CoreWeave runs this entrypoint with CMD.
+ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["prompting-time-server", "serve", "--data", "/data", "--listen", "0.0.0.0:8443"]
