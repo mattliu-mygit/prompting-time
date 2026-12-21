@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{OwnedRwLockWriteGuard, broadcast, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
+use crate::handler::RefusingChanges;
 use crate::{CommandError, Handler, ProviderDiagnostic, StartupDiagnostic, StateError};
 
 const DATABASE_FILE: &str = "prompting-time.sqlite3";
@@ -103,8 +104,11 @@ pub enum HostEvent {
 }
 
 /// What `Host::hold_writes` returns: until it's dropped, the requests that change a conversation
-/// wait.
+/// wait, or, from `Host::hold_writes_to_replace`, are refused.
 pub struct WriteHold {
+    /// Dropped before `_changes`, so a request arriving as a failed replacement lets go waits
+    /// for the lock rather than being refused.
+    _refusing: Option<RefusingChanges>,
     _changes: OwnedRwLockWriteGuard<()>,
     core: Option<Arc<PromptingTime>>,
     database: Option<CheckpointedFile>,
@@ -224,9 +228,22 @@ impl Host {
     /// `Upkeep::replace`).
     pub async fn hold_writes(&self) -> WriteHold {
         WriteHold {
+            _refusing: None,
             _changes: self.handler.hold_changes().await,
             core: self.handler.core().ok(),
             database: None,
+        }
+    }
+
+    /// Holds writes as `hold_writes` does, for a replacement, which can take an hour: the requests
+    /// that change a conversation, those already waiting included, are answered at once with
+    /// "cloud-restarting" rather than wait, so a client hears to try again soon, which reaches the
+    /// successor.
+    pub async fn hold_writes_to_replace(&self) -> WriteHold {
+        let refusing = self.handler.refuse_changes();
+        WriteHold {
+            _refusing: Some(refusing),
+            ..self.hold_writes().await
         }
     }
 
@@ -1342,6 +1359,49 @@ mod tests {
         drop(hold);
         creating.await.unwrap().unwrap();
         assert_eq!(listed().await, 1);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_replacements_hold_refuses_changes_at_once_those_waiting_included() {
+        let temporary = tempdir().unwrap();
+        let host = Arc::new(Host::start(options(temporary.path().to_path_buf())).await);
+        let create = || {
+            let host = Arc::clone(&host);
+            tokio::spawn(async move {
+                let request =
+                    crate::Request::CreateConversation(crate::CreateConversationRequest {
+                        title: "held".to_owned(),
+                        objective: String::new(),
+                        constraints: Vec::new(),
+                        workspace: crate::ConversationWorkspaceRequest::Projectless,
+                        routing_profile: crate::RoutingProfile::Balanced,
+                    });
+                host.handler().handle(request, &|_| {}).await.map(drop)
+            })
+        };
+        let refused = |creating: JoinHandle<Result<(), CommandError>>| async move {
+            let answer = tokio::time::timeout(Duration::from_secs(10), creating)
+                .await
+                .expect("the create waited for the replacement");
+            answer.unwrap().unwrap_err().code
+        };
+
+        // A snapshot's hold, which the replacement's waits behind, as a create does.
+        let snapshot = host.hold_writes().await;
+        let waiting = create();
+        let replacing = tokio::spawn({
+            let host = Arc::clone(&host);
+            async move { host.hold_writes_to_replace().await }
+        });
+        assert_eq!(refused(waiting).await, "cloud-restarting");
+        drop(snapshot);
+        let replacement = replacing.await.unwrap();
+        assert_eq!(refused(create()).await, "cloud-restarting");
+
+        // A replacement that failed lets go, and writes run again.
+        drop(replacement);
+        create().await.unwrap().unwrap();
         host.shutdown().await;
     }
 

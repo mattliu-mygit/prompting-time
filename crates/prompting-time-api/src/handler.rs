@@ -4,7 +4,7 @@ use prompting_time_core::app::PromptingTime;
 use prompting_time_core::execution::{Execution, ExecutionProduct};
 use prompting_time_core::plugins::PluginHost;
 use prompting_time_core::providers::ProviderCapabilities;
-use tokio::sync::{OwnedRwLockWriteGuard, RwLock};
+use tokio::sync::{OwnedRwLockWriteGuard, RwLock, watch};
 
 use super::*;
 
@@ -37,6 +37,16 @@ pub enum StateError {
     ExecutionUnavailable { variable: &'static str },
 }
 
+/// What `Handler::refuse_changes` returns: requests changing conversations are refused until it's
+/// dropped.
+pub(crate) struct RefusingChanges(watch::Sender<bool>);
+
+impl Drop for RefusingChanges {
+    fn drop(&mut self) {
+        self.0.send_replace(false);
+    }
+}
+
 pub struct Handler {
     core: Mutex<Option<Arc<PromptingTime>>>,
     providers: Vec<ProviderDiagnostic>,
@@ -47,6 +57,9 @@ pub struct Handler {
     execution: Result<Execution, &'static str>,
     /// Read by each request that changes a conversation while it runs; `Host::hold_writes` writes.
     changes: Arc<RwLock<()>>,
+    /// True while a replacement holds writes (`Host::hold_writes_to_replace`), which can last half
+    /// an hour or more: the requests that would wait for it are refused at once instead.
+    replacing: watch::Sender<bool>,
     /// Held by the "Sync with cloud" running, which has the backups folder's `.incoming` to itself.
     pub(crate) syncing: tokio::sync::Mutex<()>,
 }
@@ -66,6 +79,7 @@ impl Handler {
             plugins,
             execution,
             changes: Arc::default(),
+            replacing: watch::Sender::new(false),
             syncing: tokio::sync::Mutex::default(),
         }
     }
@@ -109,6 +123,13 @@ impl Handler {
         Arc::clone(&self.changes).write_owned().await
     }
 
+    /// Refuses the requests changing conversations, those waiting included, until the returned
+    /// guard is dropped.
+    pub(crate) fn refuse_changes(&self) -> RefusingChanges {
+        self.replacing.send_replace(true);
+        RefusingChanges(self.replacing.clone())
+    }
+
     /// `progress` gets each line a plugin action reports; other requests never call it.
     pub async fn handle(
         &self,
@@ -116,7 +137,12 @@ impl Handler {
         progress: &(dyn Fn(String) + Sync),
     ) -> Result<Response, CommandError> {
         let _changing = if request.changes_conversations() {
-            Some(self.changes.read().await)
+            let mut replacing = self.replacing.subscribe();
+            tokio::select! {
+                biased;
+                Ok(_) = replacing.wait_for(|replacing| *replacing) => return Err(cloud_restarting()),
+                changing = self.changes.read() => Some(changing),
+            }
         } else {
             None
         };
@@ -456,6 +482,16 @@ impl Handler {
             Err(_) => Vec::new(),
         };
         prompting_time_core::execution::products(&manifests)
+    }
+}
+
+/// The answer to a request changing a conversation while the instance replaces itself: it didn't
+/// run, so the client may send it again, to the successor.
+fn cloud_restarting() -> CommandError {
+    CommandError {
+        code: "cloud-restarting".into(),
+        message: "Prompting Time's cloud instance is restarting, so this didn't happen. Try again in a few minutes.".to_owned(),
+        action: None,
     }
 }
 

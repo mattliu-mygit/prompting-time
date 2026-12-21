@@ -411,6 +411,38 @@ async fn a_submit_whose_reply_is_lost_has_an_unknown_outcome() {
 }
 
 #[tokio::test]
+async fn a_change_sent_while_the_cloud_instance_replaces_itself_hears_so_at_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let server = CloudServer::start(folder.path()).await;
+    let url = Arc::new(Mutex::new(server.url()));
+    let state = mac(folder.path(), Some(connection(&url))).await;
+    let cloud = create(&state, Instance::Cloud, "Cloud chat").await;
+    let host = Arc::clone(&server.host);
+    let replacing = server
+        .runtime
+        .spawn(async move { host.hold_writes_to_replace().await })
+        .await
+        .unwrap();
+
+    let request = Request::CreateConversation(projectless("Held chat"));
+    let error = timeout(WAIT, state.route(Instance::Cloud, request, &|_| {}))
+        .await
+        .expect("the call waited for the replacement")
+        .unwrap_err();
+    assert_eq!(error.code, "cloud-restarting");
+    assert_eq!(
+        error.message,
+        "Prompting Time's cloud instance is restarting, so this didn't happen. Try again in a few minutes."
+    );
+    let loaded = load(&state, Instance::Cloud, &cloud.id).await.unwrap();
+    assert_eq!(loaded.title, "Cloud chat", "reads still answer");
+
+    drop(replacing);
+    state.shutdown().await;
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn a_cloud_row_the_list_cant_place_is_skipped_and_a_page_of_only_those_is_unreachable() {
     let folder = tempfile::tempdir().unwrap();
     let rows = Arc::new(Mutex::new(Vec::new()));

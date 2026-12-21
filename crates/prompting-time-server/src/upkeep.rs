@@ -34,8 +34,8 @@ const DELETE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// How long a replacement lets running and queued turns end before it interrupts them: most turns
 /// end well within it, and with `REPLACE_TIMEOUT`, the deletion and the snapshot after a failure,
 /// an attempt takes at most about 80 minutes, so day 28 still leaves some 35 attempts before
-/// CoreWeave's day 30. Requests that change a conversation wait meanwhile, as during the rest of
-/// the replacement.
+/// CoreWeave's day 30. Requests that change a conversation are refused meanwhile, as during the
+/// rest of the replacement (`Host::hold_writes_to_replace`).
 pub const TURNS_WAIT: Duration = Duration::from_secs(30 * 60);
 /// The longest line an `upgrade` request may send, its newline included.
 const MAX_UPGRADE_LINE: usize = 4096;
@@ -74,8 +74,8 @@ pub struct Successor {
     pub url: String,
 }
 
-/// A replacement that succeeded. Its hold keeps writes held until the process ends, so nothing lands
-/// here that the successor's snapshot lacks.
+/// A replacement that succeeded. Its hold keeps writes refused until the process ends, so nothing
+/// lands here that the successor's snapshot lacks.
 pub struct Replaced {
     pub successor: Successor,
     pub hold: WriteHold,
@@ -156,9 +156,10 @@ impl Upkeep {
         Ok(taken.snapshot_id)
     }
 
-    /// Holds writes, lets running and queued turns end within `turns_wait` and interrupts the rest,
-    /// checkpoints the database, and starts a successor running `image` from a snapshot of the data
-    /// folder. A failure resumes writes; the turns it interrupted stay interrupted.
+    /// Holds writes, refusing requests that change a conversation meanwhile, lets running and
+    /// queued turns end within `turns_wait` and interrupts the rest, checkpoints the database, and
+    /// starts a successor running `image` from a snapshot of the data folder. A failure resumes
+    /// writes; the turns it interrupted stay interrupted.
     ///
     /// Slack's socket closes first, and reopens after a failure: Slack hands each event to one of
     /// an app's open sockets, so an event this instance took after the snapshot would be lost to
@@ -181,7 +182,7 @@ impl Upkeep {
             }
         }
         let replaced = async {
-            let mut hold = host.hold_writes().await;
+            let mut hold = host.hold_writes_to_replace().await;
             let interrupted = hold.settle_runs(self.turns_wait).await;
             if interrupted > 0 {
                 eprintln!(

@@ -11,10 +11,10 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use prompting_time_api::{
-    ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest, Host,
-    HostOptions, InstallPluginRequest, LoadConversationRequest, LoadTimelineRequest, MessageRole,
-    PluginSource, ProviderId, Request, RollupStatus, RoutingProfile, SubmitMessageRequest,
-    TimelinePage,
+    ArchiveConversationRequest, ConversationSummary, ConversationWorkspaceRequest,
+    CreateConversationRequest, Host, HostOptions, InstallPluginRequest, LoadConversationRequest,
+    LoadTimelineRequest, MessageRole, PluginSource, ProviderId, Request, RollupStatus,
+    RoutingProfile, SubmitMessageRequest, TimelinePage,
 };
 use prompting_time_core::plugins::PluginProcess;
 use prompting_time_server::upkeep::{
@@ -231,6 +231,30 @@ async fn submitted(host: &Host, text: &str, command_id: &str) -> String {
     conversation.id
 }
 
+/// Waits until `host` refuses requests changing a conversation because it's replacing itself, or,
+/// with `refused` false, until it takes them again. The request it asks with names no
+/// conversation, so it changes nothing when it runs.
+async fn writes_refused(host: &Host, refused: bool) {
+    let request = || {
+        Request::ArchiveConversation(ArchiveConversationRequest {
+            conversation_id: "invented".to_owned(),
+        })
+    };
+    let answered = tokio::time::timeout(WAIT, async {
+        loop {
+            let answer = host.handler().handle(request(), &|_| {}).await;
+            if (answer.unwrap_err().code == "cloud-restarting") == refused {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    let never = if refused { "refused" } else { "taken again" };
+    answered
+        .await
+        .unwrap_or_else(|_| panic!("writes were never {never}"));
+}
+
 async fn status(host: &Host, conversation_id: &str) -> Option<RollupStatus> {
     let summary: ConversationSummary = handle(
         host,
@@ -326,10 +350,13 @@ async fn a_failed_replacement_keeps_the_instance_snapshots_it_and_tries_again_ne
     });
     instance.appears("failed-1").await;
     // Writes resume between the failure and the next try, two seconds later.
-    tokio::time::timeout(Duration::from_secs(1), instance.create("between"))
-        .await
-        .expect("a write after a failed replacement lands")
-        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        writes_refused(&instance.host, false).await;
+        instance.create("between").await
+    })
+    .await
+    .expect("a write after a failed replacement lands")
+    .unwrap();
     let replaced = tokio::time::timeout(WAIT, running).await.unwrap().unwrap();
 
     assert_eq!(
@@ -353,10 +380,8 @@ async fn a_failed_replacement_keeps_the_instance_snapshots_it_and_tries_again_ne
             replace_args("example/server:1")
         ]
     );
-    // A replaced instance keeps writes held until it exits.
-    let held = instance.create("after");
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(!held.is_finished());
+    // A replaced instance refuses writes until it exits.
+    writes_refused(&instance.host, true).await;
     instance.host.shutdown().await;
 }
 
@@ -581,10 +606,12 @@ async fn a_replacement_lets_a_running_turn_finish_before_the_snapshot() {
         let host = Arc::clone(&instance.host);
         async move { upkeep.replace(&host, "example/server:2").await }
     });
-    let held = instance.create("during");
     // Time enough for the snapshot to be taken, were the replacement not waiting for the turn.
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(!held.is_finished(), "writes are held while the turn ends");
+    assert!(
+        !replacing.is_finished(),
+        "the replacement waits for the turn"
+    );
     fs::write(instance.path("cli/finish-turn"), "").unwrap();
     let replaced = tokio::time::timeout(WAIT, replacing)
         .await
@@ -603,7 +630,6 @@ async fn a_replacement_lets_a_running_turn_finish_before_the_snapshot() {
         ["INVENTED-STARTED", "INVENTED-FINISHED"]
     );
     successor.shutdown().await;
-    held.abort();
     drop(replaced);
     instance.host.shutdown().await;
 }
@@ -676,5 +702,36 @@ async fn a_replacement_whose_pt_cloud_is_killed_deletes_the_successor_it_reporte
         calls[1..],
         [json!({"args": ["delete", "--sandbox", "successor-1"], "key": "invented-forge-key"})]
     );
+    instance.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_replacement_refuses_writes_at_once_and_a_failed_one_takes_them_again() {
+    let instance = Instance::with_turns(Some(TURNS), 5).await;
+    fs::write(instance.path("cli/finish-on-file"), "").unwrap();
+    fs::write(instance.path("failures"), "1").unwrap();
+    submitted(
+        &instance.host,
+        "Hello?",
+        "019b0000-0000-7000-8000-000000000001",
+    )
+    .await;
+    instance.appears("cli/turn-started").await;
+    let upkeep = instance.upkeep(UNIX_EPOCH, WAIT);
+    let replacing = tokio::spawn({
+        let host = Arc::clone(&instance.host);
+        async move { upkeep.replace(&host, "example/server:2").await }
+    });
+
+    // While it waits for the turn, as through the rest of the replacement.
+    writes_refused(&instance.host, true).await;
+    fs::write(instance.path("cli/finish-turn"), "").unwrap();
+    let replaced = tokio::time::timeout(WAIT, replacing)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(replaced.is_err(), "the replacement succeeded");
+    writes_refused(&instance.host, false).await;
+    instance.create("after").await.unwrap();
     instance.host.shutdown().await;
 }
