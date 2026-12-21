@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use tokio::process::Command;
 use tokio::sync::watch;
 
-use super::manifest::{self, Manifest};
+use super::manifest::{self, Manifest, ManifestError};
 use super::run::run_to_end;
 use super::user::{self, FIRST_UID};
 use super::{PluginError, PluginHostConfig, PluginSource};
@@ -40,6 +40,9 @@ pub(crate) struct Installed {
     pub(crate) settings_schema: String,
     /// The uid of the plugin's own user, on the cloud instance.
     pub(crate) uid: Option<u32>,
+    /// Why PT couldn't read the files of a plugin with a user as that user's, such as after a
+    /// restore lost their owner: `manifest` then only names it, and none of its commands runs.
+    pub(crate) unreadable: Option<ManifestError>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -74,7 +77,8 @@ impl Drop for WorkFolder {
 }
 
 /// Every plugin whose record and files PT can read. A plugin whose files no longer fit, such as a
-/// development folder with a broken manifest, is left out until it is installed again.
+/// development folder with a broken manifest, is left out until it is installed again; one with a
+/// user stays, `unreadable`, so the list says why it doesn't run.
 pub(crate) fn load_records(plugins_dir: &Path) -> Vec<Installed> {
     let Ok(entries) = fs::read_dir(plugins_dir) else {
         return Vec::new();
@@ -95,18 +99,26 @@ pub(crate) fn load_records(plugins_dir: &Path) -> Vec<Installed> {
         else {
             continue;
         };
-        let Ok((manifest, settings_schema)) = manifest::load(&record.folder, record.uid) else {
-            continue;
-        };
-        if manifest.name == name {
-            installed.push(Installed {
-                source: record.source,
-                folder: record.folder,
-                manifest,
-                settings_schema,
-                uid: record.uid,
-            });
-        }
+        let (manifest, settings_schema, unreadable) =
+            match manifest::load(&record.folder, record.uid) {
+                Ok((manifest, schema)) if manifest.name == name => (manifest, schema, None),
+                Err(error) if record.uid.is_some() => {
+                    let Some(manifest) = Manifest::unreadable(name) else {
+                        continue;
+                    };
+                    let error = ManifestError(format!("{error}; install it again"));
+                    (manifest, "{}".to_owned(), Some(error))
+                }
+                _ => continue,
+            };
+        installed.push(Installed {
+            source: record.source,
+            folder: record.folder,
+            manifest,
+            settings_schema,
+            uid: record.uid,
+            unreadable,
+        });
     }
     installed
 }
@@ -182,6 +194,7 @@ pub(crate) async fn prepare(
                     manifest,
                     settings_schema,
                     uid: None,
+                    unreadable: None,
                 },
                 _work: Some(unpacked.work),
             })
@@ -212,6 +225,7 @@ pub(crate) async fn prepare(
                     manifest,
                     settings_schema,
                     uid: None,
+                    unreadable: None,
                 },
                 _work: None,
             })

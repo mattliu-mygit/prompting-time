@@ -247,6 +247,7 @@ mod tests {
             manifest: Manifest::parse(manifest.to_string().as_bytes()).unwrap(),
             settings_schema: "{}".to_owned(),
             uid,
+            unreadable: None,
         });
         host
     }

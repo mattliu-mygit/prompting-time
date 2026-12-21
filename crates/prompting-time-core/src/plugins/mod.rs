@@ -791,8 +791,11 @@ impl Inner {
     /// The user `installed`'s commands run as: none on the Mac; with plugin users, its own, once
     /// eevee's check has shown, since PT opened, that it's kept apart and its state folder and
     /// home (`<plugins folder>/<name>.home`, outside the watched state folder) are its own; else
-    /// why not.
+    /// why not, as for a plugin whose files PT couldn't read.
     async fn user(&self, installed: &Installed) -> Result<Option<PluginUser>, PluginError> {
+        if let Some(error) = &installed.unreadable {
+            return Err(PluginError::Manifest(error.clone()));
+        }
         if !self.config.plugin_users {
             return Ok(None);
         }

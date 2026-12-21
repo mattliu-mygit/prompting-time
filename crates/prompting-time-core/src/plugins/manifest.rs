@@ -387,6 +387,32 @@ impl Manifest {
 
     /// The start command's file name, such as `whooper-run`, which a running copy's command line
     /// holds.
+    /// What stands for the manifest of installed plugin `name` when PT can't read it, so the
+    /// plugin still lists: the name as its title, no actions or prerequisites, and a start command
+    /// that never runs (`Installed::unreadable`). None for a name that isn't a plugin's.
+    pub(crate) fn unreadable(name: &str) -> Option<Self> {
+        is_id(name).then(|| Self {
+            manifest_version: 1,
+            name: name.to_owned(),
+            title: name.to_owned(),
+            version: "unknown".to_owned(),
+            description: String::new(),
+            start: vec![name.to_owned()],
+            prerequisites: Vec::new(),
+            page: Page {
+                entry: "page/index.html".to_owned(),
+                protocol: 2,
+                open_urls: Vec::new(),
+                open_files: Vec::new(),
+            },
+            settings: String::new(),
+            actions: Vec::new(),
+            status: None,
+            execution: None,
+            needs_forge_key: false,
+        })
+    }
+
     pub fn start_program(&self) -> &str {
         Path::new(&self.start[0])
             .file_name()

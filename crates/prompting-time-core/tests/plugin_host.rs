@@ -1241,6 +1241,55 @@ async fn with_plugin_users_a_host_that_isnt_root_runs_nothing_and_says_why() {
     host.shutdown().await;
 }
 
+/// A plugin whose files aren't its user's, as after a restore that lost their owner, still lists,
+/// not running, and says why; none of its commands runs.
+#[tokio::test]
+async fn a_plugin_whose_files_arent_its_users_lists_as_not_running_and_says_why() {
+    let fixture = Fixture::new();
+    let folder = fixture.path("plugins").join(NAME);
+    fs::create_dir_all(fixture.path("plugins")).unwrap();
+    fs::rename(fixture.plugin(json!([])), &folder).unwrap();
+    let uid = fs::metadata(&folder).unwrap().uid() + 1;
+    fs::write(
+        fixture.path("plugins").join(format!("{NAME}.json")),
+        json!({
+            "source": { "kind": "release", "url": "https://example.invalid/a.tar.gz", "sha256": "0".repeat(64) },
+            "folder": folder,
+            "uid": uid
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let host = PluginHost::new(PluginHostConfig {
+        plugin_users: true,
+        ..fixture.config()
+    })
+    .unwrap();
+
+    host.start_installed().await;
+
+    let plugin = only_plugin(&host).await;
+    assert_eq!(plugin.manifest.name, NAME);
+    assert!(plugin.manifest.actions.is_empty());
+    let PluginProcess::NotRunning { exit: Some(exit) } = plugin.process else {
+        panic!("the plugin didn't say why it doesn't run");
+    };
+    assert!(
+        exit.output.starts_with("Prompting Time didn't start it: ")
+            && exit.output.contains("isn't the plugin's own file")
+            && exit.output.ends_with("; install it again"),
+        "{}",
+        exit.output
+    );
+    assert!(fixture.lock_pid().is_none());
+    assert!(matches!(
+        host.start(NAME).await.unwrap().process,
+        PluginProcess::NotRunning { exit: Some(_) }
+    ));
+    assert!(fixture.lock_pid().is_none());
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn an_install_waits_for_the_actions_running_from_the_copy_it_replaces() {
     let fixture = Fixture::new();
