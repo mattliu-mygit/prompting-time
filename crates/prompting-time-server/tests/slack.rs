@@ -256,3 +256,98 @@ async fn the_socket_closes_before_the_instance_is_replaced() {
     drop(replaced);
     bot.host.shutdown().await;
 }
+
+#[tokio::test]
+async fn close_returns_while_a_socket_hangs_in_its_upgrade() {
+    let bot = Bot::start(ANSWERS).await;
+    bot.slack.close().await;
+    // Accepts the connection and never answers the WebSocket upgrade.
+    let hanging = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/socket", hanging.local_addr().unwrap());
+    let slack = &bot.slack_stand_in;
+    slack.seen.send_modify(|seen| seen.socket_url = Some(url));
+    bot.slack.reopen();
+    let (_held, _) = tokio::time::timeout(WAIT, hanging.accept())
+        .await
+        .expect("the bot never tried the socket")
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(5), bot.slack.close())
+        .await
+        .expect("close waited on the hanging socket");
+    bot.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_message_dated_in_the_future_is_skipped_and_the_bot_keeps_listening() {
+    let bot = Bot::start(ANSWERS).await;
+    let slack = &bot.slack_stand_in;
+    // Once the bot has caught up, which it does as it connects.
+    slack.status().await;
+    let future = json!({ "type": "message", "user": MATT, "text": "Invented task",
+                         "ts": "99999999999.999999" });
+    slack.deliver(&future);
+    slack.status().await;
+    assert!(bot.tasks().await.items.is_empty());
+    let store = bot.host.handler().core().unwrap().store().clone();
+    let handled = store.last_handled_slack_ts().await.unwrap().unwrap();
+    assert!(handled.starts_with(&slack.seconds.to_string()), "{handled}");
+    bot.host.shutdown().await;
+}
+
+/// Closes the bot's socket, has conversations.history answer with `next_cursor` and serve
+/// `history`, opens it again, and waits until the bot has answered a "status"; answers how many
+/// times the bot called conversations.history meanwhile.
+async fn reconnect_with(
+    bot: &Bot,
+    next_cursor: Option<fn(usize) -> String>,
+    history: &[Value],
+) -> usize {
+    bot.slack.close().await;
+    let slack = &bot.slack_stand_in;
+    let (opened, calls) = {
+        let seen = slack.seen.borrow();
+        (seen.sockets_opened, seen.history_calls)
+    };
+    slack.seen.send_modify(|seen| {
+        seen.next_cursor = next_cursor;
+        seen.history.extend_from_slice(history);
+    });
+    bot.slack.reopen();
+    slack
+        .until("another socket", |seen| seen.sockets_opened > opened)
+        .await;
+    slack.status().await;
+    slack.seen.borrow().history_calls - calls
+}
+
+#[tokio::test]
+async fn catch_up_skips_a_message_it_cant_read_and_handles_the_rest() {
+    let bot = Bot::start(ANSWERS).await;
+    let slack = &bot.slack_stand_in;
+    // Once the bot has caught up, which it does as it connects.
+    slack.status().await;
+    let missed = slack.history_message(MATT, "Invented offline task", None);
+    let unreadable = json!({ "type": "message", "user": MATT, "text": "Invented",
+                             "ts": slack.next_ts(), "thread_ts": 42 });
+    reconnect_with(&bot, None, &[unreadable]).await;
+    let thread = missed["ts"].as_str().unwrap();
+    slack
+        .until("the missed task's answer", |seen| {
+            seen.posts.iter().any(|post| {
+                post["thread_ts"] == thread && post["text"] == "Finished:\nINVENTED-ANSWER"
+            })
+        })
+        .await;
+    bot.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn catch_up_stops_at_a_repeated_cursor_and_after_a_bounded_number_of_pages() {
+    let bot = Bot::start(ANSWERS).await;
+    let repeated = reconnect_with(&bot, Some(|_| "invented-cursor".to_owned()), &[]).await;
+    assert_eq!(repeated, 2, "the first page, then the one its cursor names");
+    let endless = reconnect_with(&bot, Some(|call| format!("invented-cursor-{call}")), &[]).await;
+    assert_eq!(endless, 50, "the most pages one catch-up reads");
+    bot.host.shutdown().await;
+}

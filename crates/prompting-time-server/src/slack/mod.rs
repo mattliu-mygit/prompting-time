@@ -31,6 +31,7 @@ use prompting_time_core::domain::ConversationId;
 use prompting_time_core::store::{SlackThread, Store};
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout};
 
 use crate::logins::{self, Cli, Login, Logins};
@@ -106,7 +107,9 @@ impl Slack {
         {
             eprintln!("prompting-time-server: {error}");
         }
+        let (open, open_now) = watch::channel(true);
         let mut bot = Bot {
+            open: open_now.clone(),
             events: host.subscribe(),
             host,
             api: api.clone(),
@@ -116,9 +119,9 @@ impl Slack {
             shown: HashMap::new(),
             logins: config.logins.map(Arc::new),
             sign_ins: HashMap::new(),
+            signing_in: JoinSet::new(),
         };
         bot.remember_shown().await;
-        let (open, open_now) = watch::channel(true);
         let (connected_now, connected) = watch::channel(false);
         let (incoming, received) = mpsc::unbounded_channel();
         tokio::spawn(socket::run(api, open_now, connected_now, incoming.clone()));
@@ -130,8 +133,9 @@ impl Slack {
         })
     }
 
-    /// Closes the socket, and returns once it's closed and the bot has handled what came on it.
-    /// Until `reopen`, Slack keeps Matt's messages for the next catch-up.
+    /// Closes the socket, and returns once it's closed, the bot has handled what came on it, and
+    /// the sign-ins running have ended. Until `reopen`, Slack keeps Matt's messages for the next
+    /// catch-up, and the bot writes nothing to the store: a replacement's snapshot follows.
     pub async fn close(&self) {
         self.open.send_replace(false);
         let _ = self
@@ -161,6 +165,8 @@ struct Shown {
 }
 
 struct Bot {
+    /// Whether the socket is to be open: false from `Slack::close` until `Slack::reopen`.
+    open: watch::Receiver<bool>,
     host: Arc<Host>,
     events: broadcast::Receiver<HostEvent>,
     api: Api,
@@ -173,6 +179,8 @@ struct Bot {
     logins: Option<Arc<Logins>>,
     /// Each sign-in's thread, the CLI it signs in, and where Matt's replies in it go.
     sign_ins: HashMap<String, (Cli, mpsc::UnboundedSender<String>)>,
+    /// The sign-ins running, which end once the bot closes.
+    signing_in: JoinSet<()>,
 }
 
 impl Bot {
@@ -181,7 +189,11 @@ impl Bot {
             tokio::time::interval_at(Instant::now() + logins::CHECK_EVERY, logins::CHECK_EVERY);
         loop {
             tokio::select! {
-                _ = checks.tick() => self.check_logins().await,
+                _ = checks.tick() => {
+                    if *self.open.borrow() {
+                        self.check_logins().await;
+                    }
+                }
                 received = incoming.recv() => match received {
                     Some(Incoming::Connected(session)) => {
                         self.session = Some(session);
@@ -208,6 +220,7 @@ impl Bot {
                         }
                     }
                     Some(Incoming::Flush(flushed)) => {
+                        while self.signing_in.join_next().await.is_some() {}
                         let _ = flushed.send(());
                     }
                     None => return,
@@ -253,6 +266,13 @@ impl Bot {
             || message.subtype.is_some()
             || !threads::is_new(&message.ts, &self.last_handled)
         {
+            return;
+        }
+        if !threads::is_plausible(&message.ts) {
+            eprintln!(
+                "prompting-time-server: Slack: skipped a message dated {}, ahead of this clock",
+                message.ts
+            );
             return;
         }
         let channel = session.channel.clone();
@@ -415,6 +435,7 @@ impl Bot {
             .core()
             .map_err(|_| "conversations are unavailable".to_owned())?;
         self.sign_ins.retain(|_, (_, replies)| !replies.is_closed());
+        while self.signing_in.try_join_next().is_some() {}
         let (replies, received) = mpsc::unbounded_channel();
         self.sign_ins.insert(message.ts.clone(), (cli, replies));
         let thread = Thread {
@@ -422,7 +443,9 @@ impl Bot {
             channel: self.session().channel.clone(),
             ts: message.ts.clone(),
         };
-        tokio::spawn(run_sign_in(thread, cli, logins, core, received));
+        let open = self.open.clone();
+        self.signing_in
+            .spawn(run_sign_in(thread, cli, logins, core, received, open));
         Ok(())
     }
 
@@ -745,30 +768,41 @@ impl Thread {
 
 /// One sign-in, in its thread: posts the login's link, passes Matt's reply on, saves the login,
 /// and says how it ended. The login's temporary home goes however it ends, a timeout included.
+///
+/// Closing the bot ends it unless it's saving: a replacement's successor starts from a snapshot
+/// taken next and knows nothing of it, so Matt starts it again there. A save under way finishes
+/// first, so closing waits for W&B's answer, up to the sign-in's limit.
 async fn run_sign_in(
     thread: Thread,
     cli: Cli,
     logins: Arc<Logins>,
     core: Arc<PromptingTime>,
     mut replies: mpsc::UnboundedReceiver<String>,
+    mut open: watch::Receiver<bool>,
 ) {
     let signed_in = timeout(logins.timeout, async {
         let mut login = Login::start(cli, &logins)?;
-        let prompt = login.prompt().await?;
-        thread.post(&render::sign_in_prompt(cli, &prompt)).await?;
-        if cli.reads_reply() {
-            let reply = replies.recv().await.ok_or("the bot stopped")?;
-            login.answer(&render::pasted(&reply)).await?;
-        }
-        let credential = login.credential().await?;
+        let credential = tokio::select! {
+            credential = async {
+                let prompt = login.prompt().await?;
+                thread.post(&render::sign_in_prompt(cli, &prompt)).await?;
+                if cli.reads_reply() {
+                    let reply = replies.recv().await.ok_or("the bot stopped")?;
+                    login.answer(&render::pasted(&reply)).await?;
+                }
+                login.credential().await
+            } => credential?,
+            _ = open.wait_for(|open| !*open) => return Ok(false),
+        };
         drop(login);
-        logins.save(&core, cli, &credential).await
+        logins.save(&core, cli, &credential).await.map(|()| true)
     })
     .await;
     // A reply from here on hears that the sign-in ended.
     drop(replies);
     let text = match signed_in {
-        Ok(Ok(())) => render::signed_in(cli),
+        Ok(Ok(true)) => render::signed_in(cli),
+        Ok(Ok(false)) => render::sign_in_restarting(cli),
         Ok(Err(error)) => render::sign_in_failed(cli, &error),
         Err(_) => render::sign_in_timed_out(cli, logins.timeout),
     };

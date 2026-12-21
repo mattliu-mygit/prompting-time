@@ -49,6 +49,11 @@ pub struct Seen {
     pub deletes: Vec<Value>,
     /// The DM's top-level messages, which conversations.history serves.
     pub history: Vec<Value>,
+    /// The next_cursor conversations.history answers its call number with, when set.
+    pub next_cursor: Option<fn(usize) -> String>,
+    pub history_calls: usize,
+    /// The address apps.connections.open answers with instead of its own socket, when set.
+    pub socket_url: Option<String>,
     pub sockets_opened: usize,
     pub sockets_closed: usize,
     pub next_micros: u64,
@@ -238,7 +243,9 @@ async fn auth_test(headers: HeaderMap) -> Json<Value> {
 async fn connections_open(State(stand_in): State<StandIn>, headers: HeaderMap) -> Json<Value> {
     match bearer(&headers) {
         APP_TOKEN => {
-            Json(json!({ "ok": true, "url": format!("ws://{}/socket", stand_in.address) }))
+            let url = stand_in.seen.borrow().socket_url.clone();
+            let url = url.unwrap_or_else(|| format!("ws://{}/socket", stand_in.address));
+            Json(json!({ "ok": true, "url": url }))
         }
         _ => refused(),
     }
@@ -300,6 +307,7 @@ async fn history(
         return refused();
     }
     let oldest = query.get("oldest").cloned().unwrap_or_default();
+    stand_in.seen.send_modify(|seen| seen.history_calls += 1);
     let seen = stand_in.seen.borrow();
     let mut messages = seen
         .history
@@ -308,7 +316,11 @@ async fn history(
         .cloned()
         .collect::<Vec<_>>();
     messages.reverse();
-    Json(json!({ "ok": true, "messages": messages, "has_more": false }))
+    let next_cursor = seen.next_cursor.map(|cursor| cursor(seen.history_calls));
+    Json(json!({
+        "ok": true, "messages": messages, "has_more": next_cursor.is_some(),
+        "response_metadata": { "next_cursor": next_cursor.unwrap_or_default() },
+    }))
 }
 
 /// A thread's first message, from the DM's top-level messages.

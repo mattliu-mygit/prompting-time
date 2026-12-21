@@ -19,6 +19,8 @@ const PING_INTERVAL: Duration = Duration::from_secs(30);
 const SILENCE_LIMIT: Duration = Duration::from_secs(90);
 /// How long closing waits for Slack to answer the close.
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
+/// How long the socket's WebSocket upgrade may take, as the Mac's to the cloud instance.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -59,7 +61,15 @@ pub(super) async fn run(
             return;
         }
         connected.send_replace(true);
-        let served = match connect(&api).await {
+        let attempt = tokio::select! {
+            attempt = connect(&api) => attempt,
+            // Closing doesn't wait for a connect under way, which can take a minute or more.
+            _ = async { open.wait_for(|open| !*open).await.map(drop) } => {
+                connected.send_replace(false);
+                continue;
+            }
+        };
+        let served = match attempt {
             Ok((session, socket)) => {
                 backoff = Duration::from_secs(1);
                 match incoming.send(Incoming::Connected(session)) {
@@ -85,9 +95,13 @@ async fn connect(api: &Api) -> Result<(Session, Socket), String> {
     let matt = api.identify_user().await?;
     let channel = api.open_dm(&matt.user_id).await?;
     let url = api.open_socket().await?;
-    let (socket, _) = tokio_tungstenite::connect_async(url.as_str())
-        .await
-        .map_err(|error| format!("can't open the Socket Mode socket: {error}"))?;
+    let (socket, _) = timeout(
+        CONNECT_TIMEOUT,
+        tokio_tungstenite::connect_async(url.as_str()),
+    )
+    .await
+    .map_err(|_| "the Socket Mode socket didn't open within 10 s".to_owned())?
+    .map_err(|error| format!("can't open the Socket Mode socket: {error}"))?;
     let session = Session {
         matt: matt.user_id,
         channel,

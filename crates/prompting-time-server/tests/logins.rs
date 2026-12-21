@@ -312,6 +312,38 @@ async fn an_abandoned_sign_in_stops_at_its_limit_and_removes_its_home() {
     bot.host.shutdown().await;
 }
 
+#[tokio::test]
+async fn closing_the_bot_ends_a_running_sign_in_and_asks_for_it_again() {
+    let (bot, forge) = bot_with_logins(WAIT).await;
+    let slack = &bot.slack_stand_in;
+    let thread = slack.message(MATT, "sign in to claude", None);
+    slack
+        .until("the link", |seen| {
+            seen.posts
+                .iter()
+                .any(|post| post["thread_ts"] == thread.as_str())
+        })
+        .await;
+
+    // As a replacement closes it: Slack keeps the paste for the successor, which has no such
+    // sign-in, so this one ends now and Matt starts another there.
+    tokio::time::timeout(Duration::from_secs(5), bot.slack.close())
+        .await
+        .expect("close waited on the sign-in");
+    let posts = texts(&slack.posts_in(&thread));
+    assert_eq!(
+        posts.last().unwrap(),
+        "The sign-in to Claude stopped, since Prompting Time's cloud instance is restarting. \
+         Send \"sign in to claude\" again in a few minutes."
+    );
+    let home = fs::read_to_string(bot.path("claude-home")).unwrap();
+    assert!(!Path::new(home.trim()).exists(), "{home} is still there");
+    assert!(forge.calls().is_empty());
+    let store = bot.host.handler().core().unwrap().store().clone();
+    assert!(store.saved_logins().await.unwrap().is_empty());
+    bot.host.shutdown().await;
+}
+
 /// The bot on a host whose store says Claude's login was saved `claude_age` ago and GitHub's 400
 /// days ago, which has no known end.
 async fn bot_with_saved_logins(claude_age: Duration) -> Bot {

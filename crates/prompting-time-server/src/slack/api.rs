@@ -1,5 +1,6 @@
 //! The Slack Web API methods the bot calls, over reqwest.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use reqwest::{Client, RequestBuilder, Url};
@@ -12,6 +13,8 @@ use super::SlackConfig;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// How many messages conversations.history returns a page.
 const HISTORY_PAGE: &str = "200";
+/// The most pages one catch-up reads: 10,000 messages, more than Matt sends while the bot is away.
+const MAX_HISTORY_PAGES: usize = 50;
 
 #[derive(Clone)]
 pub(super) struct Api {
@@ -167,20 +170,23 @@ impl Api {
     }
 
     /// The messages in `channel` after `oldest`, oldest first. conversations.history lists a
-    /// thread's first message, not its replies.
+    /// thread's first message, not its replies. A message it can't read is skipped, and a page
+    /// naming a cursor already read, or more than `MAX_HISTORY_PAGES`, ends the reading: one bad
+    /// answer from Slack loses what it holds, not the whole catch-up.
     pub async fn history(&self, channel: &str, oldest: &str) -> Result<Vec<Message>, String> {
         #[derive(Deserialize)]
         struct Page {
-            messages: Vec<Message>,
+            messages: Vec<Value>,
             response_metadata: Option<Metadata>,
         }
         #[derive(Deserialize)]
         struct Metadata {
             next_cursor: Option<String>,
         }
-        let mut messages = Vec::new();
+        let mut messages: Vec<Message> = Vec::new();
         let mut cursor = String::new();
-        loop {
+        let mut cursors = HashSet::new();
+        for read in 1.. {
             let mut url = self.method("conversations.history");
             url.query_pairs_mut()
                 .append_pair("channel", channel)
@@ -195,12 +201,27 @@ impl Api {
                     self.http.get(url).bearer_auth(&self.bot_token),
                 )
                 .await?;
-            messages.extend(page.messages);
+            for message in page.messages {
+                match serde_json::from_value(message) {
+                    Ok(message) => messages.push(message),
+                    Err(error) => eprintln!(
+                        "prompting-time-server: Slack: skipped a message in the DM it can't read: {error}"
+                    ),
+                }
+            }
             match page
                 .response_metadata
                 .and_then(|metadata| metadata.next_cursor)
             {
-                Some(next) if !next.is_empty() => cursor = next,
+                Some(next) if !next.is_empty() => {
+                    if read == MAX_HISTORY_PAGES || !cursors.insert(next.clone()) {
+                        eprintln!(
+                            "prompting-time-server: Slack: stopped reading the DM's history after {read} pages"
+                        );
+                        break;
+                    }
+                    cursor = next;
+                }
                 _ => break,
             }
         }

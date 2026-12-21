@@ -1,7 +1,12 @@
 //! A Slack thread per task, and which of Matt's messages the bot has handled. The store keeps both
 //! (`slack_threads` and `slack_last_handled`); this is how the bot reads Slack's timestamps.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// How far a message's ts may be ahead of this instance's clock. Slack's clock and the instance's
+/// agree to a second or so; one far ahead, kept as the newest handled, would make the bot take
+/// every message until then as old.
+const AHEAD_LIMIT: Duration = Duration::from_secs(5 * 60);
 
 /// A Slack ts, such as `1700000000.000100`, as numbers that sort as the messages were sent.
 pub(super) fn ts_order(ts: &str) -> (u64, u64) {
@@ -12,6 +17,14 @@ pub(super) fn ts_order(ts: &str) -> (u64, u64) {
 /// Whether the message `ts` came after `last`, the newest one handled.
 pub(super) fn is_new(ts: &str, last: &str) -> bool {
     ts_order(ts) > ts_order(last)
+}
+
+/// Whether the message `ts` isn't more than `AHEAD_LIMIT` ahead of now.
+pub(super) fn is_plausible(ts: &str) -> bool {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    ts_order(ts).0 <= (now + AHEAD_LIMIT).as_secs()
 }
 
 /// Now, as a Slack ts.
@@ -48,5 +61,12 @@ mod tests {
             ),
             "https://invented.slack.com/archives/D0INVENTED/p1700000000000100"
         );
+    }
+
+    #[test]
+    fn a_ts_more_than_minutes_ahead_of_now_is_implausible() {
+        assert!(is_plausible(&now_ts()));
+        assert!(is_plausible("1700000000.000100"));
+        assert!(!is_plausible("99999999999.999999"));
     }
 }

@@ -222,6 +222,14 @@ pub(super) fn sign_in_timed_out(cli: Cli, limit: Duration) -> String {
     )
 }
 
+pub(super) fn sign_in_restarting(cli: Cli) -> String {
+    format!(
+        "The sign-in to {} stopped, since Prompting Time's cloud instance is restarting. Send \"sign in to {}\" again in a few minutes.",
+        cli.title(),
+        cli.name()
+    )
+}
+
 /// The daily check's DM about a login.
 pub(super) fn login_notice(notice: &Notice) -> String {
     match notice {
