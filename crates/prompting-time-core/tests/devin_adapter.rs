@@ -2,7 +2,6 @@
 //! transport. Fixtures contain only invented data.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use prompting_time_core::context_budget::ContextBudget;
@@ -20,6 +19,10 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::time::timeout;
 
+#[path = "support/executable.rs"]
+mod executable;
+use executable::executable;
+
 struct Fixture {
     directory: TempDir,
     adapter: DevinAdapter,
@@ -30,8 +33,7 @@ impl Fixture {
     fn new(body: &str, model: Option<&str>) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let binary = directory.path().join("devin-fixture");
-        fs::write(&binary, format!("{PRELUDE}\n{body}\n")).unwrap();
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        executable(&binary, &format!("{PRELUDE}\n{body}\n"));
         Self {
             adapter: DevinAdapter::new(binary, model.map(str::to_owned)),
             directory,

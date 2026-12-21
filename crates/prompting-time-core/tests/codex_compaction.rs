@@ -7,7 +7,11 @@ use prompting_time_core::{
     },
 };
 use serde_json::Value;
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::fs;
+
+#[path = "support/executable.rs"]
+mod executable;
+use executable::executable;
 
 fn fixture(mode: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     let user_agent = if mode == "unsupported" {
@@ -28,12 +32,10 @@ fn fixture_with_user_agent(
         serde_json::to_vec(&user_agent).unwrap(),
     )
     .unwrap();
-    fs::write(
+    executable(
         &binary,
-        include_str!("fixtures/codex_compaction.py").replace("FIXTURE_MODE", mode),
-    )
-    .unwrap();
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        &include_str!("fixtures/codex_compaction.py").replace("FIXTURE_MODE", mode),
+    );
     (dir, binary)
 }
 fn start(dir: &std::path::Path, budget: ContextBudget) -> StartSession {

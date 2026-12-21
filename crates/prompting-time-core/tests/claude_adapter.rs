@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,6 +24,9 @@ use tokio::time::timeout;
 #[path = "support/conversation_approvals.rs"]
 mod conversation_approvals;
 use conversation_approvals::load_subtree_approvals;
+#[path = "support/executable.rs"]
+mod executable;
+use executable::executable;
 
 // Protocol fixtures contain only invented data. The executable exercises the real owned transport.
 struct Fixture {
@@ -37,8 +39,7 @@ impl Fixture {
     fn new(body: &str) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let binary = directory.path().join("claude-fixture");
-        fs::write(&binary, format!("{PRELUDE}\n{body}\n")).unwrap();
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        executable(&binary, &format!("{PRELUDE}\n{body}\n"));
         Self {
             directory,
             adapter: ClaudeAdapter::new(binary),

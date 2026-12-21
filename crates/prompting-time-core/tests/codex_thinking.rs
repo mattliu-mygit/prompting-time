@@ -6,14 +6,17 @@ use prompting_time_core::{
     },
     thinking::{ThinkingDecision, ThinkingPreference},
 };
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::fs;
+
+#[path = "support/executable.rs"]
+mod executable;
+use executable::executable;
 
 fn fixture(mode: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let binary = dir.path().join("codex-thinking");
     let script = include_str!("fixtures/codex_thinking.py").replace("FIXTURE_MODE", mode);
-    fs::write(&binary, script).unwrap();
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    executable(&binary, &script);
     (dir, binary)
 }
 

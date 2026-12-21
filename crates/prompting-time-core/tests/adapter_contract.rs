@@ -16,9 +16,12 @@ use prompting_time_core::providers::{
 };
 use prompting_time_core::router::ProviderCapability;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use tempfile::TempDir;
 use tokio::sync::mpsc;
+
+#[path = "support/executable.rs"]
+mod executable;
+use executable::executable;
 
 #[derive(Clone, Copy)]
 enum Script {
@@ -507,14 +510,10 @@ expect_line() {
             "\"result\":{\"thread\":",
             "\"result\":{\"model\":\"fixture-model\",\"thread\":",
         );
-    fs::write(
+    executable(
         &binary,
-        format!("#!/bin/sh\nset -eu\n{metadata}\n{script}\n"),
-    )
-    .unwrap();
-    let mut permissions = fs::metadata(&binary).unwrap().permissions();
-    permissions.set_mode(0o700);
-    fs::set_permissions(&binary, permissions).unwrap();
+        &format!("#!/bin/sh\nset -eu\n{metadata}\n{script}\n"),
+    );
     (directory, binary)
 }
 
@@ -4053,7 +4052,6 @@ async fn live_codex_smoke_uses_an_empty_temporary_git_repository() {
 mod claude_engines {
     use std::collections::BTreeMap;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::time::Duration;
@@ -4078,6 +4076,8 @@ mod claude_engines {
     use tempfile::TempDir;
     use tokio::time::timeout;
 
+    use super::executable;
+
     const STAND_IN: &str = include_str!("fixtures/claude_stand_in.py");
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -4100,8 +4100,7 @@ mod claude_engines {
             let directory = tempfile::tempdir().unwrap();
             fs::create_dir(directory.path().join("work")).unwrap();
             let binary = directory.path().join("claude");
-            fs::write(&binary, format!("{STAND_IN}\n{body}\n")).unwrap();
-            fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+            executable(&binary, &format!("{STAND_IN}\n{body}\n"));
             let adapter = adapter(engine, directory.path());
             Self {
                 directory,
@@ -5029,7 +5028,7 @@ result()
             assert!(gone(pid), "{engine:?}: Claude still runs");
             drop(turn);
 
-            fs::write(claude.path("claude"), format!("{STAND_IN}\nresult()\n")).unwrap();
+            executable(&claude.path("claude"), &format!("{STAND_IN}\nresult()\n"));
             let since = std::time::Instant::now();
             let mut turn = claude.turn(&session, TurnRequest::new("second")).await;
             assert!(since.elapsed() < Duration::from_secs(5), "{engine:?}");
@@ -5140,7 +5139,7 @@ result()
                 "record('pid', os.getpid())\n",
                 &format!("{crash}record('pid', os.getpid())\n"),
             );
-            fs::write(claude.path("claude"), format!("{script}\nresult()\n")).unwrap();
+            executable(&claude.path("claude"), &format!("{script}\nresult()\n"));
             let session = claude
                 .resume_on(
                     claude.adapter.as_ref(),
