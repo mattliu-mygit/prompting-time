@@ -41,7 +41,8 @@ pub(super) struct Message {
     pub text: String,
     pub ts: String,
     pub thread_ts: Option<String>,
-    /// Set on edits, deletions, joins and other messages that aren't someone writing.
+    /// Set on edits, deletions, joins and other messages that aren't someone writing, and on a
+    /// thread reply also sent to the DM (`thread_broadcast`).
     pub subtype: Option<String>,
 }
 
@@ -169,6 +170,34 @@ impl Api {
         Ok(page.messages.into_iter().next())
     }
 
+    /// The replies in the thread `thread_ts` of `channel` after `oldest`, and its first message:
+    /// one page of `HISTORY_PAGE`, which a catch-up of one thread doesn't outgrow. A message it
+    /// can't read is skipped.
+    pub async fn replies(
+        &self,
+        channel: &str,
+        thread_ts: &str,
+        oldest: &str,
+    ) -> Result<Vec<Message>, String> {
+        #[derive(Deserialize)]
+        struct Page {
+            messages: Vec<Value>,
+        }
+        let mut url = self.method("conversations.replies");
+        url.query_pairs_mut()
+            .append_pair("channel", channel)
+            .append_pair("ts", thread_ts)
+            .append_pair("oldest", oldest)
+            .append_pair("limit", HISTORY_PAGE);
+        let page: Page = self
+            .send(
+                "conversations.replies",
+                self.http.get(url).bearer_auth(&self.bot_token),
+            )
+            .await?;
+        Ok(readable(page.messages))
+    }
+
     /// The messages in `channel` after `oldest`, oldest first. conversations.history lists a
     /// thread's first message, not its replies. A message it can't read is skipped, and a page
     /// naming a cursor already read, or more than `MAX_HISTORY_PAGES`, ends the reading: one bad
@@ -201,14 +230,7 @@ impl Api {
                     self.http.get(url).bearer_auth(&self.bot_token),
                 )
                 .await?;
-            for message in page.messages {
-                match serde_json::from_value(message) {
-                    Ok(message) => messages.push(message),
-                    Err(error) => eprintln!(
-                        "prompting-time-server: Slack: skipped a message in the DM it can't read: {error}"
-                    ),
-                }
-            }
+            messages.extend(readable(page.messages));
             match page
                 .response_metadata
                 .and_then(|metadata| metadata.next_cursor)
@@ -259,4 +281,19 @@ impl Api {
         serde_json::from_value(answer)
             .map_err(|error| format!("{method} answered with something unreadable: {error}"))
     }
+}
+
+/// The messages of `page` that read as messages; each other is skipped, with a log line.
+fn readable(page: Vec<Value>) -> Vec<Message> {
+    page.into_iter()
+        .filter_map(|message| {
+            serde_json::from_value(message)
+                .map_err(|error| {
+                    eprintln!(
+                        "prompting-time-server: Slack: skipped a message in the DM it can't read: {error}"
+                    );
+                })
+                .ok()
+        })
+        .collect()
 }

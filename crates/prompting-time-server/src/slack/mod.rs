@@ -43,6 +43,9 @@ use socket::{Incoming, Session};
 const SLACK_API_URL: &str = "https://slack.com/api/";
 /// How many tasks "status" lists, newest first.
 const STATUS_TASKS: u32 = 50;
+/// How many of the newest tasks' threads a catch-up reads the replies of, one call each: those
+/// Matt is likely still answering, within Slack's rate limit for conversations.replies.
+const CAUGHT_UP_THREADS: usize = 20;
 /// How much of a task's timeline the bot reads for its result.
 const RESULT_ITEMS: u32 = 50;
 /// The most questions of one request the bot reads, as many as the store returns at once.
@@ -240,20 +243,52 @@ impl Bot {
         }
     }
 
-    /// Handles the messages Matt sent while the bot was disconnected. conversations.history lists
-    /// top-level messages only, so a thread reply sent meanwhile is missed; read each open
-    /// thread's replies too (conversations.replies) once Matt loses one that way.
+    /// Handles the messages Matt sent while the bot was disconnected, in the order he sent them:
+    /// the top-level ones (conversations.history), and the replies in the newest
+    /// `CAUGHT_UP_THREADS` tasks' threads (conversations.replies), which history doesn't list. A
+    /// reply in an older task's thread, or in a sign-in's, is missed; read more threads, or those
+    /// with a task still running, if Matt loses one that way.
     async fn catch_up(&mut self) {
         let Some(session) = &self.session else {
             return;
         };
-        match self.api.history(&session.channel, &self.last_handled).await {
-            Ok(messages) => {
-                for message in messages {
-                    self.message(message).await;
-                }
+        let channel = session.channel.clone();
+        let mut messages = match self.api.history(&channel, &self.last_handled).await {
+            Ok(messages) => messages,
+            Err(error) => {
+                eprintln!("prompting-time-server: Slack: can't catch up: {error}");
+                return;
             }
-            Err(error) => eprintln!("prompting-time-server: Slack: can't catch up: {error}"),
+        };
+        let tracked = match self.store.slack_threads().await {
+            Ok(threads) => threads,
+            Err(error) => {
+                eprintln!(
+                    "prompting-time-server: Slack: can't read the threads to catch up: {error}"
+                );
+                Vec::new()
+            }
+        };
+        for thread in tracked.iter().rev().take(CAUGHT_UP_THREADS) {
+            match self
+                .api
+                .replies(&channel, &thread.thread_ts, &self.last_handled)
+                .await
+            {
+                Ok(replies) => messages.extend(
+                    replies
+                        .into_iter()
+                        .filter(|reply| reply.ts != thread.thread_ts),
+                ),
+                Err(error) => eprintln!(
+                    "prompting-time-server: Slack: can't catch up on a thread's replies: {error}"
+                ),
+            }
+        }
+        messages.sort_by_key(|message| threads::ts_order(&message.ts));
+        messages.dedup_by(|a, b| a.ts == b.ts);
+        for message in messages {
+            self.message(message).await;
         }
     }
 
@@ -262,8 +297,12 @@ impl Bot {
         let Some(session) = &self.session else {
             return;
         };
+        // A reply also sent to the DM is written too, marked `thread_broadcast`.
         if message.user.as_deref() != Some(session.matt.as_str())
-            || message.subtype.is_some()
+            || message
+                .subtype
+                .as_deref()
+                .is_some_and(|subtype| subtype != "thread_broadcast")
             || !threads::is_new(&message.ts, &self.last_handled)
         {
             return;
@@ -339,19 +378,30 @@ impl Bot {
                 }
             }
         };
+        // Submitted before the status reply, which may fail: the message's command ID makes a
+        // second submission of it, when this message is handled again, a no-op.
+        self.submit(thread.conversation_id, message).await?;
         if thread.status_ts.is_none() {
             let channel = &self.session().channel;
-            let status_ts = self
+            // Without its status line the task still posts its questions and result.
+            let status_ts = match self
                 .api
                 .post_message(channel, Some(&message.ts), render::STARTING, None)
-                .await?;
+                .await
+            {
+                Ok(status_ts) => status_ts,
+                Err(error) => {
+                    eprintln!("prompting-time-server: Slack: can't post a task's status: {error}");
+                    return Ok(());
+                }
+            };
             self.store
                 .set_slack_status_ts(&message.ts, &status_ts)
                 .await
                 .map_err(text)?;
             self.shown.entry(thread.conversation_id).or_default().line = Some(render::STARTING);
         }
-        self.submit(thread.conversation_id, message).await
+        Ok(())
     }
 
     /// A reply in a task's thread goes to its agent, as the app's composer sends it: it steers a
@@ -792,17 +842,17 @@ async fn run_sign_in(
                 }
                 login.credential().await
             } => credential?,
-            _ = open.wait_for(|open| !*open) => return Ok(false),
+            _ = open.wait_for(|open| !*open) => return Ok(None),
         };
         drop(login);
-        logins.save(&core, cli, &credential).await.map(|()| true)
+        logins.save(&core, cli, &credential).await.map(Some)
     })
     .await;
     // A reply from here on hears that the sign-in ended.
     drop(replies);
     let text = match signed_in {
-        Ok(Ok(true)) => render::signed_in(cli),
-        Ok(Ok(false)) => render::sign_in_restarting(cli),
+        Ok(Ok(Some(unrecorded))) => render::signed_in(cli, unrecorded.as_deref()),
+        Ok(Ok(None)) => render::sign_in_restarting(cli),
         Ok(Err(error)) => render::sign_in_failed(cli, &error),
         Err(_) => render::sign_in_timed_out(cli, logins.timeout),
     };

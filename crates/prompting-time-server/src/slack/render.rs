@@ -201,12 +201,17 @@ pub(super) fn pasted(reply: &str) -> String {
         .replace("&amp;", "&")
 }
 
-pub(super) fn signed_in(cli: Cli) -> String {
-    format!(
+/// `unrecorded` says why the instance couldn't record when, if it couldn't.
+pub(super) fn signed_in(cli: Cli, unrecorded: Option<&str>) -> String {
+    let saved = format!(
         "Signed in to {}, and saved as your personal Forge secret {}.",
         cli.title(),
         cli.secret()
-    )
+    );
+    match unrecorded {
+        Some(note) => format!("{saved} {}", escape(note)),
+        None => saved,
+    }
 }
 
 pub(super) fn sign_in_failed(cli: Cli, error: &str) -> String {

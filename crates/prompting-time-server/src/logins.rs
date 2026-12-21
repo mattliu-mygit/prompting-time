@@ -49,14 +49,16 @@ pub enum Cli {
 }
 
 impl Cli {
-    /// What "sign in to <cli>" asks for: None for any other message, and the name Matt gave when
-    /// it isn't a CLI this signs in.
+    /// What "sign in to <cli>" asks for: None for any other message, such as a task that starts
+    /// "sign in to" followed by more than one word, and the name Matt gave when it isn't a CLI this
+    /// signs in.
     pub fn requested(text: &str) -> Option<Result<Cli, String>> {
         let text = text.trim().trim_end_matches(['.', '!']);
         let name = text
             .get(..11)
             .filter(|start| start.eq_ignore_ascii_case("sign in to "))
-            .map(|_| text[11..].trim().to_lowercase())?;
+            .map(|_| text[11..].trim().to_lowercase())
+            .filter(|name| !name.contains(char::is_whitespace))?;
         Some(Self::named(&name).ok_or(name))
     }
 
@@ -167,8 +169,9 @@ impl Logins {
         })
     }
 
-    /// Saves `credential` as Matt's personal secret for `cli`, records when, and lets `cli`'s
-    /// agent take new turns again.
+    /// Saves `credential` as Matt's personal secret for `cli`, lets `cli`'s agent take new turns
+    /// again, and records when. Answers a note for Matt when it saved the login but couldn't
+    /// record when.
     ///
     /// The mutation names only the secret and its value; whether W&B also wants the organization
     /// or user is to be seen against the real API.
@@ -177,7 +180,7 @@ impl Logins {
         core: &PromptingTime,
         cli: Cli,
         credential: &str,
-    ) -> Result<(), String> {
+    ) -> Result<Option<String>, String> {
         let body = json!({
             "query": UPSERT_USER_SECRET,
             "variables": { "input": { "secretName": cli.secret(), "secretValue": credential } },
@@ -199,14 +202,19 @@ impl Logins {
         if !status.is_success() || answer["data"]["upsertUserSecret"].is_null() {
             return Err(format!("W&B didn't save it ({status})"));
         }
-        core.store()
-            .save_login(cli.name(), unix_seconds(SystemTime::now()))
-            .await
-            .map_err(|error| format!("saved, but can't record when: {error}"))?;
+        // Forge has the new login, so its agent works whether or not the record below lands.
         if let Some(provider) = cli.provider() {
             core.set_login_failed(provider, false);
         }
-        Ok(())
+        let recorded = core
+            .store()
+            .save_login(cli.name(), unix_seconds(SystemTime::now()))
+            .await;
+        Ok(recorded.err().map(|error| {
+            format!(
+                "I couldn't record when, so the daily check may still count from an earlier login and refuse its turns: {error}"
+            )
+        }))
     }
 }
 
@@ -512,8 +520,14 @@ pub async fn check(core: &PromptingTime, now: SystemTime) -> Result<Vec<Notice>,
         let Some(lifetime) = cli.lifetime() else {
             continue;
         };
-        let ends = UNIX_EPOCH + Duration::from_secs(login.saved_at.max(0) as u64) + lifetime;
-        let left = ends.duration_since(now).ok().filter(|left| !left.is_zero());
+        // A saved date past what `SystemTime` holds counts as ended, which asks Matt to sign in
+        // again and so records a sane one.
+        let ends = UNIX_EPOCH
+            .checked_add(Duration::from_secs(login.saved_at.max(0) as u64))
+            .and_then(|saved| saved.checked_add(lifetime));
+        let left = ends
+            .and_then(|ends| ends.duration_since(now).ok())
+            .filter(|left| !left.is_zero());
         if let Some(provider) = cli.provider() {
             core.set_login_failed(provider, left.is_none());
         }
@@ -559,6 +573,10 @@ mod tests {
             Some(Err("codex".to_owned()))
         );
         assert_eq!(Cli::requested("fix CI"), None);
+        assert_eq!(
+            Cli::requested("Sign in to staging and check the dashboard"),
+            None
+        );
         assert_eq!(Cli::requested("sign in é"), None);
 
         let printed =

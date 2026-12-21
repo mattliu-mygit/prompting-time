@@ -47,8 +47,11 @@ pub struct Seen {
     pub updates: Vec<Value>,
     /// Each chat.delete body, sent with Matt's user token.
     pub deletes: Vec<Value>,
-    /// The DM's top-level messages, which conversations.history serves.
+    /// The DM's messages: conversations.history serves the top-level ones, and
+    /// conversations.replies a thread's.
     pub history: Vec<Value>,
+    /// How many of the next chat.postMessage calls fail.
+    pub post_failures: usize,
     /// The next_cursor conversations.history answers its call number with, when set.
     pub next_cursor: Option<fn(usize) -> String>,
     pub history_calls: usize,
@@ -144,12 +147,11 @@ impl StandIn {
     pub fn history_message(&self, user: &str, text: &str, thread_ts: Option<&str>) -> Value {
         let mut message =
             json!({ "type": "message", "user": user, "text": text, "ts": self.next_ts() });
-        match thread_ts {
-            Some(thread_ts) => message["thread_ts"] = json!(thread_ts),
-            None => self
-                .seen
-                .send_modify(|seen| seen.history.push(message.clone())),
+        if let Some(thread_ts) = thread_ts {
+            message["thread_ts"] = json!(thread_ts);
         }
+        self.seen
+            .send_modify(|seen| seen.history.push(message.clone()));
         message
     }
 
@@ -268,6 +270,14 @@ async fn post_message(
     if bearer(&headers) != BOT_TOKEN {
         return refused();
     }
+    let mut failed = false;
+    stand_in.seen.send_modify(|seen| {
+        failed = seen.post_failures > 0;
+        seen.post_failures = seen.post_failures.saturating_sub(1);
+    });
+    if failed {
+        return Json(json!({ "ok": false, "error": "invented_failure" }));
+    }
     let ts = stand_in.next_ts();
     body["ts"] = json!(ts);
     stand_in.seen.send_modify(|seen| seen.posts.push(body));
@@ -309,10 +319,11 @@ async fn history(
     let oldest = query.get("oldest").cloned().unwrap_or_default();
     stand_in.seen.send_modify(|seen| seen.history_calls += 1);
     let seen = stand_in.seen.borrow();
+    // As Slack's, it lists a thread's first message but not its replies.
     let mut messages = seen
         .history
         .iter()
-        .filter(|message| message["ts"].as_str().unwrap() > oldest.as_str())
+        .filter(|message| !is_reply(message) && message["ts"].as_str().unwrap() > oldest.as_str())
         .cloned()
         .collect::<Vec<_>>();
     messages.reverse();
@@ -323,7 +334,11 @@ async fn history(
     }))
 }
 
-/// A thread's first message, from the DM's top-level messages.
+fn is_reply(message: &Value) -> bool {
+    message["thread_ts"].is_string() && message["thread_ts"] != message["ts"]
+}
+
+/// A thread's first message, then its replies after `oldest`, oldest first, up to `limit`.
 async fn replies(
     State(stand_in): State<StandIn>,
     headers: HeaderMap,
@@ -332,12 +347,26 @@ async fn replies(
     if bearer(&headers) != BOT_TOKEN || query.get("channel").map(String::as_str) != Some(CHANNEL) {
         return refused();
     }
+    let ts = query.get("ts").cloned().unwrap_or_default();
+    let oldest = query.get("oldest").cloned().unwrap_or_default();
+    let limit = query.get("limit").map_or(Ok(1000), |limit| limit.parse());
     let seen = stand_in.seen.borrow();
     let root = seen
         .history
         .iter()
-        .find(|message| message["ts"].as_str() == query.get("ts").map(String::as_str));
-    Json(json!({ "ok": true, "messages": root.into_iter().collect::<Vec<_>>() }))
+        .find(|message| message["ts"] == ts.as_str());
+    let replies = seen.history.iter().filter(|message| {
+        is_reply(message)
+            && message["thread_ts"] == ts.as_str()
+            && message["ts"].as_str().unwrap() > oldest.as_str()
+    });
+    let messages: Vec<Value> = root
+        .into_iter()
+        .chain(replies)
+        .take(limit.unwrap())
+        .cloned()
+        .collect();
+    Json(json!({ "ok": true, "messages": messages }))
 }
 
 async fn socket(State(stand_in): State<StandIn>, upgrade: WebSocketUpgrade) -> Response {

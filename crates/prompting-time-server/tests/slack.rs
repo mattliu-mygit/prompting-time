@@ -8,6 +8,7 @@ use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use prompting_time_api::{LoadTimelineRequest, MessageRole, Request, TimelinePage};
 use prompting_time_server::upkeep::Upkeep;
 use serde_json::{Value, json};
 
@@ -350,5 +351,120 @@ async fn catch_up_stops_at_a_repeated_cursor_and_after_a_bounded_number_of_pages
     assert_eq!(repeated, 2, "the first page, then the one its cursor names");
     let endless = reconnect_with(&bot, Some(|call| format!("invented-cursor-{call}")), &[]).await;
     assert_eq!(endless, 50, "the most pages one catch-up reads");
+    bot.host.shutdown().await;
+}
+
+/// What Matt sent the task `conversation_id`, as its timeline shows it.
+async fn sent(bot: &Bot, conversation_id: &str) -> Vec<String> {
+    let request = Request::LoadTimeline(LoadTimelineRequest {
+        conversation_id: conversation_id.to_owned(),
+        cursor: None,
+        limit: 50,
+    });
+    let page: TimelinePage = bot
+        .host
+        .handler()
+        .handle(request, &|_| {})
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap();
+    page.items
+        .into_iter()
+        .filter(|item| item.role == Some(MessageRole::User))
+        .map(|item| item.content)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_failed_status_post_still_starts_the_task() {
+    let bot = Bot::start(ANSWERS).await;
+    let slack = &bot.slack_stand_in;
+    slack.seen.send_modify(|seen| seen.post_failures = 1);
+    let thread = slack.message(MATT, "Invented task", None);
+    slack
+        .until("the answer", |seen| {
+            seen.posts.iter().any(|post| {
+                post["thread_ts"] == thread.as_str() && post["text"] == "Finished:\nINVENTED-ANSWER"
+            })
+        })
+        .await;
+    let tasks = bot.tasks().await.items;
+    assert_eq!(sent(&bot, &tasks[0].id).await, ["Invented task"]);
+    bot.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn catch_up_handles_a_thread_reply_sent_while_disconnected_once() {
+    let bot = Bot::start(ANSWERS).await;
+    let slack = &bot.slack_stand_in;
+    let thread = slack.message(MATT, "Invented task", None);
+    let answers = |count: usize| {
+        let thread = thread.clone();
+        move |seen: &Seen| {
+            let answers = seen.posts.iter().filter(|post| {
+                post["thread_ts"] == thread.as_str() && post["text"] == "Finished:\nINVENTED-ANSWER"
+            });
+            answers.count() == count
+        }
+    };
+    slack.until("the answer", answers(1)).await;
+    bot.slack.close().await;
+    slack.history_message(MATT, "Invented follow-up", Some(&thread));
+    // A top-level message after it, which catch-up reads first and mustn't skip the reply for.
+    slack.history_message(MATT, "Invented second task", None);
+
+    bot.slack.reopen();
+    slack.until("the follow-up's answer", answers(2)).await;
+    let tasks = bot.tasks().await.items;
+    let first = tasks
+        .iter()
+        .find(|task| task.title == "Invented task")
+        .unwrap();
+    assert_eq!(
+        sent(&bot, &first.id).await,
+        ["Invented task", "Invented follow-up"]
+    );
+    // Catching up again hands it on no more.
+    bot.slack.close().await;
+    bot.slack.reopen();
+    slack
+        .until("a third socket", |seen| seen.sockets_opened == 3)
+        .await;
+    slack.status().await;
+    assert_eq!(sent(&bot, &first.id).await.len(), 2);
+    bot.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_thread_reply_also_sent_to_the_dm_reaches_the_task() {
+    let bot = Bot::start(ANSWERS).await;
+    let slack = &bot.slack_stand_in;
+    let thread = slack.message(MATT, "Invented task", None);
+    slack
+        .until("the answer", |seen| {
+            seen.posts
+                .iter()
+                .any(|post| post["text"] == "Finished:\nINVENTED-ANSWER")
+        })
+        .await;
+    // "Also send to" the DM: Slack marks the reply a thread_broadcast.
+    let mut reply = slack.history_message(MATT, "Invented broadcast reply", Some(&thread));
+    reply["subtype"] = json!("thread_broadcast");
+    slack.deliver(&reply);
+    slack
+        .until("the second answer", |seen| {
+            let answers = seen
+                .posts
+                .iter()
+                .filter(|post| post["text"] == "Finished:\nINVENTED-ANSWER");
+            answers.count() == 2
+        })
+        .await;
+    let tasks = bot.tasks().await.items;
+    assert_eq!(
+        sent(&bot, &tasks[0].id).await,
+        ["Invented task", "Invented broadcast reply"]
+    );
     bot.host.shutdown().await;
 }

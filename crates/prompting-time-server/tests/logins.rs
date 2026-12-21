@@ -15,7 +15,12 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::routing::post;
 use axum::{Json, extract};
-use prompting_time_server::logins::Logins;
+use prompting_time_api::{
+    ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest, ProviderId,
+    Request, RoutingProfile, SubmitMessageRequest,
+};
+use prompting_time_core::providers::ProviderId as CoreProviderId;
+use prompting_time_server::logins::{self, Cli, Logins, Notice};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -429,4 +434,78 @@ async fn a_login_ending_within_a_week_is_dmed_once_and_its_agent_keeps_working()
     let dms = top_level(slack);
     assert_eq!(dms.iter().filter(|dm| *dm == ending).count(), 1, "{dms:?}");
     bot.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_login_saved_to_forge_but_unrecorded_lets_its_agent_work_and_says_so() {
+    let (folder, host) = Bot::host(ANSWERS).await;
+    // A store failure the code can't tell from a real one.
+    let refused = std::process::Command::new("sqlite3")
+        .arg(folder.path().join("data/prompting-time.sqlite3"))
+        .arg("CREATE TRIGGER refuse BEFORE INSERT ON saved_logins BEGIN SELECT RAISE(ABORT, 'invented store failure'); END;")
+        .status()
+        .unwrap();
+    assert!(refused.success());
+    let forge = Forge::start().await;
+    let core = host.handler().core().unwrap();
+    core.set_login_failed(CoreProviderId::Claude, true);
+    let logins = Logins {
+        graphql_url: forge.url.clone(),
+        forge_key: FORGE_KEY.to_owned(),
+        cli_dir: None,
+        timeout: WAIT,
+    };
+
+    let note = logins
+        .save(&core, Cli::Claude, "sk-ant-invented")
+        .await
+        .unwrap();
+    assert!(
+        note.as_deref()
+            .is_some_and(|note| note.contains("couldn't record when")),
+        "{note:?}"
+    );
+    assert_eq!(forge.calls().len(), 1);
+    let conversation: ConversationSummary = host
+        .handler()
+        .handle(
+            Request::CreateConversation(CreateConversationRequest {
+                title: "Invented chat".to_owned(),
+                objective: String::new(),
+                constraints: Vec::new(),
+                workspace: ConversationWorkspaceRequest::Projectless,
+                routing_profile: RoutingProfile::Balanced,
+            }),
+            &|_| {},
+        )
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let submitted = host
+        .handler()
+        .handle(
+            Request::SubmitMessage(SubmitMessageRequest {
+                context_budget: None,
+                thinking: None,
+                conversation_id: conversation.id,
+                text: "Hello?".to_owned(),
+                provider_override: Some(ProviderId::Claude),
+                command_id: "019b0000-0000-7000-8000-000000000042".to_owned(),
+            }),
+            &|_| {},
+        )
+        .await;
+    assert!(submitted.is_ok(), "{submitted:?}");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_login_saved_past_system_times_range_counts_as_ended() {
+    let (_folder, host) = Bot::host(ANSWERS).await;
+    let core = host.handler().core().unwrap();
+    core.store().save_login("claude", i64::MAX).await.unwrap();
+    let notices = logins::check(&core, SystemTime::now()).await.unwrap();
+    assert_eq!(notices, [Notice::Ended { cli: Cli::Claude }]);
+    host.shutdown().await;
 }
