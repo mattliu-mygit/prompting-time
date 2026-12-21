@@ -3,6 +3,7 @@
 //! `claude`s; every value here is invented.
 
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, Once};
@@ -41,6 +42,20 @@ fn seed_environment() {
     SEED.call_once(|| unsafe { std::env::set_var("PT_INVENTED_BACKUP_TOKEN", SECRET) });
 }
 
+/// Writes `body` to `path` as an executable through `sh`, so this process never holds `path` open
+/// for writing: a child another test thread forks meanwhile would inherit it, and Linux refuses to
+/// run a file held open for writing ("Text file busy").
+fn executable(path: &Path, body: &str) {
+    let mut sh = std::process::Command::new("sh")
+        .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    sh.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+    assert!(sh.wait().unwrap().success());
+}
+
 struct Pair {
     folder: TempDir,
     cloud: Host,
@@ -54,8 +69,7 @@ impl Pair {
         let host = |name: &str| {
             let cli = folder.path().join(name).join("cli");
             fs::create_dir_all(&cli).unwrap();
-            fs::write(cli.join("claude"), format!("{STAND_IN}\n{TURN}\n")).unwrap();
-            fs::set_permissions(cli.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+            executable(&cli.join("claude"), &format!("{STAND_IN}\n{TURN}\n"));
             Host::start(HostOptions {
                 data_dir: folder.path().join(name).join("data"),
                 plugin_state_dir: None,

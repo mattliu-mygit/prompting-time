@@ -1,6 +1,7 @@
+mod support;
+
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,6 +20,8 @@ use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+use support::executable;
 
 const STAND_IN: &str = include_str!("../../prompting-time-core/tests/fixtures/claude_stand_in.py");
 const TOKEN: &str = "invented-bearer-token";
@@ -156,12 +159,6 @@ impl Client {
             }
         }
     }
-}
-
-fn executable(path: &Path, body: &str) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, body).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 fn status(error: tungstenite::Error) -> u16 {

@@ -2,6 +2,8 @@
 //! the way a snapshot would see it, and answers as `pt-cloud` does. Nothing calls CoreWeave. Turns
 //! run on the stand-in `claude`.
 
+mod support;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -24,6 +26,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+
+use support::executable;
 
 const WAIT: Duration = Duration::from_secs(20);
 const CLAUDE: &str = include_str!("../../prompting-time-core/tests/fixtures/claude_stand_in.py");
@@ -104,13 +108,10 @@ impl Instance {
     async fn with_turns(turn: Option<&str>, max_root_runs: usize) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let stand_in = folder.path().join("pt-cloud");
-        fs::write(&stand_in, STAND_IN).unwrap();
-        fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).unwrap();
+        executable(&stand_in, STAND_IN);
         if let Some(turn) = turn {
             let claude = folder.path().join("cli/claude");
-            fs::create_dir_all(claude.parent().unwrap()).unwrap();
-            fs::write(&claude, format!("{CLAUDE}\n{turn}\n")).unwrap();
-            fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+            executable(&claude, &format!("{CLAUDE}\n{turn}\n"));
         }
         let host = Arc::new(host(&folder.path().join("data"), folder.path(), max_root_runs).await);
         Self { folder, host }
@@ -381,18 +382,16 @@ async fn a_replacement_stops_the_plugins_and_a_failed_one_starts_them_again() {
     fs::write(plugin.join("settings.json"), "{}").unwrap();
     let run = plugin.join("bin/run");
     // Each start adds a line to `starts`; pt-cloud's stand-in reads whether one runs as it replaces.
-    fs::write(
+    executable(
         &run,
-        format!(
+        &format!(
             "#!/bin/sh
 echo started >> '{}'
 exec sleep 600
 ",
             instance.path("starts").display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&run, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let install = Request::InstallPlugin(InstallPluginRequest {
         source: PluginSource::Folder {
             path: plugin.display().to_string(),

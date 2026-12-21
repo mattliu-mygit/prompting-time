@@ -814,13 +814,28 @@ fn unavailable_provider_diagnostics() -> Vec<ProviderDiagnostic> {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
+    use std::io::Write;
+    use std::path::Path;
     use std::sync::atomic::AtomicUsize;
 
     use prompting_time_core::runtime::MAX_CONCURRENT_ROOT_RUNS;
     use tempfile::tempdir;
 
     use super::*;
+
+    /// Writes `body` to `path` as an executable through `sh`, so this process never holds `path`
+    /// open for writing: a child another test thread forks meanwhile would inherit it, and Linux
+    /// refuses to run a file held open for writing ("Text file busy").
+    fn executable(path: &Path, body: &str) {
+        let mut sh = std::process::Command::new("sh")
+            .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+            .arg(path)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        sh.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+        assert!(sh.wait().unwrap().success());
+    }
 
     /// Quitting stops a provider install in progress: its download's process group is stopped and
     /// the staging folder it was writing is removed. The downloader is a stand-in script.
@@ -831,15 +846,13 @@ mod tests {
         fs::create_dir_all(&providers).unwrap();
         let started = directory.path().join("download.started");
         let downloader = directory.path().join("slow-curl");
-        fs::write(
+        executable(
             &downloader,
-            format!(
+            &format!(
                 "#!/bin/sh\ntouch '{}'\nsleep 600 &\nwait\n",
                 started.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&downloader, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let host = Host::new(Handler::new(
             None,
             unavailable_provider_diagnostics(),
@@ -886,8 +899,10 @@ mod tests {
     async fn claude_registration_uses_adapter_health_and_exposes_supported_capabilities() {
         let directory = tempdir().unwrap();
         let binary = directory.path().join("claude-fixture");
-        fs::write(&binary, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.205 (Claude Code)'; else echo '{\"loggedIn\":true,\"account\":\"PRIVATE\"}'; fi\n").unwrap();
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        executable(
+            &binary,
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.205 (Claude Code)'; else echo '{\"loggedIn\":true,\"account\":\"PRIVATE\"}'; fi\n",
+        );
         let (adapter, diagnostic) = claude_provider(binary, None).await;
         assert!(diagnostic.available);
         assert!(diagnostic.installed);
@@ -956,8 +971,12 @@ mod tests {
             ),
         ] {
             if let Some(version) = version {
-                fs::write(&binary, format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo '{version}'; else echo '{auth}'; fi\n")).unwrap();
-                fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+                executable(
+                    &binary,
+                    &format!(
+                        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '{version}'; else echo '{auth}'; fi\n"
+                    ),
+                );
             }
             let (adapter, diagnostic) = claude_provider(binary.clone(), None).await;
             assert!(!diagnostic.available);
@@ -1125,8 +1144,7 @@ mod tests {
         .unwrap();
         fs::write(plugin.join("settings.json"), "{}").unwrap();
         let run = plugin.join("bin/fixture-run");
-        fs::write(&run, "#!/bin/sh\nexec sleep 600\n").unwrap();
-        fs::set_permissions(&run, fs::Permissions::from_mode(0o755)).unwrap();
+        executable(&run, "#!/bin/sh\nexec sleep 600\n");
         let config = || PluginHostConfig {
             plugins_dir: app_data_dir.join(PLUGINS_DIR),
             state_home: temporary.path().join("state"),

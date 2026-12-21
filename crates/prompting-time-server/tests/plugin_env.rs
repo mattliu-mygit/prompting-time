@@ -2,8 +2,9 @@
 //! but the server's own secrets. This file holds one test because it sets the (invented) secrets
 //! for its whole process.
 
+mod support;
+
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -13,13 +14,9 @@ use prompting_time_api::{
 };
 use prompting_time_server::SECRET_VARIABLES;
 
-const KEPT: &str = "PT_INVENTED_KEPT";
+use support::executable;
 
-fn executable(path: &Path, body: &str) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, body).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-}
+const KEPT: &str = "PT_INVENTED_KEPT";
 
 /// A plugin whose start command and `env` action each write their environment to a file in its
 /// state folder.
