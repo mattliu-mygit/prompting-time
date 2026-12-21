@@ -22,7 +22,7 @@ use tauri_plugin_notification::NotificationExt;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
-use crate::cloud::{self, CloudConnection, CloudTarget};
+use crate::cloud::{self, CloudConnection, PtCloud};
 use crate::commands::{APP_EVENT_NAME, AppEvent};
 
 const NOTIFICATION_RESYNC_PAGE_SIZE: u32 = 200;
@@ -145,25 +145,17 @@ impl NotificationTracker {
 }
 
 impl AppState {
+    /// The Mac's instance on `app_data_dir`, joined with the cloud instance config.json names,
+    /// which `pt_cloud` finds on CoreWeave when config.json gives its tag.
     pub(crate) async fn new(
         app_data_dir: PathBuf,
+        pt_cloud: PtCloud,
         notifier: Arc<dyn NotificationSink>,
     ) -> Arc<Self> {
-        // config.json names the cloud instance's URL until the Mac finds it through CoreWeave.
         let cloud = AiConfig::load(&app_data_dir)
             .ok()
-            .and_then(|config| config.cloud_url().map(str::to_owned))
-            .map(|url| {
-                CloudConnection::start(move || {
-                    let url = url.clone();
-                    async move {
-                        Ok(CloudTarget {
-                            url,
-                            token: cloud::bearer_token().await?,
-                        })
-                    }
-                })
-            });
+            .and_then(|config| config.cloud().cloned())
+            .map(|location| cloud::connect_to(location, pt_cloud, cloud::bearer_token));
         let host = Host::start(HostOptions {
             data_dir: app_data_dir,
             plugin_state_dir: PluginHostConfig::state_home_from_environment(),

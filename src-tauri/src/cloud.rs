@@ -1,10 +1,13 @@
 //! The Mac app's connection to the cloud instance. One task owns the WebSocket: it sends each call
 //! with the next id, hands each reply back by its id, and passes the instance's changes to the
-//! shell, which numbers them with the Mac's own.
+//! shell, which numbers them with the Mac's own. Before each connection it finds the instance
+//! again: at the URL config.json names, or by asking CoreWeave with `pt-cloud find`.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::future::Future;
 use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,6 +17,9 @@ use futures_util::{SinkExt, StreamExt};
 use prompting_time_api::{
     ClientFrame, CommandError, HostEvent, PROTOCOL_VERSION, Request, Response, ServerFrame,
 };
+use prompting_time_core::ai_config::CloudLocation;
+use prompting_time_core::providers::provider_command;
+use serde::Deserialize;
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -25,8 +31,12 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 const PING_INTERVAL: Duration = Duration::from_secs(10);
 /// How long the socket may go without a pong before the connection counts as lost.
 const PONG_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long finding the instance, connecting and its Welcome may take together.
+/// How long connecting and the instance's Welcome may take together.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long `pt-cloud find` may take: starting Node, reading the Forge key, and one list call.
+const FIND_TIMEOUT: Duration = Duration::from_secs(60);
+/// `pt-cloud find`'s exit code when no sandbox with the tag is running.
+const NONE_RUNNING: i32 = 3;
 const FIRST_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// The close code of a server that speaks another protocol version.
@@ -134,8 +144,8 @@ async fn run<F, Fut>(
 {
     let mut backoff = FIRST_BACKOFF;
     loop {
-        let error = match tokio::time::timeout(CONNECT_TIMEOUT, connect(&find)).await {
-            Ok(Ok(socket)) => {
+        let error = match connect(&find).await {
+            Ok(socket) => {
                 backoff = FIRST_BACKOFF;
                 connected.store(true, Ordering::Release);
                 let _ = events.send(HostEvent::Lagged);
@@ -147,8 +157,7 @@ async fn run<F, Fut>(
                     None => return,
                 }
             }
-            Ok(Err(error)) => error,
-            Err(_) => cloud_unreachable("The cloud instance didn't answer within 10 seconds."),
+            Err(error) => error,
         };
         // Until the next attempt, each call fails at once with why the last one failed.
         let retry = tokio::time::sleep(backoff);
@@ -168,13 +177,24 @@ async fn run<F, Fut>(
     }
 }
 
-/// A socket past the server's Welcome.
+/// A socket past the server's Welcome, at what `find` returns.
 async fn connect<F, Fut>(find: &F) -> Result<Socket, CommandError>
 where
     F: Fn() -> Fut,
     Fut: Future<Output = Result<CloudTarget, String>>,
 {
     let target = find().await.map_err(cloud_unreachable)?;
+    tokio::time::timeout(CONNECT_TIMEOUT, open(target))
+        .await
+        .unwrap_or_else(|_| {
+            Err(cloud_unreachable(
+                "The cloud instance didn't answer within 10 seconds.",
+            ))
+        })
+}
+
+/// A socket to `target` past the server's Welcome.
+async fn open(target: CloudTarget) -> Result<Socket, CommandError> {
     let mut request = target.url.as_str().into_client_request().map_err(|_| {
         cloud_unreachable(format!(
             "The cloud instance's URL, {}, isn't a WebSocket URL.",
@@ -359,4 +379,146 @@ pub async fn bearer_token() -> Result<String, String> {
     } else {
         Err(missing())
     }
+}
+
+/// Starts the connection to the cloud instance at `location`, finding it again before each
+/// attempt: a URL as it is, a tag with `pt_cloud`. `token` gives the bearer token each time.
+pub fn connect_to<T, TokenFut>(
+    location: CloudLocation,
+    pt_cloud: PtCloud,
+    token: T,
+) -> (CloudConnection, mpsc::UnboundedReceiver<HostEvent>)
+where
+    T: Fn() -> TokenFut + Send + Sync + 'static,
+    TokenFut: Future<Output = Result<String, String>> + Send + 'static,
+{
+    let location = Arc::new(location);
+    let pt_cloud = Arc::new(pt_cloud);
+    CloudConnection::start(move || {
+        let location = Arc::clone(&location);
+        let pt_cloud = Arc::clone(&pt_cloud);
+        let token = token();
+        async move {
+            let url = match &*location {
+                CloudLocation::Url(url) => url.clone(),
+                CloudLocation::Tag(tag) => pt_cloud.find(tag).await?,
+            };
+            Ok(CloudTarget {
+                url,
+                token: token.await?,
+            })
+        }
+    })
+}
+
+/// The program that asks CoreWeave where the cloud instance runs: the app's `pt-cloud.mjs` run
+/// with `node`, or a stand-in in tests.
+#[derive(Clone, Debug)]
+pub struct PtCloud {
+    program: OsString,
+    args: Vec<OsString>,
+    /// The bundled script, which a build without it lacks.
+    script: Option<PathBuf>,
+}
+
+/// What `pt-cloud find` prints.
+#[derive(Deserialize)]
+struct Found {
+    url: String,
+}
+
+impl PtCloud {
+    /// `pt-cloud.mjs` at `script`, run with the `node` eevee's CoreWeave provider runs with: the
+    /// first on the PATH Prompting Time gives the programs it starts, which adds Homebrew's.
+    pub fn bundled(script: PathBuf) -> Self {
+        Self {
+            program: "node".into(),
+            args: vec![script.clone().into()],
+            script: Some(script),
+        }
+    }
+
+    /// `program` with `args` before `pt-cloud`'s own.
+    pub fn new(program: impl Into<OsString>, args: Vec<OsString>) -> Self {
+        Self {
+            program: program.into(),
+            args,
+            script: None,
+        }
+    }
+
+    /// The WebSocket URL of the running sandbox tagged `tag`, from `pt-cloud find --tag <tag>`.
+    pub async fn find(&self, tag: &str) -> Result<String, String> {
+        if let Some(script) = &self.script
+            && !script.is_file()
+        {
+            return Err(format!(
+                "This build of Prompting Time lacks pt-cloud, which finds the cloud instance ({} is missing).",
+                script.display()
+            ));
+        }
+        let mut command = provider_command(&self.program);
+        command
+            .args(&self.args)
+            .args(["find", "--tag", tag])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(FIND_TIMEOUT, command.output())
+            .await
+            .map_err(|_| {
+                "Prompting Time asked CoreWeave where the cloud instance runs, and got no answer within 60 seconds.".to_owned()
+            })?
+            .map_err(|error| {
+                format!(
+                    "Prompting Time can't run pt-cloud with {}: {error}. It needs Node 22 or later.",
+                    self.program.to_string_lossy()
+                )
+            })?;
+        match output.status.code() {
+            Some(0) => {}
+            Some(NONE_RUNNING) => {
+                return Err(format!(
+                    "No cloud instance tagged {tag} is running on CoreWeave."
+                ));
+            }
+            _ => {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let reason = stderr
+                    .lines()
+                    .rev()
+                    .find(|line| !line.trim().is_empty())
+                    .map(|line| line.trim().trim_start_matches("pt-cloud: "))
+                    .unwrap_or("it said nothing");
+                return Err(format!(
+                    "Prompting Time can't ask CoreWeave where the cloud instance runs: {reason}."
+                ));
+            }
+        }
+        let found: Found = serde_json::from_slice(&output.stdout).map_err(|_| {
+            "pt-cloud find answered with something Prompting Time can't read.".to_owned()
+        })?;
+        websocket_url(&found.url)
+    }
+}
+
+/// The instance's WebSocket, `/ws` on its HTTPS endpoint `endpoint`.
+pub fn websocket_url(endpoint: &str) -> Result<String, String> {
+    let (scheme, rest) = if let Some(rest) = endpoint.strip_prefix("https://") {
+        ("wss", rest)
+    } else if let Some(rest) = endpoint.strip_prefix("http://") {
+        ("ws", rest)
+    } else {
+        return Err(format!(
+            "The cloud instance's endpoint, {endpoint}, isn't an HTTPS URL."
+        ));
+    };
+    let host = rest.trim_end_matches('/');
+    if host.is_empty() || host.contains(['/', '?', '#']) {
+        return Err(format!(
+            "The cloud instance's endpoint, {endpoint}, isn't a bare HTTPS URL."
+        ));
+    }
+    Ok(format!("{scheme}://{host}/ws"))
 }

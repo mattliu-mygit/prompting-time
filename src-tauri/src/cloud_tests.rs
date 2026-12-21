@@ -21,7 +21,9 @@ use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 
-use crate::cloud::{CloudConnection, CloudTarget};
+use prompting_time_core::ai_config::CloudLocation;
+
+use crate::cloud::{self, CloudConnection, CloudTarget, PtCloud};
 use crate::commands::{APP_EVENT_NAME, create_conversation};
 use crate::state::{AppState, Cloud, NoopNotifier};
 
@@ -439,4 +441,159 @@ async fn without_a_cloud_instance_the_list_is_the_macs_and_cloud_is_off() {
         "cloud-unreachable"
     );
     state.shutdown().await;
+}
+
+/// A stand-in `pt-cloud` in `folder`, run by `/bin/sh`: it records each command line in
+/// `pt-cloud.calls`, and until `pt-cloud.ready` exists it fails as `pt-cloud find` does when
+/// nothing runs; then it prints `endpoint` as the running sandbox's.
+fn stand_in_pt_cloud(folder: &Path, endpoint: &str) -> PtCloud {
+    let script = folder.join("pt-cloud");
+    std::fs::write(
+        &script,
+        format!(
+            r#"printf '%s\n' "$*" >> "$0.calls"
+if [ ! -e "$0.ready" ]; then
+  echo "pt-cloud: no sandbox tagged $3 is running" >&2
+  exit 3
+fi
+printf '{{"sandbox_id":"sandbox-1","url":"%s"}}\n' '{endpoint}'
+"#
+        ),
+    )
+    .unwrap();
+    PtCloud::new("/bin/sh", vec![script.into()])
+}
+
+fn calls(folder: &Path) -> Vec<String> {
+    std::fs::read_to_string(folder.join("pt-cloud.calls"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A connection that finds the cloud instance by its tag with `pt_cloud`.
+fn tagged(pt_cloud: PtCloud) -> Cloud {
+    cloud::connect_to(
+        CloudLocation::Tag("prompting-time".to_owned()),
+        pt_cloud,
+        || async { Ok(TOKEN.to_owned()) },
+    )
+}
+
+#[tokio::test]
+async fn a_tagged_cloud_is_where_pt_cloud_find_says() {
+    let folder = tempfile::tempdir().unwrap();
+    let server = CloudServer::start(folder.path()).await;
+    let pt_cloud = stand_in_pt_cloud(folder.path(), &format!("http://{}", server.address));
+    std::fs::write(folder.path().join("pt-cloud.ready"), "").unwrap();
+    let state = mac(folder.path(), Some(tagged(pt_cloud))).await;
+
+    let chat = create(&state, Instance::Cloud, "Cloud chat").await;
+    let page = list(&state, None, 20).await;
+    assert_eq!(page.cloud, CloudStatus::Connected);
+    assert_eq!(page.items, [chat]);
+    assert_eq!(calls(folder.path()), ["find --tag prompting-time"]);
+
+    state.shutdown().await;
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_failed_find_leaves_the_cloud_unreachable_and_the_next_attempt_finds_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let server = CloudServer::start(folder.path()).await;
+    let pt_cloud = stand_in_pt_cloud(folder.path(), &format!("http://{}", server.address));
+    let state = mac(folder.path(), Some(tagged(pt_cloud))).await;
+    let (_app, mut events) = window_events(&state);
+
+    let page = list(&state, None, 20).await;
+    assert_eq!(page.cloud, CloudStatus::Unreachable);
+    let error = load(
+        &state,
+        Instance::Cloud,
+        "019b0000-0000-7000-8000-000000000001",
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "cloud-unreachable");
+    assert_eq!(
+        error.message,
+        "No cloud instance tagged prompting-time is running on CoreWeave."
+    );
+    assert!(!calls(folder.path()).is_empty());
+
+    // Once a sandbox runs, the next attempt finds it and connects.
+    std::fs::write(folder.path().join("pt-cloud.ready"), "").unwrap();
+    next_reload(&mut events).await;
+    assert_eq!(list(&state, None, 20).await.cloud, CloudStatus::Connected);
+    let made = calls(folder.path());
+    assert!(made.len() >= 2, "{made:?}");
+    assert!(made.iter().all(|call| call == "find --tag prompting-time"));
+
+    state.shutdown().await;
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn pt_cloud_find_failures_say_what_went_wrong() {
+    let folder = tempfile::tempdir().unwrap();
+    let script = |name: &str, body: &str| {
+        let path = folder.path().join(name);
+        std::fs::write(&path, body).unwrap();
+        PtCloud::new("/bin/sh", vec![path.into()])
+    };
+
+    let failing = script(
+        "failing",
+        "echo 'some progress' >&2\necho 'pt-cloud: the Forge API key was refused' >&2\nexit 1\n",
+    );
+    assert_eq!(
+        failing.find("prompting-time").await.unwrap_err(),
+        "Prompting Time can't ask CoreWeave where the cloud instance runs: the Forge API key was refused."
+    );
+    let garbled = script("garbled", "echo 'not json'\n");
+    assert_eq!(
+        garbled.find("prompting-time").await.unwrap_err(),
+        "pt-cloud find answered with something Prompting Time can't read."
+    );
+    let tls = script(
+        "tls",
+        "echo '{\"sandbox_id\":\"sandbox-1\",\"url\":\"https://abc.example-sandbox.test\"}'\n",
+    );
+    assert_eq!(
+        tls.find("prompting-time").await.unwrap(),
+        "wss://abc.example-sandbox.test/ws"
+    );
+
+    let missing = PtCloud::bundled(folder.path().join("pt-cloud.mjs"));
+    let error = missing.find("prompting-time").await.unwrap_err();
+    assert!(error.contains("lacks pt-cloud"), "{error}");
+    let no_program = PtCloud::new(folder.path().join("no-such-node"), Vec::new());
+    let error = no_program.find("prompting-time").await.unwrap_err();
+    assert!(error.contains("Node 22 or later"), "{error}");
+}
+
+#[test]
+fn the_websocket_is_ws_on_the_https_endpoint() {
+    assert_eq!(
+        cloud::websocket_url("https://abc.example-sandbox.test").unwrap(),
+        "wss://abc.example-sandbox.test/ws"
+    );
+    assert_eq!(
+        cloud::websocket_url("https://abc.example-sandbox.test/").unwrap(),
+        "wss://abc.example-sandbox.test/ws"
+    );
+    assert_eq!(
+        cloud::websocket_url("http://127.0.0.1:8443").unwrap(),
+        "ws://127.0.0.1:8443/ws"
+    );
+    for bad in [
+        "ftp://abc.test",
+        "abc.test",
+        "https://",
+        "https://abc.test/path",
+    ] {
+        assert!(cloud::websocket_url(bad).is_err(), "{bad}");
+    }
 }

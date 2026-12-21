@@ -30,7 +30,7 @@ PATH, so run Tauri from `node_modules/.bin` and replace its `pnpm build` step:
 ```sh
 cd ~/repos/prompting-time   # at the commit to install, node_modules matching pnpm-lock.yaml
 PATH="$PWD/node_modules/.bin:$PATH" tauri build --bundles app \
-  --config '{"build":{"beforeBuildCommand":"tsc -b && vite build"}}'
+  --config '{"build":{"beforeBuildCommand":"tsc -b && vite build && npm --prefix tools/pt-cloud run build"}}'
 ts=$(date +%Y%m%d-%H%M%S)
 AS="$HOME/Library/Application Support/com.promptingtime.desktop"
 # Before a build that adds a migration, back up the database (sqlite3 .backup is safe while the app runs).
