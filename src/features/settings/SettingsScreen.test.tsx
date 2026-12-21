@@ -2,9 +2,9 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/dom";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import { BridgeError } from "../../bridge/api";
-import type { CloudStatus, ExecutionProvider, ExecutionSettings, InstallExecutionProviderRequest, SaveExecutionSettingsRequest, SetExecutionProviderKeyRequest } from "../../bridge/types";
-import { axeViolations, render } from "../../test/render";
-import { executionFields } from "./executionFields";
+import type { CloudStatus, ExecutionProvider, ExecutionSettings, Instance, InstallExecutionProviderRequest, SaveExecutionSettingsRequest, SetExecutionProviderKeyRequest } from "../../bridge/types";
+import { axeViolations, cleanup, render } from "../../test/render";
+import { executionFields, runsOnProvider } from "./executionFields";
 import { SettingsScreen, type ExecutionActions } from "./SettingsScreen";
 
 /** Prompting Time's chats, and two invented plugins that declare jobs as Whooper's and Golem's manifests do. */
@@ -48,7 +48,7 @@ function fixtureExecution(): ExecutionSettings {
   };
 }
 
-function renderScreen(settings: ExecutionSettings = fixtureExecution(), cloud: CloudStatus = "off") {
+function renderScreen(settings: ExecutionSettings = fixtureExecution(), cloud: CloudStatus = "off", instance: Instance = "local") {
   const actions = {
     loadExecutionSettings: vi.fn(async () => settings),
     saveExecutionSettings: vi.fn<(request: SaveExecutionSettingsRequest) => Promise<ExecutionSettings>>(async () => settings),
@@ -57,7 +57,7 @@ function renderScreen(settings: ExecutionSettings = fixtureExecution(), cloud: C
     setExecutionProviderKey: vi.fn<(request: SetExecutionProviderKeyRequest) => Promise<void>>(async () => undefined),
     pickProviderArchive: vi.fn(async (): Promise<string | null> => "/synthetic/release/fake-provider.tar.gz"),
   } satisfies ExecutionActions;
-  render(() => <SettingsScreen actions={actions} cloud={cloud} />);
+  render(() => <SettingsScreen actions={actions} cloud={cloud} instance={instance} />);
   return actions;
 }
 
@@ -72,16 +72,15 @@ const choose = (element: HTMLElement, value: string) => {
 };
 
 describe("the Settings screen", () => {
-  it("keeps Run tasks in the cloud on this Mac and says whether the cloud instance is connected", async () => {
+  it("says whether the cloud instance is connected, and that the jobs are the cloud's while the app is in it", async () => {
     renderScreen(fixtureExecution(), "connected");
-    const runInCloud = screen.getByRole("checkbox", { name: "Run tasks in the cloud" });
-    expect(runInCloud).not.toBeChecked();
     expect(screen.getByText("Connected to the cloud instance.")).toBeInTheDocument();
-    fireEvent.click(runInCloud);
-    flush();
-    expect(runInCloud).toBeChecked();
-    expect(window.localStorage.getItem("prompting-time.run-in-cloud")).toBe("true");
+    expect(screen.queryByRole("checkbox", { name: "Run tasks in the cloud" })).toBeNull();
+    expect(screen.queryByText(/below are the cloud instance's/)).toBeNull();
     expect(await axeViolations()).toEqual([]);
+    cleanup();
+    renderScreen(fixtureExecution(), "connected", "cloud");
+    expect(screen.getByText("The jobs and providers below are the cloud instance's.")).toBeInTheDocument();
   });
 
   it("says when the cloud instance is unreachable, and how to set one up when there is none", () => {
@@ -89,7 +88,6 @@ describe("the Settings screen", () => {
     expect(screen.getByText(/^Cloud unreachable/)).toBeInTheDocument();
     renderScreen(fixtureExecution(), "off");
     expect(screen.getByText(/No cloud instance is set up/)).toBeInTheDocument();
-    expect(screen.getAllByRole("checkbox", { name: "Run tasks in the cloud" }).at(-1)).toBeDisabled();
   });
 
   it("choosing_coreweave_for_reviews_saves_only_that_job", async () => {
@@ -378,7 +376,7 @@ describe("the Settings screen", () => {
   it("shows why the settings can't be read, such as a config left at its old path", async () => {
     const actions = renderScreen();
     actions.loadExecutionSettings.mockRejectedValueOnce(new BridgeError("execution-config-error", "the eevee config is now ~/.config/eevee/config.toml, but there is none there and one is left at its old path.", "Fix the eevee config file, then try again."));
-    render(() => <SettingsScreen actions={actions} cloud="off" />);
+    render(() => <SettingsScreen actions={actions} cloud="off" instance="local" />);
     expect(await screen.findByText(/one is left at its old path/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Read again" })).toBeInTheDocument();
   });
@@ -407,5 +405,21 @@ describe("executionFields", () => {
     expect(draft.kind === "choice" && draft.options).toEqual(["local", "coreweave", "gone"]);
     const judge = climber.fields[2]!;
     expect(judge.kind === "choice" && judge.options).toEqual(["local", "coreweave"]);
+  });
+});
+
+describe("runsOnProvider", () => {
+  it("counts a job by its own provider, else its product's default, else the top-level one, and never a local-only job", () => {
+    const settings = fixtureExecution();
+    // Reviewer's one editable job runs locally; Climber's draft calls name the provider "gone".
+    expect(runsOnProvider(settings, "Reviewer")).toBe(false);
+    expect(runsOnProvider(settings, "Climber")).toBe(true);
+    const climberLocal = { ...settings, products: settings.products.map((product) => ({ ...product, jobs: product.jobs.map((job) => ({ ...job, provider: null })) })) };
+    expect(runsOnProvider(climberLocal, "Climber")).toBe(false);
+    expect(runsOnProvider({ ...climberLocal, default: "coreweave" }, "Climber")).toBe(true);
+    // Reviewer's local-only jobs stay local whatever the default; its review job falls to it.
+    expect(runsOnProvider({ ...climberLocal, default: "coreweave" }, "Reviewer")).toBe(true);
+    expect(runsOnProvider({ ...settings, default: "coreweave" }, "Reviewer")).toBe(false);
+    expect(runsOnProvider(settings, "Not installed")).toBe(false);
   });
 });

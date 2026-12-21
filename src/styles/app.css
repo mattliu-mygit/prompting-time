@@ -376,6 +376,39 @@ button.queue-count:hover {
   margin-block-start: 0.35em;
 }
 
+/* Beside a plugin's name, a quiet cloud when any of its jobs runs on a provider. */
+.plugin-row-cloud {
+  display: inline-flex;
+  flex: none;
+}
+
+/* The left bar's "Run tasks in the cloud", a quiet line at its bottom, with a cloud while it is on. */
+.sidebar-cloud {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s-space-8);
+  min-block-size: var(--s-control-height-sm);
+  padding: var(--s-space-4) var(--s-space-12);
+  border-block-start: var(--s-border-thin) var(--s-border-style) var(--s-border);
+}
+
+.sidebar-cloud .pt-checkbox {
+  color: var(--s-text-muted);
+  font-size: var(--s-size-xs);
+}
+
+.sidebar-cloud-mark {
+  display: inline-flex;
+  color: var(--s-text-muted);
+}
+
+.sidebar-cloud-mark svg,
+.sidebar-rail svg {
+  inline-size: var(--s-space-16);
+  block-size: var(--s-space-16);
+}
+
 /* Add plugin reads as a quiet line of text, not a bordered button, at a control's full size. */
 .plugin-add .pt-menu-text-trigger {
   padding: 0 var(--s-space-4);

@@ -1,13 +1,17 @@
 import { createMemo, createSignal, createUniqueId, For, onSettled, Show, untrack } from "solid-js";
-import { Button, Checkbox, ConfirmDialog, fieldKey, Highlight, leafFields, searchSettingFields, Select, SettingsSearch, SettingsSearchNotes, TextField, type LeafField, type SettingField } from "solid-ditto";
+import { Button, ConfirmDialog, fieldKey, Highlight, leafFields, searchSettingFields, Select, SettingsSearch, SettingsSearchNotes, TextField, type LeafField, type SettingField } from "solid-ditto";
 import type { ExecutionActions } from "../../app/store";
-import type { CloudStatus, ExecutionProvider, ExecutionSettingChange, ExecutionSettings, ProviderSource } from "../../bridge/types";
-import { readRunInCloud, saveRunInCloud } from "../../app/preferences";
+import type { CloudStatus, ExecutionProvider, ExecutionSettingChange, Instance, ExecutionSettings, ProviderSource } from "../../bridge/types";
 import { executionFields, isDefaultField, isProductDefaultField, jobAt, LOCAL } from "./executionFields";
 
 export type { ExecutionActions } from "../../app/store";
 
-type Props = { actions: ExecutionActions; cloud: CloudStatus };
+type Props = {
+  actions: ExecutionActions;
+  cloud: CloudStatus;
+  /** The instance the app is in, whose execution settings the screen edits. */
+  instance: Instance;
+};
 
 /** What Settings says about the cloud instance, as the last list of chats found it. */
 const cloudStatusText: Record<CloudStatus, string> = {
@@ -17,9 +21,8 @@ const cloudStatusText: Record<CloudStatus, string> = {
 };
 
 /**
- * Prompting Time's Settings screen, which the app menu's Settings… (⌘,) opens: first the cloud
- * instance's "Run tasks in the cloud", which this Mac keeps and New chat starts from, and whether
- * it is connected; then where jobs run by
+ * Prompting Time's Settings screen, which the app menu's Settings… (⌘,) opens: first whether the
+ * cloud instance is connected; then, for the instance the left bar's switch picks, where jobs run by
  * default, then, for each plugin that declares its jobs, where they run by default and where each
  * runs, and where Prompting Time's run,
  * this Mac or a provider installed or set up in the config file, with Golem-style image settings
@@ -37,7 +40,6 @@ export function SettingsScreen(props: Props) {
   const [saveError, setSaveError] = createSignal<string | null>(null);
   const [savedNote, setSavedNote] = createSignal(false);
   const [installing, setInstalling] = createSignal(false);
-  const [runInCloud, setRunInCloud] = createSignal(readRunInCloud());
   let disposed = false;
 
   const fields = createMemo(() => {
@@ -137,16 +139,10 @@ export function SettingsScreen(props: Props) {
         <div class="plugin-column">
           <section class="plugin-section" aria-labelledby="cloud-heading">
             <h3 id="cloud-heading" class="section-heading">Cloud</h3>
-            <Checkbox
-              label="Run tasks in the cloud"
-              checked={runInCloud()}
-              disabled={props.cloud === "off"}
-              onChange={(event) => {
-                setRunInCloud(event.currentTarget.checked);
-                saveRunInCloud(event.currentTarget.checked);
-              }}
-            />
             <p class="plugin-note" role="status">{cloudStatusText[props.cloud]}</p>
+            <Show when={props.instance === "cloud"}>
+              <p class="plugin-note">The jobs and providers below are the cloud instance's.</p>
+            </Show>
           </section>
           <Show when={loadError()}>
             {(error) => (

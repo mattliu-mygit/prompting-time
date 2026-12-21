@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, Match, onSettled, Show, Switch, untrack } from "solid-js";
-import { applyTheme, Button, CloseIcon, CommandPalette, ConfirmDialog, ContrastIcon, EllipsisIcon, FilterIcon, IconButton, Menu, PanelRightIcon, PlusIcon, SearchIcon, StatusDot, type Status, type ThemeMode } from "solid-ditto";
-import type { ArchivedConversation, MenuBarCommand, PluginSnapshot, PluginSource } from "../bridge/types";
+import { applyTheme, Button, Checkbox, CloseIcon, CommandPalette, ConfirmDialog, ContrastIcon, EllipsisIcon, FilterIcon, IconButton, Menu, PanelRightIcon, PlusIcon, SearchIcon, StatusDot, type Status, type ThemeMode } from "solid-ditto";
+import type { ArchivedConversation, Instance, MenuBarCommand, PluginSnapshot, PluginSource } from "../bridge/types";
 import { ACTIONS, messageOf, runPluginAction } from "../features/agents/actions";
 import { AgentScreen } from "../features/agents/AgentScreen";
 import { agentMenuItems, itemsInProgress, type AgentAction, type AgentTab } from "../features/agents/agentMenu";
@@ -22,6 +22,7 @@ import { Timeline, type TimelineViewState } from "../features/timeline/Timeline"
 import { AllWork, conversationState, searchWork, waitingRoots } from "../features/work/AllWork";
 import { bulkSummary, inFilter, isHidden, keepHidden, narrowWork, needsYouEntries, readFilter, readHidden, saveFilter, saveHidden, sharedActions, type HiddenEntry, type NeedsYouEntry, type NeedsYouFilter } from "../features/work/needsYou";
 import { BulkBar } from "../features/work/BulkBar";
+import { CloudIcon } from "./CloudIcon";
 import { NewConversationDialog } from "./NewConversationDialog";
 import { readSidebarWidth, SidebarResizer } from "./SidebarResizer";
 import { createSnapshot, selectQueuedConversations, selectVisibleConversations, type AppSnapshot, type AppStore, type StatusFilter } from "./store";
@@ -761,6 +762,7 @@ export function App(props: { store: AppStore }) {
             >
               <span aria-hidden="true">»</span>
               <span class="sidebar-rail-label">{railLabel()}</span>
+              <Show when={snapshot().instance === "cloud"}><CloudIcon /></Show>
             </button>
           </Show>
           <aside id="work-pane" class="sidebar-pane" aria-label="All work" hidden={folded()} inert={overlay()} style={{ "--sidebar-width": `${sidebarWidth()}px` }}>
@@ -805,6 +807,7 @@ export function App(props: { store: AppStore }) {
               query={query()}
               nothingNeedsYou={unhidden().length === 0}
               cloud={snapshot().cloud}
+              instance={snapshot().instance}
               selectedEntry={pluginView() ? currentKey() : null}
               pluginWork={sidebarPluginWork()}
               actionTitle={(plugin, action) => pluginNamed(plugin)?.actions.find((item) => item.name === action)?.title ?? action}
@@ -828,15 +831,33 @@ export function App(props: { store: AppStore }) {
               onToggle={(id) => store.toggleConversation(id)}
               onLoadChildPage={(id, restart) => void store.loadChildPage(id, restart)}
             />
-            <ArchivedChats version={archivedVersion()} load={store.listArchivedConversations} onRestore={restoreArchived} />
+            {/* The other instance's archived chats are another list, so switching reads it anew. */}
+            <Show when={snapshot().instance} keyed>
+              {(instance: Instance) => <ArchivedChats version={archivedVersion()} load={(cursor) => store.listArchivedConversations(cursor, instance)} onRestore={restoreArchived} />}
+            </Show>
             <PluginsSection
               plugins={snapshot().plugins}
+              execution={snapshot().execution}
               selected={currentKey() === null ? selectedPlugin()?.name ?? null : null}
               pending={agentPending()}
               onSelect={openHome}
               onAction={(name, action) => void runAgentAction(name, action)}
               onInstall={(kind) => void startInstall(kind)}
             />
+            {/* Which instance the app is in: the Mac's, listing both instances' chats, or the cloud's alone. */}
+            <Show when={snapshot().cloud !== "off" || snapshot().instance === "cloud"}>
+              <div class="sidebar-cloud">
+                <Checkbox
+                  role="switch"
+                  label="Run tasks in the cloud"
+                  checked={snapshot().instance === "cloud"}
+                  onChange={(event) => store.setInstance(event.currentTarget.checked ? "cloud" : "local")}
+                />
+                <Show when={snapshot().instance === "cloud"}>
+                  <span class="sidebar-cloud-mark" role="img" aria-label="In the cloud"><CloudIcon /></span>
+                </Show>
+              </div>
+            </Show>
             <Show when={checkedEntries().length > 0 || bulkProgress() !== null}>
               <BulkBar
                 count={checkedEntries().length}
@@ -851,7 +872,14 @@ export function App(props: { store: AppStore }) {
           </aside>
 
           <main class="workspace-pane" aria-label={workspaceLabel()} inert={overlay()}>
-            <Show when={!settingsOpen()} fallback={<SettingsScreen actions={store.executionActions} cloud={snapshot().cloud} />}>
+            <Show
+              when={!settingsOpen()}
+              fallback={
+                <Show when={snapshot().instance} keyed>
+                  {(instance: Instance) => <SettingsScreen actions={store.executionActions} cloud={snapshot().cloud} instance={instance} />}
+                </Show>
+              }
+            >
             <Show when={selectedPlugin()?.name} keyed fallback={conversationWorkspace()}>
               {(name: string) => (
                 <Show when={snapshot().plugins.items.find((plugin) => plugin.name === name)}>
@@ -1013,6 +1041,7 @@ export function App(props: { store: AppStore }) {
         <Show when={creating()}>
           <NewConversationDialog
             cloud={snapshot().cloud}
+            instance={snapshot().instance}
             recentFolders={recentFolders()}
             pickProjectDirectory={() => store.pickProjectDirectory()}
             inspectProject={(path) => store.inspectProject(path)}

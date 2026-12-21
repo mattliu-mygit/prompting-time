@@ -22,8 +22,8 @@ export function savePreference(key: string, value: string): void {
 const RUN_IN_CLOUD_PREFERENCE = "prompting-time.run-in-cloud";
 
 /**
- * Settings' "Run tasks in the cloud": whether New chat starts on the cloud instance by default.
- * This Mac keeps it for now; it may move to the cloud instance, so Slack can switch it too.
+ * The left bar's "Run tasks in the cloud": whether the app is in the cloud instance, which New chat
+ * starts on by default. This Mac keeps it; Slack has no switch.
  */
 export function readRunInCloud(): boolean {
   return readPreference(RUN_IN_CLOUD_PREFERENCE) === "true";

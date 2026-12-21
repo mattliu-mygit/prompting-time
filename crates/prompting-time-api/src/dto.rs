@@ -978,6 +978,7 @@ pub enum AppEvent {
     },
     PluginChanged {
         sequence: String,
+        instance: Instance,
         plugin: String,
         /// Paths relative to the plugin's state folder of the files that changed there, such as
         /// "runs/<run>/drafts.json". Empty when Prompting Time changed the plugin itself: installed
@@ -1130,11 +1131,47 @@ pub struct PluginActionResult {
 
 /// A file a plugin's page asks to open: its absolute path, such as an image in the plugin's state
 /// folder.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenPluginFileRequest {
     pub plugin: String,
     pub path: String,
+}
+
+/// A file of a plugin's page, by its decoded URL path in the page's folder, such as
+/// "/assets/index.js".
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginPageFileRequest {
+    pub plugin: String,
+    pub path: String,
+}
+
+/// A plugin file's bytes and its type by its extension, which the Mac app reads from the cloud
+/// instance: a page file to serve, or a file the page asks to open.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PluginFile {
+    #[serde(with = "base64_bytes")]
+    pub bytes: Vec<u8>,
+    pub content_type: String,
+}
+
+/// Bytes as base64 text on the socket, a third larger than the bytes rather than the three or four
+/// times a JSON array of numbers takes.
+mod base64_bytes {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        STANDARD
+            .decode(String::deserialize(deserializer)?)
+            .map_err(serde::de::Error::custom)
+    }
 }
 
 /// Names the plugin to stop, start, or read the log of.

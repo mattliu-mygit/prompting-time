@@ -684,7 +684,7 @@ describe("app store", () => {
 
     fake.emit({ kind: "conversationChanged", sequence: "1", instance: "local", conversationId: "c1" });
     await waitFor(() => expect(fake.api.loadConversation).toHaveBeenCalledTimes(1));
-    fake.emit({ kind: "pluginChanged", sequence: "2", plugin: "fixture-agent", files: ["runs/run-1/drafts.json"] });
+    fake.emit({ kind: "pluginChanged", sequence: "2", instance: "local", plugin: "fixture-agent", files: ["runs/run-1/drafts.json"] });
     fake.emit({ kind: "conversationChanged", sequence: "3", instance: "local", conversationId: "c1" });
 
     await waitFor(() => expect(fake.api.loadConversation).toHaveBeenCalledTimes(2));
@@ -731,7 +731,7 @@ describe("app store", () => {
 
     // A change while stuck-agent's status still runs lists the plugins and reads whooper again, and
     // asks stuck-agent's status nothing more until its read ends.
-    fake.emit({ kind: "pluginChanged", sequence: "1", plugin: "whooper", files: ["runs/run-1/drafts.json"] });
+    fake.emit({ kind: "pluginChanged", sequence: "1", instance: "local", plugin: "whooper", files: ["runs/run-1/drafts.json"] });
     await waitFor(() => expect(store.getSnapshot().plugins.statuses.whooper?.value).toMatchObject({ read: 2 }));
     expect(fake.api.listPlugins).toHaveBeenCalledTimes(2);
     expect(vi.mocked(fake.api.pluginRequest).mock.calls.filter(([request]) => request.plugin === "stuck-agent")).toHaveLength(1);
@@ -765,14 +765,14 @@ describe("app store", () => {
 
     fake.api.listPlugins = vi.fn().mockResolvedValue([stopped]);
     await store.stopPlugin("whooper");
-    expect(fake.api.stopPlugin).toHaveBeenCalledExactlyOnceWith({ plugin: "whooper" });
+    expect(fake.api.stopPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", plugin: "whooper" });
     expect(store.getSnapshot().plugins.items[0]!.process).toEqual({ kind: "notRunning", exit: null });
     await waitFor(() => expect(fake.api.listPlugins).toHaveBeenCalled());
 
     let listStarted: (plugins: PluginSnapshot[]) => void = () => {};
     fake.api.listPlugins = vi.fn(() => new Promise<PluginSnapshot[]>((resolve) => { listStarted = resolve; }));
     await store.startPlugin("whooper");
-    expect(fake.api.startPlugin).toHaveBeenCalledExactlyOnceWith({ plugin: "whooper" });
+    expect(fake.api.startPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", plugin: "whooper" });
     expect(store.getSnapshot().plugins.items[0]!.process).toEqual({ kind: "started", pid: 77 });
     await waitFor(() => expect(fake.api.listPlugins).toHaveBeenCalled());
     listStarted([fixturePlugin({ process: { kind: "started", pid: 77 } })]);
@@ -792,7 +792,7 @@ describe("app store", () => {
 
     fake.api.listPlugins = vi.fn().mockResolvedValue([started]);
     await expect(store.pluginActions.startPlugin({ plugin: "whooper" })).resolves.toEqual(started);
-    expect(fake.api.startPlugin).toHaveBeenCalledExactlyOnceWith({ plugin: "whooper" });
+    expect(fake.api.startPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", plugin: "whooper" });
     expect(store.getSnapshot().plugins.items[0]!.process).toEqual({ kind: "started", pid: 77 });
   });
 
@@ -824,7 +824,7 @@ describe("app store", () => {
     fake.api.listPlugins = listed;
 
     const install = store.installPlugin({ kind: "folder", path: "/synthetic/whooper" });
-    expect(fake.api.installPlugin).toHaveBeenCalledWith({ source: { kind: "folder", path: "/synthetic/whooper" } });
+    expect(fake.api.installPlugin).toHaveBeenCalledWith({ instance: "local", source: { kind: "folder", path: "/synthetic/whooper" } });
     await expect(install).resolves.toBe(installed);
     expect(store.getSnapshot().plugins.items).toEqual([installed]);
     await waitFor(() => expect(listed).toHaveBeenCalledTimes(1));
@@ -1151,6 +1151,56 @@ describe("two instances", () => {
     store.setDraft("remote", "Hello cloud");
     await store.submitDraft("remote", null, null);
     expect(api.submitMessage).toHaveBeenCalledWith(expect.objectContaining({ instance: "cloud", conversationId: "remote", text: "Hello cloud" }));
+    store.dispose();
+  });
+
+  it("in the cloud, reads only the cloud instance's chats, plugins and archive, and ignores the Mac's changes", async () => {
+    window.localStorage.setItem("prompting-time.run-in-cloud", "true");
+    const { api, emit } = twoInstanceApi();
+    api.listConversations = vi.fn(async ({ instance }) => ({ items: instance === "cloud" ? [conversation("remote", { instance: "cloud" })] : [], nextCursor: null, cloud: "connected" as const }));
+    const store = createAppStore(api);
+    await store.initialize();
+    expect(store.getSnapshot().instance).toBe("cloud");
+    expect(store.getSnapshot().conversationIds).toEqual(["remote"]);
+    expect(api.listConversations).toHaveBeenCalledWith({ instance: "cloud", cursor: null, limit: expect.any(Number) });
+    await waitFor(() => expect(api.listPlugins).toHaveBeenCalledWith({ instance: "cloud" }));
+
+    emit({ kind: "conversationChanged", sequence: "1", instance: "local", conversationId: "mac" });
+    emit({ kind: "pluginChanged", sequence: "2", instance: "local", plugin: "whooper", files: null });
+    emit({ kind: "conversationChanged", sequence: "3", instance: "cloud", conversationId: "remote" });
+    await waitFor(() => expect(store.getSnapshot().conversationsById.remote?.title).toBe("Read from cloud"));
+    expect(api.loadConversation).not.toHaveBeenCalledWith(expect.objectContaining({ instance: "local" }));
+    expect(store.getSnapshot().conversationsById.mac).toBeUndefined();
+    expect(api.listPlugins).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().lastSequence).toBe("3");
+
+    await store.listArchivedConversations(null);
+    expect(vi.mocked(api.listArchivedConversations).mock.calls.map(([request]) => request.instance)).toEqual(["cloud"]);
+    await store.executionActions.checkExecutionProvider({ provider: "coreweave" });
+    expect(api.checkExecutionProvider).toHaveBeenCalledWith({ instance: "cloud", provider: "coreweave" });
+    store.dispose();
+  });
+
+  it("switches instance: remembers it, then lists the other instance's chats and plugins", async () => {
+    const { api } = twoInstanceApi();
+    api.listConversations = vi.fn(async ({ instance }) => ({
+      items: instance === "cloud" ? [conversation("remote", { instance: "cloud" })] : [conversation("remote", { instance: "cloud" }), conversation("mac")],
+      nextCursor: null, cloud: "connected" as const,
+    }));
+    const store = createAppStore(api);
+    await store.initialize();
+    expect(store.getSnapshot().conversationIds).toEqual(["remote", "mac"]);
+
+    store.setInstance("cloud");
+    expect(window.localStorage.getItem("prompting-time.run-in-cloud")).toBe("true");
+    expect(store.getSnapshot().plugins.loaded).toBe(false);
+    await waitFor(() => expect(store.getSnapshot().conversationIds).toEqual(["remote"]));
+    await waitFor(() => expect(api.listPlugins).toHaveBeenLastCalledWith({ instance: "cloud" }));
+    expect(api.loadExecutionSettings).toHaveBeenLastCalledWith({ instance: "cloud" });
+
+    store.setInstance("local");
+    expect(window.localStorage.getItem("prompting-time.run-in-cloud")).toBe("false");
+    await waitFor(() => expect(store.getSnapshot().conversationIds).toEqual(["remote", "mac"]));
     store.dispose();
   });
 

@@ -66,26 +66,26 @@ const listenMock = vi.mocked(listen);
 describe("desktop bridge", () => {
   it("calls the execution commands by their wire names", async () => {
     for (let call = 0; call < 5; call += 1) invokeMock.mockResolvedValueOnce(undefined);
-    await loadExecutionSettings();
-    await saveExecutionSettings({ changes: [
+    await loadExecutionSettings({ instance: "cloud" });
+    await saveExecutionSettings({ instance: "cloud", changes: [
       { kind: "job", section: "whooper", job: "review", provider: "coreweave" },
       { kind: "setting", section: "golem", key: "calls_image", value: null },
     ] });
-    await installExecutionProvider({ source: { kind: "archive", path: "/tmp/fake.tar.gz", sha256: "a".repeat(64) } });
-    await checkExecutionProvider({ provider: "coreweave" });
-    await setExecutionProviderKey({ provider: "coreweave", key: "fixture-key" });
+    await installExecutionProvider({ instance: "cloud", source: { kind: "archive", path: "/tmp/fake.tar.gz", sha256: "a".repeat(64) } });
+    await checkExecutionProvider({ instance: "cloud", provider: "coreweave" });
+    await setExecutionProviderKey({ instance: "cloud", provider: "coreweave", key: "fixture-key" });
 
     expect(invokeMock.mock.calls).toEqual([
-      ["load_execution_settings"],
-      ["save_execution_settings", { request: { changes: [
+      ["load_execution_settings", { instance: "cloud" }],
+      ["save_execution_settings", { instance: "cloud", request: { changes: [
         { kind: "job", section: "whooper", job: "review", provider: "coreweave" },
         { kind: "setting", section: "golem", key: "calls_image", value: null },
       ] } }],
-      ["install_execution_provider", { request: {
+      ["install_execution_provider", { instance: "cloud", request: {
         source: { kind: "archive", path: "/tmp/fake.tar.gz", sha256: "a".repeat(64) },
       } }],
-      ["check_execution_provider", { request: { provider: "coreweave" } }],
-      ["set_execution_provider_key", { request: { provider: "coreweave", key: "fixture-key" } }],
+      ["check_execution_provider", { instance: "cloud", request: { provider: "coreweave" } }],
+      ["set_execution_provider_key", { instance: "cloud", request: { provider: "coreweave", key: "fixture-key" } }],
     ]);
   });
 
@@ -129,7 +129,7 @@ describe("desktop bridge", () => {
   it("passes the steps a plugin action reports to the caller of that run", async () => {
     invokeMock.mockResolvedValueOnce({ exitCode: 0 });
     const steps: string[] = [];
-    await pluginRequest({ plugin: "fixture", action: "fix", args: [], confirmedFingerprint: "a".repeat(64) }, (step) => steps.push(step));
+    await pluginRequest({ instance: "cloud", plugin: "fixture", action: "fix", args: [], confirmedFingerprint: "a".repeat(64) }, (step) => steps.push(step));
     const progress = (invokeMock.mock.lastCall?.[1] as { progress: Channel<string> }).progress;
     progress.onmessage("Committing fix 1 of 2");
     progress.onmessage("Committing fix 2 of 2");
@@ -199,7 +199,7 @@ describe("desktop bridge", () => {
   it("wraps every request-response command", async () => {
     invokeMock.mockResolvedValue(undefined);
     await getBootstrap();
-    await listConversations({ cursor: null, limit: 25 });
+    await listConversations({ instance: "cloud", cursor: null, limit: 25 });
     await loadConversation({ instance: "cloud", conversationId: "c-1" });
     await loadTimeline({ instance: "cloud", conversationId: "c-1", cursor: null, limit: 50 });
     await loadDiagnostics({ instance: "cloud", conversationId: "c-1", cursor: null, limit: 30 });
@@ -231,19 +231,19 @@ describe("desktop bridge", () => {
     await inspectProject({ path: "/repo" });
     await listRunAudits({ instance: "cloud", conversationId: "c-1", cursor: null, limit: 10 });
     await loadRunAudit({ instance: "cloud", conversationId: "c-1", runId: "run-1" });
-    await listPlugins();
-    await installPlugin({ source: { kind: "folder", path: "/tmp/plugin" } });
-    await pluginRequest({ plugin: "fixture", action: "submit", args: ["run-1"], confirmedFingerprint: null });
-    await savePluginSettings({ plugin: "fixture", values: "{}" });
+    await listPlugins({ instance: "cloud" });
+    await installPlugin({ instance: "cloud", source: { kind: "folder", path: "/tmp/plugin" } });
+    await pluginRequest({ instance: "cloud", plugin: "fixture", action: "submit", args: ["run-1"], confirmedFingerprint: null });
+    await savePluginSettings({ instance: "cloud", plugin: "fixture", values: "{}" });
     await openUrl("https://github.com/synthetic-org/repo/pull/74");
-    await openPluginFile({ plugin: "fixture", path: "/state/fixture/runs/1.png" });
-    await stopPlugin({ plugin: "fixture" });
-    await startPlugin({ plugin: "fixture" });
-    await readPluginLog({ plugin: "fixture" });
+    await openPluginFile({ instance: "cloud", plugin: "fixture", path: "/state/fixture/runs/1.png" });
+    await stopPlugin({ instance: "cloud", plugin: "fixture" });
+    await startPlugin({ instance: "cloud", plugin: "fixture" });
+    await readPluginLog({ instance: "cloud", plugin: "fixture" });
 
     expect(invokeMock.mock.calls).toEqual([
       ["bootstrap"],
-      ["list_conversations", { request: { cursor: null, limit: 25 } }],
+      ["list_conversations", { instance: "cloud", request: { cursor: null, limit: 25 } }],
       ["load_conversation", { instance: "cloud", request: { conversationId: "c-1" } }],
       [
         "load_timeline",
@@ -305,15 +305,15 @@ describe("desktop bridge", () => {
       ["inspect_project", { request: { path: "/repo" } }],
       ["list_run_audits", { instance: "cloud", request: { conversationId: "c-1", cursor: null, limit: 10 } }],
       ["load_run_audit", { instance: "cloud", request: { conversationId: "c-1", runId: "run-1" } }],
-      ["list_plugins"],
-      ["install_plugin", { request: { source: { kind: "folder", path: "/tmp/plugin" } } }],
-      ["plugin_request", { request: { plugin: "fixture", action: "submit", args: ["run-1"], confirmedFingerprint: null }, progress: expect.any(Channel) }],
-      ["save_plugin_settings", { request: { plugin: "fixture", values: "{}" } }],
+      ["list_plugins", { instance: "cloud" }],
+      ["install_plugin", { instance: "cloud", request: { source: { kind: "folder", path: "/tmp/plugin" } } }],
+      ["plugin_request", { instance: "cloud", request: { plugin: "fixture", action: "submit", args: ["run-1"], confirmedFingerprint: null }, progress: expect.any(Channel) }],
+      ["save_plugin_settings", { instance: "cloud", request: { plugin: "fixture", values: "{}" } }],
       ["plugin:opener|open_url", { url: "https://github.com/synthetic-org/repo/pull/74" }],
-      ["open_plugin_file", { request: { plugin: "fixture", path: "/state/fixture/runs/1.png" } }],
-      ["stop_plugin", { request: { plugin: "fixture" } }],
-      ["start_plugin", { request: { plugin: "fixture" } }],
-      ["read_plugin_log", { request: { plugin: "fixture" } }],
+      ["open_plugin_file", { instance: "cloud", request: { plugin: "fixture", path: "/state/fixture/runs/1.png" } }],
+      ["stop_plugin", { instance: "cloud", request: { plugin: "fixture" } }],
+      ["start_plugin", { instance: "cloud", request: { plugin: "fixture" } }],
+      ["read_plugin_log", { instance: "cloud", request: { plugin: "fixture" } }],
     ]);
   });
 

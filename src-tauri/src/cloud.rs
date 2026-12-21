@@ -18,6 +18,7 @@ use prompting_time_api::{
     ClientFrame, CommandError, HostEvent, PROTOCOL_VERSION, Request, Response, ServerFrame,
 };
 use prompting_time_core::ai_config::CloudLocation;
+use prompting_time_core::plugins::PAGE_FILE_LIMIT;
 use prompting_time_core::providers::provider_command;
 use serde::Deserialize;
 use tokio::net::TcpStream;
@@ -25,6 +26,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
@@ -207,7 +209,12 @@ async fn open(target: CloudTarget) -> Result<Socket, CommandError> {
             .parse()
             .map_err(|_| cloud_unreachable("The cloud bearer token isn't a header value."))?,
     );
-    let (mut socket, _) = tokio_tungstenite::connect_async(request)
+    // A reply carries a plugin file of up to PAGE_FILE_LIMIT bytes as base64, in one frame.
+    let limit = Some(PAGE_FILE_LIMIT as usize * 2);
+    let config = WebSocketConfig::default()
+        .max_message_size(limit)
+        .max_frame_size(limit);
+    let (mut socket, _) = tokio_tungstenite::connect_async_with_config(request, Some(config), false)
         .await
         .map_err(|error| match error {
             tungstenite::Error::Http(response) if response.status() == 401 => cloud_unreachable(

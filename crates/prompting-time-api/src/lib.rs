@@ -22,8 +22,8 @@ use prompting_time_core::execution::{
 };
 use prompting_time_core::handoff::HandoffError;
 use prompting_time_core::plugins::{
-    ActionOutput as CoreActionOutput, ActionRequest as CoreActionRequest, PluginError,
-    PluginLog as CorePluginLog, PluginProcess as CorePluginProcess,
+    ActionOutput as CoreActionOutput, ActionRequest as CoreActionRequest, PageFileError,
+    PluginError, PluginLog as CorePluginLog, PluginProcess as CorePluginProcess,
     PluginSnapshot as CorePluginSnapshot, PluginSource as CorePluginSource,
 };
 use prompting_time_core::providers::{
@@ -102,6 +102,8 @@ pub enum Request {
     StopPlugin(PluginNameRequest),
     StartPlugin(PluginNameRequest),
     ReadPluginLog(PluginNameRequest),
+    PluginPageFile(PluginPageFileRequest),
+    ReadPluginFile(OpenPluginFileRequest),
     LoadExecutionSettings,
     SaveExecutionSettings(SaveExecutionSettingsRequest),
     InstallExecutionProvider(InstallExecutionProviderRequest),
@@ -177,6 +179,7 @@ responses! {
     Plugins(Vec<PluginSnapshot>),
     PluginActionResult(PluginActionResult),
     PluginLog(PluginLog),
+    PluginFile(PluginFile),
     ExecutionSettings(ExecutionSettings),
     ExecutionProvider(ExecutionProvider),
 }

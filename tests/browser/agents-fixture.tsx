@@ -156,7 +156,7 @@ let appSequence = 0;
 
 async function pluginRequest(sent: PluginActionRequest): Promise<PluginActionResult> {
   if (sent.plugin === V2_PLUGIN) {
-    return answerV2Action(sent, (files) => appListeners.forEach((listener) => listener({ kind: "pluginChanged", sequence: "", plugin: V2_PLUGIN, files })));
+    return answerV2Action(sent, (files) => appListeners.forEach((listener) => listener({ kind: "pluginChanged", sequence: "", instance: "local", plugin: V2_PLUGIN, files })));
   }
   const answered = agentsScenario === "reviews" ? answerReviewAction(sent) : null;
   if (answered) return answered;

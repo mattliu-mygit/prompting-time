@@ -34,13 +34,10 @@ pub fn run() {
                     .app_handle()
                     .try_state::<Arc<AppState>>()
                     .map(|state| Arc::clone(state.inner()));
-                // Reading a file can wait on the disk, and this runs on the thread that draws the
-                // window.
-                tauri::async_runtime::spawn_blocking(move || {
-                    let plugins = state
-                        .as_ref()
-                        .and_then(|state| state.handler().plugins().ok());
-                    responder.respond(plugin_pages::respond(plugins, &request));
+                // Reading a file can wait on the disk or the cloud instance, and this runs on the
+                // thread that draws the window.
+                tauri::async_runtime::spawn(async move {
+                    responder.respond(plugin_pages::respond(state.as_deref(), &request).await);
                 });
             },
         )

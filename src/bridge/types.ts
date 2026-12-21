@@ -6,7 +6,11 @@ import { invoke as __TAURI_INVOKE, Channel } from "@tauri-apps/api/core";
 /** Commands */
 export const commands = {
 	bootstrap: () => typedError<BootstrapSnapshot_Serialize, CommandError>(__TAURI_INVOKE("bootstrap")),
-	listConversations: (request: ListConversationsRequest) => typedError<ConversationPage, CommandError>(__TAURI_INVOKE("list_conversations", { request })),
+	/**
+	 *  The root chats of the instance the app is in: on the Mac, both instances' in one list; in the
+	 *  cloud, the cloud instance's only.
+	 */
+	listConversations: (instance: Instance, request: ListConversationsRequest) => typedError<ConversationPage, CommandError>(__TAURI_INVOKE("list_conversations", { instance, request })),
 	listChildConversations: (instance: Instance, request: ListChildConversationsRequest) => typedError<ConversationPage, CommandError>(__TAURI_INVOKE("list_child_conversations", { instance, request })),
 	loadConversation: (instance: Instance, request: LoadConversationRequest) => typedError<ConversationSummary, CommandError>(__TAURI_INVOKE("load_conversation", { instance, request })),
 	loadConversationPath: (instance: Instance, request: LoadConversationRequest) => typedError<ConversationPath, CommandError>(__TAURI_INVOKE("load_conversation_path", { instance, request })),
@@ -44,60 +48,61 @@ export const commands = {
 	 *  Installs a plugin in place of any plugin of the same name and starts it as Prompting Time does
 	 *  when it opens. Nothing changes when the download, checksum, archive, or manifest fails.
 	 */
-	installPlugin: (request: InstallPluginRequest) => typedError<PluginSnapshot, CommandError>(__TAURI_INVOKE("install_plugin", { request })),
-	listPlugins: () => typedError<PluginSnapshot[], CommandError>(__TAURI_INVOKE("list_plugins")),
+	installPlugin: (instance: Instance, request: InstallPluginRequest) => typedError<PluginSnapshot, CommandError>(__TAURI_INVOKE("install_plugin", { instance, request })),
+	listPlugins: (instance: Instance) => typedError<PluginSnapshot[], CommandError>(__TAURI_INVOKE("list_plugins", { instance })),
 	/**
 	 *  Runs one of a plugin's actions to its end. A failure the plugin reports, such as a refused
 	 *  submit, comes back as its exit code and stderr rather than as an error. Each new line the action
 	 *  writes to its progress file, such as "Committing fix 2 of 4", goes to `progress` while it runs,
 	 *  so only the caller that started this run sees it.
 	 */
-	pluginRequest: (request: PluginActionRequest, progress: Channel<string>) => typedError<PluginActionResult, CommandError>(__TAURI_INVOKE("plugin_request", { request, progress })),
+	pluginRequest: (instance: Instance, request: PluginActionRequest, progress: Channel<string>) => typedError<PluginActionResult, CommandError>(__TAURI_INVOKE("plugin_request", { instance, request, progress })),
 	/**
 	 *  Opens an image or PDF in the plugin's state folder in the Mac's default app for it, such as
-	 *  Preview, when the manifest's `page.open_files` names a folder holding it; else refuses why.
+	 *  Preview, when the manifest's `page.open_files` names a folder holding it; else refuses why. A
+	 *  cloud plugin's file opens as a copy in this Mac's temporary folder.
 	 */
-	openPluginFile: (request: OpenPluginFileRequest) => typedError<null, CommandError>(__TAURI_INVOKE("open_plugin_file", { request })),
+	openPluginFile: (instance: Instance, request: OpenPluginFileRequest) => typedError<null, CommandError>(__TAURI_INVOKE("open_plugin_file", { instance, request })),
 	/**
 	 *  Saves settings through the plugin, which checks them; a refusal comes back as its exit code
 	 *  and stderr.
 	 */
-	savePluginSettings: (request: SavePluginSettingsRequest) => typedError<PluginActionResult, CommandError>(__TAURI_INVOKE("save_plugin_settings", { request })),
+	savePluginSettings: (instance: Instance, request: SavePluginSettingsRequest) => typedError<PluginActionResult, CommandError>(__TAURI_INVOKE("save_plugin_settings", { instance, request })),
 	/**
 	 *  Stops the start command Prompting Time started for a plugin, which ends a review in progress;
 	 *  it stays stopped until start_plugin or the next time Prompting Time opens. A copy started
 	 *  elsewhere is refused.
 	 */
-	stopPlugin: (request: PluginNameRequest) => typedError<PluginSnapshot, CommandError>(__TAURI_INVOKE("stop_plugin", { request })),
+	stopPlugin: (instance: Instance, request: PluginNameRequest) => typedError<PluginSnapshot, CommandError>(__TAURI_INVOKE("stop_plugin", { instance, request })),
 	/**
 	 *  Starts a stopped or exited plugin as Prompting Time does when it opens: not while a needed
 	 *  program is missing or a copy holds its run lock, which the snapshot shows.
 	 */
-	startPlugin: (request: PluginNameRequest) => typedError<PluginSnapshot, CommandError>(__TAURI_INVOKE("start_plugin", { request })),
+	startPlugin: (instance: Instance, request: PluginNameRequest) => typedError<PluginSnapshot, CommandError>(__TAURI_INVOKE("start_plugin", { instance, request })),
 	/**  The end of what a plugin's start command printed since Prompting Time last started it. */
-	readPluginLog: (request: PluginNameRequest) => typedError<PluginLog, CommandError>(__TAURI_INVOKE("read_plugin_log", { request })),
+	readPluginLog: (instance: Instance, request: PluginNameRequest) => typedError<PluginLog, CommandError>(__TAURI_INVOKE("read_plugin_log", { instance, request })),
 	/**  Where agent work runs, as eevee's config and providers folder say now. */
-	loadExecutionSettings: () => typedError<ExecutionSettings, CommandError>(__TAURI_INVOKE("load_execution_settings")),
+	loadExecutionSettings: (instance: Instance) => typedError<ExecutionSettings, CommandError>(__TAURI_INVOKE("load_execution_settings", { instance })),
 	/**
 	 *  Makes every change or none, keeping the config's comments and the keys the screen doesn't
 	 *  know, and returns the settings as saved.
 	 */
-	saveExecutionSettings: (request: SaveExecutionSettingsRequest) => typedError<ExecutionSettings, CommandError>(__TAURI_INVOKE("save_execution_settings", { request })),
+	saveExecutionSettings: (instance: Instance, request: SaveExecutionSettingsRequest) => typedError<ExecutionSettings, CommandError>(__TAURI_INVOKE("save_execution_settings", { instance, request })),
 	/**
 	 *  Installs a provider in place of any of the same name and names its command in the config.
 	 *  Nothing changes when the download, checksum, archive, or manifest fails.
 	 */
-	installExecutionProvider: (request: InstallExecutionProviderRequest) => typedError<ExecutionProvider, CommandError>(__TAURI_INVOKE("install_execution_provider", { request })),
+	installExecutionProvider: (instance: Instance, request: InstallExecutionProviderRequest) => typedError<ExecutionProvider, CommandError>(__TAURI_INVOKE("install_execution_provider", { instance, request })),
 	/**
 	 *  Runs the provider's `check`; its reason comes back as the error when it fails, and a provider
 	 *  that doesn't answer within 60 seconds, eevee's limit for `check`, is stopped.
 	 */
-	checkExecutionProvider: (request: ExecutionProviderRequest) => typedError<null, CommandError>(__TAURI_INVOKE("check_execution_provider", { request })),
+	checkExecutionProvider: (instance: Instance, request: ExecutionProviderRequest) => typedError<null, CommandError>(__TAURI_INVOKE("check_execution_provider", { instance, request })),
 	/**
 	 *  Sends the key once, on its stdin, to the `set-key` of the program jobs on the provider run.
 	 *  Prompting Time keeps no copy.
 	 */
-	setExecutionProviderKey: (request: SetExecutionProviderKeyRequest) => typedError<null, CommandError>(__TAURI_INVOKE("set_execution_provider_key", { request })),
+	setExecutionProviderKey: (instance: Instance, request: SetExecutionProviderKeyRequest) => typedError<null, CommandError>(__TAURI_INVOKE("set_execution_provider_key", { instance, request })),
 	/**
 	 *  Shows the background agents' status in the menu bar extra as the window's sidebar shows it, or
 	 *  removes the extra when the request says not to show it.
@@ -109,7 +114,7 @@ export const commands = {
 export const PLUGIN_ACTION_OUTPUT_LIMIT = 8388608 as const;
 
 /* Types */
-export type AppEvent = { kind: "conversationChanged"; sequence: string; instance: Instance; conversationId: string } | { kind: "runChanged"; sequence: string; instance: Instance; conversationId: string; runId: string } | { kind: "reloadRequired"; sequence: string } | { kind: "pluginChanged"; sequence: string; plugin: string; 
+export type AppEvent = { kind: "conversationChanged"; sequence: string; instance: Instance; conversationId: string } | { kind: "runChanged"; sequence: string; instance: Instance; conversationId: string; runId: string } | { kind: "reloadRequired"; sequence: string } | { kind: "pluginChanged"; sequence: string; instance: Instance; plugin: string; 
 /**
  *  Paths relative to the plugin's state folder of the files that changed there, such as
  *  "runs/<run>/drafts.json". Empty when Prompting Time changed the plugin itself: installed

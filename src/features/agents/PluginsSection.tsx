@@ -1,7 +1,9 @@
 import { createUniqueId, For, Show } from "solid-js";
 import { BotIcon, EllipsisIcon, Menu, StatusDot, type MenuItem } from "solid-ditto";
 import type { PluginsSnapshot, PluginStatusRead } from "../../app/store";
-import type { PluginSnapshot } from "../../bridge/types";
+import type { ExecutionSettings, PluginSnapshot } from "../../bridge/types";
+import { CloudIcon } from "../../app/CloudIcon";
+import { runsOnProvider } from "../settings/executionFields";
 import { agentMenuItems, type AgentAction } from "./agentMenu";
 import { describeAgent } from "./status";
 
@@ -15,6 +17,8 @@ export const INSTALL_ITEMS: readonly (MenuItem & { value: InstallKind })[] = [
 
 type Props = {
   plugins: PluginsSnapshot;
+  /** Where the instance's jobs run, for the cloud mark on a plugin whose jobs run on a provider; null while unknown. */
+  execution: ExecutionSettings | null;
   /** The plugin whose screen, or page at its home route, the workspace shows. */
   selected: string | null;
   /** The control that runs now for each plugin, by plugin name. */
@@ -42,6 +46,7 @@ export function PluginsSection(props: Props) {
               {(plugin) => (
                 <PluginRow
                   plugin={plugin()}
+                  cloud={props.execution !== null && runsOnProvider(props.execution, plugin().title)}
                   status={props.plugins.statuses[plugin().name]}
                   selected={props.selected === plugin().name}
                   pending={props.pending[plugin().name] ?? null}
@@ -62,6 +67,8 @@ export function PluginsSection(props: Props) {
 
 type RowProps = {
   plugin: PluginSnapshot;
+  /** Whether any of its jobs runs on a provider, which a quiet cloud after its name says. */
+  cloud: boolean;
   status: PluginStatusRead | undefined;
   selected: boolean;
   pending: AgentAction | null;
@@ -87,6 +94,9 @@ function PluginRow(props: RowProps) {
       >
         <BotIcon />
         <span>{props.plugin.title}</span>
+        <Show when={props.cloud}>
+          <span class="plugin-row-cloud" role="img" aria-label="Jobs run in the cloud"><CloudIcon /></span>
+        </Show>
       </button>
       <Menu
         label={`${props.plugin.title} actions`}

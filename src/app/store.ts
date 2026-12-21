@@ -1,6 +1,7 @@
 import { createSignal, onSettled, type Accessor } from "solid-js";
 import { PLUGIN_ACTION_OUTPUT_LIMIT } from "../bridge/types";
 import type { Routed } from "../bridge/api";
+import { readRunInCloud, saveRunInCloud } from "./preferences";
 import type {
   ArchivedConversationPage,
   ConversationPath,
@@ -67,7 +68,7 @@ export type StatusFilter = "all" | EffectiveStatus;
 
 export type AppApi = {
   getBootstrap(): Promise<BootstrapSnapshot>;
-  listConversations(request: { cursor: string | null; limit: number }): Promise<ConversationPage>;
+  listConversations(request: Routed<{ cursor: string | null; limit: number }>): Promise<ConversationPage>;
   loadConversation(request: Routed<{ conversationId: string }>): Promise<ConversationSummary>;
   listChildConversations(request: Routed<{ parentId: string; cursor: string | null; limit: number }>): Promise<ConversationPage>;
   loadConversationPath(request: Routed<{ conversationId: string }>): Promise<ConversationPath>;
@@ -94,32 +95,32 @@ export type AppApi = {
   rebuildWorktree(request: Routed<{ conversationId: string }>): Promise<RestoredWorktree>;
   listRunAudits(request: Routed<{ conversationId: string; cursor: string | null; limit: number }>): Promise<RunAuditPage>;
   loadRunAudit(request: Routed<{ conversationId: string; runId: string }>): Promise<RunAuditDetailSnapshot>;
-  listPlugins(): Promise<PluginSnapshot[]>;
-  installPlugin(request: InstallPluginRequest): Promise<PluginSnapshot>;
+  listPlugins(request: { instance: Instance }): Promise<PluginSnapshot[]>;
+  installPlugin(request: Routed<InstallPluginRequest>): Promise<PluginSnapshot>;
   /** Runs a plugin's action; `onProgress` gets each step the action reports while it runs, such as "Committing fix 2 of 4". */
-  pluginRequest(request: PluginActionRequest, onProgress?: (step: string) => void): Promise<PluginActionResult>;
-  savePluginSettings(request: SavePluginSettingsRequest): Promise<PluginActionResult>;
+  pluginRequest(request: Routed<PluginActionRequest>, onProgress?: (step: string) => void): Promise<PluginActionResult>;
+  savePluginSettings(request: Routed<SavePluginSettingsRequest>): Promise<PluginActionResult>;
   /** Opens an https URL in the user's browser, for a plugin's page that may open it. */
   openUrl(url: string): Promise<void>;
   /** Opens an image or PDF in a plugin's state folder in the Mac's default app, for a plugin's page that may open it. */
-  openPluginFile(request: { plugin: string; path: string }): Promise<void>;
+  openPluginFile(request: Routed<{ plugin: string; path: string }>): Promise<void>;
   pickPluginFolder(): Promise<string | null>;
   pickPluginArchive(): Promise<string | null>;
-  stopPlugin(request: { plugin: string }): Promise<PluginSnapshot>;
-  startPlugin(request: { plugin: string }): Promise<PluginSnapshot>;
-  readPluginLog(request: { plugin: string }): Promise<PluginLog>;
+  stopPlugin(request: Routed<{ plugin: string }>): Promise<PluginSnapshot>;
+  startPlugin(request: Routed<{ plugin: string }>): Promise<PluginSnapshot>;
+  readPluginLog(request: Routed<{ plugin: string }>): Promise<PluginLog>;
   updateMenuBar(request: UpdateMenuBarRequest): Promise<void>;
   listenToMenuBar(handler: (command: MenuBarCommand) => void): Promise<() => void>;
-  loadExecutionSettings(): Promise<ExecutionSettings>;
-  saveExecutionSettings(request: SaveExecutionSettingsRequest): Promise<ExecutionSettings>;
-  installExecutionProvider(request: InstallExecutionProviderRequest): Promise<ExecutionProvider>;
-  checkExecutionProvider(request: ExecutionProviderRequest): Promise<void>;
-  setExecutionProviderKey(request: SetExecutionProviderKeyRequest): Promise<void>;
+  loadExecutionSettings(request: { instance: Instance }): Promise<ExecutionSettings>;
+  saveExecutionSettings(request: Routed<SaveExecutionSettingsRequest>): Promise<ExecutionSettings>;
+  installExecutionProvider(request: Routed<InstallExecutionProviderRequest>): Promise<ExecutionProvider>;
+  checkExecutionProvider(request: Routed<ExecutionProviderRequest>): Promise<void>;
+  setExecutionProviderKey(request: Routed<SetExecutionProviderKeyRequest>): Promise<void>;
   pickProviderArchive(): Promise<string | null>;
 };
 
-/** `AppApi`'s calls without `instance`, which the store fills in from the conversation they name. */
-type Unrouted<T> = { [K in keyof T]: T[K] extends (request: Routed<infer R>) => infer O ? (request: R) => O : T[K] };
+/** `AppApi`'s calls without `instance`, which the store fills in from the conversation they name, or with the instance the app is in. */
+type Unrouted<T> = { [K in keyof T]: T[K] extends (request: Routed<infer R>, ...rest: infer A) => infer O ? (request: R, ...rest: A) => O : T[K] };
 
 export type ConversationActions = Unrouted<Pick<
   AppApi,
@@ -139,10 +140,11 @@ export type ConversationActions = Unrouted<Pick<
 export type AppActions = ConversationActions & Unrouted<Pick<AppApi, "listRunAudits" | "loadRunAudit">>;
 
 /** What a plugin's screens run: its actions, saving its settings, opening a URL or file its page may open, and starting it for its page. */
-export type PluginActions = Pick<AppApi, "pluginRequest" | "savePluginSettings" | "openUrl" | "openPluginFile" | "startPlugin">;
+export type PluginActions = Unrouted<Pick<AppApi, "pluginRequest" | "savePluginSettings" | "openUrl" | "openPluginFile" | "startPlugin">>;
 
 /** What the Settings screen runs: reading and saving where agent work runs, and installing, checking, and keying providers. */
-export type ExecutionActions = Pick<AppApi, "loadExecutionSettings" | "saveExecutionSettings" | "installExecutionProvider" | "checkExecutionProvider" | "setExecutionProviderKey" | "pickProviderArchive">;
+export type ExecutionActions = Unrouted<Pick<AppApi, "saveExecutionSettings" | "installExecutionProvider" | "checkExecutionProvider" | "setExecutionProviderKey">>
+  & Pick<AppApi, "pickProviderArchive"> & { loadExecutionSettings(): Promise<ExecutionSettings> };
 
 /** What a background agent's controls run besides its actions: stop, start, its log, and reading its status again. */
 export type AgentControls = Pick<AppStore, "stopPlugin" | "startPlugin" | "readPluginLog" | "refreshPlugins">;
@@ -197,6 +199,14 @@ export type AppSnapshot = Readonly<{
   lastSequence: string | null;
   /** Whether the last list of chats included the cloud instance's, as the shell reported it. */
   cloud: CloudStatus;
+  /**
+   * The instance the app is in, which the left bar's "Run tasks in the cloud" switches: on the
+   * Mac, the list has both instances' chats; in the cloud, the cloud's only. Plugins and where
+   * their jobs run are always this instance's.
+   */
+  instance: Instance;
+  /** Where this instance's jobs run, read with its plugins; null until read, or when it can't be. */
+  execution: ExecutionSettings | null;
   conversationVersions: Readonly<Record<string, number>>;
   draftsById: Readonly<Record<string, Readonly<{ text: string }>>>;
   composerViewsById: Readonly<Record<string, ComposerView>>;
@@ -217,10 +227,12 @@ export type AppStore = {
   /** Creates the chat on the instance the request names, where it runs. */
   createConversation(request: Routed<CreateConversationRequest>): Promise<void>;
   archiveConversation(conversationId: string): Promise<void>;
-  /** A page of archived chats, most recently archived first: the Mac's, then the cloud instance's while it is connected. */
-  listArchivedConversations(cursor: string | null): Promise<ArchivedConversationPage>;
+  /** A page of archived chats, most recently archived first: on the Mac, the Mac's, then the cloud instance's while it is connected; in the cloud, the cloud's. The list starts in `instance`, the one the app is in unless named. */
+  listArchivedConversations(cursor: string | null, instance?: Instance): Promise<ArchivedConversationPage>;
   /** Puts an archived chat back in the list, at its top, and says whether its worktree was removed while it was archived. */
   restoreConversation(conversationId: string, instance: Instance): Promise<RestoredConversation>;
+  /** Switches the instance the app is in and remembers it on this device, then lists that instance's chats and plugins. */
+  setInstance(instance: Instance): void;
   /** Tries again to rebuild a restored chat's worktree, as the read-only composer's Try again does, then reads the chat again. */
   rebuildWorktree(conversationId: string): Promise<RestoredWorktree>;
   inspectProject(path: string): Promise<ProjectPathSnapshot>;
@@ -271,6 +283,8 @@ const emptySnapshot: AppSnapshot = freezeSnapshot({
   statusFilter: "all",
   lastSequence: null,
   cloud: "off",
+  instance: "local",
+  execution: null,
   conversationVersions: {},
   draftsById: {},
   composerViewsById: {},
@@ -281,7 +295,7 @@ const emptySnapshot: AppSnapshot = freezeSnapshot({
 });
 
 export function createAppStore(api: AppApi): AppStore {
-  let snapshot = emptySnapshot;
+  let snapshot = freezeSnapshot({ ...emptySnapshot, instance: readRunInCloud() ? "cloud" : "local" });
   const listeners = new Set<() => void>();
   let initializePromise: Promise<void> | null = null;
   let refreshPromise: Promise<void> | null = null;
@@ -329,8 +343,8 @@ export function createAppStore(api: AppApi): AppStore {
   }
 
   /** `call` with `instance` filled in by `pick`, for the calls a screen makes without naming one. */
-  function routed<R extends { instance: Instance }, O>(call: (request: R) => O, pick: (request: Omit<R, "instance">) => Instance) {
-    return (request: Omit<R, "instance">) => call({ ...request, instance: pick(request) } as R);
+  function routed<R extends { instance: Instance }, A extends unknown[], O>(call: (request: R, ...rest: A) => O, pick: (request: Omit<R, "instance">) => Instance) {
+    return (request: Omit<R, "instance">, ...rest: A) => call({ ...request, instance: pick(request) } as R, ...rest);
   }
 
   function publish(next: AppSnapshot) {
@@ -486,11 +500,16 @@ export function createAppStore(api: AppApi): AppStore {
   }
 
   async function refreshPlugins() {
+    const { instance } = snapshot;
+    // Where the plugins' jobs run, for their cloud marks; a plugin's install or removal changes the jobs.
+    void api.loadExecutionSettings({ instance }).catch(() => null).then((execution) => {
+      if (!disposed && instance === snapshot.instance) update({ execution });
+    });
     let items: PluginSnapshot[];
     try {
-      items = await api.listPlugins();
+      items = await api.listPlugins({ instance });
     } catch (reason) {
-      if (!disposed) {
+      if (!disposed && instance === snapshot.instance) {
         update({ plugins: { ...snapshot.plugins, loaded: true,
           error: reason instanceof Error ? reason.message : "Prompting Time could not list its background agents." } });
       }
@@ -500,7 +519,7 @@ export function createAppStore(api: AppApi): AppStore {
     // that cannot start may lack a program its status command needs, so it is not asked.
     const readable = items.filter((plugin) => plugin.actions.some((action) => action.name === STATUS_ACTION && !action.confirm)
       && (plugin.process.kind !== "notRunning" || (!plugin.settingsError && !plugin.prerequisites.some((program) => program.needed && program.path === null))));
-    if (disposed) return;
+    if (disposed || instance !== snapshot.instance) return;
     pluginStatusesWanted = new Set(readable.map(({ name }) => name));
     const statuses = Object.fromEntries(Object.entries(snapshot.plugins.statuses).filter(([name]) => pluginStatusesWanted.has(name)));
     update({ plugins: { loaded: true, error: null, items, statuses } });
@@ -519,8 +538,9 @@ export function createAppStore(api: AppApi): AppStore {
     void (async () => {
       while (read.again && !disposed && pluginStatusesWanted.has(plugin)) {
         read.again = false;
+        const { instance } = snapshot;
         const status = await readPluginStatus(plugin);
-        if (!disposed && pluginStatusesWanted.has(plugin)) {
+        if (!disposed && pluginStatusesWanted.has(plugin) && instance === snapshot.instance) {
           update({ plugins: { ...snapshot.plugins, statuses: { ...snapshot.plugins.statuses, [plugin]: status } } });
         }
       }
@@ -529,7 +549,7 @@ export function createAppStore(api: AppApi): AppStore {
 
   async function readPluginStatus(plugin: string): Promise<PluginStatusRead> {
     try {
-      const result = await api.pluginRequest({ plugin, action: STATUS_ACTION, args: [], confirmedFingerprint: null });
+      const result = await api.pluginRequest({ instance: snapshot.instance, plugin, action: STATUS_ACTION, args: [], confirmedFingerprint: null });
       if (result.exitCode !== 0) {
         return { value: null, error: result.stderr.trim() || `The status action exited with ${result.exitCode ?? "a signal"}.` };
       }
@@ -587,13 +607,13 @@ export function createAppStore(api: AppApi): AppStore {
 
   /** Starts the plugin's start command unless it runs, from Start or the plugin's page, and shows the new snapshot. */
   async function startPlugin(request: { plugin: string }): Promise<PluginSnapshot> {
-    const started = await api.startPlugin(request);
+    const started = await api.startPlugin({ ...request, instance: snapshot.instance });
     replacePlugin(started);
     return started;
   }
 
   async function installPlugin(source: PluginSource): Promise<PluginSnapshot> {
-    const installed = await api.installPlugin({ source });
+    const installed = await api.installPlugin({ instance: snapshot.instance, source });
     replacePlugin(installed);
     return installed;
   }
@@ -611,7 +631,7 @@ export function createAppStore(api: AppApi): AppStore {
         }
         return bootstrap;
       }),
-      loadAllConversations(api),
+      loadAllConversations(api, snapshot.instance),
     ]);
     const { conversations, cloud } = listed;
     const activeConversations = conversations.filter(({ archived, parentId }) => !archived && parentId === null);
@@ -848,9 +868,13 @@ export function createAppStore(api: AppApi): AppStore {
       // Events may have been missed, so any plugin file may have changed.
       snapshot.plugins.items.forEach(({ name }) => pluginFilesListeners.forEach((listener) => listener({ plugin: name, files: null })));
     } else if (event.kind === "pluginChanged") {
+      // Plugins are the instance's the app is in.
+      if (event.instance !== snapshot.instance) return;
       void requestPluginRefresh();
       pluginFilesListeners.forEach((listener) => listener({ plugin: event.plugin, files: event.files }));
     } else {
+      // In the cloud, the Mac's chats are hidden.
+      if (snapshot.instance === "cloud" && event.instance === "local") return;
       requestConversationRefresh(event.conversationId, event.instance);
       for (const conversation of Object.values(snapshot.conversationsById)) {
         if (conversation.id === event.conversationId || snapshot.executionOwners[conversation.id] !== event.conversationId) continue;
@@ -1082,9 +1106,10 @@ export function createAppStore(api: AppApi): AppStore {
   /**
    * A page of archived chats from the store's cursor, `{ instance, cursor }` as JSON: the Mac's,
    * then, while the cloud instance is connected, its own. A cloud page that fails ends the list.
+   * In the cloud, only the cloud instance's.
    */
-  async function listArchivedConversations(cursor: string | null): Promise<ArchivedConversationPage> {
-    const from = cursor === null ? { instance: "local" as Instance, cursor: null } : JSON.parse(cursor) as { instance: Instance; cursor: string | null };
+  async function listArchivedConversations(cursor: string | null, instance = snapshot.instance): Promise<ArchivedConversationPage> {
+    const from = cursor === null ? { instance, cursor: null } : JSON.parse(cursor) as { instance: Instance; cursor: string | null };
     const page = await api.listArchivedConversations({ ...from, limit: ARCHIVED_PAGE_SIZE });
     if (page.nextCursor !== null) return { items: page.items, nextCursor: JSON.stringify({ instance: from.instance, cursor: page.nextCursor }) };
     if (from.instance === "cloud" || snapshot.cloud !== "connected") return page;
@@ -1097,6 +1122,16 @@ export function createAppStore(api: AppApi): AppStore {
     } catch {
       return page;
     }
+  }
+
+  function setInstance(instance: Instance) {
+    if (disposed || instance === snapshot.instance) return;
+    saveRunInCloud(instance === "cloud");
+    // A list or plugin read under way is the other instance's.
+    eventRevision += 1;
+    pluginStatusesWanted = new Set();
+    update({ instance, plugins: emptySnapshot.plugins, execution: null });
+    void requestRefresh();
   }
 
   function inspectWorkspace(request: { conversationId: string }): Promise<InspectorSnapshot> {
@@ -1139,6 +1174,7 @@ export function createAppStore(api: AppApi): AppStore {
     archiveConversation,
     listArchivedConversations,
     restoreConversation,
+    setInstance,
     rebuildWorktree,
     inspectProject: (path) => api.inspectProject({ path }),
     pickProjectDirectory: () => api.pickProjectDirectory(),
@@ -1149,11 +1185,11 @@ export function createAppStore(api: AppApi): AppStore {
       pluginFilesListeners.add(listener);
       return () => pluginFilesListeners.delete(listener);
     },
-    stopPlugin: async (plugin) => replacePlugin(await api.stopPlugin({ plugin })),
+    stopPlugin: async (plugin) => replacePlugin(await api.stopPlugin({ instance: snapshot.instance, plugin })),
     startPlugin: async (plugin) => {
       await startPlugin({ plugin });
     },
-    readPluginLog: (plugin) => api.readPluginLog({ plugin }),
+    readPluginLog: (plugin) => api.readPluginLog({ instance: snapshot.instance, plugin }),
     refreshPlugins: () => requestPluginRefresh(),
     updateMenuBar,
     onMenuBarCommand,
@@ -1200,19 +1236,25 @@ export function createAppStore(api: AppApi): AppStore {
       listRunAudits: routed(api.listRunAudits, ({ conversationId }) => instanceOf(conversationId)),
       loadRunAudit: routed(api.loadRunAudit, ({ conversationId }) => instanceOf(conversationId)),
     },
+    // Plugins and where jobs run are the instance's the app is in.
     pluginActions: {
-      pluginRequest: api.pluginRequest,
-      savePluginSettings: api.savePluginSettings,
+      pluginRequest: routed(api.pluginRequest, () => snapshot.instance),
+      savePluginSettings: routed(api.savePluginSettings, () => snapshot.instance),
       openUrl: api.openUrl,
-      openPluginFile: api.openPluginFile,
+      openPluginFile: routed(api.openPluginFile, () => snapshot.instance),
       startPlugin,
     },
     executionActions: {
-      loadExecutionSettings: () => api.loadExecutionSettings(),
-      saveExecutionSettings: (request) => api.saveExecutionSettings(request),
-      installExecutionProvider: (request) => api.installExecutionProvider(request),
-      checkExecutionProvider: (request) => api.checkExecutionProvider(request),
-      setExecutionProviderKey: (request) => api.setExecutionProviderKey(request),
+      loadExecutionSettings: () => api.loadExecutionSettings({ instance: snapshot.instance }),
+      saveExecutionSettings: async (request) => {
+        const { instance } = snapshot;
+        const saved = await api.saveExecutionSettings({ ...request, instance });
+        if (!disposed && instance === snapshot.instance) update({ execution: saved });
+        return saved;
+      },
+      installExecutionProvider: routed(api.installExecutionProvider, () => snapshot.instance),
+      checkExecutionProvider: routed(api.checkExecutionProvider, () => snapshot.instance),
+      setExecutionProviderKey: routed(api.setExecutionProviderKey, () => snapshot.instance),
       pickProviderArchive: () => api.pickProviderArchive(),
     },
   };
@@ -1224,14 +1266,14 @@ function incrementAllConversationVersions(snapshot: AppSnapshot): Record<string,
   );
 }
 
-/** Every root chat of both instances, and whether the cloud instance's were all there. */
-async function loadAllConversations(api: AppApi): Promise<{ conversations: ConversationSummary[]; cloud: CloudStatus }> {
+/** Every root chat of the instance the app is in, and whether the cloud instance's were all there. */
+async function loadAllConversations(api: AppApi, instance: Instance): Promise<{ conversations: ConversationSummary[]; cloud: CloudStatus }> {
   const conversations: ConversationSummary[] = [];
   const seenCursors = new Set<string>();
   let cursor: string | null = null;
   let cloud: CloudStatus = "off";
   for (let pageCount = 0; pageCount < MAX_PAGES; pageCount += 1) {
-    const page = await api.listConversations({ cursor, limit: PAGE_SIZE });
+    const page = await api.listConversations({ instance, cursor, limit: PAGE_SIZE });
     conversations.push(...page.items);
     if (pageCount === 0 || page.cloud === "unreachable") cloud = page.cloud;
     if (page.nextCursor === null) return { conversations, cloud };

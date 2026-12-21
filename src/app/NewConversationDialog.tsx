@@ -2,11 +2,12 @@ import { createSignal, For, onSettled, Show, untrack } from "solid-js";
 import { Button, ChatIcon, ChevronDownIcon, ChevronRightIcon, FolderIcon, FolderOpenIcon, Select } from "solid-ditto";
 import type { CloudStatus, CreateConversationRequest, Instance } from "../bridge/types";
 import type { Routed } from "../bridge/api";
-import { readRunInCloud } from "./preferences";
 
 type Props = {
   /** Whether a cloud instance is set up ("off" when not); only then can a chat run there. */
   cloud: CloudStatus;
+  /** The instance the app is in, where a new chat runs unless the user picks the other. */
+  instance: Instance;
   /** The folders of recent chats, most recent first, each once. */
   recentFolders: readonly string[];
   pickProjectDirectory(): Promise<string | null>;
@@ -27,7 +28,7 @@ const folderName = (path: string) => path.replace(/\/+$/, "").split("/").pop() |
  * and the chat is created with the folder's name as its title. Advanced, folded, picks the current
  * Git checkout instead of an isolated worktree, or the routing. One pick, check, or create runs at
  * a time, and closing the dialog drops results that arrive later. While a cloud instance is set up,
- * "Where it runs" picks this Mac or the cloud, starting from Settings' "Run tasks in the cloud"; a
+ * "Where it runs" picks this Mac or the cloud, starting from the left bar's "Run tasks in the cloud"; a
  * cloud chat has no folder yet.
  */
 export function NewConversationDialog(props: Props) {
@@ -35,7 +36,7 @@ export function NewConversationDialog(props: Props) {
   const [executionMode, setExecutionMode] = createSignal<"isolated" | "direct">("isolated");
   const [routingProfile, setRoutingProfile] = createSignal<CreateConversationRequest["routingProfile"]>("bestFit");
   const [advanced, setAdvanced] = createSignal(false);
-  const [instance, setInstance] = createSignal<Instance>(untrack(() => props.cloud) !== "off" && readRunInCloud() ? "cloud" : "local");
+  const [instance, setInstance] = createSignal<Instance>(untrack(() => props.cloud) !== "off" ? untrack(() => props.instance) : "local");
   const [busy, setBusy] = createSignal(false);
   let pending = false;
   let active = true;

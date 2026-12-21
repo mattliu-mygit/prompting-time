@@ -86,3 +86,14 @@ export function jobAt(settings: ExecutionSettings, path: readonly string[]): { p
   const job = product?.jobs.find((item) => item.key === path[1]);
   return product && job ? { product, job } : null;
 }
+
+/**
+ * Whether any of the jobs of the plugin titled `title` runs on a provider rather than locally: by
+ * its own provider, else its product's default, else the top-level default. A plugin that shares
+ * another's table has that one's jobs; a job that runs only locally for now never counts.
+ */
+export function runsOnProvider(settings: ExecutionSettings, title: string): boolean {
+  const product = settings.products.find((item) => item.title === title);
+  const owner = product?.sharesWith ? settings.products.find((item) => item.title === product.sharesWith) : product;
+  return owner?.jobs.some((job) => job.editable && (job.provider ?? owner.default ?? settings.default ?? LOCAL) !== LOCAL) ?? false;
+}

@@ -3445,6 +3445,7 @@ name = "prompting-time-api"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "percent-encoding",
  "prompting-time-core",
  "serde",

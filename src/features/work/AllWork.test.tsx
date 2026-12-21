@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/dom";
 import { createSignal, flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { ChildPageSnapshot, SelectedPath } from "../../app/store";
-import type { CloudStatus, ConversationSummary } from "../../bridge/types";
+import type { CloudStatus, ConversationSummary, Instance } from "../../bridge/types";
 import { axeViolations, cleanup, render, settle } from "../../test/render";
 import { fixturePlugin, fixtureStatus, fixtureV2Plugin, fixtureV2Status, fixtureWhooperItems } from "../../test/plugins";
 import { NO_STATUS_V2_WORK, statusV2Work, type StatusV2Work } from "../agents/statusV2";
@@ -39,6 +39,7 @@ type Options = {
   filter?: NeedsYouFilter;
   checked?: string[];
   cloud?: CloudStatus;
+  instance?: Instance;
 };
 const SECTIONS = "prompting-time.sidebar-sections";
 
@@ -71,6 +72,7 @@ function renderWork(options: Options = {}) {
       query={query()}
       nothingNeedsYou={false}
       cloud={options.cloud ?? "off"}
+      instance={options.instance ?? "local"}
       pluginWork={options.pluginWork ?? NO_STATUS_V2_WORK}
       actionTitle={(_plugin, action) => `${action[0]!.toUpperCase()}${action.slice(1)}`}
       onOpenEntry={onOpenEntry}
@@ -168,6 +170,21 @@ describe("AllWork", () => {
     // Without a cloud instance the rows say nothing about where they run.
     renderWork({ conversations: [waitingRoot], conversationsById: { waiting: waitingRoot } });
     expect(screen.getByRole("treeitem", { name: "Waiting conversation, Codex, waiting for you" })).toBeInTheDocument();
+  });
+
+  it("in the cloud, says nothing about where each chat runs, and says Cloud unreachable whenever the cloud doesn't answer", () => {
+    const cloudWaiting = { ...waitingRoot, id: "cloud-waiting", title: "Cloud question", instance: "cloud" as const };
+    renderWork({ conversations: [cloudWaiting], conversationsById: { "cloud-waiting": cloudWaiting }, cloud: "connected", instance: "cloud" });
+    expect(names(screen.getByRole("tree", { name: "Needs you" }))).toEqual(["Cloud question, Codex, waiting for you"]);
+    expect(screen.queryByText("Cloud unreachable")).not.toBeInTheDocument();
+    cleanup();
+
+    // No Mac chats take the cloud's place, whether the cloud doesn't answer or isn't set up.
+    for (const cloud of ["unreachable", "off"] as const) {
+      renderWork({ conversations: [], conversationsById: {}, cloud, instance: "cloud" });
+      expect(screen.getByRole("status")).toHaveTextContent("Cloud unreachable");
+      cleanup();
+    }
   });
 
   it("opens a folded section and keeps which are open across launches", () => {

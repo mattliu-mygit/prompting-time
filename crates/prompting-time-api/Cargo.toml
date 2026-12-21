@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+base64 = "0.22"
 percent-encoding = "2"
 prompting-time-core = { path = "../prompting-time-core" }
 serde.workspace = true

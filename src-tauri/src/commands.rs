@@ -20,13 +20,16 @@ pub async fn bootstrap(state: State<'_, Arc<AppState>>) -> Result<BootstrapSnaps
         .try_into()
 }
 
+/// The root chats of the instance the app is in: on the Mac, both instances' in one list; in the
+/// cloud, the cloud instance's only.
 #[tauri::command]
 #[specta::specta]
 pub async fn list_conversations(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: ListConversationsRequest,
 ) -> Result<ConversationPage, CommandError> {
-    state.list_conversations(request).await
+    state.list_conversations(instance, request).await
 }
 
 #[tauri::command]
@@ -366,10 +369,11 @@ pub async fn load_run_audit(
 #[specta::specta]
 pub async fn install_plugin(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: InstallPluginRequest,
 ) -> Result<PluginSnapshot, CommandError> {
     state
-        .route(Instance::Local, Request::InstallPlugin(request), &|_| {})
+        .route(instance, Request::InstallPlugin(request), &|_| {})
         .await?
         .try_into()
 }
@@ -378,9 +382,10 @@ pub async fn install_plugin(
 #[specta::specta]
 pub async fn list_plugins(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
 ) -> Result<Vec<PluginSnapshot>, CommandError> {
     state
-        .route(Instance::Local, Request::ListPlugins, &|_| {})
+        .route(instance, Request::ListPlugins, &|_| {})
         .await?
         .try_into()
 }
@@ -393,6 +398,7 @@ pub async fn list_plugins(
 #[specta::specta]
 pub async fn plugin_request(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: PluginActionRequest,
     progress: Channel<String>,
 ) -> Result<PluginActionResult, CommandError> {
@@ -401,23 +407,52 @@ pub async fn plugin_request(
         let _ = progress.send(line);
     };
     state
-        .route(Instance::Local, Request::PluginRequest(request), &report)
+        .route(instance, Request::PluginRequest(request), &report)
         .await?
         .try_into()
 }
 
 /// Opens an image or PDF in the plugin's state folder in the Mac's default app for it, such as
-/// Preview, when the manifest's `page.open_files` names a folder holding it; else refuses why.
+/// Preview, when the manifest's `page.open_files` names a folder holding it; else refuses why. A
+/// cloud plugin's file opens as a copy in this Mac's temporary folder.
 #[tauri::command]
 #[specta::specta]
 pub async fn open_plugin_file(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: OpenPluginFileRequest,
 ) -> Result<(), CommandError> {
-    let file = state
-        .handler()
-        .plugins()?
-        .file_to_open(&request.plugin, &request.path)?;
+    let file = match instance {
+        Instance::Local => state
+            .handler()
+            .plugins()?
+            .file_to_open(&request.plugin, &request.path)?,
+        Instance::Cloud => {
+            let name = Path::new(&request.path)
+                .file_name()
+                .map(ToOwned::to_owned)
+                .unwrap_or_default();
+            let folder = std::env::temp_dir()
+                .join("prompting-time-cloud")
+                .join(&request.plugin);
+            let file: PluginFile = state
+                .route(instance, Request::ReadPluginFile(request), &|_| {})
+                .await?
+                .try_into()?;
+            let copy = folder.join(name);
+            std::fs::create_dir_all(&folder)
+                .and_then(|()| std::fs::write(&copy, file.bytes))
+                .map_err(|error| CommandError {
+                    code: "open-failed".into(),
+                    message: format!(
+                        "Prompting Time could not save a copy at {}: {error}",
+                        copy.display()
+                    ),
+                    action: None,
+                })?;
+            copy
+        }
+    };
     tauri_plugin_opener::open_path(&file, None::<&str>).map_err(|error| CommandError {
         code: "open-failed".into(),
         message: format!("macOS could not open {}: {error}", file.display()),
@@ -431,14 +466,11 @@ pub async fn open_plugin_file(
 #[specta::specta]
 pub async fn save_plugin_settings(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: SavePluginSettingsRequest,
 ) -> Result<PluginActionResult, CommandError> {
     state
-        .route(
-            Instance::Local,
-            Request::SavePluginSettings(request),
-            &|_| {},
-        )
+        .route(instance, Request::SavePluginSettings(request), &|_| {})
         .await?
         .try_into()
 }
@@ -450,10 +482,11 @@ pub async fn save_plugin_settings(
 #[specta::specta]
 pub async fn stop_plugin(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: PluginNameRequest,
 ) -> Result<PluginSnapshot, CommandError> {
     state
-        .route(Instance::Local, Request::StopPlugin(request), &|_| {})
+        .route(instance, Request::StopPlugin(request), &|_| {})
         .await?
         .try_into()
 }
@@ -464,10 +497,11 @@ pub async fn stop_plugin(
 #[specta::specta]
 pub async fn start_plugin(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: PluginNameRequest,
 ) -> Result<PluginSnapshot, CommandError> {
     state
-        .route(Instance::Local, Request::StartPlugin(request), &|_| {})
+        .route(instance, Request::StartPlugin(request), &|_| {})
         .await?
         .try_into()
 }
@@ -477,10 +511,11 @@ pub async fn start_plugin(
 #[specta::specta]
 pub async fn read_plugin_log(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: PluginNameRequest,
 ) -> Result<PluginLog, CommandError> {
     state
-        .route(Instance::Local, Request::ReadPluginLog(request), &|_| {})
+        .route(instance, Request::ReadPluginLog(request), &|_| {})
         .await?
         .try_into()
 }
@@ -490,9 +525,10 @@ pub async fn read_plugin_log(
 #[specta::specta]
 pub async fn load_execution_settings(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
 ) -> Result<ExecutionSettings, CommandError> {
     state
-        .route(Instance::Local, Request::LoadExecutionSettings, &|_| {})
+        .route(instance, Request::LoadExecutionSettings, &|_| {})
         .await?
         .try_into()
 }
@@ -503,14 +539,11 @@ pub async fn load_execution_settings(
 #[specta::specta]
 pub async fn save_execution_settings(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: SaveExecutionSettingsRequest,
 ) -> Result<ExecutionSettings, CommandError> {
     state
-        .route(
-            Instance::Local,
-            Request::SaveExecutionSettings(request),
-            &|_| {},
-        )
+        .route(instance, Request::SaveExecutionSettings(request), &|_| {})
         .await?
         .try_into()
 }
@@ -521,11 +554,12 @@ pub async fn save_execution_settings(
 #[specta::specta]
 pub async fn install_execution_provider(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: InstallExecutionProviderRequest,
 ) -> Result<ExecutionProvider, CommandError> {
     state
         .route(
-            Instance::Local,
+            instance,
             Request::InstallExecutionProvider(request),
             &|_| {},
         )
@@ -539,14 +573,11 @@ pub async fn install_execution_provider(
 #[specta::specta]
 pub async fn check_execution_provider(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: ExecutionProviderRequest,
 ) -> Result<(), CommandError> {
     state
-        .route(
-            Instance::Local,
-            Request::CheckExecutionProvider(request),
-            &|_| {},
-        )
+        .route(instance, Request::CheckExecutionProvider(request), &|_| {})
         .await?
         .try_into()
 }
@@ -557,14 +588,11 @@ pub async fn check_execution_provider(
 #[specta::specta]
 pub async fn set_execution_provider_key(
     state: State<'_, Arc<AppState>>,
+    instance: Instance,
     request: SetExecutionProviderKeyRequest,
 ) -> Result<(), CommandError> {
     state
-        .route(
-            Instance::Local,
-            Request::SetExecutionProviderKey(request),
-            &|_| {},
-        )
+        .route(instance, Request::SetExecutionProviderKey(request), &|_| {})
         .await?
         .try_into()
 }
@@ -753,7 +781,9 @@ mod tests {
         app.manage(AppState::for_execution_tests(Some(plugins), execution));
         let state = || app.state::<Arc<AppState>>();
 
-        let settings = load_execution_settings(state()).await.unwrap();
+        let settings = load_execution_settings(state(), Instance::Local)
+            .await
+            .unwrap();
         let listed: Vec<_> = settings
             .products
             .iter()
@@ -799,7 +829,9 @@ mod tests {
             ]
         }))
         .unwrap();
-        let saved = save_execution_settings(state(), request).await.unwrap();
+        let saved = save_execution_settings(state(), Instance::Local, request)
+            .await
+            .unwrap();
         assert_eq!(saved.products[1].jobs[0].provider.as_deref(), Some("local"));
         let text = std::fs::read_to_string(&config).unwrap();
         assert!(text.starts_with("# mine\n[fixture]\nfoo = 1\n"), "{text}");
@@ -810,11 +842,14 @@ mod tests {
             "changes": [{ "kind": "job", "section": "fixture", "job": "ask", "provider": "local" }]
         }))
         .unwrap();
-        let error = save_execution_settings(state(), refused).await.unwrap_err();
+        let error = save_execution_settings(state(), Instance::Local, refused)
+            .await
+            .unwrap_err();
         assert_eq!(error.code, "execution-invalid-request");
 
         let error = check_execution_provider(
             state(),
+            Instance::Local,
             ExecutionProviderRequest {
                 provider: "missing".to_owned(),
             },

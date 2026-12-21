@@ -132,8 +132,9 @@ export function getBootstrap(): Promise<BootstrapSnapshot> {
   return call("bootstrap");
 }
 
-export function listConversations(request: ListConversationsRequest): Promise<ConversationPage> {
-  return call("list_conversations", { request });
+/** The root chats of the instance the app is in: on the Mac, both instances' in one list; in the cloud, the cloud's only. */
+export function listConversations(request: Routed<ListConversationsRequest>): Promise<ConversationPage> {
+  return routedCall("list_conversations", request);
 }
 
 export function loadConversation(request: Routed<LoadConversationRequest>): Promise<ConversationSummary> {
@@ -271,21 +272,21 @@ export function loadRunAudit(request: Routed<LoadRunAuditRequest>): Promise<RunA
   return routedCall("load_run_audit", request);
 }
 
-export function listPlugins(): Promise<PluginSnapshot[]> {
-  return call("list_plugins");
+export function listPlugins({ instance }: { instance: Instance }): Promise<PluginSnapshot[]> {
+  return call("list_plugins", { instance });
 }
 
-export function installPlugin(request: InstallPluginRequest): Promise<PluginSnapshot> {
-  return call("install_plugin", { request });
+export function installPlugin(request: Routed<InstallPluginRequest>): Promise<PluginSnapshot> {
+  return routedCall("install_plugin", request);
 }
 
 /** Runs a plugin's action; `onProgress` gets each step the action writes to its progress file while it runs. */
-export function pluginRequest(request: PluginActionRequest, onProgress?: (step: string) => void): Promise<PluginActionResult> {
-  return call("plugin_request", { request, progress: new Channel<string>(onProgress) });
+export function pluginRequest({ instance, ...request }: Routed<PluginActionRequest>, onProgress?: (step: string) => void): Promise<PluginActionResult> {
+  return call("plugin_request", { instance, request, progress: new Channel<string>(onProgress) });
 }
 
-export function savePluginSettings(request: SavePluginSettingsRequest): Promise<PluginActionResult> {
-  return call("save_plugin_settings", { request });
+export function savePluginSettings(request: Routed<SavePluginSettingsRequest>): Promise<PluginActionResult> {
+  return routedCall("save_plugin_settings", request);
 }
 
 /** Opens the URL in the user's browser with Tauri's opener, which the app's capability allows for https. */
@@ -297,44 +298,44 @@ export function openUrl(url: string): Promise<void> {
  * Opens an image or PDF in a plugin's state folder in the Mac's default app for it, such as
  * Preview; the command refuses a file outside the folders the manifest's page.open_files names.
  */
-export function openPluginFile(request: OpenPluginFileRequest): Promise<void> {
-  return call("open_plugin_file", { request });
+export function openPluginFile(request: Routed<OpenPluginFileRequest>): Promise<void> {
+  return routedCall("open_plugin_file", request);
 }
 
-export function stopPlugin(request: PluginNameRequest): Promise<PluginSnapshot> {
-  return call("stop_plugin", { request });
+export function stopPlugin(request: Routed<PluginNameRequest>): Promise<PluginSnapshot> {
+  return routedCall("stop_plugin", request);
 }
 
-export function startPlugin(request: PluginNameRequest): Promise<PluginSnapshot> {
-  return call("start_plugin", { request });
+export function startPlugin(request: Routed<PluginNameRequest>): Promise<PluginSnapshot> {
+  return routedCall("start_plugin", request);
 }
 
-export function readPluginLog(request: PluginNameRequest): Promise<PluginLog> {
-  return call("read_plugin_log", { request });
+export function readPluginLog(request: Routed<PluginNameRequest>): Promise<PluginLog> {
+  return routedCall("read_plugin_log", request);
 }
 
 /** Where agent work runs, as eevee's config and providers folder say now. */
-export function loadExecutionSettings(): Promise<ExecutionSettings> {
-  return call("load_execution_settings");
+export function loadExecutionSettings({ instance }: { instance: Instance }): Promise<ExecutionSettings> {
+  return call("load_execution_settings", { instance });
 }
 
 /** Makes every change or none, and returns the settings as saved. */
-export function saveExecutionSettings(request: SaveExecutionSettingsRequest): Promise<ExecutionSettings> {
-  return call("save_execution_settings", { request });
+export function saveExecutionSettings(request: Routed<SaveExecutionSettingsRequest>): Promise<ExecutionSettings> {
+  return routedCall("save_execution_settings", request);
 }
 
-export function installExecutionProvider(request: InstallExecutionProviderRequest): Promise<ExecutionProvider> {
-  return call("install_execution_provider", { request });
+export function installExecutionProvider(request: Routed<InstallExecutionProviderRequest>): Promise<ExecutionProvider> {
+  return routedCall("install_execution_provider", request);
 }
 
 /** Resolves when the provider's check passes; rejects with its reason, or after 60 seconds without an answer. */
-export function checkExecutionProvider(request: ExecutionProviderRequest): Promise<void> {
-  return call("check_execution_provider", { request });
+export function checkExecutionProvider(request: Routed<ExecutionProviderRequest>): Promise<void> {
+  return routedCall("check_execution_provider", request);
 }
 
 /** Sends the key once to the provider's set-key; Prompting Time keeps no copy, so clear the field after. */
-export function setExecutionProviderKey(request: SetExecutionProviderKeyRequest): Promise<void> {
-  return call("set_execution_provider_key", { request });
+export function setExecutionProviderKey(request: Routed<SetExecutionProviderKeyRequest>): Promise<void> {
+  return routedCall("set_execution_provider_key", request);
 }
 
 export async function listenToAppEvents(handler: (event: AppEvent) => void): Promise<() => void> {

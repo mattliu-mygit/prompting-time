@@ -11,10 +11,12 @@
 //! also open as a document, runs no script.
 
 use percent_encoding::percent_decode_str;
-use prompting_time_api::plugin_pages::has_token;
-pub use prompting_time_api::plugin_pages::{SCHEME, page_url};
-use prompting_time_core::plugins::{PageFileError, PluginHost};
+use prompting_time_api::plugin_pages::{CLOUD_HOST_SUFFIX, OUTSIDE_PAGE_FOLDER, has_token};
+pub use prompting_time_api::plugin_pages::{SCHEME, cloud_page_url, page_url};
+use prompting_time_api::{Instance, PluginFile, PluginPageFileRequest, Request as ApiRequest};
 use tauri::http::{Method, Request, Response, StatusCode, header};
+
+use crate::state::AppState;
 
 /// What a plugin's page may load: its own files, styles it sets inline, and images and fonts as
 /// data URLs. It may fetch nothing, so the page reaches no network, and submits no forms. The frame's
@@ -27,36 +29,48 @@ const SVG_CSP: &str =
     "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
 
 /// Answers one request from a plugin's page. Each answer allows the origin "null", the origin of a
-/// sandboxed frame, since the page's module scripts and fonts load as cross-origin requests.
-pub fn respond(plugins: Option<&PluginHost>, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+/// sandboxed frame, since the page's module scripts and fonts load as cross-origin requests. A page
+/// at `<plugin>.cloud` is the cloud instance's, whose files the shell reads from it.
+pub async fn respond(state: Option<&AppState>, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
     if request.method() != Method::GET {
         return failure(
             StatusCode::METHOD_NOT_ALLOWED,
             "Plugin pages are read with GET.",
         );
     }
-    let (Some(plugins), Some(plugin)) = (plugins, request.uri().host()) else {
+    let (Some(state), Some(host)) = (state, request.uri().host()) else {
         return failure(StatusCode::NOT_FOUND, "No such plugin page.");
     };
     let Ok(path) = percent_decode_str(request.uri().path()).decode_utf8() else {
         return failure(StatusCode::NOT_FOUND, "No such plugin page file.");
     };
-    let content_type = content_type(&path);
-    match plugins.page_file(plugin, &path) {
-        Ok(_)
-            if content_type.starts_with("text/html")
-                && !has_token(plugin, request.uri().query()) =>
+    let (instance, plugin) = match host.strip_suffix(CLOUD_HOST_SUFFIX) {
+        Some(plugin) => (Instance::Cloud, plugin),
+        None => (Instance::Local, host),
+    };
+    let page_file = ApiRequest::PluginPageFile(PluginPageFileRequest {
+        plugin: plugin.to_owned(),
+        path: path.into_owned(),
+    });
+    let file: Result<PluginFile, _> = state
+        .route(instance, page_file, &|_| {})
+        .await
+        .and_then(TryInto::try_into);
+    match file {
+        Ok(file)
+            if file.content_type.starts_with("text/html")
+                && !has_token(host, request.uri().query()) =>
         {
             failure(
                 StatusCode::FORBIDDEN,
                 "A plugin's page loads only at the address Prompting Time gives its frame.",
             )
         }
-        Ok(bytes) => with_common_headers(Response::builder())
-            .header(header::CONTENT_TYPE, content_type)
+        Ok(file) => with_common_headers(Response::builder())
+            .header(header::CONTENT_TYPE, &file.content_type)
             .header(
                 header::CONTENT_SECURITY_POLICY,
-                if content_type == "image/svg+xml" {
+                if file.content_type == "image/svg+xml" {
                     SVG_CSP
                 } else {
                     PAGE_CSP
@@ -65,12 +79,12 @@ pub fn respond(plugins: Option<&PluginHost>, request: &Request<Vec<u8>>) -> Resp
             .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
             // An update replaces the files while the window runs, so nothing is reused.
             .header(header::CACHE_CONTROL, "no-store")
-            .body(bytes)
+            .body(file.bytes)
             .expect("static headers are valid"),
-        Err(error @ PageFileError::Outside(_)) => {
-            failure(StatusCode::FORBIDDEN, &error.to_string())
+        Err(error) if error.code == OUTSIDE_PAGE_FOLDER => {
+            failure(StatusCode::FORBIDDEN, &error.message)
         }
-        Err(error) => failure(StatusCode::NOT_FOUND, &error.to_string()),
+        Err(error) => failure(StatusCode::NOT_FOUND, &error.message),
     }
 }
 
@@ -86,42 +100,21 @@ fn failure(status: StatusCode, message: &str) -> Response<Vec<u8>> {
         .expect("static headers are valid")
 }
 
-/// The type of a page file by its extension. Module scripts run only with a JavaScript type.
-fn content_type(path: &str) -> &'static str {
-    let extension = path
-        .rsplit_once('.')
-        .map(|(_, extension)| extension.to_ascii_lowercase())
-        .unwrap_or_default();
-    match extension.as_str() {
-        "html" | "htm" => "text/html; charset=utf-8",
-        "js" | "mjs" => "text/javascript; charset=utf-8",
-        "css" => "text/css; charset=utf-8",
-        "json" | "map" => "application/json",
-        "svg" => "image/svg+xml",
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "ico" => "image/x-icon",
-        "woff2" => "font/woff2",
-        "woff" => "font/woff",
-        "ttf" => "font/ttf",
-        "otf" => "font/otf",
-        "wasm" => "application/wasm",
-        "txt" => "text/plain; charset=utf-8",
-        _ => "application/octet-stream",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::Path;
 
-    use prompting_time_core::plugins::{PAGE_FILE_LIMIT, PluginHostConfig, PluginSource};
+    use std::sync::Arc;
+
+    use prompting_time_api::{Handler, Host};
+    use prompting_time_core::plugins::{
+        PAGE_FILE_LIMIT, PluginHost, PluginHostConfig, PluginSource,
+    };
 
     use super::*;
+    use crate::state::NoopNotifier;
 
     /// An invented plugin whose page lives in page/dist, beside a file the page must not read.
     fn write_plugin(folder: &Path) {
@@ -173,7 +166,8 @@ mod tests {
         symlink("../../secret.txt", folder.join("page/dist/escape.txt")).unwrap();
     }
 
-    async fn host_with_plugin(root: &Path) -> PluginHost {
+    /// A state whose Mac instance has the plugin installed and no conversations.
+    async fn host_with_plugin(root: &Path) -> Arc<AppState> {
         let host = PluginHost::new(PluginHostConfig {
             plugins_dir: root.join("plugins"),
             state_home: root.join("state"),
@@ -185,14 +179,25 @@ mod tests {
         host.install(PluginSource::Folder { path: folder })
             .await
             .unwrap();
-        host
+        AppState::with_host(
+            Host::new(Handler::new(
+                None,
+                Vec::new(),
+                None,
+                Some(host),
+                Err("HOME"),
+            )),
+            None,
+            Arc::new(NoopNotifier),
+        )
     }
 
-    fn get(host: &PluginHost, uri: &str) -> Response<Vec<u8>> {
+    async fn get(state: &AppState, uri: &str) -> Response<Vec<u8>> {
         respond(
-            Some(host),
+            Some(state),
             &Request::builder().uri(uri).body(Vec::new()).unwrap(),
         )
+        .await
     }
 
     fn header_value(response: &Response<Vec<u8>>, name: header::HeaderName) -> &str {
@@ -204,7 +209,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let host = host_with_plugin(root.path()).await;
 
-        let page = get(&host, &page_url("page-agent", "index.html"));
+        let page = get(&host, &page_url("page-agent", "index.html")).await;
         assert_eq!(page.status(), StatusCode::OK);
         assert_eq!(page.body(), b"<!doctype html><title>Page</title>");
         assert_eq!(
@@ -224,7 +229,7 @@ mod tests {
             "nosniff"
         );
 
-        let script = get(&host, "pt-plugin://page-agent/assets/index.js");
+        let script = get(&host, "pt-plugin://page-agent/assets/index.js").await;
         assert_eq!(script.status(), StatusCode::OK);
         assert_eq!(
             header_value(&script, header::CONTENT_TYPE),
@@ -234,7 +239,7 @@ mod tests {
             header_value(&script, header::ACCESS_CONTROL_ALLOW_ORIGIN),
             "null"
         );
-        let encoded = get(&host, "pt-plugin://page-agent/assets/two%20words.css");
+        let encoded = get(&host, "pt-plugin://page-agent/assets/two%20words.css").await;
         assert_eq!(encoded.status(), StatusCode::OK);
         assert_eq!(
             header_value(&encoded, header::CONTENT_TYPE),
@@ -254,7 +259,7 @@ mod tests {
             "pt-plugin://page-agent/assets/..%2f..%2f..%2fsecret.txt",
             "pt-plugin://page-agent/escape.txt",
         ] {
-            let response = get(&host, uri);
+            let response = get(&host, uri).await;
             assert_eq!(response.status(), StatusCode::FORBIDDEN, "{uri}");
             assert_ne!(response.body(), b"not for the page", "{uri}");
             assert_eq!(
@@ -278,7 +283,11 @@ mod tests {
             "pt-plugin://page-agent/",
             "pt-plugin://other-agent/index.html",
         ] {
-            assert_eq!(get(&host, uri).status(), StatusCode::NOT_FOUND, "{uri}");
+            assert_eq!(
+                get(&host, uri).await.status(),
+                StatusCode::NOT_FOUND,
+                "{uri}"
+            );
         }
         let post = respond(
             Some(&host),
@@ -287,7 +296,8 @@ mod tests {
                 .uri("pt-plugin://page-agent/index.html")
                 .body(Vec::new())
                 .unwrap(),
-        );
+        )
+        .await;
         assert_eq!(post.status(), StatusCode::METHOD_NOT_ALLOWED);
         let unavailable = respond(
             None,
@@ -295,7 +305,8 @@ mod tests {
                 .uri("pt-plugin://page-agent/index.html")
                 .body(Vec::new())
                 .unwrap(),
-        );
+        )
+        .await;
         assert_eq!(unavailable.status(), StatusCode::NOT_FOUND);
         host.shutdown().await;
     }
@@ -326,24 +337,26 @@ mod tests {
         let other = page_url("another-agent", "index.html");
         let (_, other_token) = other.split_once("?pt=").unwrap();
 
-        assert_eq!(get(&host, &page).status(), StatusCode::OK);
+        assert_eq!(get(&host, &page).await.status(), StatusCode::OK);
         for uri in [
             "pt-plugin://page-agent/index.html".to_owned(),
             "pt-plugin://page-agent/index.html?pt=".to_owned(),
             format!("pt-plugin://page-agent/index.html?pt={other_token}"),
             format!("pt-plugin://page-agent/index.html?ptx={other_token}"),
         ] {
-            let response = get(&host, &uri);
+            let response = get(&host, &uri).await;
             assert_eq!(response.status(), StatusCode::FORBIDDEN, "{uri}");
             assert_ne!(response.body(), b"<!doctype html><title>Page</title>");
         }
         // The page's other files, such as its scripts, need no token.
         assert_eq!(
-            get(&host, "pt-plugin://page-agent/assets/index.js").status(),
+            get(&host, "pt-plugin://page-agent/assets/index.js")
+                .await
+                .status(),
             StatusCode::OK
         );
         // An SVG image is a document too when a frame opens it, so it runs no script.
-        let icon = get(&host, "pt-plugin://page-agent/assets/icon.svg");
+        let icon = get(&host, "pt-plugin://page-agent/assets/icon.svg").await;
         assert_eq!(icon.status(), StatusCode::OK);
         assert_eq!(header_value(&icon, header::CONTENT_TYPE), "image/svg+xml");
         let policy = header_value(&icon, header::CONTENT_SECURITY_POLICY);

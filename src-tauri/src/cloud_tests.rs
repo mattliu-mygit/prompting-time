@@ -1,18 +1,23 @@
 //! The shell joining a Mac instance and a cloud instance: a `prompting-time-server` started in
 //! this process, in a runtime of its own so stopping it closes its sockets, and stand-in servers
-//! for what the real one never does. Every host's CLI folder is empty, so no test runs a CLI.
+//! for what the real one never does. Every host's CLI folder is empty, or holds a stand-in `claude`,
+//! so no test runs a real CLI.
 
-use std::path::Path;
+use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use prompting_time_api::{
     ClientFrame, CloudStatus, CommandError, ConversationPage, ConversationSummary,
-    ConversationWorkspaceRequest, CreateConversationRequest, Host, HostOptions, Instance,
-    ListConversationsRequest, LoadConversationRequest, Request, RoutingProfile, ServerFrame,
-    SubmitMessageRequest,
+    ConversationWorkspaceRequest, CreateConversationRequest, Handler, Host, HostOptions, Instance,
+    ListConversationsRequest, LoadConversationRequest, PluginActionRequest, PluginActionResult,
+    PluginSnapshot, ProviderId, Request, RollupStatus, RoutingProfile,
+    SaveExecutionSettingsRequest, ServerFrame, SubmitMessageRequest,
 };
+use prompting_time_core::execution::{Execution, ExecutionPaths};
+use prompting_time_core::plugins::{PluginHost, PluginHostConfig, PluginSource};
 use tauri::{Listener, Manager};
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
@@ -24,8 +29,12 @@ use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use prompting_time_core::ai_config::CloudLocation;
 
 use crate::cloud::{self, CloudConnection, CloudTarget, PtCloud};
-use crate::commands::{APP_EVENT_NAME, create_conversation};
-use crate::state::{AppState, Cloud, NoopNotifier};
+use crate::commands::{
+    APP_EVENT_NAME, create_conversation, list_plugins, load_execution_settings,
+    save_execution_settings,
+};
+use crate::plugin_pages;
+use crate::state::{AppState, Cloud, NoopNotifier, NotificationMessage, NotificationSink};
 
 const TOKEN: &str = "invented-bearer-token";
 const WAIT: Duration = Duration::from_secs(20);
@@ -39,11 +48,16 @@ struct CloudServer {
 
 impl CloudServer {
     async fn start(folder: &Path) -> Self {
-        let runtime = Runtime::new().unwrap();
         let options = host_options(folder, "cloud");
+        Self::serve(async move { Host::start(options).await }).await
+    }
+
+    /// A server around the host `host` makes, in a runtime of its own.
+    async fn serve(host: impl Future<Output = Host> + Send + 'static) -> Self {
+        let runtime = Runtime::new().unwrap();
         let (host, address) = runtime
             .spawn(async move {
-                let host = Arc::new(Host::start(options).await);
+                let host = Arc::new(host.await);
                 let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let address = listener.local_addr().unwrap().to_string();
                 tokio::spawn(prompting_time_server::serve(
@@ -146,7 +160,7 @@ async fn load(
 
 async fn list(state: &AppState, cursor: Option<String>, limit: u32) -> ConversationPage {
     state
-        .list_conversations(ListConversationsRequest { cursor, limit })
+        .list_conversations(Instance::Local, ListConversationsRequest { cursor, limit })
         .await
         .unwrap()
 }
@@ -596,4 +610,403 @@ fn the_websocket_is_ws_on_the_https_endpoint() {
     ] {
         assert!(cloud::websocket_url(bad).is_err(), "{bad}");
     }
+}
+
+/// An invented plugin named `name` in `<root>/<name>`: a progress action that says where it ran,
+/// an execution job, and a page in page/, beside a file the page must not read.
+fn write_plugin(root: &Path, name: &str) -> PathBuf {
+    let folder = root.join(name);
+    std::fs::create_dir_all(folder.join("bin")).unwrap();
+    std::fs::create_dir_all(folder.join("page")).unwrap();
+    std::fs::write(
+        folder.join("prompting-time-plugin.json"),
+        serde_json::json!({
+            "manifest_version": 1,
+            "name": name,
+            "title": name,
+            "version": "0.1.0",
+            "description": "An invented plugin.",
+            "start": ["bin/run"],
+            "prerequisites": [],
+            "page": { "entry": "page/index.html", "protocol": 2 },
+            "settings": "settings.json",
+            "actions": [{ "name": "where", "title": "Where", "description": "Says where it ran.",
+                          "command": ["bin/where"], "confirm": false }],
+            "execution": { "section": name, "jobs": [{ "key": "review", "label": "Reviews" }] }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(folder.join("settings.json"), "{}").unwrap();
+    executable(&folder.join("bin/run"), "#!/bin/sh\nexit 0\n");
+    executable(
+        &folder.join("bin/where"),
+        &format!(
+            "#!/bin/sh\nprintf 'Working\\n' > \"$PROMPTING_TIME_PROGRESS.tmp\"\n\
+             mv \"$PROMPTING_TIME_PROGRESS.tmp\" \"$PROMPTING_TIME_PROGRESS\"\nsleep 1\necho '{}'\n",
+            root.display()
+        ),
+    );
+    std::fs::write(
+        folder.join("page/index.html"),
+        format!("<title>{name}</title>"),
+    )
+    .unwrap();
+    std::fs::write(folder.join("page/app.js"), "export {};").unwrap();
+    std::fs::write(folder.join("secret.txt"), "not for the page").unwrap();
+    folder
+}
+
+fn executable(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A host on `root` without conversations, with `plugins` installed and its execution settings in
+/// `<root>/config.toml`.
+async fn plugin_host(root: PathBuf, plugins: &[&str]) -> Host {
+    let host = PluginHost::new(PluginHostConfig {
+        plugins_dir: root.join("plugins"),
+        state_home: root.join("state"),
+        downloader: PathBuf::from("/usr/bin/false"),
+    })
+    .unwrap();
+    for name in plugins {
+        host.install(PluginSource::Folder {
+            path: write_plugin(&root, name),
+        })
+        .await
+        .unwrap();
+    }
+    let execution = Execution::new(ExecutionPaths {
+        config: root.join("config.toml"),
+        providers_dir: root.join("providers"),
+        downloader: PathBuf::from("/usr/bin/false"),
+        check_like_eevee: false,
+    });
+    Host::new(Handler::new(
+        None,
+        Vec::new(),
+        None,
+        Some(host),
+        Ok(execution),
+    ))
+}
+
+/// A Mac with the plugin mac-agent, joined to a cloud instance with cloud-agent and other-agent.
+async fn plugins_on_both(folder: &Path) -> (Arc<AppState>, CloudServer) {
+    let cloud_root = folder.join("cloud");
+    let server = CloudServer::serve(async move {
+        plugin_host(cloud_root, &["cloud-agent", "other-agent"]).await
+    })
+    .await;
+    let url = Arc::new(Mutex::new(server.url()));
+    let host = plugin_host(folder.join("mac"), &["mac-agent"]).await;
+    let state = AppState::with_host(host, Some(connection(&url)), Arc::new(NoopNotifier));
+    (state, server)
+}
+
+fn names(plugins: &[PluginSnapshot]) -> Vec<&str> {
+    plugins.iter().map(|plugin| plugin.name.as_str()).collect()
+}
+
+#[tokio::test]
+async fn plugin_and_execution_calls_go_to_the_instance_they_name() {
+    let folder = tempfile::tempdir().unwrap();
+    let (state, server) = plugins_on_both(folder.path()).await;
+    let app = tauri::test::mock_app();
+    app.manage(Arc::clone(&state));
+
+    let mac = list_plugins(app.state(), Instance::Local).await.unwrap();
+    assert_eq!(names(&mac), ["mac-agent"]);
+    assert!(
+        mac[0]
+            .page_url
+            .starts_with("pt-plugin://mac-agent/index.html?pt=")
+    );
+    // Connecting may take a moment.
+    let cloud = timeout(WAIT, async {
+        loop {
+            if let Ok(plugins) = list_plugins(app.state(), Instance::Cloud).await {
+                return plugins;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(names(&cloud), ["cloud-agent", "other-agent"]);
+    assert!(
+        cloud[0]
+            .page_url
+            .starts_with("pt-plugin://cloud-agent.cloud/index.html?pt="),
+        "{}",
+        cloud[0].page_url
+    );
+
+    // An action's progress comes back from the cloud as it runs.
+    let lines = Mutex::new(Vec::new());
+    let output: PluginActionResult = state
+        .route(
+            Instance::Cloud,
+            Request::PluginRequest(PluginActionRequest {
+                plugin: "cloud-agent".to_owned(),
+                action: "where".to_owned(),
+                args: Vec::new(),
+                confirmed_fingerprint: None,
+            }),
+            &|line| lines.lock().unwrap().push(line),
+        )
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!(output.exit_code, Some(0), "{}", output.stderr);
+    assert_eq!(
+        output.stdout.trim(),
+        folder.path().join("cloud").display().to_string()
+    );
+    assert_eq!(*lines.lock().unwrap(), ["Working"]);
+
+    let titles = |settings: &prompting_time_api::ExecutionSettings| {
+        settings
+            .products
+            .iter()
+            .map(|product| product.title.clone())
+            .collect::<Vec<_>>()
+    };
+    let mac = load_execution_settings(app.state(), Instance::Local)
+        .await
+        .unwrap();
+    let cloud = load_execution_settings(app.state(), Instance::Cloud)
+        .await
+        .unwrap();
+    assert_eq!(titles(&mac), ["Prompting Time", "mac-agent"]);
+    assert_eq!(
+        titles(&cloud),
+        ["Prompting Time", "cloud-agent", "other-agent"]
+    );
+    let request: SaveExecutionSettingsRequest = serde_json::from_value(serde_json::json!({
+        "changes": [{ "kind": "job", "section": "cloud-agent", "job": "review", "provider": "local" }]
+    }))
+    .unwrap();
+    save_execution_settings(app.state(), Instance::Cloud, request)
+        .await
+        .unwrap();
+    let config = |name: &str| std::fs::read_to_string(folder.path().join(name).join("config.toml"));
+    assert!(config("cloud").unwrap().contains("review = \"local\""));
+    assert!(config("mac").is_err(), "the Mac's settings changed");
+
+    state.shutdown().await;
+    server.stop().await;
+}
+
+async fn get(state: &AppState, uri: &str) -> tauri::http::Response<Vec<u8>> {
+    let request = tauri::http::Request::builder()
+        .uri(uri)
+        .body(Vec::new())
+        .unwrap();
+    plugin_pages::respond(Some(state), &request).await
+}
+
+/// The cloud plugins' page URLs, as the window gets them, once the cloud instance answers.
+async fn cloud_pages(state: &AppState) -> Vec<String> {
+    timeout(WAIT, async {
+        loop {
+            if let Ok(response) = state
+                .route(Instance::Cloud, Request::ListPlugins, &|_| {})
+                .await
+            {
+                let plugins: Vec<PluginSnapshot> = response.try_into().unwrap();
+                return plugins.into_iter().map(|plugin| plugin.page_url).collect();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_cloud_plugins_page_files_come_through_the_shell_and_none_outside_its_page_folder() {
+    let folder = tempfile::tempdir().unwrap();
+    let (state, server) = plugins_on_both(folder.path()).await;
+    let pages = cloud_pages(&state).await;
+
+    let page = get(&state, &pages[0]).await;
+    assert_eq!(page.status(), 200);
+    assert_eq!(page.body(), b"<title>cloud-agent</title>");
+    assert_eq!(page.headers()["content-type"], "text/html; charset=utf-8");
+    assert_eq!(
+        page.headers()["content-security-policy"],
+        plugin_pages::PAGE_CSP
+    );
+    let script = get(&state, "pt-plugin://cloud-agent.cloud/app.js").await;
+    assert_eq!(script.status(), 200);
+    assert_eq!(
+        script.headers()["content-type"],
+        "text/javascript; charset=utf-8"
+    );
+    for uri in [
+        "pt-plugin://cloud-agent.cloud/../secret.txt",
+        "pt-plugin://cloud-agent.cloud/%2e%2e/secret.txt",
+    ] {
+        let response = get(&state, uri).await;
+        assert_eq!(response.status(), 403, "{uri}");
+        assert_ne!(response.body(), b"not for the page", "{uri}");
+    }
+    assert_eq!(
+        get(&state, "pt-plugin://cloud-agent.cloud/missing.js")
+            .await
+            .status(),
+        404
+    );
+
+    state.shutdown().await;
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_cloud_plugins_page_loads_only_with_the_token_the_mac_made_for_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let (state, server) = plugins_on_both(folder.path()).await;
+    let pages = cloud_pages(&state).await;
+    let token = |url: &str| url.split_once("?pt=").unwrap().1.to_owned();
+    let (cloud_agent, other_agent) = (token(&pages[0]), token(&pages[1]));
+    // The token the cloud instance makes for its own page URL, which the window never sees.
+    let cloud_made = token(&prompting_time_api::plugin_pages::page_url(
+        "cloud-agent",
+        "index.html",
+    ));
+    let mac_agent = token(&plugin_pages::page_url("mac-agent", "index.html"));
+
+    assert_eq!(get(&state, &pages[1]).await.status(), 200);
+    for uri in [
+        "pt-plugin://cloud-agent.cloud/index.html".to_owned(),
+        format!("pt-plugin://cloud-agent.cloud/index.html?pt={other_agent}"),
+        format!("pt-plugin://cloud-agent.cloud/index.html?pt={cloud_made}"),
+        format!("pt-plugin://cloud-agent.cloud/index.html?pt={mac_agent}"),
+        format!("pt-plugin://other-agent.cloud/index.html?pt={cloud_agent}"),
+        format!("pt-plugin://mac-agent/index.html?pt={cloud_agent}"),
+    ] {
+        let response = get(&state, &uri).await;
+        assert_eq!(response.status(), 403, "{uri}");
+    }
+
+    state.shutdown().await;
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn in_the_cloud_the_list_has_only_the_cloud_instances_chats() {
+    let folder = tempfile::tempdir().unwrap();
+    let server = CloudServer::start(folder.path()).await;
+    let url = Arc::new(Mutex::new(server.url()));
+    let state = mac(folder.path(), Some(connection(&url))).await;
+    let cloud = create(&state, Instance::Cloud, "Cloud chat").await;
+    create(&state, Instance::Local, "Mac chat").await;
+
+    let request = || ListConversationsRequest {
+        cursor: None,
+        limit: 20,
+    };
+    let page = state
+        .list_conversations(Instance::Cloud, request())
+        .await
+        .unwrap();
+    assert_eq!(page.cloud, CloudStatus::Connected);
+    assert_eq!(
+        page.items.iter().map(|row| &row.id).collect::<Vec<_>>(),
+        [&cloud.id]
+    );
+
+    server.stop().await;
+    let page = state
+        .list_conversations(Instance::Cloud, request())
+        .await
+        .unwrap();
+    assert_eq!(page.cloud, CloudStatus::Unreachable);
+    assert!(page.items.is_empty(), "the Mac's chats came back");
+    state.shutdown().await;
+}
+
+#[derive(Default)]
+struct Notifications(Mutex<Vec<NotificationMessage>>);
+
+impl NotificationSink for Notifications {
+    fn notify(&self, message: NotificationMessage) {
+        self.0.lock().unwrap().push(message);
+    }
+}
+
+/// A host like `host_options`'s whose `claude` is a stand-in that answers at once.
+fn answering_host(folder: &Path, name: &str) -> HostOptions {
+    let options = host_options(folder, name);
+    executable(
+        &options.cli_dir.as_ref().unwrap().join("claude"),
+        &format!(
+            "{}\nassistant([{{'type':'text','text':'INVENTED-ANSWER'}}])\nresult()\n",
+            include_str!("../../crates/prompting-time-core/tests/fixtures/claude_stand_in.py")
+        ),
+    );
+    options
+}
+
+/// Creates a chat on `instance`, sends it a message, and waits until its turn completes.
+async fn answered_chat(state: &AppState, instance: Instance) {
+    let chat = create(state, instance, "Invented chat").await;
+    let request = Request::SubmitMessage(SubmitMessageRequest {
+        context_budget: None,
+        thinking: None,
+        conversation_id: chat.id.clone(),
+        text: "Hello?".to_owned(),
+        provider_override: Some(ProviderId::Claude),
+        command_id: match instance {
+            Instance::Local => "019b0000-0000-7000-8000-000000000001",
+            Instance::Cloud => "019b0000-0000-7000-8000-000000000002",
+        }
+        .to_owned(),
+    });
+    state.route(instance, request, &|_| {}).await.unwrap();
+    timeout(WAIT, async {
+        while load(state, instance, &chat.id).await.unwrap().rollup_status
+            != Some(RollupStatus::Completed)
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the turn never completed");
+}
+
+#[tokio::test]
+async fn a_cloud_chat_that_completes_sends_no_notification_and_a_mac_chat_does() {
+    let folder = tempfile::tempdir().unwrap();
+    let options = answering_host(folder.path(), "cloud");
+    let server = CloudServer::serve(async move { Host::start(options).await }).await;
+    let url = Arc::new(Mutex::new(server.url()));
+    let notifications = Arc::new(Notifications::default());
+    let state = AppState::with_host(
+        Host::start(answering_host(folder.path(), "mac")).await,
+        Some(connection(&url)),
+        notifications.clone(),
+    );
+    let (_app, _events) = window_events(&state);
+    state.set_focused(false);
+
+    answered_chat(&state, Instance::Cloud).await;
+    answered_chat(&state, Instance::Local).await;
+    timeout(WAIT, async {
+        while notifications.0.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the Mac chat sent no notification");
+
+    // The Mac chat's one notification: its turn completed.
+    assert_eq!(notifications.0.lock().unwrap().len(), 1);
+    state.shutdown().await;
+    server.stop().await;
 }

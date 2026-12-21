@@ -373,6 +373,24 @@ impl Handler {
             Request::ReadPluginLog(request) => {
                 Response::PluginLog(self.plugins()?.read_log(&request.plugin)?.into())
             }
+            Request::PluginPageFile(request) => Response::PluginFile(PluginFile {
+                bytes: self.plugins()?.page_file(&request.plugin, &request.path)?,
+                content_type: plugin_pages::content_type(&request.path).to_owned(),
+            }),
+            Request::ReadPluginFile(request) => {
+                let file = self
+                    .plugins()?
+                    .file_to_open(&request.plugin, &request.path)?;
+                let bytes = std::fs::read(&file).map_err(|error| CommandError {
+                    code: "not-found".into(),
+                    message: format!("Prompting Time could not read {}: {error}", file.display()),
+                    action: None,
+                })?;
+                Response::PluginFile(PluginFile {
+                    bytes,
+                    content_type: plugin_pages::content_type(&request.path).to_owned(),
+                })
+            }
             Request::LoadExecutionSettings => {
                 let products = self.execution_products().await;
                 Response::ExecutionSettings(self.execution()?.load_settings(&products)?.into())

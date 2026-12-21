@@ -1159,6 +1159,20 @@ impl From<PluginError> for CommandError {
     }
 }
 
+impl From<PageFileError> for CommandError {
+    fn from(error: PageFileError) -> Self {
+        let code = match error {
+            PageFileError::Outside(_) => crate::plugin_pages::OUTSIDE_PAGE_FOLDER,
+            _ => "not-found",
+        };
+        Self {
+            code: code.into(),
+            message: error.to_string(),
+            action: None,
+        }
+    }
+}
+
 impl From<AppError> for CommandError {
     fn from(error: AppError) -> Self {
         match error {

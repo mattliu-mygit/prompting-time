@@ -493,7 +493,7 @@ describe("the Plugins section", () => {
     renderApp(fake.api);
     await screen.findByText(/^Running · next poll/);
     reviewing = "acme/widgets#101";
-    fake.emit({ kind: "pluginChanged", sequence: "1", plugin: "whooper", files: ["round.lock/round.json"] });
+    fake.emit({ kind: "pluginChanged", sequence: "1", instance: "local", plugin: "whooper", files: ["round.lock/round.json"] });
 
     const words = await screen.findByText("Reviewing acme/widgets#101");
     expect(words.closest(".plugin-row-status")?.querySelector(".pt-status-dot")).toHaveAttribute("data-status", "running");
@@ -602,7 +602,7 @@ describe("the Plugins section", () => {
     click(install);
 
     expect(await screen.findByRole("heading", { name: "Whooper", level: 1 })).toBeInTheDocument();
-    expect(api.installPlugin).toHaveBeenCalledExactlyOnceWith({ source: { kind: "archive", path: "/synthetic/release/whooper-0.1.0.tar.gz", sha256: "c".repeat(64) } });
+    expect(api.installPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", source: { kind: "archive", path: "/synthetic/release/whooper-0.1.0.tar.gz", sha256: "c".repeat(64) } });
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
   });
 
@@ -623,7 +623,7 @@ describe("the Plugins section", () => {
     click(within(dialog).getByRole("button", { name: "Install" }));
 
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("The plugin's manifest is invalid: fixture reason");
-    expect(api.installPlugin).toHaveBeenCalledExactlyOnceWith({ source: { kind: "folder", path: "/synthetic/whooper" } });
+    expect(api.installPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", source: { kind: "folder", path: "/synthetic/whooper" } });
     click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
   });
@@ -672,12 +672,12 @@ describe("agent controls", () => {
 
     expect((await menu()).map((item) => item.textContent)).toEqual(["Poll now", "Pause", "Stop", "Settings", "Logs"]);
     click(screen.getByRole("menuitem", { name: "Pause" }));
-    await waitFor(() => expect(pluginRequest).toHaveBeenCalledWith({ plugin: "whooper", action: "pause", args: [], confirmedFingerprint: null }));
+    await waitFor(() => expect(pluginRequest).toHaveBeenCalledWith({ instance: "local", plugin: "whooper", action: "pause", args: [], confirmedFingerprint: null }));
     await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
     await menu();
     await waitFor(() => expect(screen.getByRole("menuitem", { name: "Poll now" })).not.toHaveAttribute("aria-disabled", "true"));
     click(screen.getByRole("menuitem", { name: "Poll now" }));
-    await waitFor(() => expect(pluginRequest).toHaveBeenCalledWith({ plugin: "whooper", action: "round", args: [], confirmedFingerprint: null }));
+    await waitFor(() => expect(pluginRequest).toHaveBeenCalledWith({ instance: "local", plugin: "whooper", action: "round", args: [], confirmedFingerprint: null }));
 
     await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
     await menu();
@@ -688,7 +688,7 @@ describe("agent controls", () => {
     expect(within(dialog).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["stream uploads in chunks"]);
     expect(api.stopPlugin).not.toHaveBeenCalled();
     click(within(dialog).getByRole("button", { name: "Stop Whooper" }));
-    await waitFor(() => expect(api.stopPlugin).toHaveBeenCalledExactlyOnceWith({ plugin: "whooper" }));
+    await waitFor(() => expect(api.stopPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", plugin: "whooper" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
   });
 
@@ -709,7 +709,7 @@ describe("agent controls", () => {
     expect(items.map((item) => item.textContent)).toEqual(["Poll now", "Pause", "Start", "Settings", "Logs"]);
     expect(items.slice(0, 2).map((item) => item.getAttribute("aria-disabled"))).toEqual(["true", "true"]);
     click(screen.getByRole("menuitem", { name: "Start" }));
-    await waitFor(() => expect(api.startPlugin).toHaveBeenCalledExactlyOnceWith({ plugin: "whooper" }));
+    await waitFor(() => expect(api.startPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", plugin: "whooper" }));
   });
 });
 
@@ -757,7 +757,7 @@ describe("menu bar", () => {
     const sent = vi.mocked(api.updateMenuBar).mock.calls.length;
 
     choose({ kind: "agent", plugin: "whooper", action: "poll" });
-    await waitFor(() => expect(pluginRequest).toHaveBeenCalledWith({ plugin: "whooper", action: "round", args: [], confirmedFingerprint: null }));
+    await waitFor(() => expect(pluginRequest).toHaveBeenCalledWith({ instance: "local", plugin: "whooper", action: "round", args: [], confirmedFingerprint: null }));
     // While the round runs, the menu says so, as the row does.
     expect(vi.mocked(api.updateMenuBar).mock.calls.slice(sent).some(([request]) => request.agents[0]?.controls[1]?.label === "Polling…")).toBe(true);
 
@@ -781,12 +781,14 @@ describe("menu bar", () => {
     });
     renderApp(api);
     await screen.findByText("Can't review · Docker isn't running");
+    // The store reads them too, with the plugins, for the plugins' cloud marks.
+    vi.mocked(api.loadExecutionSettings).mockClear();
 
     choose({ kind: "openSettings" });
     expect(screen.getByRole("main", { name: "Settings" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeInTheDocument();
     expect(await screen.findByRole("combobox", { name: "Chats" })).toBeDisabled();
-    expect(api.loadExecutionSettings).toHaveBeenCalledOnce();
+    expect(api.loadExecutionSettings).toHaveBeenCalledExactlyOnceWith({ instance: "local" });
 
     click(screen.getByRole("treeitem", { name: /Auth refactor/ }));
     await settle();
@@ -1010,7 +1012,7 @@ describe("status format 2", () => {
 
     // The plugin updates the run, so it needs a new look.
     status.items = status.items.map((item) => (item.id === "run-74c91b1d" ? { ...item, updated_at: "2026-11-27T09:00:00Z" } : item));
-    emit({ kind: "pluginChanged", sequence: "1", plugin: "fixture-runs", files: ["runs/run-74c91b1d/run.json"] });
+    emit({ kind: "pluginChanged", sequence: "1", instance: "local", plugin: "fixture-runs", files: ["runs/run-74c91b1d/run.json"] });
     await settle();
     await settle();
     click(rail()!);
@@ -1032,11 +1034,11 @@ describe("status format 2", () => {
     expect(hiddenEntries()).toHaveLength(1);
 
     readable = false;
-    emit({ kind: "pluginChanged", sequence: "1", plugin: "fixture-runs", files: ["runs/run-74c91b1d/run.json"] });
+    emit({ kind: "pluginChanged", sequence: "1", instance: "local", plugin: "fixture-runs", files: ["runs/run-74c91b1d/run.json"] });
     await settle();
     await settle();
     readable = true;
-    emit({ kind: "pluginChanged", sequence: "2", plugin: "fixture-runs", files: ["runs/run-74c91b1d/run.json"] });
+    emit({ kind: "pluginChanged", sequence: "2", instance: "local", plugin: "fixture-runs", files: ["runs/run-74c91b1d/run.json"] });
     await screen.findByRole("treeitem", { name: /^Codex is signed out/ });
     await settle();
     expect(hiddenEntries()).toHaveLength(1);
@@ -1088,20 +1090,20 @@ describe("status format 2", () => {
     renderApp(api);
     fireEvent.click(await screen.findByRole("button", { name: `Actions for ${failedTitle}` }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Rerun" }));
-    await waitFor(() => expect(pluginRequest).toHaveBeenCalledWith({ plugin: "fixture-runs", action: "rerun", args: ["--item", "run-74c91b1d"], confirmedFingerprint: null }));
+    await waitFor(() => expect(pluginRequest).toHaveBeenCalledWith({ instance: "local", plugin: "fixture-runs", action: "rerun", args: ["--item", "run-74c91b1d"], confirmedFingerprint: null }));
     await waitFor(() => expect(document.querySelector(".app-notice")).toHaveTextContent(`Rerun · ${failedTitle}`));
 
     fireEvent.click(screen.getByRole("button", { name: `Actions for ${failedTitle}` }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Delete run" }));
     const dialog = await screen.findByRole("alertdialog", { name: "Delete run" });
     expect(await within(dialog).findByLabelText("What it will send")).toHaveTextContent("delete run-74c91b1d");
-    expect(pluginRequest).toHaveBeenCalledWith({ plugin: "fixture-runs", action: "delete", args: ["--item", "run-74c91b1d"], confirmedFingerprint: null });
+    expect(pluginRequest).toHaveBeenCalledWith({ instance: "local", plugin: "fixture-runs", action: "delete", args: ["--item", "run-74c91b1d"], confirmedFingerprint: null });
     expect(pluginRequest).not.toHaveBeenCalledWith(expect.objectContaining({ action: "delete", confirmedFingerprint: fingerprint }));
 
     const confirm = within(dialog).getByRole("button", { name: "Delete run" });
     await waitFor(() => expect(confirm).toBeEnabled());
     fireEvent.click(confirm);
-    await waitFor(() => expect(pluginRequest).toHaveBeenCalledWith({ plugin: "fixture-runs", action: "delete", args: ["--item", "run-74c91b1d"], confirmedFingerprint: fingerprint }, expect.any(Function)));
+    await waitFor(() => expect(pluginRequest).toHaveBeenCalledWith({ instance: "local", plugin: "fixture-runs", action: "delete", args: ["--item", "run-74c91b1d"], confirmedFingerprint: fingerprint }, expect.any(Function)));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
   });
 
@@ -1124,7 +1126,7 @@ describe("status format 2", () => {
     await waitFor(() => expect(confirm).toBeEnabled());
     fireEvent.click(confirm);
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
-    expect(pluginRequest).toHaveBeenCalledWith({ plugin: "fixture-runs", action: "delete", args: ["--item", "run-74c91b1d"], confirmedFingerprint: fingerprint }, expect.any(Function));
+    expect(pluginRequest).toHaveBeenCalledWith({ instance: "local", plugin: "fixture-runs", action: "delete", args: ["--item", "run-74c91b1d"], confirmedFingerprint: fingerprint }, expect.any(Function));
     expect(document.querySelector(".command-center")).not.toHaveAttribute("inert");
 
     // The notice, not the closed confirmation, shows the step the run last reported, and stays up while it runs.
@@ -1279,11 +1281,11 @@ describe("status format 2", () => {
 
       // A reinstall: the list is read between the old copy's removal and the new one's arrival.
       api.listPlugins = vi.fn(async () => []);
-      emit({ kind: "pluginChanged", sequence: "1", plugin: "fixture-runs", files: null });
+      emit({ kind: "pluginChanged", sequence: "1", instance: "local", plugin: "fixture-runs", files: null });
       await waitFor(() => expect(api.listPlugins).toHaveBeenCalled());
       await settle();
       api.listPlugins = vi.fn(async () => [fixtureV2Plugin()]);
-      emit({ kind: "pluginChanged", sequence: "2", plugin: "fixture-runs", files: null });
+      emit({ kind: "pluginChanged", sequence: "2", instance: "local", plugin: "fixture-runs", files: null });
       await waitFor(() => expect(api.listPlugins).toHaveBeenCalled());
       await settle();
 
@@ -1365,7 +1367,7 @@ describe("status format 2", () => {
       return page;
     }
     const changed = async (emit: (event: AppEvent) => void, sequence: string) => {
-      emit({ kind: "pluginChanged", sequence, plugin: "fixture-runs", files: ["runs/run.json"] });
+      emit({ kind: "pluginChanged", sequence, instance: "local", plugin: "fixture-runs", files: ["runs/run.json"] });
       await settle();
       await settle();
     };
@@ -1479,7 +1481,7 @@ describe("status format 2", () => {
     await fromPage(page.window, { version: 2, type: "call", id: 3, action: "delete", args: ["--item", "run-74c91b1d"] });
     const dialog = await screen.findByRole("alertdialog", { name: "Delete run" });
     expect(await within(dialog).findByLabelText("What it will send")).toHaveTextContent("delete run-74c91b1d");
-    expect(pluginRequest).toHaveBeenCalledWith({ plugin: "fixture-runs", action: "delete", args: ["--item", "run-74c91b1d"], confirmedFingerprint: null });
+    expect(pluginRequest).toHaveBeenCalledWith({ instance: "local", plugin: "fixture-runs", action: "delete", args: ["--item", "run-74c91b1d"], confirmedFingerprint: null });
     expect(pluginRequest).not.toHaveBeenCalledWith(expect.objectContaining({ action: "delete", confirmedFingerprint: fingerprint }));
     expect(page.posted).not.toHaveBeenCalledWith(expect.objectContaining({ reply_to: 3 }), "*");
     const confirm = within(dialog).getByRole("button", { name: "Delete run" });
@@ -1487,7 +1489,7 @@ describe("status format 2", () => {
     fireEvent.click(confirm);
     await settle();
     await settle();
-    expect(pluginRequest).toHaveBeenCalledWith({ plugin: "fixture-runs", action: "delete", args: ["--item", "run-74c91b1d"], confirmedFingerprint: fingerprint }, expect.any(Function));
+    expect(pluginRequest).toHaveBeenCalledWith({ instance: "local", plugin: "fixture-runs", action: "delete", args: ["--item", "run-74c91b1d"], confirmedFingerprint: fingerprint }, expect.any(Function));
     expect(page.posted).toHaveBeenLastCalledWith({ version: 2, type: "result", reply_to: 3, json: "deleted\n" }, "*");
 
     // Cancelling runs nothing for real and tells the page.
@@ -1533,10 +1535,90 @@ describe("status format 2", () => {
     expect(document.querySelector(".app-notice")).toHaveTextContent("Fixture runs · Delete run failed: fixture-runs: run-74c91b1d is still running");
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
 
-    emit({ kind: "pluginChanged", sequence: "1", plugin: "fixture-runs", files: ["runs/run-74c91b1d/run.json"] });
-    emit({ kind: "pluginChanged", sequence: "2", plugin: "whooper", files: ["round.lock/round.json"] });
+    emit({ kind: "pluginChanged", sequence: "1", instance: "local", plugin: "fixture-runs", files: ["runs/run-74c91b1d/run.json"] });
+    emit({ kind: "pluginChanged", sequence: "2", instance: "local", plugin: "whooper", files: ["round.lock/round.json"] });
     await settle();
     expect(page.posted).toHaveBeenLastCalledWith({ version: 2, type: "changed", files: ["runs/run-74c91b1d/run.json"] }, "*");
+  });
+});
+
+describe("the cloud switch", () => {
+  const macChat = createdConversation({ id: "mac-1", title: "Mac question", projectRoot: null, rollupStatus: "needsAttention" });
+  const cloudChat = createdConversation({ id: "cloud-1", title: "Cloud notes", projectRoot: null, instance: "cloud", updatedAt: "1" });
+  /** An app whose Mac lists both instances' chats and Whooper, and whose cloud lists its own chat and a Whooper with reviews on a provider. */
+  function cloudApi(overrides: Partial<AppApi> = {}) {
+    return createApi({
+      listConversations: vi.fn(async ({ instance }) => (instance === "cloud"
+        ? { items: [cloudChat], nextCursor: null, cloud: "connected" as const }
+        : { items: [cloudChat, macChat], nextCursor: null, cloud: "connected" as const })),
+      listPlugins: vi.fn(async ({ instance }) => [fixturePlugin(instance === "cloud" ? { title: "Cloud Whooper" } : {})]),
+      pluginRequest: vi.fn().mockResolvedValue(actionResult({ stdout: JSON.stringify(fixtureStatus()) })),
+      loadExecutionSettings: vi.fn(async ({ instance }) => ({
+        default: null,
+        products: [{ section: "whooper", title: instance === "cloud" ? "Cloud Whooper" : "Whooper", default: null,
+          jobs: [{ key: "review", label: "Reviews", provider: instance === "cloud" ? "coreweave" : "local", editable: true }], settings: [], sharesWith: null }],
+        providers: [],
+      })),
+      ...overrides,
+    });
+  }
+
+  it("puts the app in the cloud from the left bar: the cloud's chats and plugins only, with a quiet cloud, until it's off again", async () => {
+    const api = cloudApi();
+    renderApp(api);
+    await screen.findByRole("treeitem", { name: /^Mac question, Mac/ });
+    // On the Mac, Whooper's reviews run locally, so it has no cloud.
+    expect(within(await screen.findByRole("button", { name: "Whooper" })).queryByRole("img")).toBeNull();
+    expect(within(screen.getByRole("tree", { name: "Needs you" })).getByRole("treeitem", { name: /^Mac question/ })).toBeInTheDocument();
+    const toggle = screen.getByRole("switch", { name: "Run tasks in the cloud" });
+    expect(toggle).not.toBeChecked();
+    expect(screen.queryByRole("img", { name: "In the cloud" })).toBeNull();
+
+    click(toggle);
+    const cloudWhooper = (await screen.findByText("Cloud Whooper")).closest("button")!;
+    // A quiet cloud beside the plugin whose reviews run on a provider.
+    expect(within(cloudWhooper).getByRole("img", { name: "Jobs run in the cloud" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("treeitem", { name: /^Mac question/ })).toBeNull());
+    // Every chat is the cloud's, so no row says where it runs.
+    expect(screen.getByRole("treeitem", { name: /^Cloud notes, / }).getAttribute("aria-label")).not.toMatch(/^Cloud notes, (Cloud|Mac),/);
+    expect(screen.queryByRole("tree", { name: "Needs you" })).toBeNull();
+    expect(screen.getByRole("switch", { name: "Run tasks in the cloud" })).toBeChecked();
+    expect(screen.getByRole("img", { name: "In the cloud" })).toBeInTheDocument();
+    expect(window.localStorage.getItem("prompting-time.run-in-cloud")).toBe("true");
+    expect(api.listConversations).toHaveBeenLastCalledWith({ instance: "cloud", cursor: null, limit: expect.any(Number) });
+    expect(api.listPlugins).toHaveBeenLastCalledWith({ instance: "cloud" });
+    expect(api.loadExecutionSettings).toHaveBeenLastCalledWith({ instance: "cloud" });
+    await waitFor(() => expect(api.pluginRequest).toHaveBeenLastCalledWith(expect.objectContaining({ instance: "cloud", plugin: "whooper", action: "status" })));
+    expect(await axeViolations()).toEqual([]);
+
+    click(screen.getByRole("switch", { name: "Run tasks in the cloud" }));
+    expect(await screen.findByRole("treeitem", { name: /^Mac question, Mac/ })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Whooper" })).toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: "In the cloud" })).toBeNull();
+  });
+
+  it("in the cloud, says Cloud unreachable rather than list the Mac's chats, and lists only the cloud's archived chats", async () => {
+    window.localStorage.setItem("prompting-time.run-in-cloud", "true");
+    const listArchivedConversations = vi.fn().mockResolvedValue({ items: [], nextCursor: null });
+    const api = cloudApi({
+      listConversations: vi.fn(async ({ instance }) => (instance === "cloud"
+        ? { items: [], nextCursor: null, cloud: "unreachable" as const }
+        : { items: [macChat], nextCursor: null, cloud: "unreachable" as const })),
+      listArchivedConversations,
+    });
+    renderApp(api);
+    expect(await screen.findByText("Cloud unreachable")).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Run tasks in the cloud" })).toBeChecked();
+    expect(screen.queryByRole("treeitem", { name: /^Mac question/ })).toBeNull();
+    expect(api.listConversations).not.toHaveBeenCalledWith(expect.objectContaining({ instance: "local" }));
+    await waitFor(() => expect(listArchivedConversations).toHaveBeenCalled());
+    expect(listArchivedConversations.mock.calls.map(([request]) => request.instance)).toEqual(["cloud"]);
+  });
+
+  it("shows no switch while no cloud instance is set up", async () => {
+    renderApp(createApi());
+    await screen.findByRole("treeitem", { name: /Auth refactor/ });
+    expect(screen.queryByRole("switch", { name: "Run tasks in the cloud" })).toBeNull();
   });
 });
 
@@ -1778,7 +1860,7 @@ describe("App", () => {
   it("starts with the inspector closed and keeps explicit toggles across conversation changes", async () => {
     const api = createApi();
     const other = createdConversation({ id: "c2", title: "Other conversation" });
-    const initial = await api.listConversations({ cursor: null, limit: 40 });
+    const initial = await api.listConversations({ instance: "local", cursor: null, limit: 40 });
     api.listConversations = vi.fn().mockResolvedValue({ items: [...initial.items, other], nextCursor: null, cloud: "off" as const });
     const { store } = renderApp(api);
     await screen.findByRole("treeitem", { name: /Auth refactor/ });

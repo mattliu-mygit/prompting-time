@@ -24,6 +24,7 @@ use tokio::sync::mpsc;
 
 use crate::cloud::{self, CloudConnection, PtCloud};
 use crate::commands::{APP_EVENT_NAME, AppEvent};
+use crate::plugin_pages::cloud_page_url;
 
 const NOTIFICATION_RESYNC_PAGE_SIZE: u32 = 200;
 /// How long the merged list waits for the cloud instance's page before listing without it.
@@ -210,7 +211,8 @@ impl AppState {
     }
 
     /// Runs `request` on `instance`, passing `progress` each line a plugin action reports. The
-    /// cloud instance's tasks in its response are named Cloud.
+    /// cloud instance's tasks in its response are named Cloud, and its plugins' pages get URLs
+    /// this Mac makes the tokens of.
     pub async fn route(
         &self,
         instance: Instance,
@@ -241,6 +243,12 @@ impl AppState {
                     .iter_mut()
                     .for_each(|archived| archived.instance = Instance::Cloud);
             }
+            Response::Plugin(plugin) => {
+                plugin.page_url = cloud_page_url(&plugin.name, &plugin.page_url);
+            }
+            Response::Plugins(plugins) => plugins.iter_mut().for_each(|plugin| {
+                plugin.page_url = cloud_page_url(&plugin.name, &plugin.page_url);
+            }),
             _ => {}
         }
         Ok(response)
@@ -249,9 +257,11 @@ impl AppState {
     /// One list of both instances' root chats, newest change first, ties by id as each store
     /// orders them. The cursor keeps each instance's own cursor after the last row this page took
     /// from it. A cloud instance that doesn't answer within 5 s leaves the Mac's rows, with
-    /// `cloud: "unreachable"`, and the rest of this listing skips it.
+    /// `cloud: "unreachable"`, and the rest of this listing skips it. With `instance` Cloud, the app
+    /// is in the cloud, and the list leaves the Mac's chats out.
     pub async fn list_conversations(
         &self,
+        instance: Instance,
         request: ListConversationsRequest,
     ) -> Result<ConversationPage, CommandError> {
         let cursor: MergedCursor = match &request.cursor {
@@ -267,8 +277,12 @@ impl AppState {
         } else {
             &ListPosition::End
         };
+        let local_from = match instance {
+            Instance::Local => &cursor.local,
+            Instance::Cloud => &ListPosition::End,
+        };
         let (local, cloud) = tokio::join!(
-            self.list_page(Instance::Local, &cursor.local, request.limit),
+            self.list_page(Instance::Local, local_from, request.limit),
             tokio::time::timeout(
                 CLOUD_LIST_TIMEOUT,
                 self.list_page(Instance::Cloud, cloud_from, request.limit)
@@ -365,9 +379,6 @@ impl AppState {
                     change = changes.recv() => change,
                     Some(event) = async { cloud_events.as_mut()?.recv().await } => {
                         match event {
-                            HostEvent::Changed(AppInvalidation::Plugin { .. }) => {
-                                // Plugins run on the Mac until they move to the cloud instance.
-                            }
                             HostEvent::Changed(invalidation) => {
                                 events.emit(&app, Instance::Cloud, invalidation);
                             }
@@ -507,6 +518,7 @@ impl AppEventSequencer {
             },
             AppInvalidation::Plugin { plugin, files } => AppEvent::PluginChanged {
                 sequence: sequence.to_string(),
+                instance,
                 plugin,
                 files,
             },
@@ -835,6 +847,7 @@ mod tests {
             ),
             AppEvent::PluginChanged {
                 sequence: "3".to_owned(),
+                instance: Instance::Local,
                 plugin: "fixture-agent".to_owned(),
                 files: Some(vec!["runs/run-1/drafts.json".to_owned()]),
             }

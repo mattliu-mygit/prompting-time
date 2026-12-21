@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { AlertIcon, BotIcon, ChatIcon, ChevronDownIcon, ChevronRightIcon, EllipsisIcon, ListRow, Menu, type Status } from "solid-ditto";
-import type { CloudStatus, ConversationSummary } from "../../bridge/types";
+import type { CloudStatus, ConversationSummary, Instance } from "../../bridge/types";
 import { effectiveConversationStatus, type ChildPageSnapshot, type EffectiveStatus, type SelectedPath } from "../../app/store";
 import { readPreference, savePreference } from "../../app/preferences";
 import { blockerKey, itemKey, type PluginBlocker, type PluginGroup, type StatusV2Blocker, type StatusV2Item, type StatusV2Work } from "../agents/statusV2";
@@ -28,6 +28,11 @@ type Props = {
    * unreachable" line tops the list and its chats are grayed.
    */
   cloud: CloudStatus;
+  /**
+   * The instance the app is in. In the cloud, the list has only the cloud instance's chats, so no
+   * row says where it runs, and "Cloud unreachable" shows whenever the cloud doesn't answer.
+   */
+  instance: Instance;
   onSelect(id: string): void;
   /**
    * What plugins that print status format 2 add: their blockers and the items of their Needs you
@@ -146,9 +151,9 @@ const groupEntries = ({ plugin, pluginTitle, group, items }: PluginGroup): Entry
 const entryTitle = (row: EntryRow) => ("item" in row.entry ? row.entry.item.title : row.entry.blocker.title);
 /**
  * A chat row's gray line: its provider and status, after its folder in a search result (`found`),
- * such as "Codex · waiting for you", and first where it runs while a cloud instance is set up.
+ * such as "Codex · waiting for you", and first where it runs when the list has both instances' chats (`marked`).
  */
-const chatMeta = (chat: ConversationSummary, found: boolean, cloud: CloudStatus) => `${cloud === "off" ? "" : `${chat.instance === "cloud" ? "Cloud" : "Mac"} · `}${found ? `${chat.projectRoot ? folderName(chat.projectRoot) : "no folder"} · ` : ""}${chat.provider ? providerNames[chat.provider] : "No provider"} · ${conversationState(chat).words}`;
+const chatMeta = (chat: ConversationSummary, found: boolean, marked: boolean) => `${marked ? `${chat.instance === "cloud" ? "Cloud" : "Mac"} · ` : ""}${found ? `${chat.projectRoot ? folderName(chat.projectRoot) : "no folder"} · ` : ""}${chat.provider ? providerNames[chat.provider] : "No provider"} · ${conversationState(chat).words}`;
 
 /** What a filter chip says: "All", "Chats", or the plugin's title. */
 function filterLabel(filter: NeedsYouFilter, pluginTitle: (plugin: string) => string): string {
@@ -209,6 +214,7 @@ function readOpenSections(): Record<string, boolean> {
  * Space opens a conversation, an item, or a blocker.
  */
 export function AllWork(props: Props) {
+  const marked = () => props.instance === "local" && props.cloud !== "off";
   const [focusedId, setFocusedId] = createSignal<string | null>(null);
   // Toggles read and write `opened`, which holds every toggle at once; the signal shows it, and
   // Solid applies its writes only on the next flush.
@@ -271,7 +277,7 @@ export function AllWork(props: Props) {
       ...blockerEntries(work.blockers.filter(({ plugin, blocker }) => isHidden(hidden, blockerKey(plugin, blocker.id), blockerVersion(blocker)))),
       ...work.needsYou.flatMap((group) => groupEntries({ ...group, items: group.items.filter((item) => isHidden(hidden, itemKey(group.plugin, item.id), itemVersion(item))) })),
     ].flatMap(([row]) => (row?.kind === "entry" && inFilter(filter, row.plugin) ? [{ key: row.key, title: entryTitle(row), meta: `${row.reason} · ${row.pluginTitle}` }] : []))
-      .concat(inFilter(filter, null) ? waitingChats.filter(chatHidden).map((chat) => ({ key: chat.id, title: chat.title, meta: chatMeta(chat, false, props.cloud) })) : []);
+      .concat(inFilter(filter, null) ? waitingChats.filter(chatHidden).map((chat) => ({ key: chat.id, title: chat.title, meta: chatMeta(chat, false, marked()) })) : []);
     const anyHidden = entries.length > unhidden.length;
     return [
       ...(unhidden.length > 0 || anyHidden ? [{
@@ -499,7 +505,7 @@ export function AllWork(props: Props) {
     const expanded = () => !found && props.expandedById[id] === true;
     const page = () => props.childPagesById[id];
     const expandable = () => !found && (conversation().hasChildren || page() !== undefined);
-    const meta = () => chatMeta(conversation(), found, props.cloud);
+    const meta = () => chatMeta(conversation(), found, marked());
     return (
       <ListRow
         {...treeItem(id, row)}
@@ -664,7 +670,7 @@ export function AllWork(props: Props) {
       </Show>
       <Show when={!searching()}>
         <div class="work-open">
-          <Show when={props.cloud === "unreachable"}>
+          <Show when={props.instance === "cloud" ? props.cloud !== "connected" : props.cloud === "unreachable"}>
             <p class="work-empty work-quiet" role="status">Cloud unreachable</p>
           </Show>
           <Show when={props.nothingNeedsYou && !sections().some((section) => section.key === "needs-you")}>
