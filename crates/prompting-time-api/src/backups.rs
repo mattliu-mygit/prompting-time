@@ -2,6 +2,7 @@
 //! it in parts into `<app data>/backups/<date>/` (manifest.json and one `<task-id>.zst` per task,
 //! read-only), and restores the tasks Matt picks as new local tasks.
 
+use std::collections::HashSet;
 use std::fs;
 use std::future::Future;
 use std::os::unix::fs::PermissionsExt;
@@ -28,6 +29,13 @@ const BACKUPS_DIR: &str = "backups";
 /// Where a download in progress waits, under the backups folder, until every file has arrived.
 const INCOMING_DIR: &str = ".incoming";
 const MANIFEST_FILE: &str = "manifest.json";
+/// How far before the last backup's `created_at` the next sync asks for changes, in milliseconds.
+/// A write stamps `updated_at` with a `now` it may take before it waits for one of the store's
+/// connections (up to sqlx's 30-second acquire timeout) and for SQLite's write lock (up to the
+/// store's 5-second busy timeout), so a change committing after an export read its tasks can carry
+/// a stamp up to about 35 seconds before the export's `created_at`. A task sent again that a backup
+/// here already holds is dropped before it downloads.
+const SINCE_MARGIN: i64 = 60_000;
 /// The codes of a cloud call whose connection failed, which a resumed download tries again at the
 /// next sync rather than starting over.
 const LOST_CONNECTION: &[&str] = &["cloud-unreachable", "outcome-unknown"];
@@ -274,7 +282,8 @@ pub(crate) async fn export(
     core: &PromptingTime,
     since: Option<i64>,
 ) -> Result<BackupManifest, CommandError> {
-    // Taken before the tasks are read, so a task that changes meanwhile is in the next sync too.
+    // Taken before the tasks are read. A write stamped before it that commits after the read isn't
+    // in this export; the Mac's next sync asks from SINCE_MARGIN earlier, so it's in that one.
     let created_at = now_millis();
     // A `since` ahead of this clock, such as one taken before the clock was set back, would hold
     // back every task until the clock passed it: everything is sent instead.
@@ -430,7 +439,8 @@ where
                 .store()
                 .last_backup_created_at()
                 .await
-                .map_err(AppError::from)?;
+                .map_err(AppError::from)?
+                .map(|since| since.saturating_sub(SINCE_MARGIN));
             let request = Request::ExportBackup(ExportBackupRequest { since });
             let manifest: BackupManifest = cloud(request).await?.try_into()?;
             if manifest.format_version > BACKUP_FORMAT_VERSION {
@@ -440,7 +450,11 @@ where
                     Some("Update Prompting Time to sync with it."),
                 ));
             }
-            let manifest = checked(manifest)?;
+            let mut manifest = checked(manifest)?;
+            let held = held_tasks(&core, &backups, since).await?;
+            manifest
+                .tasks
+                .retain(|task| !held.contains(&task.content_hash));
             let _ = fs::remove_dir_all(&incoming);
             if manifest.tasks.is_empty() {
                 return Ok(None);
@@ -468,6 +482,33 @@ where
             Ok(()) => return store(&core, &backups, &incoming, &manifest).await.map(Some),
         }
     }
+}
+
+/// The SHA-256 of each task's content, which names its ID too, in the backups here made after
+/// `since`: the tasks a sync asking for changes since then may send again. A backup whose manifest
+/// can't be read holds none.
+async fn held_tasks(
+    core: &PromptingTime,
+    backups: &Path,
+    since: Option<i64>,
+) -> Result<HashSet<String>, CommandError> {
+    let mut held = HashSet::new();
+    let Some(since) = since else {
+        return Ok(held);
+    };
+    for backup in core.store().backups().await.map_err(AppError::from)? {
+        // Newest first.
+        if backup.created_at <= since {
+            break;
+        }
+        if let Ok(manifest) = fs::read(backups.join(&backup.folder).join(MANIFEST_FILE))
+            .map_err(io_error)
+            .and_then(|bytes| read_manifest(&bytes))
+        {
+            held.extend(manifest.tasks.into_iter().map(|task| task.content_hash));
+        }
+    }
+    Ok(held)
 }
 
 /// Why a download stopped: the cloud's call failed or a part arrived damaged, which the next sync

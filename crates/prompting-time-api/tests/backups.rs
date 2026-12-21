@@ -806,10 +806,18 @@ async fn a_backup_dated_ahead_of_the_clouds_clock_holds_back_no_later_sync() {
         .expect("a backup");
     assert_eq!(ahead.created_at, "9999999999999");
 
-    // The cloud's clock never reaches that time, so it sends every finished task once more.
+    // The cloud's clock never reaches that time, so it sends every finished task once more, and
+    // the Mac keeps the one it doesn't hold already.
     finished_task(&pair.cloud, "Invented second task").await;
     let caught_up = pair.sync().await;
-    assert_eq!(caught_up.task_count, 2);
+    let titles: Vec<_> = load_backup(&pair.mac, &caught_up.id)
+        .await
+        .unwrap()
+        .tasks
+        .into_iter()
+        .map(|task| task.title)
+        .collect();
+    assert_eq!(titles, ["Invented second task"]);
     // From then on, a sync asks for what changed since the backup stored last.
     finished_task(&pair.cloud, "Invented third task").await;
     let third = pair.sync().await;
@@ -864,5 +872,54 @@ async fn a_backup_the_mac_cant_record_leaves_no_dated_folder() {
         .map(|entries| entries.map(|entry| entry.unwrap().file_name()).collect())
         .unwrap_or_default();
     assert!(left.is_empty(), "{left:?}");
+    pair.shutdown().await;
+}
+
+/// Runs `statement` on the database of the host named `name`, as a store failure or a write the
+/// code can't time would.
+fn sql(pair: &Pair, name: &str, statement: &str) {
+    let ran = std::process::Command::new("sqlite3")
+        .arg(
+            pair.folder
+                .path()
+                .join(name)
+                .join("data/prompting-time.sqlite3"),
+        )
+        .arg(statement)
+        .status()
+        .unwrap();
+    assert!(ran.success(), "{statement}");
+}
+
+#[tokio::test]
+async fn a_change_stamped_before_the_last_backup_but_committed_after_it_is_in_the_next_sync() {
+    let pair = Pair::start().await;
+    let task = finished_task(&pair.cloud, "Invented task").await;
+    let first = pair.sync().await;
+    // A write stamps `updated_at` before it commits, so one committing after the export read its
+    // tasks can carry a stamp before the export's `created_at`.
+    let stamped = first.created_at.parse::<i64>().unwrap() - 1_000;
+    sql(
+        &pair,
+        "cloud",
+        &format!(
+            "UPDATE conversations SET title = 'Invented task, renamed', updated_at = {stamped} \
+             WHERE id = '{}'",
+            task.id
+        ),
+    );
+
+    let next = pair.sync().await;
+    let titles: Vec<_> = load_backup(&pair.mac, &next.id)
+        .await
+        .unwrap()
+        .tasks
+        .into_iter()
+        .map(|task| task.title)
+        .collect();
+    assert_eq!(titles, ["Invented task, renamed"]);
+    // The cloud sends it again at the sync after, but the Mac holds it already.
+    let again = pair.sync_through(|_, answer| answer).await.unwrap();
+    assert_eq!(again, None);
     pair.shutdown().await;
 }
