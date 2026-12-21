@@ -1,9 +1,11 @@
 use crate::tool_operation::{ToolOperation, ToolOperationDetail, ToolOperationSummary};
+mod backups;
 mod context_compaction;
 mod conversations;
 mod logins;
 mod operations;
 mod slack;
+pub use backups::{BackupRows, RestoredCopy, RestoredOrigin, StoredBackup};
 pub use conversations::{ArchivedConversation, ConversationBinding, ConversationPath};
 pub use logins::SavedLogin;
 pub use slack::SlackThread;
@@ -743,6 +745,9 @@ pub struct SidebarDetails {
     /// Whether the archived-worktree sweep removed the conversation's worktree and nothing has
     /// rebuilt it since.
     pub worktree_removed: bool,
+    /// When the backup this chat was restored from was made, in milliseconds; None for a chat
+    /// that wasn't restored.
+    pub restored_from: Option<i64>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1214,26 +1219,7 @@ impl Store {
         .await?;
         #[cfg(test)]
         self.coordinate_conversation_persistence().await;
-        sqlx::query(
-            "INSERT INTO workspaces \
-             (id, conversation_id, project_root, execution_path, owned_worktree, \
-              worktree_base_commit, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(workspace.id.to_string())
-        .bind(conversation_id.to_string())
-        .bind(
-            workspace
-                .project_root
-                .as_ref()
-                .map(|path| path.to_string_lossy().into_owned()),
-        )
-        .bind(workspace.execution_path.to_string_lossy().into_owned())
-        .bind(workspace.owned_worktree)
-        .bind(&workspace.worktree_base_commit)
-        .bind(now)
-        .bind(now)
-        .execute(&mut *transaction)
-        .await?;
+        insert_workspace(&mut transaction, workspace, now).await?;
         sqlx::query(
             "INSERT INTO conversation_settings \
              (conversation_id, objective, constraints_json, routing_profile) VALUES (?, ?, ?, ?)",
@@ -4524,6 +4510,9 @@ impl Store {
                     CASE WHEN conversations.observed_agent_id IS NULL THEN latest_runs.thinking_configuration_json END AS thinking_configuration_json, \
                     workspaces.project_root, \
                     workspaces.worktree_removed_at IS NOT NULL AS worktree_removed, \
+                    (SELECT backups.created_at FROM restored_conversations \
+                     JOIN backups ON backups.id = restored_conversations.backup_id \
+                     WHERE restored_conversations.conversation_id = selected.id) AS restored_from, \
                     latest_runs.id AS run_id, latest_runs.provider, \
                     latest_runs.fallback_from_run_id, latest_runs.native_session_id, \
                     CASE WHEN conversations.observed_agent_id IS NOT NULL THEN sidebar_agents.status ELSE latest_runs.status END AS run_status, latest_runs.mutation_state, \
@@ -4605,6 +4594,7 @@ impl Store {
                     active_descendant_count: 0,
                     summary: None,
                     worktree_removed: false,
+                    restored_from: None,
                 },
             );
         }
@@ -4620,6 +4610,7 @@ impl Store {
                     })?;
             details.project_root = row.project_root.clone().map(PathBuf::from);
             details.worktree_removed = row.worktree_removed;
+            details.restored_from = row.restored_from;
             details.binding = row.binding()?;
             details.has_children = row.has_children;
             details.routing_profile = parse_routing_profile(&row.routing_profile)?;
@@ -6980,6 +6971,34 @@ fn cursor_sequence_i64(cursor: &Cursor) -> Result<i64, StoreError> {
     i64::try_from(cursor.sequence).map_err(|_| StoreError::InvalidCursor)
 }
 
+async fn insert_workspace(
+    transaction: &mut Transaction<'_, Sqlite>,
+    workspace: &Workspace,
+    now: i64,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "INSERT INTO workspaces \
+         (id, conversation_id, project_root, execution_path, owned_worktree, \
+          worktree_base_commit, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(workspace.id.to_string())
+    .bind(workspace.conversation_id.to_string())
+    .bind(
+        workspace
+            .project_root
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned()),
+    )
+    .bind(workspace.execution_path.to_string_lossy().into_owned())
+    .bind(workspace.owned_worktree)
+    .bind(&workspace.worktree_base_commit)
+    .bind(now)
+    .bind(now)
+    .execute(&mut **transaction)
+    .await?;
+    Ok(())
+}
+
 fn now_millis() -> i64 {
     i64::try_from(OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000)
         .expect("the current timestamp fits in SQLite INTEGER")
@@ -8101,6 +8120,7 @@ struct SidebarDetailRow {
     routing_profile: String,
     project_root: Option<String>,
     worktree_removed: bool,
+    restored_from: Option<i64>,
     run_id: Option<String>,
     provider: Option<String>,
     fallback_from_run_id: Option<String>,

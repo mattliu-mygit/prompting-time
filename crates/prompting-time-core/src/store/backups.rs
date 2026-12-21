@@ -1,0 +1,496 @@
+use std::collections::{BTreeMap, HashMap};
+
+use serde_json::{Map, Value};
+use sqlx::sqlite::SqliteRow;
+use sqlx::{Column, Row, TypeInfo, ValueRef};
+
+use super::*;
+
+/// A task's rows as a backup carries them, by table: each row its columns' values by name.
+pub type BackupRows = BTreeMap<String, Vec<Map<String, Value>>>;
+
+/// The tables a backup carries for a root chat, in the order a restore inserts them: each with the
+/// query for its rows (`?1` is the chat) and the columns left out. Left out are the provider's
+/// sessions on the machine that ran them (a copy continues with the chat's messages as context,
+/// as after a provider switch), the run supervisor's leases, the handoff capsules (they name the
+/// task folder), the agent counts the triggers keep, and the row sequences. Not carried: the
+/// folder, the commands' idempotency keys, staged events, Slack threads and saved logins.
+const TABLES: &[(&str, &str, &[&str])] = &[
+    (
+        "conversations",
+        "SELECT * FROM conversations WHERE id = ?1 AND parent_id IS NULL",
+        &["workspace_id"],
+    ),
+    (
+        "conversation_settings",
+        "SELECT * FROM conversation_settings WHERE conversation_id = ?1",
+        &[],
+    ),
+    (
+        "provider_runs",
+        "SELECT * FROM provider_runs WHERE conversation_id = ?1 ORDER BY created_at, id",
+        &[
+            "provider_session_id",
+            "native_session_id",
+            "dispatch_owner_id",
+            "dispatch_lease_expires_at",
+            "handoff_rendered",
+            "handoff_hash",
+            "agent_total_count",
+            "active_descendant_count",
+            "waiting_agent_count",
+            "active_agent_count",
+            "failed_agent_count",
+            "interrupted_agent_count",
+        ],
+    ),
+    (
+        "routing_decisions",
+        "SELECT routing_decisions.* FROM routing_decisions \
+         JOIN provider_runs ON provider_runs.id = routing_decisions.run_id \
+         WHERE provider_runs.conversation_id = ?1 ORDER BY routing_decisions.created_at, routing_decisions.id",
+        &[],
+    ),
+    (
+        "agent_nodes",
+        "SELECT agent_nodes.* FROM agent_nodes JOIN provider_runs ON provider_runs.id = agent_nodes.run_id \
+         WHERE provider_runs.conversation_id = ?1 \
+         ORDER BY agent_nodes.depth, agent_nodes.created_at, agent_nodes.id",
+        &[],
+    ),
+    (
+        "messages",
+        "SELECT * FROM messages WHERE conversation_id = ?1 ORDER BY sequence",
+        &["sequence"],
+    ),
+    (
+        "events",
+        "SELECT * FROM events WHERE conversation_id = ?1 ORDER BY sequence",
+        &["sequence"],
+    ),
+    (
+        "approvals",
+        "SELECT approvals.* FROM approvals JOIN provider_runs ON provider_runs.id = approvals.run_id \
+         WHERE provider_runs.conversation_id = ?1 ORDER BY approvals.created_at, approvals.id",
+        &[],
+    ),
+    (
+        "approval_questions",
+        "SELECT approval_questions.* FROM approval_questions \
+         JOIN approvals ON approvals.id = approval_questions.approval_id \
+         JOIN provider_runs ON provider_runs.id = approvals.run_id \
+         WHERE provider_runs.conversation_id = ?1 \
+         ORDER BY approval_questions.approval_id, approval_questions.ordinal",
+        &[],
+    ),
+    (
+        "native_child_turns",
+        "SELECT native_child_turns.* FROM native_child_turns \
+         JOIN agent_nodes ON agent_nodes.id = native_child_turns.agent_id \
+         JOIN provider_runs ON provider_runs.id = agent_nodes.run_id \
+         WHERE provider_runs.conversation_id = ?1 \
+         ORDER BY native_child_turns.agent_id, native_child_turns.native_turn_id",
+        &[],
+    ),
+    (
+        "native_child_controls",
+        "SELECT native_child_controls.* FROM native_child_controls \
+         JOIN approvals ON approvals.id = native_child_controls.approval_id \
+         JOIN provider_runs ON provider_runs.id = approvals.run_id \
+         WHERE provider_runs.conversation_id = ?1 ORDER BY native_child_controls.approval_id",
+        &[],
+    ),
+];
+
+/// What an answer to a secret question reads as in a backup.
+const SECRET_ANSWER: &str = "[secret answer not kept]";
+
+/// Where a restored copy came from.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RestoredOrigin {
+    pub backup_id: String,
+    /// The cloud task it copies.
+    pub source_id: String,
+    pub content_hash: String,
+}
+
+/// A backup "Sync with cloud" stored on this Mac.
+#[derive(Clone, Debug, Eq, PartialEq, FromRow)]
+pub struct StoredBackup {
+    /// The cloud's ID for it.
+    pub id: String,
+    /// Its folder under `<app data>/backups`.
+    pub folder: String,
+    /// When the cloud made it, in milliseconds by the cloud's clock.
+    pub created_at: i64,
+    pub task_count: i64,
+}
+
+/// A local copy, not archived, of a cloud task.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RestoredCopy {
+    pub conversation_id: ConversationId,
+    pub content_hash: String,
+}
+
+impl Store {
+    /// The root chats changed after `since` (all when None) that have run at least once, oldest
+    /// change first: the chats a backup may carry once they've finished.
+    pub async fn backup_candidates(
+        &self,
+        since: Option<i64>,
+    ) -> Result<Vec<ConversationId>, StoreError> {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM conversations WHERE parent_id IS NULL AND updated_at > ? \
+             AND EXISTS (SELECT 1 FROM provider_runs WHERE provider_runs.conversation_id = conversations.id) \
+             ORDER BY updated_at, id",
+        )
+        .bind(since.unwrap_or(i64::MIN))
+        .fetch_all(&self.pool)
+        .await?;
+        ids.iter()
+            .map(|id| parse_uuid("conversation", id).map(Into::into))
+            .collect()
+    }
+
+    /// The rows a copy of the root chat `conversation_id` needs to show it and continue it, with
+    /// the answers to secret questions replaced.
+    pub async fn export_conversation(
+        &self,
+        conversation_id: ConversationId,
+    ) -> Result<BackupRows, StoreError> {
+        let mut transaction = self.pool.begin().await?;
+        let mut tables = BackupRows::new();
+        for (table, query, left_out) in TABLES {
+            let rows = sqlx::query(*query)
+                .bind(conversation_id.to_string())
+                .fetch_all(&mut *transaction)
+                .await?;
+            let rows = rows
+                .iter()
+                .map(|row| {
+                    let mut values = row_values(row)?;
+                    left_out.iter().for_each(|column| {
+                        values.remove(*column);
+                    });
+                    Ok(values)
+                })
+                .collect::<Result<Vec<_>, StoreError>>()?;
+            tables.insert((*table).to_owned(), rows);
+        }
+        transaction.commit().await?;
+        // Approvals from before they named their chat name it now, as a restore's trigger wants.
+        for approval in tables.get_mut("approvals").into_iter().flatten() {
+            approval.insert(
+                "conversation_id".to_owned(),
+                conversation_id.to_string().into(),
+            );
+        }
+        if tables["conversations"].is_empty() {
+            return Err(StoreError::NotFound {
+                entity: "conversation",
+                id: conversation_id.to_string(),
+            });
+        }
+        hide_secret_answers(&mut tables);
+        Ok(tables)
+    }
+
+    /// Inserts `rows`, a backup's copy of a chat, as the new active chat `conversation_id` in
+    /// `workspace`, every ID in them replaced with a new one, and records where it came from.
+    pub async fn restore_copy(
+        &self,
+        conversation_id: ConversationId,
+        workspace: &Workspace,
+        rows: &BackupRows,
+        origin: &RestoredOrigin,
+    ) -> Result<(), StoreError> {
+        let damaged = |detail: &str| StoreError::InvalidData {
+            entity: "backup",
+            detail: detail.to_owned(),
+        };
+        if let Some(table) = rows
+            .keys()
+            .find(|table| TABLES.iter().all(|(name, ..)| name != table))
+        {
+            return Err(damaged(&format!("unknown table {table}")));
+        }
+        let [root] = rows
+            .get("conversations")
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+        else {
+            return Err(damaged("it doesn't hold one chat"));
+        };
+        let text = |name: &str| root.get(name).and_then(Value::as_str).map(str::to_owned);
+        let source = text("id").ok_or_else(|| damaged("the chat has no ID"))?;
+        let mut ids = HashMap::from([(source, conversation_id.to_string())]);
+        for row in rows.values().flatten() {
+            if let Some(id) = row.get("id").and_then(Value::as_str) {
+                ids.entry(id.to_owned())
+                    .or_insert_with(|| Uuid::new_v4().to_string());
+            }
+        }
+        let now = now_millis();
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        sqlx::query(
+            "INSERT INTO conversations (id, title, workspace_id, status, created_at, updated_at, \
+             thinking_preference_json, context_budget_json) \
+             VALUES (?, ?, NULL, 'active', ?, ?, \
+                     coalesce(?, '{\"kind\":\"auto\"}'), coalesce(?, '{\"kind\":\"tokens\",\"tokens\":300000}'))",
+        )
+        .bind(conversation_id.to_string())
+        .bind(normalize_conversation_title(text("title").unwrap_or_default())?)
+        .bind(root.get("created_at").and_then(Value::as_i64).unwrap_or(now))
+        .bind(now)
+        .bind(text("thinking_preference_json"))
+        .bind(text("context_budget_json"))
+        .execute(&mut *transaction)
+        .await?;
+        insert_workspace(&mut transaction, workspace, now).await?;
+        sqlx::query("UPDATE conversations SET workspace_id = ? WHERE id = ?")
+            .bind(workspace.id.to_string())
+            .bind(conversation_id.to_string())
+            .execute(&mut *transaction)
+            .await?;
+        for (table, ..) in &TABLES[1..] {
+            let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?)")
+                .bind(*table)
+                .fetch_all(&mut *transaction)
+                .await?;
+            for row in rows.get(*table).into_iter().flatten() {
+                if let Some(column) = row.keys().find(|column| !columns.contains(column)) {
+                    return Err(damaged(&format!("unknown column {table}.{column}")));
+                }
+                let mut insert = QueryBuilder::<Sqlite>::new(format!("INSERT INTO {table} ("));
+                let mut names = insert.separated(", ");
+                row.keys().for_each(|column| {
+                    names.push(column);
+                });
+                insert.push(") VALUES (");
+                let mut values = insert.separated(", ");
+                for value in row.values() {
+                    match value {
+                        Value::Null => values.push_bind(None::<String>),
+                        Value::Number(number) => match number.as_i64() {
+                            Some(integer) => values.push_bind(integer),
+                            None => values.push_bind(number.as_f64()),
+                        },
+                        Value::String(text) => values.push_bind(new_ids(text, &ids)),
+                        _ => return Err(damaged(&format!("a value in {table} isn't a column's"))),
+                    };
+                }
+                insert.push(")");
+                insert.build().execute(&mut *transaction).await?;
+            }
+        }
+        sqlx::query(
+            "INSERT INTO restored_conversations (conversation_id, backup_id, source_id, content_hash) \
+             VALUES (?, ?, ?, ?)",
+        )
+        .bind(conversation_id.to_string())
+        .bind(&origin.backup_id)
+        .bind(&origin.source_id)
+        .bind(&origin.content_hash)
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        self.notify_conversation_change(conversation_id);
+        Ok(())
+    }
+
+    pub async fn record_backup(&self, backup: &StoredBackup) -> Result<(), StoreError> {
+        sqlx::query("INSERT INTO backups (id, folder, created_at, task_count) VALUES (?, ?, ?, ?)")
+            .bind(&backup.id)
+            .bind(&backup.folder)
+            .bind(backup.created_at)
+            .bind(backup.task_count)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The stored backups, newest first.
+    pub async fn backups(&self) -> Result<Vec<StoredBackup>, StoreError> {
+        Ok(sqlx::query_as::<_, StoredBackup>(
+            "SELECT * FROM backups ORDER BY created_at DESC, id DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The local copies of the cloud task `source_id` that aren't archived.
+    pub async fn restored_copies(&self, source_id: &str) -> Result<Vec<RestoredCopy>, StoreError> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT restored_conversations.conversation_id, restored_conversations.content_hash \
+             FROM restored_conversations \
+             JOIN conversations ON conversations.id = restored_conversations.conversation_id \
+             WHERE restored_conversations.source_id = ? AND conversations.status = 'active' \
+             ORDER BY conversations.created_at, conversations.id",
+        )
+        .bind(source_id)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|(id, content_hash)| {
+                Ok(RestoredCopy {
+                    conversation_id: parse_uuid("conversation", &id)?.into(),
+                    content_hash,
+                })
+            })
+            .collect()
+    }
+}
+
+fn row_values(row: &SqliteRow) -> Result<Map<String, Value>, StoreError> {
+    let mut values = Map::new();
+    for column in row.columns() {
+        let index = column.ordinal();
+        let raw = row.try_get_raw(index)?;
+        let value = if raw.is_null() {
+            Value::Null
+        } else {
+            match raw.type_info().name() {
+                "INTEGER" => Value::from(row.try_get::<i64, _>(index)?),
+                "REAL" => Value::from(row.try_get::<f64, _>(index)?),
+                "TEXT" => Value::from(row.try_get::<String, _>(index)?),
+                other => {
+                    return Err(StoreError::InvalidData {
+                        entity: "backup",
+                        detail: format!("{} holds a {other}", column.name()),
+                    });
+                }
+            }
+        };
+        values.insert(column.name().to_owned(), value);
+    }
+    Ok(values)
+}
+
+/// Replaces every string but `kind` in the resolutions of approvals that asked a secret question.
+fn hide_secret_answers(tables: &mut BackupRows) {
+    let secret: Vec<String> = tables["approval_questions"]
+        .iter()
+        .filter(|question| question.get("is_secret") == Some(&Value::from(1)))
+        .filter_map(|question| question.get("approval_id")?.as_str().map(str::to_owned))
+        .collect();
+    fn hide(value: &mut Value) {
+        match value {
+            Value::String(text) => *text = SECRET_ANSWER.to_owned(),
+            Value::Array(values) => values.iter_mut().for_each(hide),
+            Value::Object(fields) => fields
+                .iter_mut()
+                .filter(|(key, _)| *key != "kind")
+                .for_each(|(_, value)| hide(value)),
+            _ => {}
+        }
+    }
+    for approval in tables.get_mut("approvals").into_iter().flatten() {
+        let asks_secret = approval
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| secret.iter().any(|secret| secret == id))
+            || approval
+                .get("request_json")
+                .and_then(Value::as_str)
+                .is_some_and(|request| request.contains("\"isSecret\":true"));
+        if !asks_secret {
+            continue;
+        }
+        for column in ["resolution_json", "response_intent_json"] {
+            if let Some(Value::String(json)) = approval.get_mut(column)
+                && let Ok(mut resolution) = serde_json::from_str::<Value>(json)
+            {
+                hide(&mut resolution);
+                *json = resolution.to_string();
+            }
+        }
+    }
+}
+
+/// `text` with each ID that `ids` names replaced by its new one, wherever it appears, as in a
+/// payload's JSON.
+fn new_ids(text: &str, ids: &HashMap<String, String>) -> String {
+    let bytes = text.as_bytes();
+    let mut replaced = String::with_capacity(text.len());
+    let (mut copied, mut at) = (0, 0);
+    while at + 36 <= bytes.len() {
+        let candidate = &bytes[at..at + 36];
+        let uuid = candidate
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| match index {
+                8 | 13 | 18 | 23 => *byte == b'-',
+                _ => byte.is_ascii_hexdigit(),
+            });
+        // A candidate of ASCII only starts and ends on character boundaries.
+        match uuid.then(|| ids.get(&text[at..at + 36])).flatten() {
+            Some(new) => {
+                replaced.push_str(&text[copied..at]);
+                replaced.push_str(new);
+                at += 36;
+                copied = at;
+            }
+            None => at += 1,
+        }
+    }
+    replaced.push_str(&text[copied..]);
+    replaced
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn row(value: Value) -> Map<String, Value> {
+        value.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn answers_to_secret_questions_are_left_out_and_others_kept() {
+        let answers =
+            json!({"kind": "answers", "value": {"q1": ["INVENTED-PASSWORD"]}}).to_string();
+        let mut tables = BackupRows::from([
+            (
+                "approvals".to_owned(),
+                vec![
+                    row(
+                        json!({"id": "secret", "resolution_json": answers, "response_intent_json": answers}),
+                    ),
+                    row(
+                        json!({"id": "plain", "resolution_json": json!({"kind": "answer", "value": "BLUE"}).to_string()}),
+                    ),
+                ],
+            ),
+            (
+                "approval_questions".to_owned(),
+                vec![row(json!({"approval_id": "secret", "is_secret": 1}))],
+            ),
+        ]);
+        hide_secret_answers(&mut tables);
+        let hidden = json!({"kind": "answers", "value": {"q1": [SECRET_ANSWER]}}).to_string();
+        assert_eq!(tables["approvals"][0]["resolution_json"], hidden);
+        assert_eq!(tables["approvals"][0]["response_intent_json"], hidden);
+        assert!(
+            tables["approvals"][1]["resolution_json"]
+                .as_str()
+                .unwrap()
+                .contains("BLUE")
+        );
+    }
+
+    #[test]
+    fn ids_are_replaced_wherever_they_appear_and_other_text_is_kept() {
+        let old = "019b0000-0000-7000-8000-00000000000a";
+        let other = "019b0000-0000-7000-8000-00000000000b";
+        let ids = HashMap::from([(old.to_owned(), "NEW".to_owned())]);
+        assert_eq!(
+            new_ids(
+                &format!("é{{\"run\":\"{old}\",\"x\":\"{other}\"}}{old}"),
+                &ids
+            ),
+            format!("é{{\"run\":\"NEW\",\"x\":\"{other}\"}}NEW")
+        );
+    }
+}

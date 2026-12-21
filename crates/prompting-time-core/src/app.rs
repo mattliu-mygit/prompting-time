@@ -31,10 +31,10 @@ use crate::runtime::{
     RuntimeError,
 };
 use crate::store::{
-    ApprovalPage, ArchivedConversation, CheckpointedFile, ConversationBinding, ConversationPath,
-    ConversationSettings, EventDetail, MAX_CANONICAL_MESSAGE_BYTES, NewSubmission, Page,
-    ProviderEventRecord, SidebarDetails, Store, StoreChange, StoreError, TimelineRecord,
-    validate_conversation_settings,
+    ApprovalPage, ArchivedConversation, BackupRows, CheckpointedFile, ConversationBinding,
+    ConversationPath, ConversationSettings, EventDetail, MAX_CANONICAL_MESSAGE_BYTES,
+    NewSubmission, Page, ProviderEventRecord, RestoredOrigin, SidebarDetails, Store, StoreChange,
+    StoreError, TimelineRecord, validate_conversation_settings,
 };
 use crate::thinking::{ThinkingConfiguration, ThinkingDecision, ThinkingError, ThinkingPreference};
 use crate::workspace::{
@@ -134,6 +134,9 @@ pub struct ConversationOverview {
     /// The newest pending approval or question here or in a descendant, which changes when another
     /// request arrives while the conversation already waits.
     pub newest_pending_approval_id: Option<ApprovalId>,
+    /// When the backup this chat was restored from was made, in milliseconds; None for a chat
+    /// that wasn't restored.
+    pub restored_from: Option<i64>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -359,7 +362,64 @@ impl PromptingTime {
             run: None,
             rollup_status: None,
             newest_pending_approval_id: None,
+            restored_from: None,
         })
+    }
+
+    /// The root chats changed after `since` (all when None) whose latest run has finished:
+    /// completed, failed or interrupted, with nothing waiting or running. Oldest change first.
+    pub async fn finished_conversations(
+        &self,
+        since: Option<i64>,
+    ) -> Result<Vec<ConversationOverview>, AppError> {
+        let mut finished = Vec::new();
+        for conversation_id in self.store.backup_candidates(since).await? {
+            let overview = self.load_conversation_overview(conversation_id).await?;
+            if matches!(
+                overview.rollup_status,
+                Some(RollupStatus::Completed | RollupStatus::Failed | RollupStatus::Interrupted)
+            ) {
+                finished.push(overview);
+            }
+        }
+        Ok(finished)
+    }
+
+    /// Makes `rows`, a backup's copy of a chat, a new projectless chat here, with new IDs, and
+    /// returns its ID.
+    pub async fn restore_copy(
+        &self,
+        rows: &BackupRows,
+        origin: &RestoredOrigin,
+    ) -> Result<ConversationId, AppError> {
+        let conversation_id = ConversationId::new();
+        let prepared = self
+            .workspace_manager
+            .prepare_for_persistence(WorkspaceRequest::projectless(conversation_id))
+            .await?;
+        let workspace = prepared.workspace(WorkspaceId::new());
+        match self
+            .store
+            .restore_copy(conversation_id, &workspace, rows, origin)
+            .await
+        {
+            Ok(()) => {
+                prepared.commit();
+                Ok(conversation_id)
+            }
+            Err(source) => {
+                let cleanup_error = prepared.rollback().await.err();
+                Err(AppError::ConversationPersistence {
+                    source,
+                    cleanup_error,
+                })
+            }
+        }
+    }
+
+    /// The folder this instance keeps its data in.
+    pub fn data_dir(&self) -> &std::path::Path {
+        self.workspace_manager.app_data_dir()
     }
 
     pub async fn submit(&self, request: SubmitRequest) -> Result<Submission, AppError> {
@@ -1462,6 +1522,7 @@ fn overview(conversation: Conversation, details: SidebarDetails) -> Conversation
         run: details.run.map(Into::into),
         rollup_status: details.rollup_status,
         newest_pending_approval_id: details.newest_pending_approval_id,
+        restored_from: details.restored_from,
     }
 }
 

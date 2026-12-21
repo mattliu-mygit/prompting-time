@@ -506,6 +506,10 @@ impl WorkspaceManager {
         let selected_path = canonicalize(selected_path, "resolve selected project")?;
         Ok(detect_git_root(&selected_path).await?.is_some())
     }
+    pub fn app_data_dir(&self) -> &Path {
+        &self.app_data_dir
+    }
+
     pub fn new(app_data_dir: impl Into<PathBuf>) -> Self {
         let app_data_dir = app_data_dir.into();
         Self {
