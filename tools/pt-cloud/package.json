@@ -1,0 +1,24 @@
+{
+  "name": "pt-cloud",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Starts and finds a long-running service's sandbox on CoreWeave, through @coreweave/cwsandbox",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "esbuild src/main.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/pt-cloud.mjs \"--banner:js=import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@coreweave/cwsandbox": "1.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12"
+  }
+}

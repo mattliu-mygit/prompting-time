@@ -58,6 +58,13 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Test pt-cloud
+        run: pnpm --dir tools/pt-cloud test && pnpm --dir tools/pt-cloud typecheck
+
+      # The app bundles it as a resource, and the shell's build looks for it.
+      - name: Build pt-cloud
+        run: pnpm --dir tools/pt-cloud build
+
       - name: Check Rust formatting
         run: cargo fmt --all --check
 

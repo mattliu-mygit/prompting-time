@@ -1,0 +1,123 @@
+import { PassThrough } from "node:stream";
+
+import { describe, expect, it } from "vitest";
+
+import { NONE_RUNNING, cli } from "../src/cli.js";
+import { StubClient, endpoint } from "./stub.js";
+
+/** Runs `pt-cloud <args>` over `client`, with the Forge key from the environment. */
+async function run(args: string[], client = new StubClient()) {
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  let out = "";
+  let err = "";
+  stdout.on("data", (chunk: Buffer) => (out += chunk.toString()));
+  stderr.on("data", (chunk: Buffer) => (err += chunk.toString()));
+  const keys: string[] = [];
+  const code = await cli(
+    args,
+    { stdout, stderr, env: { WANDB_API_KEY: "test-key" } },
+    {
+      connect: (key) => {
+        keys.push(key);
+        return client;
+      },
+      run: () => ({ status: 44, stdout: "" }),
+    },
+  );
+  return { code, out, err, keys, client };
+}
+
+const DEPLOY = [
+  "deploy",
+  "--image", "ghcr.io/example/server:1",
+  "--tag", "example-service",
+  "--port", "8443",
+  "--data", "/data",
+  "--secret", "SERVICE_TOKEN",
+  "--secret", "OTHER_SECRET",
+  "--egress", "api.example.com",
+  "--egress", "*.example.org",
+];
+
+describe("deploy", () => {
+  it("prints the new sandbox's id and URL as JSON", async () => {
+    const client = new StubClient();
+    client.createAnswer = { sandboxId: "sandbox-1", serviceEndpoints: [endpoint(8443, "https://abc.test")] };
+    const ran = await run(DEPLOY, client);
+    expect(ran).toMatchObject({ code: 0, err: "", keys: ["test-key"] });
+    expect(JSON.parse(ran.out)).toEqual({ sandbox_id: "sandbox-1", url: "https://abc.test" });
+    const created = client.created[0]!;
+    expect(created.containers![0]!.secrets!.map((secret) => secret.name)).toEqual(["SERVICE_TOKEN", "OTHER_SECRET"]);
+    expect(created.network!.egress).toEqual([{ dnsName: "api.example.com" }, { dnsName: "*.example.org" }]);
+  });
+
+  it("needs no secret or egress", async () => {
+    const client = new StubClient();
+    client.createAnswer = { sandboxId: "sandbox-1", serviceEndpoints: [endpoint(8443, "https://abc.test")] };
+    const ran = await run(DEPLOY.slice(0, 9), client);
+    expect(ran.code).toBe(0);
+    expect(client.created[0]!.network).toEqual({ egress: [] });
+  });
+
+  it("refuses bad arguments before reading the key or calling CoreWeave", async () => {
+    for (const [args, message] of [
+      [DEPLOY.filter((_, i) => i !== 5 && i !== 6), "missing --port"],
+      [[...DEPLOY, "--port", "1"], "--port is given twice"],
+      [DEPLOY.map((arg) => (arg === "8443" ? "84x" : arg)), "--port 84x isn't a port number"],
+      [DEPLOY.map((arg) => (arg === "/data" ? "data" : arg)), "--data data isn't an absolute folder"],
+      [DEPLOY.map((arg) => (arg === "/data" ? "/" : arg)), "--data / isn't an absolute folder"],
+      [DEPLOY.map((arg) => (arg === "OTHER_SECRET" ? "OTHER-SECRET" : arg)), "--secret OTHER-SECRET isn't an environment variable name"],
+      [DEPLOY.map((arg) => (arg === "api.example.com" ? "https://api.example.com" : arg)), "isn't a hostname"],
+      [[...DEPLOY, "--team", "x"], "unknown flag --team"],
+      [[...DEPLOY, "extra"], "unexpected argument extra"],
+      [[...DEPLOY, "--secret"], "--secret needs a value"],
+    ] as const) {
+      const ran = await run([...args]);
+      expect(ran.code, message).toBe(2);
+      expect(ran.err).toContain(message);
+      expect(ran.err).toContain("usage: pt-cloud deploy");
+      expect(ran.out).toBe("");
+      expect(ran.keys).toEqual([]);
+    }
+  });
+
+  it("exits 1 with the SDK's message when CoreWeave refuses", async () => {
+    const client = new StubClient();
+    client.createAnswer = new Error("quota exceeded");
+    const ran = await run(DEPLOY, client);
+    expect(ran).toMatchObject({ code: 1, out: "", err: "pt-cloud: quota exceeded\n" });
+  });
+});
+
+describe("find", () => {
+  it("prints the running sandbox's id and URL as JSON", async () => {
+    const client = new StubClient();
+    client.sandboxes = [
+      { sandboxId: "sandbox-9", status: "running", tags: ["example-service"], serviceEndpoints: [endpoint(8443, "https://found.test")] },
+    ];
+    const ran = await run(["find", "--tag", "example-service"], client);
+    expect(ran).toMatchObject({ code: 0, err: "" });
+    expect(JSON.parse(ran.out)).toEqual({ sandbox_id: "sandbox-9", url: "https://found.test" });
+  });
+
+  it("exits 3, printing nothing on stdout, when none runs", async () => {
+    const ran = await run(["find", "--tag", "example-service"]);
+    expect(ran).toMatchObject({ code: NONE_RUNNING, out: "", err: "pt-cloud: no sandbox tagged example-service is running\n" });
+    expect(NONE_RUNNING).toBe(3);
+  });
+
+  it("needs a tag", async () => {
+    expect(await run(["find"])).toMatchObject({ code: 2, keys: [] });
+    expect(await run(["find", "--tag", "has space"])).toMatchObject({ code: 2, keys: [] });
+  });
+});
+
+describe("usage", () => {
+  it("help prints the usage; anything else is a usage error", async () => {
+    expect(await run(["--help"])).toMatchObject({ code: 0 });
+    expect((await run(["--help"])).out).toContain("pt-cloud find --tag TAG");
+    expect(await run([])).toMatchObject({ code: 2 });
+    expect(await run(["snapshot"])).toMatchObject({ code: 2 });
+  });
+});

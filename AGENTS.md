@@ -16,6 +16,7 @@ tsc -b
 tsc --project tests/browser/tsconfig.json
 eslint . --max-warnings=0 --ignore-pattern '.agents/**'
 vite build
+(cd tools/pt-cloud && npx vitest run && npx tsc --noEmit && npm run --silent build)   # pt-cloud, its own workspace package
 bash scripts/privacy-scan.test.sh
 bash scripts/privacy-scan.sh
 node scripts/check-browser.js   # the browser checks in the installed Google Chrome

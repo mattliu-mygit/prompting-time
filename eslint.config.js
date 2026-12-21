@@ -4,7 +4,7 @@ import tseslint from "typescript-eslint";
 
 export default [
   {
-    ignores: ["dist", "node_modules", "target", "src-tauri/target"]
+    ignores: ["dist", "node_modules", "target", "src-tauri/target", "tools/pt-cloud/dist"]
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
@@ -19,6 +19,12 @@ export default [
     languageOptions: {
       sourceType: "script",
       globals: globals.browser
+    }
+  },
+  {
+    files: ["tools/pt-cloud/**/*.ts"],
+    languageOptions: {
+      globals: globals.node
     }
   },
   {

@@ -1,3 +1,8 @@
+# The app at the root, and pt-cloud, the tool that starts and finds the cloud instance's sandbox.
+packages:
+  - "."
+  - "tools/pt-cloud"
+
 # solid-ditto is first-party (github.com/mattliu-mygit/solid-ditto); its exact reviewed
 # version may skip the release-age wait. Drop the entry once that version is a week old
 # (0.7.1 was published 2026-12-18, so on or after 2026-12-25).
@@ -9,3 +14,9 @@ minimumReleaseAgeExclude:
 overrides:
   "@solidjs/compiler": 2.0.1
   "@solidjs/signals": 2.0.1
+
+# pt-cloud's esbuild finds its platform binary without its install script, and protobufjs's
+# only checks its own CLI's version, so neither runs one.
+allowBuilds:
+  esbuild: false
+  protobufjs: false
