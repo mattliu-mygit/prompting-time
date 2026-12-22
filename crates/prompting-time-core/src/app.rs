@@ -274,6 +274,10 @@ pub struct PromptingTime {
     /// The cloud instance's repos and their dependency stores, which its tasks on a repo start
     /// from; None when eevee's config can't be read.
     cloud_repos: Option<Repos>,
+    /// Waited at twice by a setter between its checks and its write, so a test can try to begin
+    /// a move there.
+    #[cfg(test)]
+    setting_checked: Option<Arc<tokio::sync::Barrier>>,
 }
 
 impl PromptingTime {
@@ -301,6 +305,8 @@ impl PromptingTime {
             failed_logins: std::sync::Mutex::default(),
             in_the_cloud: false,
             cloud_repos: None,
+            #[cfg(test)]
+            setting_checked: None,
         })
     }
 
@@ -865,8 +871,14 @@ impl PromptingTime {
         preference: ThinkingPreference,
     ) -> Result<(), AppError> {
         self.require_managed_conversation(conversation_id).await?;
+        let _submission = self.submissions.lock().await;
         self.require_staying(conversation_id).await?;
         preference.validate()?;
+        #[cfg(test)]
+        if let Some(checked) = &self.setting_checked {
+            checked.wait().await;
+            checked.wait().await;
+        }
         self.store
             .set_thinking_preference(conversation_id, &preference)
             .await?;
@@ -879,8 +891,14 @@ impl PromptingTime {
         preference: ContextBudget,
     ) -> Result<(), AppError> {
         self.require_managed_conversation(conversation_id).await?;
+        let _submission = self.submissions.lock().await;
         self.require_staying(conversation_id).await?;
         preference.validate()?;
+        #[cfg(test)]
+        if let Some(checked) = &self.setting_checked {
+            checked.wait().await;
+            checked.wait().await;
+        }
         self.store
             .set_context_budget(conversation_id, &preference)
             .await?;
@@ -2012,6 +2030,65 @@ mod tests {
             ConversationRequest::projectless("Scratch").routing_profile,
             RoutingProfile::BestFit
         );
+    }
+
+    #[tokio::test]
+    async fn no_move_begins_between_a_settings_check_and_its_write() {
+        let temporary = tempdir().unwrap();
+        let mut app = PromptingTime::new(
+            Store::open_in_memory().await.unwrap(),
+            Router::default(),
+            WorkspaceManager::new(temporary.path()),
+            vec![],
+            MAX_CONCURRENT_ROOT_RUNS,
+        )
+        .unwrap();
+        let checked = Arc::new(Barrier::new(2));
+        app.setting_checked = Some(checked.clone());
+        let conversation = app
+            .create_conversation(ConversationRequest::projectless("settings"))
+            .await
+            .unwrap();
+        // Where a move would begin: the setter has checked the chat stays, and hasn't written.
+        let begin_move = || async {
+            checked.wait().await;
+            assert!(
+                app.submissions.try_lock().is_err(),
+                "a move could begin between the check and the write"
+            );
+            checked.wait().await;
+        };
+        let (set, ()) = tokio::join!(
+            app.set_thinking_preference(conversation.id, ThinkingPreference::Auto),
+            begin_move()
+        );
+        set.unwrap();
+        let budget = ContextBudget::Tokens { tokens: 500_000 };
+        let (set, ()) = tokio::join!(
+            app.set_context_budget(conversation.id, budget),
+            begin_move()
+        );
+        set.unwrap();
+        app.setting_checked = None;
+        app.begin_move(
+            &uuid::Uuid::new_v4().to_string(),
+            conversation.id,
+            Place::Cloud,
+        )
+        .await
+        .unwrap();
+        for refused in [
+            app.set_thinking_preference(conversation.id, ThinkingPreference::Auto)
+                .await,
+            app.set_context_budget(conversation.id, budget).await,
+        ] {
+            assert!(matches!(
+                refused,
+                Err(AppError::Store(StoreError::MoveRefused(
+                    MoveRefusal::Moving(Place::Cloud)
+                )))
+            ));
+        }
     }
 
     #[tokio::test]
