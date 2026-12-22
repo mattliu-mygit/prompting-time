@@ -496,6 +496,8 @@ async fn the_socket_closes_before_the_instance_is_replaced() {
         every: Duration::from_secs(3600),
         turns_wait: WAIT,
         slack: Some(Arc::clone(&bot.slack)),
+        data: bot.path("data"),
+        restored_from: None,
     };
     let replaced = upkeep.replace(&bot.host, "example/server:2").await.unwrap();
     assert_eq!(replaced.successor.sandbox_id, "successor-1");

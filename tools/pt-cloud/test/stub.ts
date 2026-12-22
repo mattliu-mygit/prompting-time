@@ -1,7 +1,7 @@
 // A stand-in for the SDK's client, answering `create`, `listAll` and `fromId` with sandbox handles
-// shaped like the SDK's as far as `cloud.ts` reads them. No test calls CoreWeave.
+// shaped like the SDK's as far as `cloud.ts` reads them, and `deleteSnapshot`. No test calls CoreWeave.
 
-import type { GetSandboxResult, Sandbox, SandboxListOptions, SandboxRunOptions } from "@coreweave/cwsandbox";
+import type { DeleteSnapshotOptions, GetSandboxResult, Sandbox, SandboxListOptions, SandboxRunOptions } from "@coreweave/cwsandbox";
 
 import type { Client } from "../src/cloud.js";
 
@@ -28,10 +28,13 @@ export class StubClient implements Client {
   readonly snapshotted: string[] = [];
   readonly executed: { sandboxId: string; command: readonly string[] }[] = [];
   readonly deleted: string[] = [];
+  readonly deletedSnapshots: { snapshotId: string; options?: DeleteSnapshotOptions }[] = [];
   /** What `create` answers, or the error it throws. */
   createAnswer: Handle | Error = { sandboxId: "sandbox-1" };
   /** What `listAll` answers, and the sandboxes `fromId` adopts. */
   sandboxes: Handle[] = [];
+  /** The error `deleteSnapshot` throws, if any. */
+  deleteSnapshotError: Error | undefined;
 
   async create(options?: SandboxRunOptions): Promise<Sandbox> {
     this.created.push(options ?? {});
@@ -49,6 +52,11 @@ export class StubClient implements Client {
     const found = this.sandboxes.find((sandbox) => sandbox.sandboxId === sandboxId);
     if (found === undefined) throw new Error(`sandbox ${sandboxId} not found`);
     return this.handle({ tags: [], ...found });
+  }
+
+  async deleteSnapshot(snapshotId: string, options?: DeleteSnapshotOptions): Promise<void> {
+    this.deletedSnapshots.push({ snapshotId, options });
+    if (this.deleteSnapshotError !== undefined) throw this.deleteSnapshotError;
   }
 
   private handle(fields: Handle): Sandbox {

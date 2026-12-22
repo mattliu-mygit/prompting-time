@@ -28,7 +28,8 @@ const USAGE: &str = "usage: prompting-time-server serve --data <dir> --listen <a
 serve: serves Prompting Time's commands over a WebSocket at /ws, and /health.
 PT_BEARER_TOKEN, from the environment, is the token clients must send, at least 32 characters.
 In a CoreWeave sandbox started as deploy/Dockerfile sets it up (CW_SANDBOX_ID, PT_CLOUD and
-PT_SANDBOX_ARGS set), it also snapshots <dir> every hour and replaces itself on day 28.
+PT_SANDBOX_ARGS set), it also snapshots <dir> every hour and replaces itself on day 28. It keeps
+the newest 48 snapshots it made and each day's newest for 30 days, and deletes the rest.
 With SLACK_APP_TOKEN, SLACK_BOT_TOKEN and SLACK_USER_TOKEN set, it runs the Slack bot that
 deploy/slack-manifest.yaml describes; SLACK_API_URL replaces Slack's Web API address. Its
 `sign in to <claude|codex|devin|github>` saves the login as a personal Forge secret with
@@ -227,8 +228,9 @@ async fn request(image: Option<String>) -> ExitCode {
 /// The upkeep when this server runs in a CoreWeave sandbox as deploy/Dockerfile sets it up:
 /// `CW_SANDBOX_ID` (CoreWeave's), `PT_CLOUD` naming `pt-cloud.mjs`, and `PT_SANDBOX_ARGS` naming
 /// the file of `pt-cloud replace`'s options besides `--from` and `--image`, whitespace-separated
-/// with `#` comment lines. `PT_FORGE_KEY` is the Forge key it uses, and `PT_IMAGE` the image a
-/// day-28 successor runs. None elsewhere, such as on a Mac.
+/// with `#` comment lines. `PT_FORGE_KEY` is the Forge key it uses, `PT_IMAGE` the image a day-28
+/// successor runs, and `RESTORED_FROM_SNAPSHOT`, which `pt-cloud replace` sets, the snapshot this
+/// one was restored from. None elsewhere, such as on a Mac.
 fn upkeep(data: &Path) -> Result<Option<Upkeep>, String> {
     let set = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
     let (Some(sandbox_id), Some(pt_cloud), Some(arguments)) = (
@@ -257,6 +259,8 @@ fn upkeep(data: &Path) -> Result<Option<Upkeep>, String> {
         every: UPKEEP_EVERY,
         turns_wait: TURNS_WAIT,
         slack: None,
+        data: data.to_owned(),
+        restored_from: set("RESTORED_FROM_SNAPSHOT"),
     }))
 }
 

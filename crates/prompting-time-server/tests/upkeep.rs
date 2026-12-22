@@ -21,7 +21,8 @@ use prompting_time_api::{
 };
 use prompting_time_core::plugins::PluginProcess;
 use prompting_time_server::upkeep::{
-    REPLACE_AFTER, Successor, Upkeep, listen_for_upgrades, request_upgrade, sandbox_started,
+    Made, REPLACE_AFTER, Successor, Upkeep, Why, listen_for_upgrades, recorded_snapshots,
+    request_upgrade, sandbox_started,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -63,11 +64,12 @@ result()";
 /// `pt-cloud` with the folder it works in as its first argument. Each call appends
 /// `{"args", "key"}` to `calls`. With a `gate` file, `snapshot` writes `running`, waits for `go`,
 /// and records in `seen` the log's size as it started and the conversations the database held as it
-/// finished. `replace` fails as long as `failures` holds a number above the replacements so far, and
-/// otherwise copies `data` to `snapshot-<n>`, as the snapshot the successor restores, and reports
-/// the successor in its `--successor-file`; with a `hang` file it reports it, writes its `pid`, and
-/// waits to be killed; with a `usage` file it fails as `pt-cloud` refuses its options, printing its
-/// usage after the reason. `delete` answers as `pt-cloud` does.
+/// finished. `replace` reports its snapshot, `replacement-<n>`, in its `--snapshot-file`, then fails
+/// as long as `failures` holds a number above the replacements so far, and otherwise copies `data`
+/// to `snapshot-<n>`, as the snapshot the successor restores, and reports the successor in its
+/// `--successor-file`; with a `hang` file it reports it, writes its `pid`, and waits to be killed;
+/// with a `usage` file it fails as `pt-cloud` refuses its options, printing its usage after the
+/// reason. `delete` and `snapshot-delete` answer as `pt-cloud` does.
 const STAND_IN: &str = r#"#!/usr/bin/env python3
 import json, os, shutil, sqlite3, sys, time
 folder, args = sys.argv[1], sys.argv[2:]
@@ -92,6 +94,7 @@ elif args[0] == "replace":
     if os.path.exists(path("usage")):
         sys.stderr.write("pt-cloud: --image needs a value\nusage: pt-cloud deploy --image REF\n       pt-cloud delete --sandbox ID\n")
         sys.exit(2)
+    open(args[args.index("--snapshot-file") + 1], "w").write(f"replacement-{count}\n")
     if os.path.exists(path("hang")):
         open(report, "w").write(f"successor-{count}\n")
         open(path("pid"), "w").write(str(os.getpid()))
@@ -104,8 +107,21 @@ elif args[0] == "replace":
     shutil.copytree(path("data"), path(f"snapshot-{count}"))
     open(report, "w").write(f"successor-{count}\n")
     print(json.dumps({"sandbox_id": f"successor-{count}", "url": "https://successor.test"}))
-elif args[0] == "delete":
+elif args[0] in ("delete", "snapshot-delete"):
     print(json.dumps({"deleted": args[2]}))
+"#;
+
+/// `pt-cloud snapshot-delete` alone, with the folder it works in as its first argument: it adds
+/// each snapshot it's asked to delete to `deletes`, and fails for those `refuse` names; else it
+/// answers as `pt-cloud` does, which deletes a snapshot CoreWeave says is gone already.
+const DELETE_STAND_IN: &str = r#"#!/bin/sh
+[ "$2 $3" = "snapshot-delete --snapshot" ] || exit 2
+echo "$4" >> "$1/deletes"
+if grep -qxF "$4" "$1/refuse" 2>/dev/null; then
+  echo "pt-cloud: CoreWeave is unavailable" >&2
+  exit 1
+fi
+printf '{"deleted":"%s"}\n' "$4"
 "#;
 
 struct Instance {
@@ -150,10 +166,13 @@ impl Instance {
             every,
             turns_wait: WAIT,
             slack: None,
+            data: self.path("data"),
+            restored_from: None,
         }
     }
 
-    /// Each call, without `replace`'s `--successor-file`, which names a temporary file.
+    /// Each call, without `replace`'s `--snapshot-file` and `--successor-file`, which name
+    /// temporary files.
     fn calls(&self) -> Vec<Value> {
         fs::read_to_string(self.path("calls"))
             .unwrap_or_default()
@@ -161,8 +180,10 @@ impl Instance {
             .map(|line| {
                 let mut call: Value = serde_json::from_str(line).unwrap();
                 let args = call["args"].as_array_mut().unwrap();
-                if let Some(at) = args.iter().position(|arg| arg == "--successor-file") {
-                    args.drain(at..at + 2);
+                for flag in ["--snapshot-file", "--successor-file"] {
+                    if let Some(at) = args.iter().position(|arg| arg == flag) {
+                        args.drain(at..at + 2);
+                    }
                 }
                 call
             })
@@ -1008,4 +1029,238 @@ async fn a_failed_pt_cloud_is_reported_by_its_reason_not_the_usage_after_it() {
         Err("pt-cloud replace failed: --image needs a value".to_owned())
     );
     instance.host.shutdown().await;
+}
+
+const HOUR: u64 = 60 * 60;
+const DAY: u64 = 24 * HOUR;
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// `count` hourly snapshots, `old-0` taken at `newest` and each next an hour before, oldest first,
+/// as the record keeps them.
+fn hourly(count: u64, newest: u64) -> Vec<Made> {
+    (0..count)
+        .rev()
+        .map(|hour| Made {
+            id: format!("old-{hour}"),
+            taken: newest - hour * HOUR,
+            why: Why::Hourly,
+        })
+        .collect()
+}
+
+fn record(data: &Path, snapshots: &[Made]) {
+    fs::create_dir_all(data).unwrap();
+    fs::write(
+        data.join("snapshots.json"),
+        serde_json::to_vec(snapshots).unwrap(),
+    )
+    .unwrap();
+}
+
+fn ids(snapshots: &[Made]) -> Vec<&str> {
+    snapshots.iter().map(|made| made.id.as_str()).collect()
+}
+
+/// An upkeep that only prunes, through `DELETE_STAND_IN`, the record `snapshots` in `folder/data`.
+fn pruner(folder: &Path, snapshots: &[Made], restored_from: Option<&str>) -> Upkeep {
+    executable(&folder.join("pt-cloud"), DELETE_STAND_IN);
+    record(&folder.join("data"), snapshots);
+    Upkeep {
+        program: folder.join("pt-cloud").into(),
+        args: vec![folder.into()],
+        forge_key: None,
+        sandbox_id: "sandbox-old".to_owned(),
+        image: None,
+        sandbox: Vec::new(),
+        replace_at: SystemTime::now() + Duration::from_secs(3600),
+        every: Duration::from_secs(3600),
+        turns_wait: WAIT,
+        slack: None,
+        data: folder.join("data"),
+        restored_from: restored_from.map(str::to_owned),
+    }
+}
+
+fn deletes(folder: &Path) -> Vec<String> {
+    fs::read_to_string(folder.join("deletes"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_prune_never_deletes_the_newest_or_the_snapshot_the_instance_was_restored_from() {
+    let folder = tempfile::tempdir().unwrap();
+    // Older than any day kept, so only the newest 48 keep any of them.
+    let old = hourly(50, unix_now() - 40 * DAY);
+    let upkeep = pruner(folder.path(), &old, Some("old-49"));
+
+    upkeep.prune().await;
+
+    assert_eq!(deletes(folder.path()), ["old-48"]);
+    let left = recorded_snapshots(&upkeep.data).unwrap();
+    assert_eq!(left.len(), 49);
+    assert_eq!(left[0].id, "old-49", "the snapshot it was restored from");
+    assert_eq!(left[48].id, "old-0", "the newest");
+
+    // With one snapshot left, even one past every day kept stays.
+    let folder = tempfile::tempdir().unwrap();
+    let upkeep = pruner(folder.path(), &hourly(1, unix_now() - 40 * DAY), None);
+    upkeep.prune().await;
+    assert!(deletes(folder.path()).is_empty());
+    assert_eq!(ids(&recorded_snapshots(&upkeep.data).unwrap()), ["old-0"]);
+}
+
+#[tokio::test]
+async fn a_failed_delete_stays_recorded_and_the_next_prune_tries_it_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let upkeep = pruner(folder.path(), &hourly(51, unix_now() - 40 * DAY), None);
+    fs::write(folder.path().join("refuse"), "old-50\n").unwrap();
+
+    upkeep.prune().await;
+
+    // A failure doesn't stop the deletes after it.
+    assert_eq!(deletes(folder.path()), ["old-50", "old-49", "old-48"]);
+    let left = recorded_snapshots(&upkeep.data).unwrap();
+    assert_eq!(ids(&left[..2]), ["old-50", "old-47"]);
+    assert_eq!(left.len(), 49);
+
+    fs::remove_file(folder.path().join("refuse")).unwrap();
+    upkeep.prune().await;
+    assert_eq!(
+        deletes(folder.path()),
+        ["old-50", "old-49", "old-48", "old-50"]
+    );
+    assert_eq!(recorded_snapshots(&upkeep.data).unwrap().len(), 48);
+}
+
+#[tokio::test]
+async fn a_snapshot_coreweave_says_is_gone_is_dropped_from_the_record() {
+    let folder = tempfile::tempdir().unwrap();
+    let upkeep = pruner(folder.path(), &hourly(49, unix_now() - 40 * DAY), None);
+    // Deleted by hand meanwhile: `pt-cloud snapshot-delete` succeeds for it, as the SDK's
+    // `missingOk` does.
+    upkeep.prune().await;
+    assert_eq!(deletes(folder.path()), ["old-48"]);
+    assert!(
+        !ids(&recorded_snapshots(&upkeep.data).unwrap()).contains(&"old-48"),
+        "the gone snapshot stays recorded"
+    );
+}
+
+#[tokio::test]
+async fn a_record_it_cant_read_deletes_nothing_and_fails_no_snapshot() {
+    let instance = Instance::start().await;
+    let file = instance.path("data/snapshots.json");
+    fs::write(&file, "not a record").unwrap();
+    let upkeep = instance.upkeep(SystemTime::now() + Duration::from_secs(3600), WAIT);
+
+    assert_eq!(upkeep.snapshot(&instance.host).await.unwrap(), "snapshot-1");
+    upkeep.prune().await;
+
+    assert_eq!(fs::read_to_string(&file).unwrap(), "not a record");
+    assert_eq!(instance.calls().len(), 1, "{:?}", instance.calls());
+    instance.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_failed_replacement_records_its_snapshot_and_the_snapshot_after_it_prunes() {
+    let instance = Instance::start().await;
+    fs::write(instance.path("failures"), "1").unwrap();
+    record(&instance.path("data"), &hourly(50, unix_now() - 40 * DAY));
+    let upkeep = instance.upkeep(UNIX_EPOCH, Duration::from_secs(2));
+    let (_upgrades, received) = mpsc::channel(1);
+
+    let replaced = tokio::time::timeout(WAIT, upkeep.run(&instance.host, received))
+        .await
+        .unwrap();
+
+    assert_eq!(replaced.successor.sandbox_id, "successor-2");
+    let calls: Vec<Value> = instance
+        .calls()
+        .into_iter()
+        .map(|call| call["args"].clone())
+        .collect();
+    let delete = |id: &str| json!(["snapshot-delete", "--snapshot", id]);
+    assert_eq!(
+        calls,
+        [
+            replace_args("example/server:1"),
+            json!(["snapshot", "--sandbox", "sandbox-old"]),
+            delete("old-49"),
+            delete("old-48"),
+            delete("old-47"),
+            delete("old-46"),
+            replace_args("example/server:1")
+        ]
+    );
+    // The failed replacement's snapshot is recorded, and kept as one of the newest; the successful
+    // one's is the successor's to record.
+    let left = recorded_snapshots(&instance.path("data")).unwrap();
+    assert_eq!(left.len(), 48);
+    let made = |id: &str| left.iter().find(|made| made.id == id).map(|made| made.why);
+    assert_eq!(made("replacement-1"), Some(Why::Replacement));
+    assert_eq!(made("snapshot-1"), Some(Why::Hourly));
+    assert_eq!(made("replacement-2"), None);
+    drop(replaced);
+    instance.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_record_survives_a_replacement_and_the_successor_adds_the_snapshot_it_came_from() {
+    let instance = Instance::start().await;
+    let before = hourly(3, unix_now() - HOUR);
+    record(&instance.path("data"), &before);
+    let upkeep = instance.upkeep(SystemTime::now() + Duration::from_secs(3600), WAIT);
+    let replaced = upkeep
+        .replace(&instance.host, "example/server:2")
+        .await
+        .unwrap();
+    drop(replaced);
+    instance.host.shutdown().await;
+
+    // The successor runs on what the stand-in's snapshot restored, which `pt-cloud replace` named.
+    let data = instance.path("snapshot-1");
+    let host = Arc::new(host(&data, instance.folder.path(), 5).await);
+    let mut successor = instance.upkeep(SystemTime::now() + Duration::from_secs(3600), WAIT);
+    successor.sandbox_id = "sandbox-new".to_owned();
+    successor.data = data.clone();
+    successor.restored_from = Some("replacement-1".to_owned());
+    successor.every = Duration::from_millis(100);
+    let running = tokio::spawn({
+        let host = Arc::clone(&host);
+        async move { successor.run(&host, mpsc::channel(1).1).await }
+    });
+    let recorded = tokio::time::timeout(WAIT, async {
+        loop {
+            let recorded = recorded_snapshots(&data).unwrap();
+            if recorded.len() >= 5 {
+                return recorded;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the successor never snapshotted");
+    running.abort();
+
+    assert_eq!(recorded[..3], before);
+    assert_eq!(
+        recorded[3..5]
+            .iter()
+            .map(|made| (made.id.as_str(), made.why))
+            .collect::<Vec<_>>(),
+        [
+            ("replacement-1", Why::Replacement),
+            ("snapshot-1", Why::Hourly)
+        ]
+    );
+    host.shutdown().await;
 }

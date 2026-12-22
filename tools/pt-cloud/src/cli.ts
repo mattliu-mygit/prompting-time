@@ -4,7 +4,7 @@
 import { writeFileSync } from "node:fs";
 import type { Writable } from "node:stream";
 
-import { type Client, type DeployOptions, type HealthWait, deploy, find, remove, replace, snapshot } from "./cloud.js";
+import { type Client, type DeployOptions, type HealthWait, deploy, find, remove, removeSnapshot, replace, snapshot } from "./cloud.js";
 import { type Run, forgeKey } from "./key.js";
 
 export interface Io {
@@ -27,8 +27,9 @@ const USAGE = `usage: pt-cloud deploy --image REF --tag TAG --port PORT --data D
        pt-cloud find --tag TAG
        pt-cloud snapshot --sandbox ID
        pt-cloud replace --from ID --image REF --tag TAG --port PORT --data DIR [--secret NAME]... [--egress HOST]...
-                        [--successor-file PATH]
+                        [--snapshot-file PATH] [--successor-file PATH]
        pt-cloud delete --sandbox ID
+       pt-cloud snapshot-delete --snapshot ID
 `;
 
 class Usage extends Error {}
@@ -59,17 +60,26 @@ export async function cli(args: string[], io: Io, deps: Deps): Promise<number> {
         return 0;
       }
       case "replace": {
-        const parsed = flags(rest, ["from", "image", "tag", "port", "data"], ["secret", "egress"], ["successor-file"]);
-        const file = parsed.single["successor-file"];
-        // Written at once, so it's there even when this process is killed before `replace` ends.
-        const created = (id: string) => file !== undefined && writeFileSync(file, `${id}\n`);
-        answer(io, await replace(client(), parsed.single.from!, deployOptions(parsed), deps.health, created));
+        const parsed = flags(rest, ["from", "image", "tag", "port", "data"], ["secret", "egress"], ["snapshot-file", "successor-file"]);
+        // Each written at once, so it's there even when this process is killed before `replace` ends.
+        const report = (flag: string) => (id: string) => {
+          const file = parsed.single[flag];
+          if (file !== undefined) writeFileSync(file, `${id}\n`);
+        };
+        const reports = { snapshot: report("snapshot-file"), successor: report("successor-file") };
+        answer(io, await replace(client(), parsed.single.from!, deployOptions(parsed), deps.health, reports));
         return 0;
       }
       case "delete": {
         const sandbox = flags(rest, ["sandbox"], []).single.sandbox!;
         await remove(client(), sandbox);
         answer(io, { deleted: sandbox });
+        return 0;
+      }
+      case "snapshot-delete": {
+        const id = flags(rest, ["snapshot"], []).single.snapshot!;
+        await removeSnapshot(client(), id);
+        answer(io, { deleted: id });
         return 0;
       }
       case "help":
