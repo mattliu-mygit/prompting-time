@@ -631,8 +631,8 @@ pub enum Notice {
 /// Checks each saved login against what's known of its life without the login itself, which only
 /// Forge holds, and against `failing`, the logins whose status command failed (`status_failures`):
 /// a login past its known end, or failing, fails, and its agent's new turns are refused until
-/// Matt signs in again. Answers what Matt hasn't been told yet, each with when its login was saved;
-/// `told` records it once he has.
+/// Matt signs in again. Answers what Matt hasn't been told yet, each with its login's count of
+/// saves (`SavedLogin::saves`); `told` records it once he has.
 pub async fn check(
     core: &PromptingTime,
     now: SystemTime,
@@ -650,8 +650,8 @@ pub async fn check(
             continue;
         };
         // A check of an earlier login says nothing of one saved since.
-        let stopped = (failing.iter())
-            .any(|failed| failed.cli == login.cli && failed.saved_at == login.saved_at);
+        let stopped =
+            (failing.iter()).any(|failed| failed.cli == login.cli && failed.saves == login.saves);
         let left = cli.lifetime().map(|lifetime| {
             // A saved date past what `SystemTime` holds counts as ended, which asks Matt to sign
             // in again and so records a sane one.
@@ -677,7 +677,7 @@ pub async fn check(
             }
             _ => None,
         };
-        notices.extend(notice.map(|notice| (notice, login.saved_at)));
+        notices.extend(notice.map(|notice| (notice, login.saves)));
     }
     Ok(notices)
 }
@@ -770,15 +770,15 @@ pub fn status_failures(
     Ok(failing)
 }
 
-/// Records that Matt was told `notice` about the login saved at `saved_at`, so the check doesn't
-/// tell him again; a login saved since is left as it is.
-pub async fn told(core: &PromptingTime, notice: &Notice, saved_at: i64) -> Result<(), String> {
+/// Records that Matt was told `notice` about the login of `saves` saves, so the check doesn't tell
+/// him again; a login saved since is left as it is.
+pub async fn told(core: &PromptingTime, notice: &Notice, saves: i64) -> Result<(), String> {
     let (cli, ended) = match notice {
         Notice::Ending { cli, .. } => (cli, false),
         Notice::Ended { cli } | Notice::Failed { cli } => (cli, true),
     };
     core.store()
-        .set_login_told(cli.name(), saved_at, true, ended)
+        .set_login_told(cli.name(), saves, true, ended)
         .await
         .map_err(|error| format!("can't record what Matt was told: {error}"))
 }
