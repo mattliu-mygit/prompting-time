@@ -126,7 +126,30 @@ pub enum Request {
 }
 
 impl Request {
-    /// Whether the request changes a conversation, which `Host::hold_writes` holds.
+    /// Whether the request changes the data folder, which `Host::hold_writes` holds: a
+    /// conversation, a plugin's install or start, execution settings, or the backup export.
+    fn changes_data(&self) -> bool {
+        self.changes_conversations()
+            || matches!(
+                self,
+                Request::InstallPlugin(_)
+                    | Request::StartPlugin(_)
+                    | Request::SaveExecutionSettings(_)
+                    | Request::SetExecutionProviderKey(_)
+                    | Request::ExportBackup(_)
+            )
+    }
+
+    /// Whether the request runs a plugin's action, which can write the plugin's state. Actions
+    /// aren't held, since one may run for hours; a replacement refuses them once it holds writes.
+    fn runs_plugin_action(&self) -> bool {
+        matches!(
+            self,
+            Request::PluginRequest(_) | Request::SavePluginSettings(_)
+        )
+    }
+
+    /// Whether the request changes a conversation.
     fn changes_conversations(&self) -> bool {
         matches!(
             self,

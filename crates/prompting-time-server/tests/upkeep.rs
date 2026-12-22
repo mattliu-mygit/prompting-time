@@ -12,10 +12,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use prompting_time_api::{
     ApprovalListKind, ApprovalPage, ApprovalResponse, ArchiveConversationRequest,
-    ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest, Host,
-    HostOptions, InstallPluginRequest, InterruptRunRequest, LoadApprovalsRequest,
-    LoadConversationRequest, LoadTimelineRequest, MessageRole, PluginSource, ProviderId, Request,
-    RespondToApprovalRequest, RollupStatus, RoutingProfile, SubmitMessageRequest, TimelinePage,
+    ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest,
+    ExportBackupRequest, Host, HostOptions, InstallPluginRequest, InterruptRunRequest,
+    LoadApprovalsRequest, LoadConversationRequest, LoadTimelineRequest, MessageRole,
+    PluginActionRequest, PluginNameRequest, PluginSource, ProviderId, Request,
+    RespondToApprovalRequest, RollupStatus, RoutingProfile, SaveExecutionSettingsRequest,
+    SavePluginSettingsRequest, SetExecutionProviderKeyRequest, SubmitMessageRequest, TimelinePage,
 };
 use prompting_time_core::plugins::PluginProcess;
 use prompting_time_server::upkeep::{
@@ -393,9 +395,9 @@ async fn a_failed_replacement_keeps_the_instance_snapshots_it_and_tries_again_ne
     instance.host.shutdown().await;
 }
 
-#[tokio::test]
-async fn a_replacement_stops_the_plugins_and_a_failed_one_starts_them_again() {
-    let instance = Instance::start().await;
+/// Installs a plugin from a folder, whose start command adds a line to `starts` and runs on, and
+/// waits until it runs.
+async fn install_plugin(instance: &Instance) {
     let plugin = instance.path("plugin");
     fs::create_dir_all(plugin.join("bin")).unwrap();
     fs::write(
@@ -439,14 +441,20 @@ exec sleep 600
         .handle(install, &|_| {})
         .await
         .unwrap();
+    instance.appears("starts").await;
+    assert!(plugin_runs(&instance.host).await);
+}
+
+#[tokio::test]
+async fn a_replacement_stops_the_plugins_and_a_failed_one_starts_them_again() {
+    let instance = Instance::start().await;
+    install_plugin(&instance).await;
     let starts = || {
         fs::read_to_string(instance.path("starts"))
             .unwrap_or_default()
             .lines()
             .count()
     };
-    instance.appears("starts").await;
-    assert!(plugin_runs(&instance.host).await);
 
     fs::write(instance.path("failures"), "1").unwrap();
     let upkeep = instance.upkeep(UNIX_EPOCH, Duration::from_secs(2));
@@ -826,3 +834,82 @@ async fn a_replacement_waiting_for_turns_takes_an_approval_but_refuses_a_new_mes
     drop(replaced);
     instance.host.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_plugin_started_during_the_turn_wait_stops_and_held_writes_refuse_plugin_changes() {
+    let instance = Instance::with_turns(Some(TURNS), 5).await;
+    fs::write(instance.path("cli/finish-on-file"), "").unwrap();
+    install_plugin(&instance).await;
+    let plugin = || PluginNameRequest {
+        plugin: "fixture-agent".to_owned(),
+    };
+    handle(&instance.host, Request::StopPlugin(plugin())).await;
+    submitted(
+        &instance.host,
+        "Hello?",
+        "019b0000-0000-7000-8000-000000000001",
+    )
+    .await;
+    instance.appears("cli/turn-started").await;
+    let upkeep = instance.upkeep(UNIX_EPOCH, WAIT);
+    let replacing = tokio::spawn({
+        let host = Arc::clone(&instance.host);
+        async move { upkeep.replace(&host, "example/server:2").await }
+    });
+    writes_refused(&instance.host, true).await;
+
+    // While it waits for turns, a plugin still starts, and lands before the snapshot.
+    handle(&instance.host, Request::StartPlugin(plugin())).await;
+    assert!(plugin_runs(&instance.host).await);
+    fs::write(instance.path("cli/finish-turn"), "").unwrap();
+    let replaced = tokio::time::timeout(WAIT, replacing)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(
+        !plugin_runs(&instance.host).await,
+        "the plugin runs beside the successor's copy"
+    );
+
+    // Once writes are held, whatever would change the data folder after the snapshot is refused.
+    let changes = [
+        Request::StartPlugin(plugin()),
+        Request::InstallPlugin(InstallPluginRequest {
+            source: PluginSource::Folder {
+                path: instance.path("plugin").display().to_string(),
+            },
+        }),
+        Request::SavePluginSettings(SavePluginSettingsRequest {
+            plugin: "fixture-agent".to_owned(),
+            values: "{}".to_owned(),
+        }),
+        Request::PluginRequest(PluginActionRequest {
+            plugin: "fixture-agent".to_owned(),
+            action: "status".to_owned(),
+            args: Vec::new(),
+            confirmed_fingerprint: None,
+        }),
+        Request::SaveExecutionSettings(SaveExecutionSettingsRequest {
+            changes: Vec::new(),
+        }),
+        Request::SetExecutionProviderKey(SetExecutionProviderKeyRequest {
+            provider: "coreweave".to_owned(),
+            key: "invented-key".to_owned(),
+        }),
+        Request::ExportBackup(ExportBackupRequest { since: None }),
+    ];
+    for request in changes {
+        let name = format!("{request:?}");
+        let refused = instance.host.handler().handle(request, &|_| {}).await;
+        assert_eq!(
+            refused.map(drop).unwrap_err().code,
+            "cloud-restarting",
+            "{name}"
+        );
+    }
+    assert!(!plugin_runs(&instance.host).await);
+    drop(replaced);
+    instance.host.shutdown().await;
+}
+

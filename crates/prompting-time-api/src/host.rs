@@ -103,8 +103,8 @@ pub enum HostEvent {
     Lagged,
 }
 
-/// What `Host::hold_writes` returns: until it's dropped, the requests that change a conversation
-/// wait, or, from `Host::hold_writes_to_replace`, are refused.
+/// What `Host::hold_writes` returns: until it's dropped, the requests that change the data folder
+/// wait, or, from `Host::hold_writes_to_replace`, are refused with plugin actions.
 pub struct WriteHold {
     /// Dropped before `_changes`, so a request arriving as a failed replacement lets go waits
     /// for the lock rather than being refused.
@@ -207,13 +207,14 @@ impl Host {
         &self.handler
     }
 
-    /// Waits for the requests changing conversations that are running to finish, then holds the
+    /// Waits for the requests changing the data folder that are running to finish, such as a
+    /// conversation's change, a plugin's install or start, or execution settings, then holds the
     /// next ones until the returned hold is dropped. Running turns keep going and keep writing to
-    /// the database, which `WriteHold::checkpoint` allows for. Plugins' requests and execution
-    /// settings aren't held, and plugins keep running: a snapshot can catch a plugin's state file
-    /// halfway through a write unless the plugin writes it whole (a temporary file renamed into
-    /// place), and between two files it writes together. Pause plugins here if a restored plugin
-    /// is ever found with torn state. Replacing the instance stops them first (the server's
+    /// the database, which `WriteHold::checkpoint` allows for. Plugin actions aren't held, and
+    /// plugins keep running: a snapshot can catch a plugin's state file halfway through a write
+    /// unless the plugin writes it whole (a temporary file renamed into place), and between two
+    /// files it writes together. Pause plugins here if a restored plugin is ever found with torn
+    /// state. Replacing the instance stops them once writes are held (the server's
     /// `Upkeep::replace`).
     pub async fn hold_writes(&self) -> WriteHold {
         WriteHold {
@@ -231,7 +232,8 @@ impl Host {
     /// requests that change a conversation, those already waiting included, are answered at once
     /// with "cloud-restarting" rather than wait, so a client hears to try again soon, which reaches
     /// the successor; until the hold, answers to approvals and interrupts still run, since a turn
-    /// waiting on one could otherwise only end interrupted.
+    /// waiting on one could otherwise only end interrupted. From the hold, every request changing
+    /// the data folder and every plugin action is refused too.
     pub async fn hold_writes_to_replace(&self, turns_wait: Duration) -> (WriteHold, usize) {
         let refusing = self.handler.refuse_changes();
         let interrupted = match self.handler.core() {

@@ -38,13 +38,15 @@ pub enum StateError {
 }
 
 /// How far a replacement (`Host::hold_writes_to_replace`) has come, which decides the requests
-/// changing conversations it refuses at once.
+/// it refuses at once.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Replacing {
     No,
-    /// Running and queued turns are ending: only the requests that help them end run.
+    /// Running and queued turns are ending: of the requests changing conversations, only those
+    /// that help them end run.
     SettlingTurns,
-    /// Writes are held for the checkpoint and the successor: every one is refused.
+    /// Writes are held for the checkpoint and the successor: every request changing the data
+    /// folder is refused, and every plugin action.
     Holding,
 }
 
@@ -52,14 +54,15 @@ impl Replacing {
     fn refuses(self, request: &Request) -> bool {
         match self {
             Replacing::No => false,
-            Replacing::SettlingTurns => !request.ends_turns(),
-            Replacing::Holding => true,
+            Replacing::SettlingTurns => request.changes_conversations() && !request.ends_turns(),
+            Replacing::Holding => request.changes_data() || request.runs_plugin_action(),
         }
     }
 }
 
-/// What `Handler::refuse_changes` returns: requests changing conversations are refused until it's
-/// dropped, at first all but those ending turns, and every one after `hold`.
+/// What `Handler::refuse_changes` returns: requests are refused until it's dropped, at first those
+/// changing conversations but those ending turns, and after `hold` those changing the data folder
+/// and plugin actions.
 pub(crate) struct RefusingChanges(watch::Sender<Replacing>);
 
 impl RefusingChanges {
@@ -82,7 +85,7 @@ pub struct Handler {
     /// Where agent work runs; the environment variable at fault when eevee's paths can't be
     /// found, such as HOME when it isn't absolute.
     execution: Result<Execution, &'static str>,
-    /// Read by each request that changes a conversation while it runs; `Host::hold_writes` writes.
+    /// Read by each request that changes the data folder while it runs; `Host::hold_writes` writes.
     changes: Arc<RwLock<()>>,
     /// Set while a replacement waits for turns and holds writes (`Host::hold_writes_to_replace`),
     /// which can last half an hour or more: the requests that would wait for it are refused at once
@@ -145,14 +148,15 @@ impl Handler {
         self.startup_diagnostic.as_ref()
     }
 
-    /// Waits for the requests changing conversations to finish, then holds the next ones until the
-    /// guard is dropped.
+    /// Waits for the requests changing the data folder to finish, then holds the next ones until
+    /// the guard is dropped.
     pub(crate) async fn hold_changes(&self) -> OwnedRwLockWriteGuard<()> {
         Arc::clone(&self.changes).write_owned().await
     }
 
     /// Until the returned guard is dropped, refuses the requests changing conversations, those
-    /// waiting included: all but those ending turns, then every one after `RefusingChanges::hold`.
+    /// waiting included, but those ending turns; after `RefusingChanges::hold`, every request
+    /// changing the data folder and every plugin action (`Replacing::refuses`).
     pub(crate) fn refuse_changes(&self) -> RefusingChanges {
         self.replacing.send_replace(Replacing::SettlingTurns);
         RefusingChanges(self.replacing.clone())
@@ -164,7 +168,7 @@ impl Handler {
         request: Request,
         progress: &(dyn Fn(String) + Sync),
     ) -> Result<Response, CommandError> {
-        let _changing = if request.changes_conversations() {
+        let _changing = if request.changes_data() {
             let mut replacing = self.replacing.subscribe();
             tokio::select! {
                 biased;
@@ -173,6 +177,8 @@ impl Handler {
                 }
                 changing = self.changes.read() => Some(changing),
             }
+        } else if self.replacing.borrow().refuses(&request) {
+            return Err(cloud_restarting());
         } else {
             None
         };

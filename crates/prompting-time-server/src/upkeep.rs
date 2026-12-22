@@ -160,29 +160,22 @@ impl Upkeep {
     /// Lets running and queued turns end within `turns_wait` and interrupts the rest, holds writes,
     /// checkpoints the database, and starts a successor running `image` from a snapshot of the
     /// data folder. Requests that change a conversation are refused meanwhile, but answers to
-    /// approvals and interrupts until writes are held. A failure resumes writes; the turns it
+    /// approvals and interrupts until writes are held, and from then on every request changing
+    /// the data folder and every plugin action. A failure resumes writes; the turns it
     /// interrupted stay interrupted.
     ///
     /// Slack's socket closes first, and reopens after a failure: Slack hands each event to one of
     /// an app's open sockets, so an event this instance took after the snapshot would be lost to
     /// the successor, which catches up on the DM from the snapshot instead. The plugins this
-    /// instance started stop first too, and start again after a failure: the successor starts its
-    /// own from the snapshot, and two copies would run the same rounds at once.
+    /// instance runs stop once writes are held, when none can start, and start again after a
+    /// failure: the successor starts its own from the snapshot, and two copies would run the same
+    /// rounds at once.
     pub async fn replace(&self, host: &Host, image: &str) -> Result<Replaced, String> {
         if let Some(slack) = &self.slack {
             slack.close().await;
         }
         let plugins = host.handler().plugins().ok();
         let mut stopped = Vec::new();
-        if let Some(plugins) = plugins {
-            for plugin in plugins.list().await {
-                if matches!(plugin.process, PluginProcess::Started { .. })
-                    && plugins.stop(&plugin.manifest.name).await.is_ok()
-                {
-                    stopped.push(plugin.manifest.name);
-                }
-            }
-        }
         let replaced = async {
             let (mut hold, interrupted) = host.hold_writes_to_replace(self.turns_wait).await;
             if interrupted > 0 {
@@ -190,6 +183,15 @@ impl Upkeep {
                     "prompting-time-server: interrupted {interrupted} turns still running or queued after {} minutes, so the successor shows them interrupted",
                     self.turns_wait.as_secs() / 60
                 );
+            }
+            if let Some(plugins) = plugins {
+                for plugin in plugins.list().await {
+                    if matches!(plugin.process, PluginProcess::Started { .. })
+                        && plugins.stop(&plugin.manifest.name).await.is_ok()
+                    {
+                        stopped.push(plugin.manifest.name);
+                    }
+                }
             }
             hold.checkpoint().await.map_err(|error| error.message)?;
             let reports = tempfile::tempdir()
