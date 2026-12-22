@@ -1,0 +1,163 @@
+[
+    Ok(
+        TurnStarted {
+            native_turn_id: "turn-1",
+        },
+    ),
+    Ok(
+        NativeChildIdentity {
+            parent_native_thread_id: "thread-1",
+            native_thread_id: "thread-1-child",
+        },
+    ),
+    Ok(
+        ChildAgentActivity {
+            native_item_id: "spawn-1",
+            parent_native_thread_id: "thread-1",
+            child_native_thread_ids: [
+                "thread-1-child",
+            ],
+            child_statuses: [
+                NativeChildStatus {
+                    native_thread_id: "thread-1-child",
+                    status: Running,
+                },
+            ],
+            operation: "spawnAgent",
+            status: "inProgress",
+        },
+    ),
+    Ok(
+        NativeChild {
+            owner: NativeChildTurn {
+                native_thread_id: "thread-1-child",
+                native_turn_id: "turn-thread-1-child",
+            },
+            event: Started,
+        },
+    ),
+    Ok(
+        NativeItemActivity {
+            native_item_id: "child-cmd",
+            native_turn_id: Some(
+                "turn-thread-1-child",
+            ),
+            native_agent_id: Some(
+                "thread-1-child",
+            ),
+            operation: Some(
+                ToolOperation {
+                    title: "Run ls",
+                    status: Running,
+                    input: Some(
+                        "ls",
+                    ),
+                    output: None,
+                    error: None,
+                    context: Some(
+                        "/invented/work",
+                    ),
+                    duration_ms: None,
+                    exit_code: None,
+                    truncated: false,
+                    conflicted: false,
+                },
+            ),
+            description: "Run ls",
+            mutation: Unknown,
+        },
+    ),
+    Ok(
+        NativeItemActivity {
+            native_item_id: "child-cmd",
+            native_turn_id: Some(
+                "turn-thread-1-child",
+            ),
+            native_agent_id: Some(
+                "thread-1-child",
+            ),
+            operation: Some(
+                ToolOperation {
+                    title: "Run ls",
+                    status: Succeeded,
+                    input: Some(
+                        "ls",
+                    ),
+                    output: Some(
+                        "a\n",
+                    ),
+                    error: None,
+                    context: Some(
+                        "/invented/work",
+                    ),
+                    duration_ms: None,
+                    exit_code: Some(
+                        0,
+                    ),
+                    truncated: false,
+                    conflicted: false,
+                },
+            ),
+            description: "Run ls",
+            mutation: Unknown,
+        },
+    ),
+    Ok(
+        NativeChild {
+            owner: NativeChildTurn {
+                native_thread_id: "thread-1-child",
+                native_turn_id: "turn-thread-1-child",
+            },
+            event: ApprovalRequested {
+                request_id: "string:child-approval-1",
+                operation: "command execution",
+                scope: "Child writes.",
+                details: Some(
+                    CommandExecution {
+                        command: Some(
+                            "touch child",
+                        ),
+                        cwd: Some(
+                            "/invented/work",
+                        ),
+                    },
+                ),
+            },
+        },
+    ),
+    Ok(
+        AssistantMessageDelta {
+            native_item_id: "msg-1",
+            content: "child answered accept",
+        },
+    ),
+    Ok(
+        NativeChild {
+            owner: NativeChildTurn {
+                native_thread_id: "thread-1-child",
+                native_turn_id: "turn-thread-1-child",
+            },
+            event: Completed,
+        },
+    ),
+    Ok(
+        ChildAgentActivity {
+            native_item_id: "spawn-1",
+            parent_native_thread_id: "thread-1",
+            child_native_thread_ids: [
+                "thread-1-child",
+            ],
+            child_statuses: [
+                NativeChildStatus {
+                    native_thread_id: "thread-1-child",
+                    status: Completed,
+                },
+            ],
+            operation: "spawnAgent",
+            status: "completed",
+        },
+    ),
+    Ok(
+        TurnCompleted,
+    ),
+]

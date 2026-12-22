@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-# A stand-in `codex` that both of Prompting Time's Codex engines run (the native adapter and
-# eevee's shared app-server): `codex app-server`'s JSON-RPC over stdio, one object per line
-# without a `jsonrpc` field, invented data only. One process serves every thread, as Codex's
-# app-server does, each thread's turn running on its own until it waits for the client.
+# A stand-in `codex` that Prompting Time's Codex chats on eevee's shared app-server run: `codex
+# app-server`'s JSON-RPC over stdio, one object per line without a `jsonrpc` field, invented data
+# only. One process serves every thread, as Codex's app-server does, each thread's turn running on
+# its own until it waits for the client.
 #
 # What a turn does depends on its prompt's words:
 # - "approve": a command and its approval request (string id approval-N; the number 7 with

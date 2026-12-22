@@ -1,0 +1,53 @@
+[
+    Ok(
+        TurnStarted {
+            native_turn_id: "turn-1",
+        },
+    ),
+    Ok(
+        UserInputRequested {
+            request_id: "string:question-1",
+            questions: [
+                UserInputQuestion {
+                    id: "color",
+                    header: "Color",
+                    question: "Which color?",
+                    options: Some(
+                        [
+                            UserInputOption {
+                                label: "Red",
+                                description: "Warm.",
+                            },
+                            UserInputOption {
+                                label: "Blue",
+                                description: "Cool.",
+                            },
+                        ],
+                    ),
+                    is_other: true,
+                    is_secret: false,
+                },
+                UserInputQuestion {
+                    id: "name",
+                    header: "Name",
+                    question: "Your name?",
+                    options: None,
+                    is_other: false,
+                    is_secret: true,
+                },
+            ],
+            auto_resolution_ms: Some(
+                60000,
+            ),
+        },
+    ),
+    Ok(
+        AssistantMessageDelta {
+            native_item_id: "msg-1",
+            content: "answers {\"answers\": {\"color\": {\"answers\": [\"Red\"]}, \"name\": {\"answers\": [\"Ada\"]}}}",
+        },
+    ),
+    Ok(
+        TurnCompleted,
+    ),
+]

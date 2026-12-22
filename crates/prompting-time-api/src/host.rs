@@ -5,13 +5,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use prompting_time_core::ai_config::{AiConfig, Engine};
+use prompting_time_core::ai_config::AiConfig;
 use prompting_time_core::app::PromptingTime;
 use prompting_time_core::execution::{Execution, ExecutionPaths};
 use prompting_time_core::plugins::{PluginHost, PluginHostConfig};
-use prompting_time_core::providers::claude::ClaudeAdapter;
-use prompting_time_core::providers::codex::CodexAdapter;
-use prompting_time_core::providers::devin::DevinAdapter;
 use prompting_time_core::providers::eevee::{
     EeveeAdapter, Sandboxes, TRANSCRIPT_RETENTION, remove_old_transcripts,
 };
@@ -508,12 +505,7 @@ async fn try_initialize(
         }
         return Ok((app, diagnostics));
     }
-    if [ProviderId::Claude, ProviderId::Devin, ProviderId::Codex]
-        .into_iter()
-        .any(|provider| config.engine(provider) == Engine::Eevee)
-    {
-        remove_old_transcripts(&transcripts, TRANSCRIPT_RETENTION);
-    }
+    remove_old_transcripts(&transcripts, TRANSCRIPT_RETENTION);
     let codex_installation = installation(&cli("codex").to_string_lossy(), ProviderId::Codex).await;
     let codex = match &codex_installation {
         Ok(installation) => match options.codex_signed_in {
@@ -529,8 +521,8 @@ async fn try_initialize(
                 {
                     unavailable_installed_diagnostic(
                         installation,
-                        "Codex is older than the eevee engine runs.",
-                        "Update Codex, or set engine.codex to \"native\" in config.json, then restart Prompting Time.".to_owned(),
+                        "Codex is older than Prompting Time supports.",
+                        "Update Codex, then restart Prompting Time.".to_owned(),
                     )
                 }
                 Err(error) => unavailable_installed_diagnostic(
@@ -552,28 +544,22 @@ async fn try_initialize(
         },
         Err(diagnostic) => diagnostic.clone(),
     };
-    let (claude_adapter, claude) = match config.engine(ProviderId::Claude) {
-        Engine::Native => {
-            claude_provider(cli("claude"), claude_model, options.claude_health.clone()).await
-        }
-        Engine::Eevee => {
-            provider_with(
-                Arc::new(EeveeAdapter::claude(
-                    cli("claude"),
-                    claude_model,
-                    transcripts.clone(),
-                )),
-                options.claude_health.clone(),
-            )
-            .await
-        }
-    };
+    let (claude_adapter, claude) = provider_with(
+        Arc::new(EeveeAdapter::claude(
+            cli("claude"),
+            claude_model,
+            transcripts.clone(),
+        )),
+        options.claude_health.clone(),
+    )
+    .await;
     adapters.push(claude_adapter);
     let devin_model = config.model(ProviderId::Devin).map(str::to_owned);
-    let (devin_adapter, devin) = devin_provider(match config.engine(ProviderId::Devin) {
-        Engine::Native => Arc::new(DevinAdapter::new(cli("devin"), devin_model)),
-        Engine::Eevee => Arc::new(EeveeAdapter::devin(cli("devin"), devin_model, transcripts)),
-    })
+    let (devin_adapter, devin) = devin_provider(Arc::new(EeveeAdapter::devin(
+        cli("devin"),
+        devin_model,
+        transcripts,
+    )))
     .await;
     adapters.push(devin_adapter);
 
@@ -846,8 +832,7 @@ async fn installation(
         })
 }
 
-/// Codex's adapter on the engine config.json picks, its app-server started and initialized
-/// within 10 s.
+/// Codex's adapter, its app-server started and initialized within 10 s.
 async fn codex_adapter(
     config: &AiConfig,
     binary: PathBuf,
@@ -855,29 +840,18 @@ async fn codex_adapter(
 ) -> Result<Arc<dyn ProviderAdapter>, ProviderError> {
     let model = config.model(ProviderId::Codex);
     let limit = Duration::from_secs(10);
-    Ok(match config.engine(ProviderId::Codex) {
-        Engine::Native => Arc::new(CodexAdapter::connect_with_model(binary, limit, model).await?),
-        Engine::Eevee => Arc::new(
-            EeveeAdapter::codex(
-                binary,
-                model.map(str::to_owned),
-                transcripts.to_path_buf(),
-                limit,
-            )
-            .await?,
-        ),
-    })
+    Ok(Arc::new(
+        EeveeAdapter::codex(
+            binary,
+            model.map(str::to_owned),
+            transcripts.to_path_buf(),
+            limit,
+        )
+        .await?,
+    ))
 }
 
-async fn claude_provider(
-    binary: PathBuf,
-    model: Option<String>,
-    health: Option<ProviderHealth>,
-) -> (Arc<dyn ProviderAdapter>, ProviderDiagnostic) {
-    provider_with(Arc::new(ClaudeAdapter::with_model(binary, model)), health).await
-}
-
-/// Claude's provider on `adapter`, either engine's, by its health, which `health` gives when
+/// Claude's provider on `adapter`, by its health, which `health` gives when
 /// set (`HostOptions::claude_health`).
 async fn provider_with(
     adapter: Arc<dyn ProviderAdapter>,
@@ -912,8 +886,8 @@ async fn provider_with(
         ),
         prompting_time_core::providers::eevee::EEVEE_VERSION_CATEGORY => (
             true,
-            "Claude Code is older than the eevee engine runs.",
-            "Update Claude Code (`claude update`), or set engine.claude to \"native\" in config.json, then restart Prompting Time.",
+            "Claude Code is older than Prompting Time supports.",
+            "Update Claude Code (`claude update`), then restart Prompting Time.",
         ),
         "claude-login-required-run-claude-auth-login" => (
             true,
@@ -947,7 +921,7 @@ async fn provider_with(
     )
 }
 
-/// Devin's provider on `adapter`, either engine's, by its health.
+/// Devin's provider on `adapter`, by its health.
 async fn devin_provider(
     adapter: Arc<dyn ProviderAdapter>,
 ) -> (Arc<dyn ProviderAdapter>, ProviderDiagnostic) {
@@ -981,8 +955,8 @@ async fn devin_provider(
         ),
         prompting_time_core::providers::eevee::EEVEE_DEVIN_VERSION_CATEGORY => (
             true,
-            "Devin is older than the eevee engine runs.",
-            "Update Devin (`devin update`), or set engine.devin to \"native\" in config.json, then restart Prompting Time.",
+            "Devin is older than Prompting Time supports.",
+            "Update Devin (`devin update`), then restart Prompting Time.",
         ),
         _ => (
             false,
@@ -1149,18 +1123,28 @@ mod tests {
         assert!(!providers.join(".staging").exists());
     }
 
+    /// Claude's provider on the CLI `binary`, as the app registers it.
+    async fn claude_provider(binary: PathBuf) -> (Arc<dyn ProviderAdapter>, ProviderDiagnostic) {
+        let transcripts = binary.with_file_name("transcripts");
+        provider_with(
+            Arc::new(EeveeAdapter::claude(binary, None, transcripts)),
+            None,
+        )
+        .await
+    }
+
     #[tokio::test]
     async fn claude_registration_uses_adapter_health_and_exposes_supported_capabilities() {
         let directory = tempdir().unwrap();
         let binary = directory.path().join("claude-fixture");
         executable(
             &binary,
-            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.205 (Claude Code)'; else echo '{\"loggedIn\":true,\"account\":\"PRIVATE\"}'; fi\n",
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.314 (Claude Code)'; else echo '{\"loggedIn\":true,\"account\":\"PRIVATE\"}'; fi\n",
         );
-        let (adapter, diagnostic) = claude_provider(binary, None, None).await;
+        let (adapter, diagnostic) = claude_provider(binary).await;
         assert!(diagnostic.available);
         assert!(diagnostic.installed);
-        assert_eq!(diagnostic.version.as_deref(), Some("2.1.205"));
+        assert_eq!(diagnostic.version.as_deref(), Some("2.1.314"));
         assert_eq!(diagnostic.capabilities, adapter.capabilities());
         for capability in [
             prompting_time_core::providers::ProviderCapability::Streaming,
@@ -1203,6 +1187,13 @@ mod tests {
                 "Update",
             ),
             (
+                Some("2.1.313"),
+                r#"{"loggedIn":true}"#,
+                true,
+                "older than Prompting Time supports",
+                "claude update",
+            ),
+            (
                 Some("2.1.205"),
                 r#"{"loggedIn":false,"account":"PRIVATE"}"#,
                 true,
@@ -1232,7 +1223,7 @@ mod tests {
                     ),
                 );
             }
-            let (adapter, diagnostic) = claude_provider(binary.clone(), None, None).await;
+            let (adapter, diagnostic) = claude_provider(binary.clone()).await;
             assert!(!diagnostic.available);
             assert_eq!(diagnostic.installed, installed);
             assert!(

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-# A stand-in `claude` that both of Prompting Time's Claude engines run (the native adapter and
-# eevee's Session): Claude's stdio protocol, invented data only. A test appends the turn's body,
-# which runs once the prompt is read. Files beside the script steer it: `version`,
-# `thinking-metadata`, `missing-resume`, `hold-initialize`, `hold-prompt`.
+# A stand-in `claude` that Prompting Time's Claude chats on eevee's Session run: Claude's stdio
+# protocol, invented data only. A test appends the turn's body, which runs once the prompt is read.
+# Files beside the script steer it: `version`, `thinking-metadata`, `missing-resume`,
+# `hold-initialize`, `hold-prompt`.
 import json, os, pathlib, sys, time
 root = pathlib.Path(__file__).parent
 def emit(value):

@@ -9,8 +9,8 @@ base64 = "0.22"
 # Where jobs run and which providers are installed. A git dependency pinned by rev; bump the rev to
 # take a new eevee.
 eevee-sandbox = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "4c3635d367365864f4eacacb6155436ef43ae9b0" }
-# eevee's agent layer, which runs Claude's, Devin's, and Codex's chats when config.json's `engine.<cli>` is
-# "eevee" (providers/eevee.rs). Same rev as eevee-sandbox.
+# eevee's agent layer, which runs Claude's, Devin's, and Codex's chats (providers/eevee.rs). Same rev
+# as eevee-sandbox.
 eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "4c3635d367365864f4eacacb6155436ef43ae9b0" }
 # The machine's dependency stores, which a cloud task on a repo starts from (providers/eevee/repo.rs).
 # Same rev as eevee-sandbox.

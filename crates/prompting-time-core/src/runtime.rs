@@ -4275,7 +4275,6 @@ mod tests {
 
     use super::*;
     use crate::domain::{ApprovalResponseIntentStatus, ApprovalStatus, TimelineEventKind};
-    use crate::providers::process::JsonLineProcess;
     use crate::providers::{ProviderCapabilities, ProviderHealth, ProviderTurnOwner};
     use crate::store::{NewConversation, StoreError};
 
@@ -5069,16 +5068,16 @@ mod tests {
         }
     }
 
-    struct ProcessOwner(Option<JsonLineProcess>);
+    /// A turn's process, killed and reaped when the turn shuts down.
+    struct ProcessOwner(tokio::process::Child);
 
     #[async_trait]
     impl ProviderTurnOwner for ProcessOwner {
         async fn shutdown(mut self: Box<Self>) -> Result<(), ProviderError> {
             self.0
-                .take()
-                .expect("test process owner shuts down once")
-                .shutdown()
+                .kill()
                 .await
+                .map_err(|_| ProviderError::ProcessExited)
         }
     }
 
@@ -5176,9 +5175,12 @@ mod tests {
             if let Some(owned_pid) = &self.owned_pid {
                 let mut command = Command::new("/bin/sh");
                 command.arg("-c").arg("sleep 30");
-                let process = JsonLineProcess::spawn(command)?;
-                owned_pid.store(process.id() as usize, Ordering::SeqCst);
-                Ok(ProviderTurn::new(receiver, ProcessOwner(Some(process))))
+                let process = command
+                    .kill_on_drop(true)
+                    .spawn()
+                    .map_err(|_| ProviderError::ProcessExited)?;
+                owned_pid.store(process.id().unwrap() as usize, Ordering::SeqCst);
+                Ok(ProviderTurn::new(receiver, ProcessOwner(process)))
             } else {
                 Ok(ProviderTurn::new(
                     receiver,

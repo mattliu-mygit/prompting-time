@@ -1,0 +1,16 @@
+[
+    Ok(
+        TurnStarted {
+            native_turn_id: "turn-1",
+        },
+    ),
+    Ok(
+        AssistantMessageDelta {
+            native_item_id: "msg-1",
+            content: "Holding.",
+        },
+    ),
+    Ok(
+        Interrupted,
+    ),
+]

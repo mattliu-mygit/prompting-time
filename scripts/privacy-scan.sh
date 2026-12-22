@@ -39,11 +39,6 @@ scan_regex "provider authentication state" '(^|/)[.]local/share/devin/(credentia
 
 while IFS= read -r -d '' tracked_path; do
   case "$tracked_path" in
-    crates/prompting-time-core/tests/fixtures/codex/session.jsonl|crates/prompting-time-core/tests/fixtures/codex/unknown_notification.jsonl)
-      continue
-      ;;
-  esac
-  case "$tracked_path" in
     .claude.json|*/.claude.json|.claude.json.backup|*/.claude.json.backup)
       fail_category "provider runtime file"
       ;;

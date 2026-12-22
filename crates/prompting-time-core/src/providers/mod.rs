@@ -20,12 +20,8 @@ pub use crate::domain::{
 use crate::domain::{ConversationId, MutationState, RemoteRepo};
 use crate::thinking::{ThinkingConfiguration, ThinkingDecision};
 
-pub mod claude;
-pub mod codex;
 mod command;
-pub mod devin;
 pub mod eevee;
-pub mod process;
 
 pub(crate) use command::{child_path, withheld};
 pub use command::{provider_command, withhold_from_providers};
@@ -607,40 +603,15 @@ impl ProviderError {
         let Self::Protocol { category } = self else {
             return None;
         };
-        macro_rules! allow_codes {
-            ($($code:literal),+ $(,)?) => {
-                match category.as_str() {
-                    $($code => Some(ProviderErrorCode {
-                        code: $code,
-                        content: concat!("Provider failed: protocol error (", $code, ")"),
-                    }),)+
-                    _ => None,
-                }
-            };
-        }
         if let Some(&(code, content)) = SANDBOX_CODES.iter().find(|(code, _)| code == category) {
             return Some(ProviderErrorCode { code, content });
         }
-        allow_codes!(
-            "claude-invalid-compaction-status",
-            "claude-unsupported-envelope",
-            "claude-unsupported-system-envelope",
-            "claude-invalid-system-advisory",
-            "claude-unsupported-system-informational",
-            "claude-unsupported-system-model-fallback",
-            "claude-unsupported-system-model-consent-fallback",
-            "claude-unsupported-system-model-refusal-fallback",
-            "claude-unsupported-system-model-refusal-no-fallback",
-            "claude-unsupported-system-session-title-changed",
-            "claude-unsupported-system-background-tasks-changed",
-            "claude-unsupported-system-dev-intent",
-            "claude-unsupported-system-session-metadata",
-            "claude-unsupported-system-task-summary",
-            "claude-unsupported-system-per-turn-effort-changed",
-            "claude-unsupported-system-cloud-session-status",
-            "claude-unsupported-system-tool-host-result",
-            "claude-result-failed-or-deferred",
-        )
+        // The one failure the chat names besides a sandbox's: a Claude turn Claude ended failed.
+        const FAILED: &str = "claude-result-failed-or-deferred";
+        (category == FAILED).then_some(ProviderErrorCode {
+            code: FAILED,
+            content: "Provider failed: protocol error (claude-result-failed-or-deferred)",
+        })
     }
 
     pub fn dispatch_certainty(&self) -> DispatchCertainty {

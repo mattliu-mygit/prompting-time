@@ -1,6 +1,8 @@
 # Prompting Time's chats on eevee: design
 
-Status: draft for Matt's approval, 2026-12-19.
+Status: done. Drafted 2026-12-19; Claude, Devin, and Codex switched 2026-12-20 to 2026-12-22, and
+the native adapters and the per-CLI switch were removed on 2026-12-22 (see "Removing the native
+adapters" below).
 
 ## Why
 
@@ -51,11 +53,12 @@ From the gap list (2026-12-19), each an eevee change with its own tests:
 
 ## Keeping it invisible
 
-- **A switch per CLI** in Prompting Time's config (`[engine] claude = "eevee" | "native"`), so a
-  problem is one setting away from the old adapter. The old adapter is deleted once its CLI has
+- **A switch per CLI** in Prompting Time's config (`engine.claude` = `"eevee"` or `"native"` in
+  config.json, until 2026-12-22), so a problem was one setting away from the old adapter. The old adapter is deleted once its CLI has
   run on eevee for a week of Matt's use without a regression.
-- **Side by side:** PT's existing adapter contract tests (`adapter_contract.rs`) run against both
-  engines; a difference is a bug in the bridge or eevee, or a decision written down here.
+- **Side by side:** PT's existing adapter contract tests (`adapter_contract.rs`) ran against both
+  engines until the adapters went; a difference was a bug in the bridge or eevee, or a decision
+  written down here.
 - **Behavior eevee adds, decided now:**
   - CLI version floors: kept (a too-old CLI is refused with the version found; Matt's CLIs pass).
   - Settings per CLI, as each native adapter runs it: Claude's chats use `settings: none`, the
@@ -71,9 +74,9 @@ From the gap list (2026-12-19), each an eevee change with its own tests:
 
 ## Claude on eevee: what differs from the native adapter
 
-Claude's chats switched first (`engine.claude` in config.json; `providers/eevee.rs`). The
-adapter contract tests (`adapter_contract.rs`'s `claude_engines`) run every Claude contract on
-both engines; these differences are decided, and each is asserted where a test covers it:
+Claude's chats switched first (`providers/eevee.rs`). The adapter contract tests
+(`adapter_contract.rs`'s `claude` module) ran every Claude contract on both engines; these
+differences are decided, and each is asserted where a test covers it:
 
 - **Auto's capped effort.** The native adapter starts Claude with the effort Auto chose and
   reports the effort Claude applied (a model or organization cap). eevee refuses a turn whose
@@ -113,7 +116,7 @@ both engines; these differences are decided, and each is asserted where a test c
   eevee's minimal one (its PATH, home, user, shell, temporary folder, and locale), so a tool
   Claude ran lacked variables such as `SSH_AUTH_SOCK`.
 
-A stop kills Claude at once on both engines: eevee's session is stopped (`Session::stop`), and
+A stop kills Claude at once, as it did natively: eevee's session is stopped (`Session::stop`), and
 the chat's next turn opens it again under its id, resuming it once a message reached Claude.
 
 Errors map to dispatch certainty as before: what eevee refuses before the message, a missing
@@ -122,10 +125,10 @@ is `MayHaveDispatched`, so the runtime never sends the turn again or to a fallba
 
 ## Devin on eevee: what differs from the native adapter
 
-Devin's chats switched second (`engine.devin` in config.json; the same bridge, `providers/eevee.rs`,
-with `providers/eevee/acp.rs` reading eevee's ACP events). `adapter_contract.rs`'s
-`devin_engines` runs every Devin contract on both engines against one stand-in
-(`tests/fixtures/devin_stand_in.py`), and `app.rs` the restart (Review Focus 5). What matches:
+Devin's chats switched second (the same bridge, `providers/eevee.rs`, with
+`providers/eevee/acp.rs` reading eevee's ACP events). `adapter_contract.rs`'s `devin` module
+runs every Devin contract against one stand-in (`tests/fixtures/devin_stand_in.py`), and `app.rs`
+the restart (Review Focus 5). What matches:
 
 - **The command line and settings:** `devin acp [--model <name>]` with the user's own Devin
   config, rules, and MCP servers (`settings: user`), Prompting Time's environment less
@@ -185,23 +188,25 @@ These differences are decided:
 
 ## Codex on eevee: what differs from the native adapter
 
-Codex's chats switched third (`engine.codex` in config.json; the same bridge, `providers/eevee.rs`,
-with `providers/eevee/codex.rs` reading eevee's events). `adapter_contract.rs`'s `codex_engines`
-runs the Codex contracts on both engines against one stand-in app-server
-(`tests/fixtures/codex_stand_in.py`), most of them comparing every event the runtime gets from
-the two, and `app.rs` the restart (Review Focus 5). Review Focus 1 (`an_engine_switch_mid_conversation_resumes_the_same_thread`),
-2 (`an_app_server_that_exits_mid_turn_may_have_had_the_turn`, `a_dropped_start_interrupts_its_turn_once_codex_names_it`, and the refusals before the prompt), and
-4 (`two_chats_share_the_app_server_and_an_interrupt_touches_one`) are tests there. The tests above
-`codex_engines` stay on the native adapter alone: they pin its own JSON-RPC layer (request ids,
-pending capacities, buffering before `turn/start`'s answer, connection-fatal lines), which
-eevee's `session_codex.rs` pins for eevee's. What matches:
+Codex's chats switched third (the same bridge, `providers/eevee.rs`, with
+`providers/eevee/codex.rs` reading eevee's events). `adapter_contract.rs`'s `codex` module runs
+the Codex contracts against one stand-in app-server (`tests/fixtures/codex_stand_in.py`), most of
+them comparing every event the runtime gets with what the native adapter gave it for the same
+turn (`tests/fixtures/codex_turns/`, recorded from the native adapter before it went), and
+`app.rs` the restart (Review Focus 5). Review Focus 2
+(`an_app_server_that_exits_mid_turn_may_have_had_the_turn`,
+`a_dropped_start_interrupts_its_turn_once_codex_names_it`, and the refusals before the prompt)
+and 4 (`two_chats_share_the_app_server_and_an_interrupt_touches_one`) are tests there. eevee's
+`session_codex.rs` pins the app-server's JSON-RPC layer (request ids, pending capacities,
+buffering before `turn/start`'s answer, connection-fatal lines), which the native adapter's own
+tests pinned for it. What matches:
 
 - **One app-server for every chat:** eevee's `CodexServer`, started with the adapter (10 s for
   `initialize`, as natively), each chat a thread on it at `approvalPolicy: on-request` and
   `sandbox: workspace-write` (eevee's level `auto`), with the user's own Codex config
   (`settings: user`), Prompting Time's environment, and the configured model as `-c model=`. A
   session's group is Codex's `thread.sessionId`, as natively, so a chat keeps its thread and
-  group when the engine changes.
+  group across the switch.
 - **Thinking:** the thread's model as Codex opened it, its efforts and default from `model/list`
   (listed once, or the turn is refused), Auto's effort when the model lists it, else its
   default, Provider default's from `config/read` for the thread's folder, else the model's
@@ -250,6 +255,26 @@ These differences are decided:
   started (`thread/read`, shown as `resolveIdentity`) and checks each one's depth.
 - **Transcripts** go in `eevee-transcripts/`: the app-server's lines in a folder of its own, and
   each chat session's in another, removed a week after they last changed, as Claude's.
+
+## Removing the native adapters (2026-12-22)
+
+Matt removed all three native adapters at once, on Codex's switch day rather than a week after
+each switch; a rollback is a `git revert` of that commit, which brings back the adapters and
+`engine.<cli>` with `"native"` as its default, so a reverted build runs every chat natively until
+config.json sets a CLI's `engine` to `"eevee"` again. What went: `providers/{claude,codex,devin}.rs`,
+`claude/protocol.rs`, `codex/context_budget.rs`, `codex_children.rs`, `process.rs`, the tests that
+ran only on them, and config.json's `engine` key, which config.json now refuses as an unknown
+field. `command.rs` stays: health checks and plugins start commands with it.
+
+What the bridge still used moved under `providers/eevee/`, unchanged: Claude's and Devin's health
+checks (version and login, `health.rs`), Claude's tool-call text (`claude_operations.rs`),
+Codex's item, question, and approval-scope readers and its one budget version
+(`codex_lines.rs`, `codex_operations.rs`), and Devin's bounds, session-id check, and
+`configOptions` reader (`acp.rs`). The constants it took from the adapters (start and interrupt
+waits, a turn's bounds) are its own now. The error codes the chat named only for the native
+Claude adapter's protocol failures were dropped, as nothing produces them;
+`claude-result-failed-or-deferred` stays. The tests that switched engines mid-conversation
+became restart tests on eevee alone.
 
 ## Not in scope
 

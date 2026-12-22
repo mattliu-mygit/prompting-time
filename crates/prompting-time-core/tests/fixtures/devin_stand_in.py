@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-# A stand-in `devin` that both of Prompting Time's Devin engines run (the native adapter and
-# eevee's Session): `devin acp`'s ACP over stdio, invented data only. It answers requests until
-# the prompt; a test appends the turn's body, which runs once the prompt is read, with `prompt`
-# set. Files beside the script steer it: `version`, `auth`, `missing` (a session/load Devin
-# doesn't have), `hold-load` and `hold-prompt` (barriers: `<name>.ready`, then wait for
-# `<name>.release`).
+# A stand-in `devin` that Prompting Time's Devin chats on eevee's Session run: `devin acp`'s ACP
+# over stdio, invented data only. It answers requests until the prompt; a test appends the turn's
+# body, which runs once the prompt is read, with `prompt` set. Files beside the script steer it:
+# `version`, `auth`, `missing` (a session/load Devin doesn't have), `hold-load` and `hold-prompt`
+# (barriers: `<name>.ready`, then wait for `<name>.release`).
 import json, os, pathlib, sys, time
 root = pathlib.Path(__file__).parent
 SESSION = 'invented-session'

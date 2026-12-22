@@ -1,0 +1,93 @@
+[
+    Ok(
+        TurnStarted {
+            native_turn_id: "turn-1",
+        },
+    ),
+    Ok(
+        NativeItemActivity {
+            native_item_id: "edit-1",
+            native_turn_id: Some(
+                "turn-1",
+            ),
+            native_agent_id: None,
+            operation: Some(
+                ToolOperation {
+                    title: "Update /invented/work/notes.md",
+                    status: Running,
+                    input: None,
+                    output: Some(
+                        "Update /invented/work/notes.md\n+SECRET PATCH LINE",
+                    ),
+                    error: None,
+                    context: None,
+                    duration_ms: None,
+                    exit_code: None,
+                    truncated: false,
+                    conflicted: false,
+                },
+            ),
+            description: "Update /invented/work/notes.md",
+            mutation: Observed,
+        },
+    ),
+    Ok(
+        ApprovalRequested {
+            request_id: "string:file-1",
+            operation: "file change",
+            scope: "Edit notes.",
+            details: Some(
+                FileChange {
+                    changes: [
+                        FileChangeApprovalDetail {
+                            path: "/invented/work/notes.md",
+                            change: Update {
+                                move_path: None,
+                            },
+                        },
+                    ],
+                    grant_root: None,
+                    reason: Some(
+                        "Edit notes.",
+                    ),
+                },
+            ),
+        },
+    ),
+    Ok(
+        NativeItemActivity {
+            native_item_id: "edit-1",
+            native_turn_id: Some(
+                "turn-1",
+            ),
+            native_agent_id: None,
+            operation: Some(
+                ToolOperation {
+                    title: "Update /invented/work/notes.md",
+                    status: Succeeded,
+                    input: None,
+                    output: Some(
+                        "Update /invented/work/notes.md\n+SECRET PATCH LINE",
+                    ),
+                    error: None,
+                    context: None,
+                    duration_ms: None,
+                    exit_code: None,
+                    truncated: false,
+                    conflicted: false,
+                },
+            ),
+            description: "Update /invented/work/notes.md",
+            mutation: Observed,
+        },
+    ),
+    Ok(
+        AssistantMessageDelta {
+            native_item_id: "msg-1",
+            content: "answered accept",
+        },
+    ),
+    Ok(
+        TurnCompleted,
+    ),
+]

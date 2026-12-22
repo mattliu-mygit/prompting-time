@@ -8,7 +8,6 @@ use async_trait::async_trait;
 use prompting_time_core::domain::{
     ApprovalResolution, ApprovalStatus, ConversationId, MutationState, RunStatus, TimelineEventKind,
 };
-use prompting_time_core::providers::process::JsonLineProcess;
 use prompting_time_core::providers::{
     ApprovalResponse, ProviderAdapter, ProviderCapabilities, ProviderError, ProviderErrorCategory,
     ProviderEvent, ProviderHealth, ProviderId, ProviderSession, ProviderTurn, ProviderTurnOwner,
@@ -81,15 +80,16 @@ impl ProviderTurnOwner for NoopTurnOwner {
     }
 }
 
-struct ProcessTurnOwner(Option<JsonLineProcess>);
+/// A turn's process, killed and reaped when the turn shuts down.
+struct ProcessTurnOwner(tokio::process::Child);
 
 #[async_trait]
 impl ProviderTurnOwner for ProcessTurnOwner {
     async fn shutdown(mut self: Box<Self>) -> Result<(), ProviderError> {
-        match self.0.take() {
-            Some(process) => process.shutdown().await,
-            None => Ok(()),
-        }
+        self.0
+            .kill()
+            .await
+            .map_err(|_| ProviderError::ProcessExited)
     }
 }
 
@@ -354,11 +354,11 @@ impl ProviderAdapter for ScriptedAdapter {
             Plan::OwnedChild => {
                 let mut command = Command::new("/bin/sh");
                 command.arg("-c").arg("sleep 30");
-                let process = JsonLineProcess::spawn(command).unwrap();
+                let process = command.kill_on_drop(true).spawn().unwrap();
                 self.owned_pid
-                    .store(process.id() as usize, Ordering::SeqCst);
+                    .store(process.id().unwrap() as usize, Ordering::SeqCst);
                 self.open_turns.lock().unwrap().push(sender);
-                return Ok(ProviderTurn::new(receiver, ProcessTurnOwner(Some(process))));
+                return Ok(ProviderTurn::new(receiver, ProcessTurnOwner(process)));
             }
             Plan::TrackedOwner => {
                 self.open_turns.lock().unwrap().push(sender);

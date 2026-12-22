@@ -323,15 +323,6 @@ async fn recursive_interrupt_closes_descendants_deepest_first_after_owned_shutdo
 #[tokio::test]
 async fn protocol_failure_details_are_allowlisted_and_persisted_after_start() {
     for (code, allowed) in [
-        ("claude-invalid-compaction-status", true),
-        ("claude-unsupported-envelope", true),
-        ("claude-unsupported-system-envelope", true),
-        ("claude-invalid-system-advisory", true),
-        ("claude-unsupported-system-informational", true),
-        ("claude-unsupported-system-model-fallback", true),
-        ("claude-unsupported-system-model-consent-fallback", true),
-        ("claude-unsupported-system-model-refusal-fallback", true),
-        ("claude-unsupported-system-model-refusal-no-fallback", true),
         ("claude-result-failed-or-deferred", true),
         ("claude-private-customer-token", false),
         ("private-customer-token", false),
@@ -407,7 +398,7 @@ async fn recursive_failures_preserve_the_original_category() {
 async fn recursive_primary_failure_detail_survives_shutdown_failure() {
     let mut fixture = Fixture::new(true).await;
     fixture.tree().await;
-    let code = "claude-invalid-compaction-status";
+    let code = "claude-result-failed-or-deferred";
     fixture
         .sender
         .as_ref()

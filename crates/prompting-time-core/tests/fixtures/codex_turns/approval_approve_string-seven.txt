@@ -1,0 +1,95 @@
+[
+    Ok(
+        TurnStarted {
+            native_turn_id: "turn-1",
+        },
+    ),
+    Ok(
+        NativeItemActivity {
+            native_item_id: "cmd-approve",
+            native_turn_id: Some(
+                "turn-1",
+            ),
+            native_agent_id: None,
+            operation: Some(
+                ToolOperation {
+                    title: "Run touch approved",
+                    status: Running,
+                    input: Some(
+                        "touch approved",
+                    ),
+                    output: None,
+                    error: None,
+                    context: Some(
+                        "/invented/work",
+                    ),
+                    duration_ms: None,
+                    exit_code: None,
+                    truncated: false,
+                    conflicted: false,
+                },
+            ),
+            description: "Run touch approved",
+            mutation: Unknown,
+        },
+    ),
+    Ok(
+        ApprovalRequested {
+            request_id: "string:7",
+            operation: "command execution",
+            scope: "Write a file.",
+            details: Some(
+                CommandExecution {
+                    command: Some(
+                        "touch approved",
+                    ),
+                    cwd: Some(
+                        "/invented/work",
+                    ),
+                },
+            ),
+        },
+    ),
+    Ok(
+        NativeItemActivity {
+            native_item_id: "cmd-approve",
+            native_turn_id: Some(
+                "turn-1",
+            ),
+            native_agent_id: None,
+            operation: Some(
+                ToolOperation {
+                    title: "Run touch approved",
+                    status: Succeeded,
+                    input: Some(
+                        "touch approved",
+                    ),
+                    output: Some(
+                        "",
+                    ),
+                    error: None,
+                    context: Some(
+                        "/invented/work",
+                    ),
+                    duration_ms: None,
+                    exit_code: Some(
+                        0,
+                    ),
+                    truncated: false,
+                    conflicted: false,
+                },
+            ),
+            description: "Run touch approved",
+            mutation: Unknown,
+        },
+    ),
+    Ok(
+        AssistantMessageDelta {
+            native_item_id: "msg-1",
+            content: "answered accept",
+        },
+    ),
+    Ok(
+        TurnCompleted,
+    ),
+]

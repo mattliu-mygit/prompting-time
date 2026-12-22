@@ -1,0 +1,38 @@
+[
+    Ok(
+        TurnStarted {
+            native_turn_id: "turn-1",
+        },
+    ),
+    Ok(
+        ApprovalRequested {
+            request_id: "string:permissions-1",
+            operation: "permission request",
+            scope: "Reach the network.",
+            details: Some(
+                PermissionProfile {
+                    cwd: "/invented/work",
+                    profile: RequestedPermissionProfile {
+                        file_system: None,
+                        network: Some(
+                            RequestedNetworkPermissions {
+                                enabled: Some(
+                                    true,
+                                ),
+                            },
+                        ),
+                    },
+                },
+            ),
+        },
+    ),
+    Ok(
+        AssistantMessageDelta {
+            native_item_id: "msg-1",
+            content: "granted {\"permissions\": {}, \"scope\": \"turn\"}",
+        },
+    ),
+    Ok(
+        TurnCompleted,
+    ),
+]

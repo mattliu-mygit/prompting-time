@@ -121,7 +121,7 @@ The current release candidate integrates Codex App Server, Claude Code, and Devi
 - SQLite-backed conversation state with bounded queries, stable pagination, and startup recovery.
 - A narrow Tauri macOS notification integration for background completion, failure, and needs-attention transitions, with hermetic policy and deduplication tests. Native delivery has not been exercised by an automated Tauri E2E or visual smoke test.
 
-The interface is Solid 2.0 and TypeScript, built from the components in [Ditto](https://github.com/mattliu-mygit/solid-ditto) (`solid-ditto` on npm), and talks to a typed Tauri command boundary. Rust owns provider processes, routing, lifecycle supervision, SQLite persistence, and Git worktree safety. Provider-specific protocol data is normalized at adapter boundaries before it reaches the shared application model.
+The interface is Solid 2.0 and TypeScript, built from the components in [Ditto](https://github.com/mattliu-mygit/solid-ditto) (`solid-ditto` on npm), and talks to a typed Tauri command boundary. Rust owns provider processes, routing, lifecycle supervision, SQLite persistence, and Git worktree safety. Each CLI's chats run on [eevee](https://github.com/mattliu-mygit/rust-eevee)'s sessions, which speak the CLI's protocol; Prompting Time's one bridge (`providers/eevee.rs`) normalizes what they report before it reaches the shared application model.
 
 ## Runtime compatibility
 
@@ -153,7 +153,7 @@ Install Codex, authenticate it with `codex login`, and confirm `codex login stat
 
 Install Claude Code and run `claude auth login`; verify `claude auth status --json` before starting Prompting Time. Desktop registration uses the adapter's bounded health check and reads only the authentication boolean. Missing, unsupported, unauthenticated, or uninspectable installations remain visible with actionable diagnostics and are excluded from routing.
 
-The compatibility gate accepts major version 2 at or above 2.1.205. Live evidence is specifically for 2.1.205; newer allowed releases still undergo fail-closed protocol validation. The adapter starts one owned process per active turn and resumes its native session on subsequent turns. It supports streaming, in-app permission and single-select question responses, interruption, resume, and recursive child hierarchy; it does not support steering. The CLI selects its default model unless `config.json` names one (see Choosing the AI).
+The compatibility gate accepts major version 2 at or above 2.1.314, the oldest Claude Code eevee runs; newer releases still undergo fail-closed protocol validation. Prompting Time starts one owned process per active turn and resumes its native session on subsequent turns. It supports streaming, in-app permission and single-select question responses, interruption, resume, and recursive child hierarchy; it does not support steering. The CLI selects its default model unless `config.json` names one (see Choosing the AI).
 
 Claude runs with default permissions through stdio, empty filesystem settings sources, and an empty strict MCP configuration. Imported hooks, skills, memories, and other private resources are outside this milestone. The relevant official interfaces are documented under [headless mode](https://code.claude.com/docs/en/headless) and [user input](https://code.claude.com/docs/en/agent-sdk/user-input).
 
@@ -175,12 +175,11 @@ Devin loads your own Devin config, rules, and MCP servers, unlike Claude Code ab
     "claude": { "model": "sonnet" },
     "codex": { "model": "gpt-5.6-sol" }
   },
-  "archivedWorktreeDays": 30,
-  "engine": { "claude": "eevee", "devin": "eevee", "codex": "eevee" }
+  "archivedWorktreeDays": 30
 }
 ```
 
-`ai` is `"codex"`, `"claude"`, `"devin"`, or `"auto"`. Set to a provider, automatic routing sends every turn to it while it is available, including turns in a conversation another provider started, which switch with the usual context handoff; the composer's provider menu still picks another for one turn. Left out or `"auto"`, routing keeps the current provider and balances usage as before. Each agent's `model` is passed to its CLI: `devin acp --model`, `claude --model`, and `codex app-server -c model=`; left out, the CLI's own default applies (`devin models` lists Devin's). A Devin model applies to conversations Devin starts after the change. `archivedWorktreeDays` is how many days an archived chat keeps its worktree (see [Workspaces](#workspaces)); left out, it is 30. `engine.claude`, `engine.devin`, and `engine.codex` pick what runs Claude's, Devin's, and Codex's chats: `"eevee"` runs them on [eevee](https://github.com/mattliu-mygit/rust-eevee)'s sessions, started as Prompting Time's own adapter starts each CLI (Claude without your Claude settings, Devin and Codex with your own config, every Codex chat a thread on one `codex app-server`); `"native"`, or leaving one out, runs them on Prompting Time's own adapter. A chat keeps its Claude or Devin session, or its Codex thread, when the engine changes. Prompting Time reads the file when it starts, so quit and reopen it after an edit; a file it can't read stops conversations from starting and says what is wrong.
+`ai` is `"codex"`, `"claude"`, `"devin"`, or `"auto"`. Set to a provider, automatic routing sends every turn to it while it is available, including turns in a conversation another provider started, which switch with the usual context handoff; the composer's provider menu still picks another for one turn. Left out or `"auto"`, routing keeps the current provider and balances usage as before. Each agent's `model` is passed to its CLI: `devin acp --model`, `claude --model`, and `codex app-server -c model=`; left out, the CLI's own default applies (`devin models` lists Devin's). A Devin model applies to conversations Devin starts after the change. `archivedWorktreeDays` is how many days an archived chat keeps its worktree (see [Workspaces](#workspaces)); left out, it is 30. Prompting Time reads the file when it starts, so quit and reopen it after an edit; a file it can't read stops conversations from starting and says what is wrong.
 
 ## Workspaces
 
@@ -561,24 +560,11 @@ The unsigned bundle is produced at `target/release/bundle/macos/Prompting Time.a
 Public CI uses hermetic fixtures and does not consume provider accounts. Live probes create only temporary test workspaces and must be enabled explicitly:
 
 ```sh
-PROMPTING_TIME_LIVE_CODEX=1 cargo test -p prompting-time-core --test adapter_contract \
-  live_codex_smoke_uses_an_empty_temporary_git_repository -- --ignored --nocapture --test-threads=1
-
-PROMPTING_TIME_LIVE_CODEX=1 cargo test -p prompting-time-core --test codex_app \
-  -- --ignored --nocapture --test-threads=1
-
-PROMPTING_TIME_LIVE_CLAUDE=1 cargo test -p prompting-time-core --test claude_adapter \
-  live_adapter -- --ignored --nocapture --test-threads=1
-
 PROMPTING_TIME_LIVE_DEVIN=1 PROMPTING_TIME_LIVE_DEVIN_MODEL=claude-opus-5-5-high-fast \
-  cargo test -p prompting-time-core --test devin_adapter live_devin -- --ignored --nocapture
-
-PROMPTING_TIME_LIVE_CLAUDE=1 PROMPTING_TIME_LIVE_CODEX=1 \
-  cargo test -p prompting-time-core --test claude_adapter live_app_ \
-  -- --ignored --nocapture --test-threads=1
+  cargo test -p prompting-time-core --test adapter_contract live_devin -- --ignored --nocapture
 ```
 
-No live provider result is implied by a normal test or build. The application smokes use fresh projectless state, an invented marker across Claude → Claude → Codex → Claude turns, exact-file denial/approval, and depth-two delegation through canonical application APIs. They do not drive the native UI. The older hook-defer probe remains a known failure and is excluded from these commands; see [provider protocol evidence](docs/provider-protocols.md).
+No live provider result is implied by a normal test or build. Claude's and Codex's live probes went with Prompting Time's own adapters when eevee took over the chats; eevee's own live checks cover those CLIs. See [provider protocol evidence](docs/provider-protocols.md) for what the adapters were built on.
 
 ## Privacy boundary
 

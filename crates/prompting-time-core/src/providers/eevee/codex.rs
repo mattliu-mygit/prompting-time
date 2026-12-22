@@ -1,12 +1,12 @@
-//! Codex's chats on eevee: the model and reasoning effort a turn runs with, read as
-//! `providers/codex.rs` reads them (`configure_thinking`), and eevee's events read into Prompting
-//! Time's as `codex.rs` reads the app-server's notifications and requests.
+//! Codex's chats on eevee: the model and reasoning effort a turn runs with, and eevee's events
+//! read into Prompting Time's as Prompting Time's own Codex adapter read the app-server's
+//! notifications and requests before eevee ran Codex's chats.
 //!
-//! eevee's events say what happened but not every field the native adapter shows, such as a
+//! eevee's events say what happened but not every field the chat shows, such as a
 //! question's header or which sub-agent's turn asked for an approval. The session's transcript
 //! (`stream.jsonl`, every line both ways, written before eevee reads it) has each line as Codex
 //! wrote it, so the mapper reads the line each event came from there ([`Tail`]) and reads it
-//! with `codex.rs`'s own functions (`normalize_item_with_phase`, `parse_user_input`).
+//! with `codex_lines.rs` (`normalize_item_with_phase`, `parse_user_input`).
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Seek, SeekFrom};
@@ -19,8 +19,8 @@ use eevee::session::{CodexServer, ModelInfo};
 use eevee::spec::Effort;
 use serde_json::Value;
 
+use super::codex_lines::{approval_scope, normalize_item_with_phase, parse_user_input};
 use super::{Asked, Pending};
-use crate::providers::codex::{approval_scope, normalize_item_with_phase, parse_user_input};
 use crate::providers::{
     ApprovalRequestDetails, NativeChildEvent, NativeChildTurn, ProviderError,
     ProviderErrorCategory, ProviderEvent,
@@ -85,11 +85,11 @@ pub(super) fn user_agent(raw: &Path) -> Option<String> {
         .find_map(|line| line["result"]["userAgent"].as_str().map(str::to_owned))
 }
 
-/// The model and effort a turn runs with, as `codex.rs`'s `configure_thinking` picks them: the
+/// The model and effort a turn runs with: the
 /// thread's model as Codex opened it, its efforts and default from `model/list` (it must be
 /// listed once), and the effort `decision` asks for (Auto's when the model supports it, else the
 /// model's default; Provider default's from Codex's config for the thread's folder, else the
-/// model's default). Refused (`UnsupportedThinking`) as the native adapter refuses it, and when
+/// model's default). Refused (`UnsupportedThinking`) when the model doesn't list it, and when
 /// eevee names no such effort. For a blocking thread.
 pub(super) fn thinking(
     server: &Arc<CodexServer>,
@@ -174,7 +174,7 @@ pub(super) fn effort_named(name: &str) -> Result<Effort, ProviderError> {
 }
 
 /// A failed `model/list` or `config/read`: a list or config that doesn't read is unsupported
-/// thinking, as natively; any other failure is the request's.
+/// thinking; any other failure is the request's.
 fn catalog_error(error: &EeveeError) -> ProviderError {
     ProviderError::NotDispatched {
         category: match error.kind {
@@ -343,7 +343,7 @@ impl Tail {
     }
 }
 
-/// The id eevee names a Codex request by, as `codex.rs` names it too.
+/// The id eevee names a Codex request by, which the runtime answers it by.
 fn request_key(id: &Value) -> Option<String> {
     match id {
         Value::String(text) => Some(format!("string:{text}")),
@@ -361,7 +361,7 @@ pub(super) struct CodexMapper {
     /// Each sub-agent thread's running turn.
     child_turns: HashMap<String, String>,
     /// A `collabAgentToolCall` line's events still to come (eevee says one per receiver; the
-    /// native adapter, one per line), by item id.
+    /// chat shows one per line), by item id.
     collab: HashMap<String, usize>,
     /// Requests the turn's thread files for the adapter's `respond`.
     pub(super) pending: Vec<(String, Pending)>,
@@ -384,12 +384,12 @@ impl CodexMapper {
         &self.turn
     }
 
-    /// `event`'s events for the runtime, as `codex.rs` reads the line it came from. Fails as
-    /// `codex.rs` fails a line it can't read.
+    /// `event`'s events for the runtime, read from the line it came from. Fails on a line it
+    /// can't read.
     pub(super) fn map(&mut self, event: Event) -> Result<Vec<ProviderEvent>, ProviderError> {
         let mut events = Vec::new();
         match event {
-            // The bridge sends `TurnStarted` first, as `codex.rs` does once Codex named the turn.
+            // The bridge sends `TurnStarted` first, once Codex named the turn.
             Event::MessageDelta { message_id, text } => {
                 events.push(ProviderEvent::AssistantMessageDelta {
                     native_item_id: message_id,
@@ -406,8 +406,7 @@ impl CodexMapper {
                 let thread = self.thread.clone();
                 events.extend(self.compaction(&thread, false, None)?);
             }
-            // Codex's `error` notification of the turn, which `codex.rs` passes on by its method
-            // alone; eevee's own notes (such as a Codex newer than it was tested on) aren't
+            // Codex's `error` notification of the turn, passed on by its method alone; eevee's own notes (such as a Codex newer than it was tested on) aren't
             // Codex's.
             Event::Status { .. } => {
                 if self.tail.error(&self.thread, &self.turn) {
@@ -483,8 +482,7 @@ impl CodexMapper {
                     },
                 )?);
             }
-            // A notification of the turn's eevee doesn't read: passed on by its method, as
-            // `codex.rs` passes on one it doesn't know.
+            // A notification of the turn's eevee doesn't read: passed on by its method.
             Event::Raw { value, .. } => {
                 if let Some(method) = value["method"].as_str()
                     && value["params"]["threadId"] == self.thread.as_str()
@@ -496,7 +494,7 @@ impl CodexMapper {
                 }
             }
             // Messages are their deltas, and reasoning, usage, and the turn's start and end
-            // aren't shown, as natively; the end is read from `Turn::wait`.
+            // aren't shown; the end is read from `Turn::wait`.
             _ => {}
         }
         Ok(events)
@@ -557,7 +555,7 @@ impl CodexMapper {
         Ok(ProviderEvent::NativeChild { owner, event })
     }
 
-    /// The item `id` on `thread` (any thread with `agent`) as `codex.rs` reads its line.
+    /// The item `id` on `thread` (any thread with `agent`), read from its line.
     fn item(
         &mut self,
         thread: &str,
@@ -668,14 +666,14 @@ impl CodexMapper {
             Event::SubAgentEvent { agent_id, event } => {
                 events.extend(self.child(&agent_id, *event)?);
             }
-            // A sub-agent's messages and reasoning stay out of the chat, as natively.
+            // A sub-agent's messages and reasoning stay out of the chat.
             _ => {}
         }
         Ok(events)
     }
 }
 
-/// `event` as the sub-agent `agent`'s, as `codex.rs` marks a sub-agent's items and compactions.
+/// `event` as the sub-agent `agent`'s: its items and compactions marked as its.
 fn agent_owned(event: ProviderEvent, agent: Option<&str>) -> ProviderEvent {
     let Some(agent) = agent else {
         return event;
@@ -700,19 +698,19 @@ fn agent_owned(event: ProviderEvent, agent: Option<&str>) -> ProviderEvent {
             observation.native_agent_id = Some(agent.to_owned());
             ProviderEvent::Compaction { observation }
         }
-        // A sub-agent's other items aren't shown as its, as natively.
+        // A sub-agent's other items aren't shown as its.
         other => other,
     }
 }
 
-/// How a Codex turn ended, as `codex.rs` reads `turn/completed`: completed, interrupted, or
+/// How a Codex turn ended, from `turn/completed`: completed, interrupted, or
 /// failed (`turn-failed`); a stop's end is a closed stream, and eevee's other failures
 /// (Codex exited, broke the protocol, or didn't confirm an interrupt) are the app-server's.
 pub(super) fn end(result: Result<EndReason, EeveeError>) -> Result<ProviderEvent, ProviderError> {
     match result {
         Ok(EndReason::Completed) => Ok(ProviderEvent::TurnCompleted),
         Ok(EndReason::Interrupted) => Ok(ProviderEvent::Interrupted),
-        // `codex.rs`'s own category for it.
+        // The category the chat has always shown for it.
         Ok(EndReason::Failed) => Err(ProviderError::Protocol {
             category: "turn-failed".into(),
         }),

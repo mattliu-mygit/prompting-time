@@ -1,7 +1,10 @@
 # Provider protocol evidence
 
-This document records version-specific observations that gate provider adapters. It contains no
-credentials, existing conversation content, private paths, or account identity.
+This document records version-specific observations that gated Prompting Time's own provider
+adapters. It contains no credentials, existing conversation content, private paths, or account
+identity. Since 2026-12-22 every chat runs on eevee's sessions (`providers/eevee.rs`), which were
+ported from those adapters; the adapters and the tests named below are gone, and the records stay
+as what the bridge's behavior rests on.
 
 ## Devin CLI 3000.11.234 ACP adapter (2026-12-02)
 

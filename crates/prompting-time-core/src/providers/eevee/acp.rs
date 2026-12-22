@@ -1,10 +1,11 @@
-//! Devin's chats on eevee: eevee's ACP events read into Prompting Time's as `providers/devin.rs`
-//! reads Devin's `session/update`s and permission requests, how a turn's end reads, and the
-//! model and thought level Devin's session says it runs.
+//! Devin's chats on eevee: eevee's ACP events (Devin's `session/update`s and permission
+//! requests) read into Prompting Time's, how a turn's end reads, and the model and thought level
+//! Devin's session says it runs.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
+use std::time::Duration;
 
 use eevee::error::{Error as EeveeError, Kind};
 use eevee::events::{
@@ -14,14 +15,22 @@ use serde_json::Value;
 
 use super::{Asked, Bridged, Pending};
 use crate::domain::MutationState;
-use crate::providers::devin::{MAX_CONTROLS, MAX_TEXT_BYTES, MAX_TOOLS, config_value};
 use crate::providers::{ApprovalRequestDetails, ProviderError, ProviderEvent};
 use crate::thinking::ThinkingConfiguration;
 use crate::tool_operation::{ToolOperation, ToolOperationStatus};
 
-/// Where a request's scope is when Devin names no file, as `devin.rs` says it.
+/// How long a turn's start (opening the session and sending the message) waits: Devin connects
+/// the user's MCP servers before it answers, which can take a while.
+pub(super) const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
+pub(super) const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(10);
+/// The most permission requests, tool calls, and bytes of text one turn may have.
+const MAX_CONTROLS: usize = 128;
+const MAX_TOOLS: usize = 1024;
+const MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
+
+/// Where a request's scope is when Devin names no file.
 const WORKSPACE_SCOPE: &str = "Current Devin session workspace";
-/// A request's operation when Devin names no rule and no tool, as `devin.rs` names it.
+/// A request's operation when Devin names no rule and no tool.
 const UNNAMED_TOOL: &str = "Devin tool";
 
 /// A tool call as the bridge has reported it so far.
@@ -32,7 +41,7 @@ struct Tool {
     output: Option<String>,
 }
 
-/// One turn's eevee events read into the runtime's, as `devin.rs`'s `Updates` reads Devin's.
+/// One turn's eevee events read into the runtime's.
 pub(super) struct DevinMapper {
     generation: String,
     started: bool,
@@ -45,8 +54,7 @@ pub(super) struct DevinMapper {
     requests: HashSet<String>,
     /// Requests the turn's thread files for the adapter's `respond`.
     pub(super) pending: Vec<(String, Pending)>,
-    /// Requests Devin doesn't make (questions), which the turn's thread cancels at once, as
-    /// `devin.rs` refuses a request it doesn't take.
+    /// Requests Devin doesn't make (questions), which the turn's thread cancels at once.
     pub(super) cancel: Vec<String>,
 }
 
@@ -64,8 +72,8 @@ impl DevinMapper {
         }
     }
 
-    /// `event`'s events for the runtime. Fails, as `devin.rs` does, past its bounds on a
-    /// turn's text, tool calls, and requests, and on a tool call without a usable id.
+    /// `event`'s events for the runtime. Fails past the bounds on a turn's text, tool calls,
+    /// and requests, and on a tool call without a usable id.
     pub(super) fn map(&mut self, event: Event) -> Result<Vec<ProviderEvent>, ProviderError> {
         let mut events = Vec::new();
         match event {
@@ -132,7 +140,7 @@ impl DevinMapper {
         Ok(events)
     }
 
-    /// A tool call's event, as `devin.rs` reports a `tool_call` or `tool_call_update`.
+    /// A tool call's event, from Devin's `tool_call` or `tool_call_update`.
     fn tool(
         &mut self,
         id: String,
@@ -180,7 +188,7 @@ impl DevinMapper {
                 tool.operation.output = output;
             }
         }
-        // As `devin.rs` reads a call's kind: a finished edit changed its file; an edit, a
+        // By the call's kind: a finished edit changed its file; an edit, a
         // command, or another call may have changed something.
         let mutation = match (tool.kind, status) {
             (ToolKind::Edit, ToolOperationStatus::Succeeded) => MutationState::Observed,
@@ -206,8 +214,7 @@ fn option(options: &[ApprovalOption], kind: ApprovalKind) -> Option<String> {
         .map(|option| option.option_id.clone())
 }
 
-/// How a turn ended, from eevee's `result` and the `TurnEnded` event's `error`, as `devin.rs`
-/// reads the prompt's response: a turn that completed with a request unanswered fails.
+/// How a turn ended, from eevee's `result` and the `TurnEnded` event's `error`: a turn that completed with a request unanswered fails.
 pub(super) fn end(
     result: Result<EndReason, EeveeError>,
     error_text: Option<&str>,
@@ -234,8 +241,7 @@ pub(super) fn end(
     }
 }
 
-/// An error opening a session to load it (`Session::resume`), as `devin.rs` reads a failed
-/// `session/load`: Devin answering it with an error means it no longer has the session.
+/// An error opening a session to load it (`Session::resume`), a failed `session/load`: Devin answering it with an error means it no longer has the session.
 pub(super) fn open_error(error: &EeveeError) -> ProviderError {
     match error.kind {
         Kind::CliMissing | Kind::CliVersion | Kind::Refused => {
@@ -249,8 +255,8 @@ pub(super) fn open_error(error: &EeveeError) -> ProviderError {
     }
 }
 
-/// The model and thought level the session runs, as `devin.rs` reads them from `session/load`'s
-/// result: from the session's transcript (`transcript`, every line both ways), whose latest
+/// The model and thought level the session runs, as `session/load`'s result says them: from
+/// the session's transcript (`transcript`, every line both ways), whose latest
 /// answer with `configOptions` is the session's `session/new` or `session/load` result. eevee
 /// keeps the session's configuration to itself. `model` (the configured one) stands in when
 /// Devin names none.
@@ -279,4 +285,26 @@ pub(super) fn thinking(transcript: &Path, model: Option<String>) -> Option<Think
 
 fn error(category: &str) -> ProviderError {
     Bridged::Devin.error(category)
+}
+
+/// Devin's session IDs are short slugs, such as `field-partridge`.
+pub(super) fn valid_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 256
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+/// A config option's current value in a `session/load` result, such as `model` or
+/// `thought_level`. Devin splits `--model claude-opus-5-5-high-fast` into the model
+/// `claude-opus-5-5-medium`, the thought level `high`, and the speed `fast`.
+fn config_value(result: &Value, id: &str) -> Option<String> {
+    result["configOptions"]
+        .as_array()?
+        .iter()
+        .find(|option| option["id"] == id)?["currentValue"]
+        .as_str()
+        .filter(|value| !value.is_empty() && value.len() <= 256)
+        .map(str::to_owned)
 }

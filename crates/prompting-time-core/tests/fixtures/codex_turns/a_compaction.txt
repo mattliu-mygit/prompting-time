@@ -1,0 +1,36 @@
+[
+    Ok(
+        TurnStarted {
+            native_turn_id: "turn-1",
+        },
+    ),
+    Ok(
+        Compaction {
+            observation: CompactionObservation {
+                native_session_id: "thread-1",
+                native_turn_id: Some(
+                    "turn-1",
+                ),
+                native_agent_id: None,
+                phase: Started,
+            },
+        },
+    ),
+    Ok(
+        Compaction {
+            observation: CompactionObservation {
+                native_session_id: "thread-1",
+                native_turn_id: Some(
+                    "turn-1",
+                ),
+                native_agent_id: None,
+                phase: Completed {
+                    boundary_id: "[\"turn-1\",\"compact-1\"]",
+                },
+            },
+        },
+    ),
+    Ok(
+        TurnCompleted,
+    ),
+]

@@ -1,0 +1,26 @@
+[
+    Ok(
+        TurnStarted {
+            native_turn_id: "turn-1",
+        },
+    ),
+    Ok(
+        Unrecognized {
+            method: "invented/notification",
+        },
+    ),
+    Ok(
+        Unrecognized {
+            method: "error",
+        },
+    ),
+    Ok(
+        AssistantMessageDelta {
+            native_item_id: "msg-1",
+            content: "Known.",
+        },
+    ),
+    Ok(
+        TurnCompleted,
+    ),
+]

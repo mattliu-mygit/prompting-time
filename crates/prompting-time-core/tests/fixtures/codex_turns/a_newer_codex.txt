@@ -1,0 +1,140 @@
+[
+    Ok(
+        TurnStarted {
+            native_turn_id: "turn-1",
+        },
+    ),
+    Ok(
+        AssistantMessageDelta {
+            native_item_id: "msg-1",
+            content: "Hel",
+        },
+    ),
+    Ok(
+        AssistantMessageDelta {
+            native_item_id: "msg-1",
+            content: "lo.",
+        },
+    ),
+    Ok(
+        NativeItemActivity {
+            native_item_id: "cmd-1",
+            native_turn_id: Some(
+                "turn-1",
+            ),
+            native_agent_id: None,
+            operation: Some(
+                ToolOperation {
+                    title: "Run ls",
+                    status: Running,
+                    input: Some(
+                        "ls",
+                    ),
+                    output: None,
+                    error: None,
+                    context: Some(
+                        "/invented/work",
+                    ),
+                    duration_ms: None,
+                    exit_code: None,
+                    truncated: false,
+                    conflicted: false,
+                },
+            ),
+            description: "Run ls",
+            mutation: Unknown,
+        },
+    ),
+    Ok(
+        NativeItemActivity {
+            native_item_id: "cmd-1",
+            native_turn_id: Some(
+                "turn-1",
+            ),
+            native_agent_id: None,
+            operation: Some(
+                ToolOperation {
+                    title: "Run ls",
+                    status: Succeeded,
+                    input: Some(
+                        "ls",
+                    ),
+                    output: Some(
+                        "notes.md\n",
+                    ),
+                    error: None,
+                    context: Some(
+                        "/invented/work",
+                    ),
+                    duration_ms: Some(
+                        5,
+                    ),
+                    exit_code: Some(
+                        0,
+                    ),
+                    truncated: false,
+                    conflicted: false,
+                },
+            ),
+            description: "Run ls",
+            mutation: Unknown,
+        },
+    ),
+    Ok(
+        NativeItemActivity {
+            native_item_id: "edit-2",
+            native_turn_id: Some(
+                "turn-1",
+            ),
+            native_agent_id: None,
+            operation: Some(
+                ToolOperation {
+                    title: "Add /invented/work/new.md",
+                    status: Running,
+                    input: None,
+                    output: Some(
+                        "Add /invented/work/new.md\n+hi",
+                    ),
+                    error: None,
+                    context: None,
+                    duration_ms: None,
+                    exit_code: None,
+                    truncated: false,
+                    conflicted: false,
+                },
+            ),
+            description: "Add /invented/work/new.md",
+            mutation: Observed,
+        },
+    ),
+    Ok(
+        NativeItemActivity {
+            native_item_id: "edit-2",
+            native_turn_id: Some(
+                "turn-1",
+            ),
+            native_agent_id: None,
+            operation: Some(
+                ToolOperation {
+                    title: "Add /invented/work/new.md",
+                    status: Succeeded,
+                    input: None,
+                    output: Some(
+                        "Add /invented/work/new.md\n+hi",
+                    ),
+                    error: None,
+                    context: None,
+                    duration_ms: None,
+                    exit_code: None,
+                    truncated: false,
+                    conflicted: false,
+                },
+            ),
+            description: "Add /invented/work/new.md",
+            mutation: Observed,
+        },
+    ),
+    Ok(
+        TurnCompleted,
+    ),
+]

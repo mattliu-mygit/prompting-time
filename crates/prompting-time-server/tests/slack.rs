@@ -17,8 +17,9 @@ use serde_json::{Value, json};
 
 use support::*;
 
-/// The stand-in's turn: it answers INVENTED-ANSWER.
-const ANSWERS: &str = "assistant([{'type':'text','text':'INVENTED-ANSWER'}])\nresult()";
+/// The stand-in's turn: it answers INVENTED-ANSWER, each turn's message with an id of its own, as
+/// Claude's are.
+const ANSWERS: &str = "assistant([{'type':'text','text':'INVENTED-ANSWER'}], mid='message-' + str(os.getpid()))\nresult()";
 /// The stand-in's turn: it asks a question with two choices, records the answer, and finishes.
 const ASKS: &str = "\
 permission(rid='question-request',tool='AskUserQuestion',data={'questions':[{'question':'Which colour?','header':'Colour','multiSelect':False,'options':[{'label':'BLUE','description':'Blue'},{'label':'GREEN','description':'Green'}]}]})
@@ -245,7 +246,8 @@ async fn a_question_posts_buttons_a_tap_answers_it_and_a_second_tap_is_ignored()
         .into_iter()
         .find(|post| !buttons(post).is_empty())
         .unwrap();
-    assert_eq!(question["text"], "Colour: Which colour?");
+    // eevee's events carry no question's header, so every question shows "Question".
+    assert_eq!(question["text"], "Question: Which colour?");
     let labels = buttons(&question)
         .iter()
         .map(|button| button["text"]["text"].clone())
@@ -273,7 +275,7 @@ async fn a_question_posts_buttons_a_tap_answers_it_and_a_second_tap_is_ignored()
     };
     assert_eq!(
         answered(&slack.seen.borrow())[0]["text"],
-        "Colour: Which colour?\nAnswered: BLUE"
+        "Question: Which colour?\nAnswered: BLUE"
     );
 
     slack.tap(MATT, &question, 1);
@@ -292,7 +294,7 @@ async fn a_question_posts_buttons_a_tap_answers_it_and_a_second_tap_is_ignored()
         texts,
         [
             "Starting…",
-            "Colour: Which colour?",
+            "Question: Which colour?",
             "Finished:\nINVENTED-DONE"
         ]
     );
