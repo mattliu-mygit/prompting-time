@@ -7807,9 +7807,21 @@ mod codex_engines {
             .await
             .unwrap_or_else(|_| panic!("{engine:?}: the turn wasn't interrupted"));
             assert_eq!(codex.sent("turn/start").len(), 1, "{engine:?}");
-            // The chat's next turn runs.
+            // The chat's next turn runs once Codex has ended the interrupted one, which the native
+            // adapter learns after the interrupt is sent: until then it refuses the start unsent.
             fs::remove_file(codex.path("late.ready")).unwrap();
-            let mut turn = codex.turn(&session, "Hello").await;
+            let mut turn = timeout(Duration::from_secs(10), async {
+                loop {
+                    match codex.adapter.start_turn(&session, auto("Hello")).await {
+                        Err(ProviderError::NotDispatched { .. }) => {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                        started => break started.unwrap(),
+                    }
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{engine:?}: the next turn never started"));
             assert_eq!(
                 collect(&mut turn).await.last(),
                 Some(&Ok(ProviderEvent::TurnCompleted)),

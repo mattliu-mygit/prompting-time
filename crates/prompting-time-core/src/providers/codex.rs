@@ -3996,19 +3996,16 @@ mod tests {
                 .unwrap();
             super::handle_server_message(json!({"method":"item/agentMessage/delta","params":{"threadId":"other-root","turnId":"other-turn","itemId":"other-message","delta":"still healthy"}}), &sender, &mut state).await.unwrap();
             sender.send(&json!({"fixture":"drained"})).await.unwrap();
-            let writes = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-                let mut writes = Vec::new();
-                while let Some(message) = process.recv().await {
-                    let message = message.unwrap();
-                    if message.get("fixture").is_some() {
-                        break;
-                    }
-                    writes.push(message);
+            // The echo returns the marker after every earlier write, however long the shell
+            // takes to start.
+            let mut writes = Vec::new();
+            while let Some(message) = process.recv().await {
+                let message = message.unwrap();
+                if message.get("fixture").is_some() {
+                    break;
                 }
-                writes
-            })
-            .await
-            .unwrap();
+                writes.push(message);
+            }
             process.shutdown().await.unwrap();
             let controls: Vec<_> = std::iter::from_fn(|| receiver.try_recv().ok())
                 .filter_map(|event| event.unwrap().control_request_id().map(str::to_owned))
@@ -4195,19 +4192,16 @@ mod tests {
                 .await
                 .unwrap();
             sender.send(&json!({"fixture":"drained"})).await.unwrap();
-            let writes = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-                let mut writes = Vec::new();
-                while let Some(message) = process.recv().await {
-                    let message = message.unwrap();
-                    if message.get("fixture").is_some() {
-                        break;
-                    }
-                    writes.push(message);
+            // The echo returns the marker after every earlier write, however long the shell
+            // takes to start.
+            let mut writes = Vec::new();
+            while let Some(message) = process.recv().await {
+                let message = message.unwrap();
+                if message.get("fixture").is_some() {
+                    break;
                 }
-                writes
-            })
-            .await
-            .unwrap();
+                writes.push(message);
+            }
             process.shutdown().await.unwrap();
             let responses: Vec<_> = writes
                 .iter()
