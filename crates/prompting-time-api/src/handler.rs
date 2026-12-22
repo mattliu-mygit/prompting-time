@@ -363,6 +363,9 @@ impl Handler {
                     .await?;
                 Response::Unit(())
             }
+            Request::SyncEnvironments(request) => {
+                Response::EnvironmentSync(crate::environments::sync(self, request)?)
+            }
             Request::AnswerEnvironmentProposal(request) => {
                 self.core()?.answer_environment_proposal(
                     &request.repository,

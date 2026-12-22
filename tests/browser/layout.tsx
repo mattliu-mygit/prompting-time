@@ -195,6 +195,8 @@ const api: AppApi = {
   setExecutionProviderKey: async () => {},
   pickProviderArchive: async () => null,
   syncWithCloud: async () => null,
+  syncEnvironmentFiles: async () => ({ files: [], images: { defaultImage: null, imagesByOwner: {} } }),
+  replaceEnvironmentFiles: async () => ({ files: [], images: { defaultImage: null, imagesByOwner: {} } }),
   listBackups: async () => [],
   loadBackup: unsupported,
   restoreBackup: unsupported,

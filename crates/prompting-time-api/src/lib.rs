@@ -54,6 +54,7 @@ use uuid::Uuid;
 mod backups;
 mod conversions;
 mod dto;
+mod environments;
 mod frames;
 mod handler;
 mod host;
@@ -68,6 +69,10 @@ pub use backups::{
     sync_with_cloud,
 };
 pub use dto::*;
+pub use environments::{
+    EnvironmentFileCopy, EnvironmentImages, EnvironmentKeyChange, EnvironmentSyncOutcome,
+    EnvironmentSyncReport, EnvironmentSyncResult, SyncEnvironmentsRequest, sync_environment_files,
+};
 pub use frames::{
     CLOSE_UPDATE, ClientFrame, ServerFrame, UPDATE_CLOUD, update_message, update_reason,
 };
@@ -158,6 +163,8 @@ pub enum Request {
     HandoffStatus(HandoffRequest),
     /// The cloud instance: Matt's answer to an environment file proposed for a repo.
     AnswerEnvironmentProposal(AnswerEnvironmentProposalRequest),
+    /// The cloud instance: the Mac's environment files, each written where eevee reads it.
+    SyncEnvironments(SyncEnvironmentsRequest),
 }
 
 impl Request {
@@ -175,6 +182,7 @@ impl Request {
                     | Request::ReceiveHandoff(_)
                     | Request::WriteHandoffPart(_)
                     | Request::AnswerEnvironmentProposal(_)
+                    | Request::SyncEnvironments(_)
             )
     }
 
@@ -280,6 +288,7 @@ responses! {
     HandoffManifest(HandoffManifest),
     MissingParts(MissingParts),
     HandoffStatus(HandoffStatus),
+    EnvironmentSync(EnvironmentSyncReport),
 }
 
 #[cfg(test)]

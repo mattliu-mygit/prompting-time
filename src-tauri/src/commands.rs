@@ -646,6 +646,41 @@ pub async fn sync_with_cloud(
     .await
 }
 
+/// "Sync environment files": sends this Mac's eevee environment files, and the images config.json
+/// names for proposed files, to the cloud instance, which reports what it did with each. A file
+/// that differs from the cloud's is left until `replace_environment_files` sends it again.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_environment_files(
+    state: State<'_, Arc<AppState>>,
+) -> Result<EnvironmentSyncReport, CommandError> {
+    let state = state.inner();
+    let config = state.handler().execution()?.paths().config.clone();
+    let data = state.handler().core()?.data_dir().to_owned();
+    prompting_time_api::sync_environment_files(&config, &data, |request| {
+        state.route(Instance::Cloud, request, &|_| {})
+    })
+    .await
+}
+
+/// Replaces the cloud's environment files that differ from this Mac's, once Matt confirmed what
+/// changes: each copy names the cloud's file it replaces, as the report showed it.
+#[tauri::command]
+#[specta::specta]
+pub async fn replace_environment_files(
+    state: State<'_, Arc<AppState>>,
+    files: Vec<EnvironmentFileCopy>,
+) -> Result<EnvironmentSyncReport, CommandError> {
+    let request = SyncEnvironmentsRequest {
+        files,
+        images: None,
+    };
+    state
+        .route(Instance::Cloud, Request::SyncEnvironments(request), &|_| {})
+        .await?
+        .try_into()
+}
+
 /// "Move to cloud" or "Move to Mac": moves a chat with no repo to the other instance, which owns it
 /// from then on, and returns its copy there. A move the connection cut off goes on once the cloud
 /// instance is back.
@@ -771,6 +806,8 @@ pub fn binding_builder() -> tauri_specta::Builder<tauri::Wry> {
             check_execution_provider,
             set_execution_provider_key,
             sync_with_cloud,
+            sync_environment_files,
+            replace_environment_files,
             list_backups,
             load_backup,
             restore_backup,

@@ -68,6 +68,8 @@ import type {
   RestoreBackupRequest,
   MoveConversationRequest,
   RestoreOutcome,
+  EnvironmentFileCopy,
+  EnvironmentSyncReport,
 } from "./types";
 
 const APP_EVENT_NAME = "prompting-time://app-event";
@@ -352,6 +354,16 @@ export function setExecutionProviderKey(request: Routed<SetExecutionProviderKeyR
 /** Downloads the cloud's tasks that finished since the last sync as a new backup on this Mac; null when none finished since. */
 export function syncWithCloud(): Promise<BackupSummary | null> {
   return call("sync_with_cloud");
+}
+
+/** "Sync environment files": sends this Mac's eevee environment files to the cloud, which reports what it did with each. */
+export function syncEnvironmentFiles(): Promise<EnvironmentSyncReport> {
+  return call("sync_environment_files");
+}
+
+/** Replaces the cloud's files that differ from this Mac's, each naming the cloud's file it replaces, as the report showed it. */
+export function replaceEnvironmentFiles(files: EnvironmentFileCopy[]): Promise<EnvironmentSyncReport> {
+  return call("replace_environment_files", { files });
 }
 
 /** The backups on this Mac, newest first. */

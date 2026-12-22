@@ -7,6 +7,8 @@ import type {
   ArchivedConversationPage,
   BackupContents,
   BackupSummary,
+  EnvironmentFileCopy,
+  EnvironmentSyncReport,
   LoadBackupRequest,
   RestoreBackupRequest,
   MoveDirection,
@@ -126,6 +128,8 @@ export type AppApi = {
   setExecutionProviderKey(request: Routed<SetExecutionProviderKeyRequest>): Promise<void>;
   pickProviderArchive(): Promise<string | null>;
   syncWithCloud(): Promise<BackupSummary | null>;
+  syncEnvironmentFiles(): Promise<EnvironmentSyncReport>;
+  replaceEnvironmentFiles(files: EnvironmentFileCopy[]): Promise<EnvironmentSyncReport>;
   listBackups(): Promise<BackupSummary[]>;
   loadBackup(request: LoadBackupRequest): Promise<BackupContents>;
   restoreBackup(request: RestoreBackupRequest): Promise<RestoreOutcome>;
@@ -163,6 +167,9 @@ export type ExecutionActions = Unrouted<Pick<AppApi, "saveExecutionSettings" | "
 
 /** What Settings' Backups run: "Sync with cloud", and listing, opening and restoring the backups on this Mac, whichever instance the app is in. */
 export type BackupActions = Pick<AppApi, "syncWithCloud" | "listBackups" | "loadBackup" | "restoreBackup">;
+
+/** What Settings' "Sync environment files" runs: sending this Mac's eevee environment files to the cloud, and replacing those that differ there once confirmed. */
+export type EnvironmentActions = Pick<AppApi, "syncEnvironmentFiles" | "replaceEnvironmentFiles">;
 
 /** What a background agent's controls run besides its actions: stop, start, its log, and reading its status again. */
 export type AgentControls = Pick<AppStore, "stopPlugin" | "startPlugin" | "readPluginLog" | "refreshPlugins">;
@@ -292,6 +299,7 @@ export type AppStore = {
   readonly pluginActions: PluginActions;
   readonly executionActions: ExecutionActions;
   readonly backupActions: BackupActions;
+  readonly environmentActions: EnvironmentActions;
 };
 
 const emptySnapshot: AppSnapshot = freezeSnapshot({
@@ -1322,6 +1330,10 @@ export function createAppStore(api: AppApi): AppStore {
       listBackups: () => api.listBackups(),
       loadBackup: (request) => api.loadBackup(request),
       restoreBackup: (request) => api.restoreBackup(request),
+    },
+    environmentActions: {
+      syncEnvironmentFiles: () => api.syncEnvironmentFiles(),
+      replaceEnvironmentFiles: (files) => api.replaceEnvironmentFiles(files),
     },
   };
 }

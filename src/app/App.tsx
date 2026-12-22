@@ -888,7 +888,7 @@ export function App(props: { store: AppStore }) {
               when={!settingsOpen()}
               fallback={
                 <Show when={snapshot().instance} keyed>
-                  {(instance: Instance) => <SettingsScreen actions={store.executionActions} backups={store.backupActions} cloud={snapshot().cloud} instance={instance} />}
+                  {(instance: Instance) => <SettingsScreen actions={store.executionActions} backups={store.backupActions} environments={store.environmentActions} cloud={snapshot().cloud} instance={instance} />}
                 </Show>
               }
             >

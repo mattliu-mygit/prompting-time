@@ -12,7 +12,10 @@
 //! instance on CoreWeave, as the running sandbox with that tag; `{"cloud": {"url":
 //! "ws://127.0.0.1:8443/ws"}}` names its WebSocket instead, for an instance on this Mac, and wins
 //! when both are set. Left out, the Mac app lists only its own chats. The file is read when
-//! Prompting Time starts.
+//! Prompting Time starts. `{"cloud": {"defaultImage": "registry.example.com/tools:1",
+//! "imagesByOwner": {"example-org": "registry.example.com/org-tools:2"}}}` names the images the
+//! cloud instance's proposed environment files start from, which "Sync environment files" sends it,
+//! reading them then.
 
 use std::path::Path;
 use std::time::Duration;
@@ -20,6 +23,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::providers::ProviderId;
+use crate::providers::eevee::ProposalImages;
 
 pub const CONFIG_FILE: &str = "config.json";
 /// How many days an archived chat keeps its worktree when config.json doesn't say.
@@ -34,6 +38,7 @@ pub struct AiConfig {
     devin: Option<String>,
     archived_worktree_days: u32,
     cloud: Option<CloudLocation>,
+    proposal_images: ProposalImages,
 }
 
 /// Where the Mac app finds the cloud instance.
@@ -54,6 +59,7 @@ impl Default for AiConfig {
             devin: None,
             archived_worktree_days: DEFAULT_ARCHIVED_WORKTREE_DAYS,
             cloud: None,
+            proposal_images: ProposalImages::default(),
         }
     }
 }
@@ -72,12 +78,16 @@ struct File {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Cloud {
     #[serde(default)]
     url: Option<String>,
     #[serde(default)]
     tag: Option<String>,
+    #[serde(default)]
+    default_image: Option<String>,
+    #[serde(default)]
+    images_by_owner: std::collections::BTreeMap<String, String>,
 }
 
 fn default_archived_worktree_days() -> u32 {
@@ -144,18 +154,24 @@ impl AiConfig {
                 )),
             }
         };
+        let set = |value: Option<String>| {
+            value
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+        };
         Ok(Self {
             ai,
             codex: model("codex", file.agents.codex)?,
             claude: model("claude", file.agents.claude)?,
             devin: model("devin", file.agents.devin)?,
             archived_worktree_days: file.archived_worktree_days,
+            proposal_images: (file.cloud.as_ref())
+                .map(|cloud| ProposalImages {
+                    default_image: set(cloud.default_image.clone()),
+                    images_by_owner: cloud.images_by_owner.clone(),
+                })
+                .unwrap_or_default(),
             cloud: file.cloud.and_then(|cloud| {
-                let set = |value: Option<String>| {
-                    value
-                        .map(|value| value.trim().to_owned())
-                        .filter(|value| !value.is_empty())
-                };
                 set(cloud.url)
                     .map(CloudLocation::Url)
                     .or_else(|| set(cloud.tag).map(CloudLocation::Tag))
@@ -171,6 +187,11 @@ impl AiConfig {
     /// Where the cloud instance is, or None when no cloud instance is set up.
     pub fn cloud(&self) -> Option<&CloudLocation> {
         self.cloud.as_ref()
+    }
+
+    /// The images the cloud instance's proposed environment files start from.
+    pub fn proposal_images(&self) -> &ProposalImages {
+        &self.proposal_images
     }
 
     /// The model `provider` runs, or None for the CLI's default.
@@ -269,6 +290,28 @@ mod tests {
         }
         let error = AiConfig::parse(r#"{"cloud":{"host":"x"}}"#).unwrap_err();
         assert!(error.contains("unknown field `host`"), "{error}");
+    }
+
+    #[test]
+    fn cloud_names_the_images_proposed_files_start_from_by_owner_else_by_default() {
+        let config = AiConfig::parse(
+            r#"{"cloud":{"defaultImage":" registry.example.com/tools:1 ","imagesByOwner":{"example-org":"registry.example.com/org-tools:2"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(config.cloud(), None);
+        let images = config.proposal_images();
+        let own = "registry.example.com/instance:3";
+        assert_eq!(
+            images.for_repo("example-org/widgets", own),
+            "registry.example.com/org-tools:2"
+        );
+        assert_eq!(
+            images.for_repo("someone/gadgets", own),
+            "registry.example.com/tools:1"
+        );
+        let none = AiConfig::parse(r#"{"cloud":{"defaultImage":" "}}"#).unwrap();
+        assert_eq!(none.proposal_images(), &ProposalImages::default());
+        assert_eq!(none.proposal_images().for_repo("someone/gadgets", own), own);
     }
 
     #[test]

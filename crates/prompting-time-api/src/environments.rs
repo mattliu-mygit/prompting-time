@@ -1,0 +1,319 @@
+//! "Sync environment files": the Mac sends the environment files eevee reads on it, those in its
+//! config's folder (`$EEVEE_CONFIG`'s, else `~/.config/eevee`) under `environments/<owner>/`, and
+//! the images config.json names for proposed files, to the cloud instance, which writes each file
+//! where its own eevee reads it (`Repos::sync`) and reports what it did. A file that differs from
+//! the cloud's is replaced only once Matt confirms what changes: the Mac sends it again naming the
+//! cloud's file it replaces.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::future::Future;
+use std::path::Path;
+
+use prompting_time_core::ai_config::AiConfig;
+use prompting_time_core::providers::eevee::{FileCopy, KeyChange, ProposalImages, Synced};
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+use crate::{CommandError, Handler, Request, Response};
+
+/// The Mac's environment files for the cloud instance to write where eevee reads them.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncEnvironmentsRequest {
+    pub files: Vec<EnvironmentFileCopy>,
+    /// The images the instance's proposed files name from now on; null leaves them.
+    #[serde(default)]
+    pub images: Option<EnvironmentImages>,
+}
+
+/// One of the Mac's environment files, for `repository`, `owner/name`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentFileCopy {
+    pub repository: String,
+    pub text: String,
+    /// The SHA-256 of the cloud's file this copy replaces, as a report named it; a copy that
+    /// differs from the cloud's file is written only when this names it.
+    #[serde(default)]
+    pub replaces: Option<String>,
+}
+
+/// The images a proposed environment file starts from: its repo owner's, else the default, else
+/// the cloud instance's own.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentImages {
+    pub default_image: Option<String>,
+    pub images_by_owner: BTreeMap<String, String>,
+}
+
+/// What the cloud instance did with each file, and the images its proposed files name now.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentSyncReport {
+    pub files: Vec<EnvironmentSyncResult>,
+    pub images: EnvironmentImages,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentSyncResult {
+    pub repository: String,
+    pub outcome: EnvironmentSyncOutcome,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
+pub enum EnvironmentSyncOutcome {
+    /// Written, over the cloud's file when `replaced`.
+    Synced {
+        replaced: bool,
+    },
+    Unchanged,
+    /// Not written: why, and the setup secrets to save as Forge secrets first.
+    Refused {
+        reason: String,
+        forge_secrets: Vec<String>,
+    },
+    /// Not written: the cloud's file differs. Replacing it changes `changes`; the Mac sends `text`
+    /// again with `replaces` to do so.
+    Differs {
+        text: String,
+        replaces: String,
+        changes: Vec<EnvironmentKeyChange>,
+    },
+}
+
+/// A key the sync changes, as JSON before and after; null where the file lacks it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentKeyChange {
+    pub key: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
+impl From<EnvironmentImages> for ProposalImages {
+    fn from(value: EnvironmentImages) -> Self {
+        ProposalImages {
+            default_image: value.default_image,
+            images_by_owner: value.images_by_owner,
+        }
+    }
+}
+
+impl From<ProposalImages> for EnvironmentImages {
+    fn from(value: ProposalImages) -> Self {
+        EnvironmentImages {
+            default_image: value.default_image,
+            images_by_owner: value.images_by_owner,
+        }
+    }
+}
+
+impl From<KeyChange> for EnvironmentKeyChange {
+    fn from(value: KeyChange) -> Self {
+        EnvironmentKeyChange {
+            key: value.key,
+            before: value.before,
+            after: value.after,
+        }
+    }
+}
+
+/// The cloud instance's side: writes each file it may, as `Repos::sync` says.
+pub(crate) fn sync(
+    local: &Handler,
+    request: SyncEnvironmentsRequest,
+) -> Result<EnvironmentSyncReport, CommandError> {
+    let copies: Vec<FileCopy> = (request.files.iter())
+        .map(|file| FileCopy {
+            repository: file.repository.clone(),
+            text: file.text.clone(),
+            replaces: file.replaces.clone(),
+        })
+        .collect();
+    let (synced, images) = local
+        .core()?
+        .sync_environments(&copies, request.images.map(Into::into))?;
+    let files = request.files.into_iter().zip(synced);
+    let files = files.map(|(file, synced)| EnvironmentSyncResult {
+        repository: file.repository,
+        outcome: match synced {
+            Synced::Added => EnvironmentSyncOutcome::Synced { replaced: false },
+            Synced::Replaced => EnvironmentSyncOutcome::Synced { replaced: true },
+            Synced::Unchanged => EnvironmentSyncOutcome::Unchanged,
+            Synced::Refused {
+                reason,
+                forge_secrets,
+            } => EnvironmentSyncOutcome::Refused {
+                reason,
+                forge_secrets,
+            },
+            Synced::Differs { replaces, changes } => EnvironmentSyncOutcome::Differs {
+                text: file.text,
+                replaces,
+                changes: changes.into_iter().map(Into::into).collect(),
+            },
+        },
+    });
+    Ok(EnvironmentSyncReport {
+        files: files.collect(),
+        images: images.into(),
+    })
+}
+
+/// The Mac's side of "Sync environment files": sends `cloud` each environment file in the folder
+/// of eevee's config at `eevee_config`, and the images the config.json in `app_data` names for
+/// proposed files, read now. A file that differs from the cloud's comes back as such, unwritten;
+/// sending it again with `replaces` (`Request::SyncEnvironments`) replaces the cloud's.
+pub async fn sync_environment_files<F, Fut>(
+    eevee_config: &Path,
+    app_data: &Path,
+    cloud: F,
+) -> Result<EnvironmentSyncReport, CommandError>
+where
+    F: FnOnce(Request) -> Fut,
+    Fut: Future<Output = Result<Response, CommandError>>,
+{
+    let folder = (eevee_config.parent())
+        .unwrap_or(Path::new("."))
+        .join("environments");
+    let files = read_environments(&folder).map_err(|error| CommandError {
+        code: "environment-sync".into(),
+        message: format!("Prompting Time couldn't read {}: {error}", folder.display()),
+        action: None,
+    })?;
+    let images = AiConfig::load(app_data).map_err(|message| CommandError {
+        code: "environment-sync".into(),
+        message,
+        action: Some("Fix config.json, then sync again.".to_owned()),
+    })?;
+    let images = Some(images.proposal_images().clone().into());
+    let request = SyncEnvironmentsRequest { files, images };
+    cloud(Request::SyncEnvironments(request)).await?.try_into()
+}
+
+/// The files `<folder>/<owner>/<name>.json`, as eevee names a repo's, in order; none when there's
+/// no folder.
+fn read_environments(folder: &Path) -> std::io::Result<Vec<EnvironmentFileCopy>> {
+    let listed = |folder: &Path| -> std::io::Result<Vec<_>> {
+        let mut paths = Vec::new();
+        for entry in fs::read_dir(folder)? {
+            let path = entry?.path();
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if !name.starts_with('.') {
+                paths.push((name.into_owned(), path));
+            }
+        }
+        paths.sort();
+        Ok(paths)
+    };
+    let owners = match listed(folder) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        owners => owners?,
+    };
+    let mut files = Vec::new();
+    for (owner, path) in owners.into_iter().filter(|(_, path)| path.is_dir()) {
+        for (name, path) in listed(&path)? {
+            if let Some(name) = name.strip_suffix(".json") {
+                files.push(EnvironmentFileCopy {
+                    repository: format!("{owner}/{name}"),
+                    text: fs::read_to_string(&path)?,
+                    replaces: None,
+                });
+            }
+        }
+    }
+    Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_mac_sends_each_environment_file_eevee_names_and_the_images_config_json_names() {
+        let folder = tempfile::tempdir().unwrap();
+        let eevee = folder.path().join("eevee");
+        let file = |path: &str, text: &str| {
+            let path = eevee.join("environments").join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        file("example-org/widgets.json", "{\"image\": \"invented\"}");
+        file("example-org/gizmos.json", "not JSON");
+        file("example-org/notes.txt", "not a repo's");
+        file("example-org/.widgets.json.partial", "half");
+        file("someone/doohickeys.json", "{}");
+        let config = r#"{"cloud": {"defaultImage": "registry.example.com/invented:1", "imagesByOwner": {"example-org": "registry.example.com/invented-org:2"}}}"#;
+        fs::write(folder.path().join("config.json"), config).unwrap();
+        let sent = std::sync::Mutex::new(None);
+        let report = EnvironmentSyncReport {
+            files: Vec::new(),
+            images: EnvironmentImages::default(),
+        };
+        let answered =
+            sync_environment_files(&eevee.join("config.toml"), folder.path(), |request| {
+                *sent.lock().unwrap() = Some(request);
+                std::future::ready(Ok(Response::EnvironmentSync(report.clone())))
+            })
+            .await;
+        assert_eq!(answered, Ok(report));
+        let Some(Request::SyncEnvironments(request)) = sent.into_inner().unwrap() else {
+            panic!("no sync was sent");
+        };
+        let files: Vec<_> = (request.files.iter())
+            .map(|file| {
+                (
+                    file.repository.as_str(),
+                    file.text.as_str(),
+                    file.replaces.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            files,
+            [
+                ("example-org/gizmos", "not JSON", None),
+                ("example-org/widgets", "{\"image\": \"invented\"}", None),
+                ("someone/doohickeys", "{}", None),
+            ]
+        );
+        let images = request.images.unwrap();
+        assert_eq!(
+            images.default_image.as_deref(),
+            Some("registry.example.com/invented:1")
+        );
+        assert_eq!(
+            images.images_by_owner["example-org"],
+            "registry.example.com/invented-org:2"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mac_with_no_environments_folder_sends_none() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = folder.path().join("eevee/config.toml");
+        let sent = std::sync::Mutex::new(None);
+        let _ = sync_environment_files(&config, folder.path(), |request| {
+            *sent.lock().unwrap() = Some(request);
+            std::future::ready(Err::<Response, _>(CommandError {
+                code: "invented".into(),
+                message: String::new(),
+                action: None,
+            }))
+        })
+        .await;
+        let Some(Request::SyncEnvironments(request)) = sent.into_inner().unwrap() else {
+            panic!("no sync was sent");
+        };
+        assert!(request.files.is_empty());
+        assert_eq!(request.images, Some(EnvironmentImages::default()));
+    }
+}

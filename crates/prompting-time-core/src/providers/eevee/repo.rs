@@ -6,12 +6,13 @@
 //!   `[stores] remote` with `GH_TOKEN`, which git's credential helper reads from the instance's
 //!   environment; the token never goes on a command line or into a file.
 //! - A repo with no environment file gets one proposed (`eevee_env::starter`, from the lockfiles on
-//!   its default branch, naming the instance's own image), which the task shows Matt, and its
-//!   session waits: nothing runs from the file, whose setup gets the repo's setup secrets, until
-//!   he approves it ([`Repos::answer`]), which writes it where eevee reads it. The tasks on the
-//!   repo meanwhile share the one proposal. Then the repo's first store is built, as
-//!   `eevee-env store build` does, and the session starts from it. Cancelling writes nothing and
-//!   fails the waiting turns.
+//!   its default branch, naming the image [`ProposalImages`] gives its owner, else the instance's
+//!   own), which the task shows Matt, and its session waits: nothing runs from the file, whose
+//!   setup gets the repo's setup secrets, until he approves it ([`Repos::answer`]), which writes it
+//!   where eevee reads it. The tasks on the repo meanwhile share the one proposal. Then the repo's
+//!   first store is built, as `eevee-env store build` does, and the session starts from it.
+//!   Cancelling writes nothing and fails the waiting turns. A file the Mac syncs ([`Repos::sync`])
+//!   answers the proposal too.
 //! - A hit (`Stores::find`) starts the sandbox from the store's snapshot. A near miss is topped
 //!   up first (`Stores::prepare`): a setup environment from the store installs what the task's
 //!   branch changed, minutes meanwhile, which the task's status says, and the session starts
@@ -43,7 +44,7 @@
 //!   <branch>` signs in with the token in no file or command line. The bundle stays: a pause
 //!   still keeps the commits the agent didn't push.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -68,6 +69,9 @@ use uuid::Uuid;
 
 use crate::domain::{ConversationId, RemoteRepo};
 use crate::store::Store;
+
+mod sync;
+pub use sync::{FileCopy, KeyChange, Synced};
 
 /// The product name eevee's stores know Prompting Time's use by.
 const PRODUCT: &str = "prompting-time";
@@ -144,6 +148,31 @@ pub struct Repos {
     proposals: Arc<(Mutex<Proposals>, Condvar)>,
     /// Builds a repo's first store once Matt approved its file; None leaves it to the next sync.
     build: Option<Builder>,
+    /// The images proposed files name, and the file the Mac's last sync kept them in.
+    images: Arc<Mutex<ProposalImages>>,
+    images_file: PathBuf,
+}
+
+/// The images files proposed for repos name, as the Mac's config.json says (`cloud.defaultImage`
+/// and `cloud.imagesByOwner`) and its environment sync sends: an owner's image, else the default,
+/// else the instance's own.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalImages {
+    #[serde(default)]
+    pub default_image: Option<String>,
+    #[serde(default)]
+    pub images_by_owner: BTreeMap<String, String>,
+}
+
+impl ProposalImages {
+    /// The image a file proposed for `repo` names: its owner's, else the default, else `own`.
+    pub fn for_repo<'a>(&'a self, repo: &str, own: &'a str) -> &'a str {
+        let owner = repo.split_once('/').map_or(repo, |(owner, _)| owner);
+        (self.images_by_owner.get(owner))
+            .or(self.default_image.as_ref())
+            .map_or(own, String::as_str)
+    }
 }
 
 /// The snapshot a task's session starts from.
@@ -234,6 +263,8 @@ pub struct EnvironmentProposal {
     pub repository: String,
     pub text: String,
     pub sha256: String,
+    /// The image the file names, which must hold the agent CLIs and git.
+    pub image: String,
 }
 
 /// Builds a repo's store now, waiting for it, as `eevee-env store build <repo>` does.
@@ -252,6 +283,7 @@ struct Proposals {
 struct Pending {
     number: u64,
     starter: Starter,
+    image: String,
     sha256: String,
     waiting: HashSet<ConversationId>,
 }
@@ -275,17 +307,28 @@ static FIRST_BUILD: Mutex<()> = Mutex::new(());
 const ANSWER_POLL: Duration = Duration::from_millis(250);
 
 impl Repos {
-    /// The repos of `stores`, cloned under `clones`; `build` builds a repo's first store once
-    /// Matt approves its proposed environment file.
-    pub fn new(stores: Stores, clones: PathBuf, build: Option<Builder>) -> Repos {
+    /// The repos of `stores`, cloned under `<data>/repos`, with the images proposed files name
+    /// kept in `<data>/proposal-images.json`; `build` builds a repo's first store once Matt
+    /// approves its proposed environment file.
+    pub fn new(stores: Stores, data: &Path, build: Option<Builder>) -> Repos {
+        let images_file = data.join("proposal-images.json");
+        let images = match fs::read(&images_file) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+                eprintln!("prompting-time: {}: {error}", images_file.display());
+                ProposalImages::default()
+            }),
+            Err(_) => ProposalImages::default(),
+        };
         Repos {
             stores,
-            clones,
+            clones: data.join("repos"),
             uses: Arc::default(),
             preparing: Arc::default(),
             told: Arc::default(),
             proposals: Arc::default(),
             build,
+            images: Arc::new(Mutex::new(images)),
+            images_file,
         }
     }
 
@@ -298,6 +341,7 @@ impl Repos {
             repository: repository.clone(),
             text: pending.starter.text(),
             sha256: pending.sha256.clone(),
+            image: pending.image.clone(),
         })
     }
 
@@ -360,7 +404,8 @@ impl Repos {
         let environment = match self.environment(repo) {
             Some(environment) => environment,
             None => {
-                self.propose(repo, &url, image, conversation, stopped)?;
+                let image = self.images.lock().unwrap().for_repo(repo, image).to_owned();
+                self.propose(repo, &url, &image, conversation, stopped)?;
                 self.first_build(repo, conversation)?;
                 self.environment(repo).ok_or(Refusal::NoEnvironment)?
             }
@@ -550,12 +595,17 @@ impl Repos {
                 return Err(Refusal::NoLockfile);
             }
             proposals = lock.lock().unwrap();
+            // The Mac synced the repo's file meanwhile, as it writes under this lock.
+            if self.environment(repo).is_some() {
+                return Ok(());
+            }
             let number = proposals.next;
             proposals.next += 1;
             let sha256 = format!("{:x}", Sha256::digest(starter.text()));
             (proposals.pending.entry(repo.to_owned())).or_insert(Pending {
                 number,
                 starter,
+                image: image.to_owned(),
                 sha256,
                 waiting: HashSet::new(),
             });

@@ -453,7 +453,7 @@ describe("archived chats", () => {
 });
 
 describe("a cloud task on a repo with no environment file", () => {
-  const proposal = { repository: "example-org/gadgets", text: '{\n  "image": "registry.example.com/invented:1",\n  "setup": {"steps": [{"uses": "go"}]}\n}\n', sha256: "invented-sha256" };
+  const proposal = { repository: "example-org/gadgets", text: '{\n  "image": "registry.example.com/invented:1",\n  "setup": {"steps": [{"uses": "go"}]}\n}\n', sha256: "invented-sha256", image: "registry.example.com/invented:1" };
   const waiting = createdConversation({ id: "gadgets", title: "Fix the build", instance: "cloud", projectRoot: null, remote: { repository: proposal.repository, gitRef: null },
     currentRunId: "run-1", provider: "claude", runStatus: "running", rollupStatus: "active", environmentProposal: proposal });
   /** An app whose one chat waits on the proposal until `answered` reads it again as `after`. */
@@ -483,6 +483,7 @@ describe("a cloud task on a repo with no environment file", () => {
     expect(file.tagName).toBe("PRE");
     expect(file).toHaveTextContent('"uses": "go"');
     expect(panel.queryByRole("textbox")).toBeNull();
+    expect(panel.getByText("It starts from registry.example.com/invented:1, which must contain claude, codex and git.")).toBeVisible();
     expect(document.querySelector(".shell-meta")).toHaveTextContent(/waiting for you/);
     click(panel.getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(answerEnvironmentProposal).toHaveBeenCalledWith({ instance: "cloud", repository: "example-org/gadgets", sha256: "invented-sha256", approve: true }));

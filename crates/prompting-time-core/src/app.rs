@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use eevee_env::shared::Stores;
 
-use crate::providers::eevee::{EnvironmentProposal, Repos};
+use crate::providers::eevee::{EnvironmentProposal, FileCopy, ProposalImages, Repos, Synced};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
@@ -1130,6 +1130,27 @@ impl PromptingTime {
         (repos.answer(repository, sha256, approve)).map_err(AppError::EnvironmentProposal)
     }
 
+    /// The cloud instance's side of "Sync environment files": what each of the Mac's `files` did
+    /// ([`Repos::sync`]), and the images proposed files name, which `images` replaces when given.
+    pub fn sync_environments(
+        &self,
+        files: &[FileCopy],
+        images: Option<ProposalImages>,
+    ) -> Result<(Vec<Synced>, ProposalImages), AppError> {
+        let repos = (self.cloud_repos.as_ref()).ok_or_else(|| {
+            AppError::EnvironmentSync("Only the cloud instance takes environment files.".into())
+        })?;
+        if let Some(images) = images {
+            repos
+                .set_images(images)
+                .map_err(AppError::EnvironmentSync)?;
+        }
+        Ok((
+            files.iter().map(|file| repos.sync(file)).collect(),
+            repos.images(),
+        ))
+    }
+
     pub async fn load_conversation_overview(
         &self,
         conversation_id: ConversationId,
@@ -1826,6 +1847,8 @@ pub enum AppError {
     InvalidRemote(String),
     #[error("{0}")]
     EnvironmentProposal(String),
+    #[error("{0}")]
+    EnvironmentSync(String),
 }
 
 /// Refuses `remote` unless its repo is `owner/name`, as `stores` name environment files, and its

@@ -177,6 +177,9 @@ pub struct EnvironmentProposal {
     pub repository: String,
     pub text: String,
     pub sha256: String,
+    /// The image the file names, which must hold `claude`, `codex` and `git`.
+    #[serde(default)]
+    pub image: Option<String>,
 }
 
 /// Matt's answer to an environment file proposed for `repository`: `approve` writes the file,

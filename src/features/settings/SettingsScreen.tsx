@@ -1,8 +1,9 @@
 import { createMemo, createSignal, createUniqueId, For, onSettled, Show, untrack } from "solid-js";
 import { Button, ConfirmDialog, fieldKey, Highlight, leafFields, searchSettingFields, Select, SettingsSearch, SettingsSearchNotes, TextField, type LeafField, type SettingField } from "solid-ditto";
-import type { BackupActions, ExecutionActions } from "../../app/store";
+import type { BackupActions, EnvironmentActions, ExecutionActions } from "../../app/store";
 import type { CloudStatus, ExecutionProvider, ExecutionSettingChange, Instance, ExecutionSettings, ProviderSource } from "../../bridge/types";
 import { Backups } from "./Backups";
+import { EnvironmentSync } from "./EnvironmentSync";
 import { executionFields, isDefaultField, isProductDefaultField, jobAt, LOCAL } from "./executionFields";
 
 export type { ExecutionActions } from "../../app/store";
@@ -11,6 +12,8 @@ type Props = {
   actions: ExecutionActions;
   /** "Sync with cloud" and the backups on this Mac, whichever instance the app is in. */
   backups: BackupActions;
+  /** "Sync environment files", which sends this Mac's to the cloud, whichever instance the app is in. */
+  environments: EnvironmentActions;
   cloud: CloudStatus;
   /** The instance the app is in, whose execution settings the screen edits. */
   instance: Instance;
@@ -25,8 +28,8 @@ const cloudStatusText: Record<CloudStatus, string> = {
 
 /**
  * Prompting Time's Settings screen, which the app menu's Settings… (⌘,) opens: first whether the
- * cloud instance is connected; then, for the instance the left bar's switch picks, where jobs run by
- * default, then, for each plugin that declares its jobs, where they run by default and where each
+ * cloud instance is connected, and "Sync environment files"; then, for the instance the left
+ * bar's switch picks, where jobs run by default, then, for each plugin that declares its jobs, where they run by default and where each
  * runs, and where Prompting Time's run,
  * this Mac or a provider installed or set up in the config file, with Golem-style image settings
  * beside them, all saved in eevee's config; and the providers, each
@@ -147,6 +150,7 @@ export function SettingsScreen(props: Props) {
               <p class="plugin-note">The jobs and providers below are the cloud instance's.</p>
               <p class="plugin-note">Backups are this Mac's, and the tasks restored from them show when "Run tasks in the cloud" is off.</p>
             </Show>
+            <EnvironmentSync actions={props.environments} cloud={props.cloud} />
           </section>
           <Backups actions={props.backups} cloud={props.cloud} />
           <Show when={loadError()}>

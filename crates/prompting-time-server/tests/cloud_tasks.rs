@@ -14,9 +14,11 @@ use eevee_env::shared::Report;
 use prompting_time_api::{
     AnswerEnvironmentProposalRequest, ArchiveConversationRequest, CommandError,
     ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest,
-    EnvironmentProposal, Host, LoadConversationRequest, LoadTimelineRequest, MoveDirection,
-    ProviderId, Request, Response, RollupStatus, RoutingProfile, SubmitMessageRequest,
-    ThinkingPreference, TimelinePage,
+    EnvironmentFileCopy, EnvironmentImages, EnvironmentKeyChange, EnvironmentProposal,
+    EnvironmentSyncOutcome, EnvironmentSyncReport, Host, LoadConversationRequest,
+    LoadTimelineRequest, MoveDirection, ProviderId, Request, Response, RollupStatus,
+    RoutingProfile, SubmitMessageRequest, SyncEnvironmentsRequest, ThinkingPreference,
+    TimelinePage,
 };
 use prompting_time_server::SECRET_VARIABLES;
 use prompting_time_server::stores::StoreSync;
@@ -1025,6 +1027,209 @@ async fn cancelling_a_proposed_environment_file_writes_none_and_fails_the_waitin
     );
     assert!(stores_of(&sandboxes, BARE_REPO).is_empty() && sandboxes.live().is_empty());
     assert_eq!(task_now(&host, &task.id).await.environment_proposal, None);
+    host.shutdown().await;
+}
+
+/// Sends the Mac's `files`, each `(repo, text, replaces)`, and `images` when given.
+async fn sync(
+    host: &Host,
+    files: &[(&str, &str, Option<&str>)],
+    images: Option<EnvironmentImages>,
+) -> EnvironmentSyncReport {
+    let files = files
+        .iter()
+        .map(|(repository, text, replaces)| EnvironmentFileCopy {
+            repository: (*repository).to_owned(),
+            text: (*text).to_owned(),
+            replaces: replaces.map(str::to_owned),
+        });
+    let request = SyncEnvironmentsRequest {
+        files: files.collect(),
+        images,
+    };
+    call(host, Request::SyncEnvironments(request))
+        .await
+        .unwrap()
+}
+
+/// Each file's outcome in `report`.
+fn outcomes(report: &EnvironmentSyncReport) -> Vec<&EnvironmentSyncOutcome> {
+    report.files.iter().map(|file| &file.outcome).collect()
+}
+
+#[tokio::test]
+async fn the_macs_environment_files_sync_unless_eevee_cant_read_them_or_their_secrets_are_the_macs()
+{
+    let (_folder, sandboxes, host) = cloud(REPO_TURN, None).await;
+    let stores = sandboxes.stores();
+    let named = json!({"image": IMAGE, "setup_secrets": ["INVENTED_READ_TOKEN"], "store": {"lockfiles": ["go.sum"]}}).to_string();
+    let keychain = json!({"image": IMAGE, "setup_secrets": [
+        "INVENTED_READ_TOKEN",
+        {"name": "INVENTED_NPM_TOKEN", "from": "keychain", "service": "invented-service", "account": "invented"},
+        {"name": "INVENTED_PIP_TOKEN", "command": ["invented-cli", "token"]},
+    ]})
+    .to_string();
+    let invalid = json!({"setup": "make"}).to_string();
+    let files = [
+        (REPO, named.as_str(), None),
+        (OTHER_REPO, keychain.as_str(), None),
+        (BARE_REPO, invalid.as_str(), None),
+    ];
+    let report = sync(&host, &files, None).await;
+    let EnvironmentSyncOutcome::Refused {
+        reason,
+        forge_secrets,
+    } = outcomes(&report)[1]
+    else {
+        panic!("{report:?}");
+    };
+    assert_eq!(forge_secrets, &["INVENTED_NPM_TOKEN", "INVENTED_PIP_TOKEN"]);
+    assert!(reason.contains("INVENTED_NPM_TOKEN (the Keychain item with service invented-service and account invented)"), "{reason}");
+    assert!(reason.contains("only Forge secrets"), "{reason}");
+    let EnvironmentSyncOutcome::Refused { reason, .. } = outcomes(&report)[2] else {
+        panic!("{report:?}");
+    };
+    assert!(
+        reason.starts_with("eevee can't read it: it names no image"),
+        "{reason}"
+    );
+    assert_eq!(
+        outcomes(&report)[0],
+        &EnvironmentSyncOutcome::Synced { replaced: false }
+    );
+    let path = |repo| stores.environment_path(repo).unwrap();
+    assert_eq!(std::fs::read_to_string(path(REPO)).unwrap(), named);
+    assert!(!path(OTHER_REPO).exists() && !path(BARE_REPO).exists());
+
+    // The same file again, laid out otherwise, is unchanged.
+    let pretty = serde_json::to_string_pretty(&serde_json::from_str::<Value>(&named).unwrap());
+    let report = sync(&host, &[(REPO, &pretty.unwrap(), None)], None).await;
+    assert_eq!(outcomes(&report), [&EnvironmentSyncOutcome::Unchanged]);
+    assert_eq!(std::fs::read_to_string(path(REPO)).unwrap(), named);
+
+    // A changed file isn't written until it names the cloud's file it replaces.
+    let changed = json!({"image": "registry.example.com/invented-other:2", "setup_secrets": ["INVENTED_READ_TOKEN"], "store": {"lockfiles": ["go.sum"]}}).to_string();
+    let report = sync(&host, &[(REPO, &changed, None)], None).await;
+    let EnvironmentSyncOutcome::Differs {
+        text,
+        replaces,
+        changes,
+    } = outcomes(&report)[0].clone()
+    else {
+        panic!("{report:?}");
+    };
+    assert_eq!(text, changed);
+    assert_eq!(
+        changes,
+        [EnvironmentKeyChange {
+            key: "image".to_owned(),
+            before: Some(json!(IMAGE).to_string()),
+            after: Some(json!("registry.example.com/invented-other:2").to_string()),
+        }]
+    );
+    assert_eq!(std::fs::read_to_string(path(REPO)).unwrap(), named);
+    let wrong = sync(
+        &host,
+        &[(REPO, &changed, Some("invented-other-hash"))],
+        None,
+    )
+    .await;
+    assert!(matches!(
+        outcomes(&wrong)[0],
+        EnvironmentSyncOutcome::Differs { .. }
+    ));
+    let report = sync(&host, &[(REPO, &text, Some(&replaces))], None).await;
+    assert_eq!(
+        outcomes(&report),
+        [&EnvironmentSyncOutcome::Synced { replaced: true }]
+    );
+    assert_eq!(std::fs::read_to_string(path(REPO)).unwrap(), changed);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_synced_file_answers_the_proposal_for_its_repo_and_the_waiting_task_starts_with_it() {
+    let (_folder, sandboxes, host) = cloud(REPO_TURN, None).await;
+    gadgets(&sandboxes);
+    let task = create(&host, on(BARE_REPO, None)).await.unwrap();
+    submit(&host, &task.id, ProviderId::Claude, "Invented question?")
+        .await
+        .unwrap();
+    let proposal = proposed(&host, &task.id).await;
+    let file = json!({"image": IMAGE, "setup": "cd head && mkdir -p deps && echo synced > deps/x", "store": {"lockfiles": ["go.sum"]}}).to_string();
+    let report = sync(&host, &[(BARE_REPO, &file, None)], None).await;
+    assert_eq!(
+        outcomes(&report),
+        [&EnvironmentSyncOutcome::Synced { replaced: false }]
+    );
+    assert_eq!(ended(&host, &task.id).await, RollupStatus::Completed);
+    assert_eq!(task_now(&host, &task.id).await.environment_proposal, None);
+    // The task started from the store the synced file built, and the proposal is gone.
+    assert_eq!(stores_of(&sandboxes, BARE_REPO).len(), 1);
+    assert_eq!(checkouts(&sandboxes).len(), 1);
+    let path = sandboxes.stores().environment_path(BARE_REPO).unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), file);
+    let answered = answer(&host, &proposal, &proposal.sha256, true).await;
+    assert_eq!(answered.unwrap_err().code, "environment-proposal");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_proposed_file_names_its_owners_image_else_the_default_else_the_instances_own() {
+    let (_folder, sandboxes, host) = cloud(REPO_TURN, None).await;
+    gadgets(&sandboxes);
+    let elsewhere = "invented-owner/doohickeys";
+    sandboxes.commit(
+        elsewhere,
+        "main",
+        &[
+            ("go.mod", "module example.org/doohickeys\n\ngo 1.13\n"),
+            ("go.sum", ""),
+        ],
+    );
+    let (default, owners) = (
+        "registry.example.com/invented-default:1",
+        "registry.example.com/invented-org:2",
+    );
+    let images = EnvironmentImages {
+        default_image: Some(default.to_owned()),
+        images_by_owner: [("example-org".to_owned(), owners.to_owned())].into(),
+    };
+    let report = sync(&host, &[], Some(images.clone())).await;
+    assert_eq!(report.images, images);
+    // A restart keeps them.
+    assert_eq!(
+        sandboxes.sandboxes(None).repos.unwrap().images(),
+        images.clone().into()
+    );
+    let mut proposals = Vec::new();
+    for repo in [BARE_REPO, elsewhere] {
+        let task = create(&host, on(repo, None)).await.unwrap();
+        submit(&host, &task.id, ProviderId::Claude, "Invented question?")
+            .await
+            .unwrap();
+        let proposal = proposed(&host, &task.id).await;
+        answer(&host, &proposal, &proposal.sha256, false)
+            .await
+            .unwrap();
+        assert_eq!(ended(&host, &task.id).await, RollupStatus::Failed);
+        proposals.push(proposal);
+    }
+    let named = |proposal: &EnvironmentProposal| {
+        let file: Value = serde_json::from_str(&proposal.text).unwrap();
+        assert_eq!(file["image"].as_str(), proposal.image.as_deref());
+        proposal.image.clone().unwrap()
+    };
+    assert_eq!(named(&proposals[0]), owners);
+    assert_eq!(named(&proposals[1]), default);
+
+    let report = sync(&host, &[], Some(EnvironmentImages::default())).await;
+    assert_eq!(report.images, EnvironmentImages::default());
+    let task = create(&host, on(BARE_REPO, None)).await.unwrap();
+    submit(&host, &task.id, ProviderId::Claude, "Invented question?")
+        .await
+        .unwrap();
+    assert_eq!(named(&proposed(&host, &task.id).await), IMAGE);
     host.shutdown().await;
 }
 
