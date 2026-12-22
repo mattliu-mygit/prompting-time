@@ -1,7 +1,7 @@
 import { createSignal, For, Show, untrack } from "solid-js";
 import { Button } from "solid-ditto";
 import type { EnvironmentActions } from "../../app/store";
-import type { CloudStatus, EnvironmentFileCopy, EnvironmentImages, EnvironmentSyncReport, EnvironmentSyncResult } from "../../bridge/types";
+import type { CloudStatus, EnvironmentFileCopy, EnvironmentImages, EnvironmentMacSecret, EnvironmentSyncReport, EnvironmentSyncResult } from "../../bridge/types";
 
 type Props = {
   actions: EnvironmentActions;
@@ -14,8 +14,9 @@ type Note = { text: string; error: boolean };
  * Settings' "Sync environment files": sends this Mac's eevee environment files to the cloud
  * instance, which writes each where its eevee reads it, and the images config.json names for the
  * files the cloud proposes. The report says which synced, which were unchanged, and which were
- * refused and why, naming the setup secrets to save as Forge secrets first. A file that differs
- * from the cloud's waits: this Mac's copy replaces it once Matt confirms what changes.
+ * refused and why, naming the setup secrets to save as Forge secrets first; such a file syncs
+ * without them once Matt chooses so. A file that differs from the cloud's waits: this Mac's copy
+ * replaces it once Matt confirms what changes.
  */
 export function EnvironmentSync(props: Props) {
   const actions = untrack(() => props.actions);
@@ -40,9 +41,16 @@ export function EnvironmentSync(props: Props) {
 
   function replace() {
     const files = differing().flatMap((file): EnvironmentFileCopy[] =>
-      file.outcome.kind === "differs" ? [{ repository: file.repository, text: file.outcome.text, replaces: file.outcome.replaces }] : [],
+      file.outcome.kind === "differs" ? [{ repository: file.repository, text: file.outcome.text, replaces: file.outcome.replaces, without: file.outcome.without ?? [] }] : [],
     );
     void run(() => actions.replaceEnvironmentFiles(files), true);
+  }
+
+  function syncWithout(file: EnvironmentSyncResult) {
+    const outcome = file.outcome;
+    if (outcome.kind !== "refused" || !outcome.text) return;
+    const copy = { repository: file.repository, text: outcome.text, without: (outcome.without ?? []).map((secret) => secret.name) };
+    void run(() => actions.replaceEnvironmentFiles([copy]), true);
   }
 
   function keep() {
@@ -63,7 +71,7 @@ export function EnvironmentSync(props: Props) {
             <p class="plugin-note" role="status">{summary(current())}</p>
             <ul class="provider-rows" aria-label="Environment files">
               <For each={current().files} keyed={(file) => file.repository}>
-                {(file) => <FileRow file={file()} />}
+                {(file) => <FileRow file={file()} busy={busy()} onSyncWithout={() => syncWithout(file())} />}
               </For>
             </ul>
             <Show when={differing().length > 0}>
@@ -82,8 +90,9 @@ export function EnvironmentSync(props: Props) {
   );
 }
 
-function FileRow(props: { file: EnvironmentSyncResult }) {
+function FileRow(props: { file: EnvironmentSyncResult; busy: boolean; onSyncWithout: () => void }) {
   const outcome = () => props.file.outcome;
+  const without = () => { const current = outcome(); return current.kind === "differs" ? [] : current.without ?? []; };
   const refused = () => { const current = outcome(); return current.kind === "refused" ? current : null; };
   const differs = () => { const current = outcome(); return current.kind === "differs" ? current : null; };
   const replaced = () => { const current = outcome(); return current.kind === "synced" && current.replaced; };
@@ -100,8 +109,19 @@ function FileRow(props: { file: EnvironmentSyncResult }) {
             <Show when={current().forgeSecrets.length > 0}>
               <p class="plugin-note">{`Save as Forge secrets: ${current().forgeSecrets.join(", ")}.`}</p>
             </Show>
+            <Show when={current().text && without().length > 0}>
+              <p class="plugin-note">{`Or sync it without them: ${goesWithout(without())}`}</p>
+              <MacSecretFixes secrets={without()} />
+              <div>
+                <Button disabled={props.busy} onClick={() => props.onSyncWithout()}>Sync without these secrets</Button>
+              </div>
+            </Show>
           </>
         )}
+      </Show>
+      <Show when={outcome().kind !== "refused" && without().length > 0}>
+        <p class="plugin-note">{`The cloud's copy goes without them: ${goesWithout(without())}`}</p>
+        <MacSecretFixes secrets={without()} />
       </Show>
       <Show when={differs()}>
         {(current) => (
@@ -114,6 +134,26 @@ function FileRow(props: { file: EnvironmentSyncResult }) {
       </Show>
     </li>
   );
+}
+
+/** How to mend each secret's source on this Mac, as the file says. */
+function MacSecretFixes(props: { secrets: EnvironmentMacSecret[] }) {
+  const fixed = () => props.secrets.filter((secret) => secret.fix);
+  return (
+    <Show when={fixed().length > 0}>
+      <ul class="stop-reviews">
+        <For each={fixed()} keyed={(secret) => secret.name}>
+          {(secret) => <li><code>{secret().name}</code>{`: ${secret().fix}`}</li>}
+        </For>
+      </ul>
+    </Show>
+  );
+}
+
+/** "the cloud's setup runs without NPM_TOKEN, so whatever in it needs it is skipped or fails." */
+export function goesWithout(secrets: EnvironmentMacSecret[]): string {
+  const names = secrets.map((secret) => secret.name).join(", ");
+  return `the cloud's setup runs without ${names}, so whatever in it needs ${secrets.length === 1 ? "it" : "them"} is skipped or fails.`;
 }
 
 const outcomeText: Record<EnvironmentSyncResult["outcome"]["kind"], string> = {

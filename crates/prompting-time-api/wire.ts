@@ -256,6 +256,7 @@ export type EnvironmentFileCopy = {
 	repository: string,
 	text: string,
 	replaces?: string | null,
+	without?: string[],
 };
 
 export type EnvironmentImages = {
@@ -269,6 +270,11 @@ export type EnvironmentKeyChange = {
 	after: string | null,
 };
 
+export type EnvironmentMacSecret = {
+	name: string,
+	fix: string | null,
+};
+
 export type EnvironmentProposal = {
 	repository: string,
 	text: string,
@@ -277,9 +283,10 @@ export type EnvironmentProposal = {
 };
 
 export type EnvironmentSyncOutcome = 
-{ kind: "synced"; replaced: boolean } | { kind: "unchanged" } | 
-{ kind: "refused"; reason: string; forgeSecrets: string[] } | 
-{ kind: "differs"; text: string; replaces: string; changes: EnvironmentKeyChange[] };
+{ kind: "synced"; replaced: boolean; without?: EnvironmentMacSecret[] } | 
+{ kind: "unchanged"; without?: EnvironmentMacSecret[] } | 
+{ kind: "refused"; reason: string; forgeSecrets: string[]; without?: EnvironmentMacSecret[]; text?: string | null } | 
+{ kind: "differs"; text: string; replaces: string; changes: EnvironmentKeyChange[]; without?: string[] };
 
 export type EnvironmentSyncReport = {
 	files: EnvironmentSyncResult[],

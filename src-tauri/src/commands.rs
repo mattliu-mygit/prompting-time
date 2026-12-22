@@ -689,7 +689,8 @@ pub async fn sync_environment_files(
 }
 
 /// Replaces the cloud's environment files that differ from this Mac's, once Matt confirmed what
-/// changes: each copy names the cloud's file it replaces, as the report showed it.
+/// changes: each copy names the cloud's file it replaces, as the report showed it. A copy that
+/// names the setup secrets the cloud can't have syncs without them, as Matt chose.
 #[tauri::command]
 #[specta::specta]
 pub async fn replace_environment_files(

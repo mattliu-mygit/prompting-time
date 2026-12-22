@@ -3,7 +3,8 @@
 //! the images config.json names for proposed files, to the cloud instance, which writes each file
 //! where its own eevee reads it (`Repos::sync`) and reports what it did. A file that differs from
 //! the cloud's is replaced only once Matt confirms what changes: the Mac sends it again naming the
-//! cloud's file it replaces.
+//! cloud's file it replaces. A file whose setup secrets the cloud can't have is refused, and goes
+//! without them once Matt confirms it: the Mac sends it again naming them.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -11,7 +12,9 @@ use std::future::Future;
 use std::path::Path;
 
 use prompting_time_core::ai_config::AiConfig;
-use prompting_time_core::providers::eevee::{FileCopy, KeyChange, ProposalImages, Synced};
+use prompting_time_core::providers::eevee::{
+    FileCopy, KeyChange, MacSecret, ProposalImages, Synced,
+};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -37,6 +40,10 @@ pub struct EnvironmentFileCopy {
     /// differs from the cloud's file is written only when this names it.
     #[serde(default)]
     pub replaces: Option<String>,
+    /// The setup secrets only the Mac makes that Matt confirmed the cloud's file goes without, as
+    /// a report named them; a copy with such secrets is written only without them.
+    #[serde(default)]
+    pub without: Vec<String>,
 }
 
 /// The images a proposed environment file starts from: its repo owner's, else the default, else
@@ -70,23 +77,45 @@ pub struct EnvironmentSyncResult {
     tag = "kind"
 )]
 pub enum EnvironmentSyncOutcome {
-    /// Written, over the cloud's file when `replaced`.
+    /// Written, over the cloud's file when `replaced`, `without` the Mac's secrets.
     Synced {
         replaced: bool,
+        #[serde(default)]
+        without: Vec<EnvironmentMacSecret>,
     },
-    Unchanged,
-    /// Not written: why, and the setup secrets to save as Forge secrets first.
+    /// The cloud's file reads the same, once `without` the Mac's secrets.
+    Unchanged {
+        #[serde(default)]
+        without: Vec<EnvironmentMacSecret>,
+    },
+    /// Not written: why, and the setup secrets to save as Forge secrets first. Or, once Matt
+    /// confirms it, the Mac sends `text` again `without` them; none when eevee can't read it so.
     Refused {
         reason: String,
         forge_secrets: Vec<String>,
+        #[serde(default)]
+        without: Vec<EnvironmentMacSecret>,
+        #[serde(default)]
+        text: Option<String>,
     },
     /// Not written: the cloud's file differs. Replacing it changes `changes`; the Mac sends `text`
-    /// again with `replaces` to do so.
+    /// again with `replaces`, and `without` as it sent it, to do so.
     Differs {
         text: String,
         replaces: String,
         changes: Vec<EnvironmentKeyChange>,
+        #[serde(default)]
+        without: Vec<String>,
     },
+}
+
+/// A setup secret only the Mac makes, which the cloud's file goes without, and how to mend its
+/// source, as the file says.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentMacSecret {
+    pub name: String,
+    pub fix: Option<String>,
 }
 
 /// A key the sync changes, as JSON before and after; null where the file lacks it.
@@ -116,6 +145,15 @@ impl From<ProposalImages> for EnvironmentImages {
     }
 }
 
+impl From<MacSecret> for EnvironmentMacSecret {
+    fn from(value: MacSecret) -> Self {
+        EnvironmentMacSecret {
+            name: value.name,
+            fix: value.fix,
+        }
+    }
+}
+
 impl From<KeyChange> for EnvironmentKeyChange {
     fn from(value: KeyChange) -> Self {
         EnvironmentKeyChange {
@@ -136,6 +174,7 @@ pub(crate) fn sync(
             repository: file.repository.clone(),
             text: file.text.clone(),
             replaces: file.replaces.clone(),
+            without: file.without.clone(),
         })
         .collect();
     let (synced, images) = local
@@ -145,20 +184,32 @@ pub(crate) fn sync(
     let files = files.map(|(file, synced)| EnvironmentSyncResult {
         repository: file.repository,
         outcome: match synced {
-            Synced::Added => EnvironmentSyncOutcome::Synced { replaced: false },
-            Synced::Replaced => EnvironmentSyncOutcome::Synced { replaced: true },
-            Synced::Unchanged => EnvironmentSyncOutcome::Unchanged,
+            Synced::Added { without } => EnvironmentSyncOutcome::Synced {
+                replaced: false,
+                without: without.into_iter().map(Into::into).collect(),
+            },
+            Synced::Replaced { without } => EnvironmentSyncOutcome::Synced {
+                replaced: true,
+                without: without.into_iter().map(Into::into).collect(),
+            },
+            Synced::Unchanged { without } => EnvironmentSyncOutcome::Unchanged {
+                without: without.into_iter().map(Into::into).collect(),
+            },
             Synced::Refused {
                 reason,
                 forge_secrets,
+                without,
             } => EnvironmentSyncOutcome::Refused {
                 reason,
                 forge_secrets,
+                text: (!without.is_empty()).then_some(file.text),
+                without: without.into_iter().map(Into::into).collect(),
             },
             Synced::Differs { replaces, changes } => EnvironmentSyncOutcome::Differs {
                 text: file.text,
                 replaces,
                 changes: changes.into_iter().map(Into::into).collect(),
+                without: file.without,
             },
         },
     });
@@ -226,6 +277,7 @@ fn read_environments(folder: &Path) -> std::io::Result<Vec<EnvironmentFileCopy>>
                     repository: format!("{owner}/{name}"),
                     text: fs::read_to_string(&path)?,
                     replaces: None,
+                    without: Vec::new(),
                 });
             }
         }
