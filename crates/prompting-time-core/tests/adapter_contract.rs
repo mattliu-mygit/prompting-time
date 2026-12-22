@@ -7293,7 +7293,28 @@ mod codex_engines {
         assert!(all[0].contains(&Ok(ProviderEvent::Unrecognized {
             method: "invented/notification".into()
         })));
+        assert!(all[0].contains(&Ok(ProviderEvent::Unrecognized {
+            method: "error".into()
+        })));
         assert!(!format!("{:?}", all[0]).contains("MUST-NOT-RETAIN"));
+    }
+
+    /// A Codex newer than eevee was tested on runs, as natively, with nothing more shown: eevee's
+    /// own note of it isn't Codex's.
+    #[tokio::test]
+    async fn a_newer_codex_shows_the_same_turn() {
+        let mut all = Vec::new();
+        for engine in ENGINES {
+            let codex = Codex::with(engine, |folder| {
+                fs::write(folder.join("version"), "codex-cli 0.199.0").unwrap();
+                fs::write(folder.join("user-agent"), "codex-cli/0.199.0").unwrap();
+            })
+            .await;
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "Hello").await;
+            all.push(collect(&mut turn).await);
+        }
+        same(&all);
     }
 
     #[tokio::test]

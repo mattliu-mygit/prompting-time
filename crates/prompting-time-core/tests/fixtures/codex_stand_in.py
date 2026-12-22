@@ -16,7 +16,7 @@
 #   first and holds whatever the answer.
 # - "early end": an approval request (approval-early-N), then completes the turn at once.
 # - "fail": ends the turn failed.
-# - "unknown": a notification no adapter knows, then completes.
+# - "unknown": a notification no adapter knows and an `error` notification, then completes.
 # - "children": a sub-agent (its thread, the spawn call, its turn, a command, an approval request
 #   child-approval-N it waits for, its end), then the root's end. With "linger", the root ends
 #   while the sub-agent's turn runs, which the adapter must interrupt.
@@ -28,7 +28,8 @@
 # - anything else: a streamed message, a command, a file change, then done.
 # `model/list` offers stand-in-model (efforts low, medium, high, xhigh, ultra; default medium);
 # `config/read` names the effort in the file `effort` beside it, else none. A thread
-# `missing-thread` can't be resumed. Every message it reads goes to `log.jsonl` beside it, and
+# `missing-thread` can't be resumed. `initialize` answers with the user agent in `user-agent`
+# beside it, else codex-cli/0.162.1, and `--version` the version in `version`. Every message it reads goes to `log.jsonl` beside it, and
 # each start's argv to `argvs`; `--version` prints `version` beside it, else 0.162.1.
 import json, os, pathlib, sys, time
 root = pathlib.Path(__file__).parent
@@ -151,6 +152,8 @@ def turn_body(thread, turn, text, n):
         return
     if 'unknown' in text:
         notify('invented/notification', {'threadId': thread, 'turnId': turn, 'secret': 'MUST-NOT-RETAIN'})
+        notify('error', {'threadId': thread, 'turnId': turn, 'willRetry': True,
+                         'error': {'message': 'MUST-NOT-RETAIN either'}})
         delta(thread, turn, 'msg-1', 'Known.')
         completed(thread, turn)
         return

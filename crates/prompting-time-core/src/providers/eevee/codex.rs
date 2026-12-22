@@ -203,6 +203,8 @@ pub(super) struct Tail {
     items: VecDeque<(String, String, bool, Value)>,
     /// Each sub-agent thread's parent, as `thread/started` names it.
     parents: HashMap<String, String>,
+    /// The `error` notifications not yet taken: the thread and turn each names.
+    errors: VecDeque<(String, String)>,
 }
 
 impl Tail {
@@ -216,6 +218,7 @@ impl Tail {
             requests: HashMap::new(),
             items: VecDeque::new(),
             parents: HashMap::new(),
+            errors: VecDeque::new(),
         }
     }
 
@@ -264,6 +267,15 @@ impl Tail {
                 self.items
                     .push_back((thread, id, method == "item/completed", params));
             }
+            "error" => {
+                if self.errors.len() == MAX_ITEMS {
+                    self.errors.pop_front();
+                }
+                self.errors.push_back((
+                    params["threadId"].as_str().unwrap_or_default().to_owned(),
+                    params["turnId"].as_str().unwrap_or_default().to_owned(),
+                ));
+            }
             "thread/started" => {
                 if let (Some(id), Some(parent)) = (
                     params["thread"]["id"].as_str(),
@@ -303,6 +315,24 @@ impl Tail {
             }
         }
         None
+    }
+
+    /// Whether Codex sent an `error` notification for `thread`'s `turn` not yet taken; takes it.
+    fn error(&mut self, thread: &str, turn: &str) -> bool {
+        for reread in [false, true] {
+            if reread {
+                self.read();
+            }
+            if let Some(at) = self
+                .errors
+                .iter()
+                .position(|(on, named)| on == thread && named == turn)
+            {
+                self.errors.remove(at);
+                return true;
+            }
+        }
+        false
     }
 
     fn parent(&mut self, thread: &str) -> Option<String> {
@@ -376,10 +406,16 @@ impl CodexMapper {
                 let thread = self.thread.clone();
                 events.extend(self.compaction(&thread, false, None)?);
             }
-            // Codex's `error` notification, which `codex.rs` passes on by its method alone.
-            Event::Status { .. } => events.push(ProviderEvent::Unrecognized {
-                method: "error".into(),
-            }),
+            // Codex's `error` notification of the turn, which `codex.rs` passes on by its method
+            // alone; eevee's own notes (such as a Codex newer than it was tested on) aren't
+            // Codex's.
+            Event::Status { .. } => {
+                if self.tail.error(&self.thread, &self.turn) {
+                    events.push(ProviderEvent::Unrecognized {
+                        method: "error".into(),
+                    });
+                }
+            }
             Event::Compacted { .. } => {
                 let thread = self.thread.clone();
                 events.extend(self.compaction(&thread, true, None)?);
