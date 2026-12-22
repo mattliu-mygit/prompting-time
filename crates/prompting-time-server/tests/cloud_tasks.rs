@@ -470,17 +470,27 @@ async fn an_idle_codex_task_gives_up_its_sandbox_and_its_next_turn_resumes_in_a_
 }
 
 #[tokio::test]
-async fn a_codex_turn_in_a_sandbox_sends_the_effort_asked_for_and_none_on_provider_default() {
+async fn a_codex_turn_in_a_sandbox_picks_its_effort_from_the_sandboxs_model_list_and_reports_it() {
     let (_folder, sandboxes, host) = cloud(ANSWERS, None).await;
     let task = create(&host, ConversationWorkspaceRequest::Projectless)
         .await
         .unwrap();
-    let low = ThinkingPreference::Manual {
-        level: "low".to_owned(),
+    let manual = |level: &str| ThinkingPreference::Manual {
+        level: level.to_owned(),
     };
+    let sent = |method: &str| -> Vec<Value> {
+        let log = lines(&sandboxes, "log.jsonl").into_iter();
+        log.map(|line| serde_json::from_str::<Value>(&line).unwrap())
+            .filter(|message| message["method"] == method)
+            .map(|message| message["params"].clone())
+            .collect()
+    };
+    // Provider default is the model's own default, as no Codex config is loaded there; every
+    // turn sends its effort.
     for (thinking, effort) in [
-        (ThinkingPreference::ProviderDefault, Value::Null),
-        (low, json!("low")),
+        (ThinkingPreference::ProviderDefault, "medium"),
+        (manual("low"), "low"),
+        (manual("ultra"), "ultra"),
     ] {
         let submit = Request::SubmitMessage(SubmitMessageRequest {
             context_budget: None,
@@ -492,13 +502,43 @@ async fn a_codex_turn_in_a_sandbox_sends_the_effort_asked_for_and_none_on_provid
         });
         host.handler().handle(submit, &|_| {}).await.unwrap();
         assert_eq!(ended(&host, &task.id).await, RollupStatus::Completed);
-        let log = lines(&sandboxes, "log.jsonl").into_iter();
-        let start = log
-            .map(|line| serde_json::from_str::<Value>(&line).unwrap())
-            .rfind(|message| message["method"] == "turn/start")
+        assert_eq!(sent("turn/start").last().unwrap()["effort"], effort);
+        let request = LoadConversationRequest {
+            conversation_id: task.id.clone(),
+        };
+        let summary: ConversationSummary = call(&host, Request::LoadConversation(request))
+            .await
             .unwrap();
-        assert_eq!(start["params"]["effort"], effort, "{start}");
+        let reported = summary.thinking_configuration.unwrap();
+        assert_eq!(reported.model, "stand-in-model");
+        assert_eq!(
+            reported.supported_efforts,
+            ["low", "medium", "high", "xhigh", "ultra"]
+        );
+        assert_eq!(reported.configured_effort.as_deref(), Some(effort));
     }
+    // The list came from the sandbox's own app-server, and no config was read there.
+    assert!(!sent("model/list").is_empty());
+    assert!(sent("config/read").is_empty());
+
+    // An effort the model doesn't list is refused before the turn.
+    let submit = Request::SubmitMessage(SubmitMessageRequest {
+        context_budget: None,
+        thinking: Some(manual("max")),
+        conversation_id: task.id.clone(),
+        text: "Invented question?".to_owned(),
+        provider_override: Some(ProviderId::Codex),
+        command_id: command_id(),
+    });
+    host.handler().handle(submit, &|_| {}).await.unwrap();
+    assert_eq!(ended(&host, &task.id).await, RollupStatus::Failed);
+    assert_eq!(sent("turn/start").len(), 3);
+    let said = timeline(&host, &task.id).await;
+    assert!(
+        said.iter()
+            .any(|text| text.starts_with("The requested thinking effort is unavailable")),
+        "{said:?}"
+    );
     host.shutdown().await;
 }
 

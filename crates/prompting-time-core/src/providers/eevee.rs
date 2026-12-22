@@ -66,12 +66,14 @@
 //!   default, off.
 //! - A turn's model and effort: the thread's model, its efforts and default from `model/list`,
 //!   and Codex's configured effort (`config/read`) for Provider default; every turn sends its
-//!   effort. A context budget is taken only on Codex 0.153.4, the version it was checked on;
-//!   changing it reopens the thread with it.
+//!   effort, which eevee checks against `model/list` once more. A context budget is taken only
+//!   on Codex 0.153.4, the version it was checked on; changing it reopens the thread with it.
 //! - In a sandbox each session runs its own app-server there, as eevee shares none on a
-//!   provider, and eevee answers no `model/list` or `config/read` there: a turn sends the effort
-//!   Auto or Manual picked, unchecked against the model's, or none on Provider default, so
-//!   Codex's own applies; it reports no thinking settings, and takes no context budget.
+//!   provider: a turn's model and effort come from that app-server's `model/list`
+//!   (`Session::codex_models`), which resumes a paused session, so it waits as long as a
+//!   session's setup does. Its Codex runs with `settings: none`, so Provider default is the
+//!   model's default effort, which the turn sends too, as eevee refuses a turn naming no effort
+//!   after one that named one. It takes no context budget.
 //! - A turn's start, a steer, and an interrupt each wait 30 s for the app-server.
 //!
 //! Where this differs from Prompting Time's own adapters, which ran the chats before eevee, is
@@ -1316,15 +1318,17 @@ impl EeveeAdapter {
                     .clone()
                     .ok_or_else(rejected)?;
                 let options = TurnOptions {
-                    effort,
+                    effort: Some(effort),
                     context_budget: *binding.budget.lock().unwrap(),
                 };
                 let lock = Arc::clone(&binding.start_lock);
                 let cancelled = Arc::clone(&starting.cancelled);
                 tokio::task::spawn_blocking(move || {
                     let _one = lock.lock().unwrap();
-                    codex_start(&session, &prompt, &options, &cancelled)
-                        .map(|begun| Begun { thinking, ..begun })
+                    codex_start(&session, &prompt, &options, &cancelled).map(|begun| Begun {
+                        thinking: Some(thinking),
+                        ..begun
+                    })
                 })
             }
             Bridged::Devin => {
@@ -1434,13 +1438,14 @@ impl EeveeAdapter {
 
     /// Before a Codex turn: its thread reopened with the turn's context budget when that is
     /// another (on the one version that takes one), then the turn's model and effort, picked
-    /// within 30 s; in a sandbox, only the effort asked for, or
-    /// none on Provider default. All refused before anything is sent.
+    /// within 30 s; in a sandbox from the session's own app-server's list, with no configured
+    /// effort, within a session's setup and a request, since the list may resume a paused
+    /// session. All refused before anything is sent.
     async fn codex_prepare(
         &self,
         binding: &Arc<Binding>,
         request: &TurnRequest,
-    ) -> Result<(Option<ThinkingConfiguration>, Option<Effort>), ProviderError> {
+    ) -> Result<(ThinkingConfiguration, Effort), ProviderError> {
         let budget = request.context_budget.requested_tokens();
         if budget != *binding.budget.lock().unwrap() {
             if !self.codex_takes_budget() {
@@ -1451,40 +1456,47 @@ impl EeveeAdapter {
                 .map_err(|_| unsupported_context_budget())?
                 .map_err(|_| unsupported_context_budget())?;
         }
-        if self.inner.sandboxes.is_some() {
-            let decision = &request.thinking;
-            return match (&decision.preference, &decision.requested_effort) {
-                (ThinkingPreference::ProviderDefault, _) => Ok((None, None)),
-                (_, Some(effort)) => Ok((None, Some(codex::effort_named(effort)?))),
-                (_, None) => Err(unsupported_thinking()),
-            };
-        }
-        let server = self
-            .server()
-            .map_err(|error| ProviderError::NotDispatched {
-                category: error.category(),
-            })?;
+        let (server, limit) = match self.inner.sandboxes {
+            Some(_) => (None, DEFAULT_SETUP_TIMEOUT + CODEX_REQUEST_TIMEOUT),
+            None => {
+                let server = self
+                    .server()
+                    .map_err(|error| ProviderError::NotDispatched {
+                        category: error.category(),
+                    })?;
+                (Some(server), CODEX_REQUEST_TIMEOUT)
+            }
+        };
         let session = binding
             .session
             .lock()
             .unwrap()
             .clone()
             .ok_or_else(rejected)?;
-        let opened = codex::opened(&session.transcript().raw, &binding.native_id);
+        let thread = binding.native_id.clone();
         let folder = binding.workspace.clone();
         let decision = request.thinking.clone();
         let picked = tokio::task::spawn_blocking(move || {
-            codex::thinking(&server, &opened, &folder, &decision)
+            // The list comes first: a paused session resumes for it, opening its thread again.
+            let models = match &server {
+                Some(server) => server.models(),
+                None => session.codex_models(),
+            };
+            let opened = codex::opened(&session.transcript().raw, &thread);
+            let configured = |cwd: &Path| match &server {
+                Some(server) => server.configured_effort(cwd),
+                None => Ok(None),
+            };
+            codex::thinking(models, configured, &opened, &folder, &decision)
         });
-        let (thinking, effort) = timeout(CODEX_REQUEST_TIMEOUT, picked)
+        timeout(limit, picked)
             .await
             .map_err(|_| ProviderError::NotDispatched {
                 category: ProviderErrorCategory::TimedOut,
             })?
             .map_err(|_| ProviderError::NotDispatched {
                 category: ProviderErrorCategory::Protocol,
-            })??;
-        Ok((Some(thinking), Some(effort)))
+            })?
     }
 
     fn bindings(&self) -> Vec<Arc<Binding>> {

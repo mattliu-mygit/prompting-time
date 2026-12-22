@@ -11,11 +11,10 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use eevee::error::{Error as EeveeError, Kind};
 use eevee::events::{EndReason, Event, StepStatus};
-use eevee::session::{CodexServer, ModelInfo};
+use eevee::session::ModelInfo;
 use eevee::spec::Effort;
 use serde_json::Value;
 
@@ -86,19 +85,20 @@ pub(super) fn user_agent(raw: &Path) -> Option<String> {
 }
 
 /// The model and effort a turn runs with: the
-/// thread's model as Codex opened it, its efforts and default from `model/list` (it must be
-/// listed once), and the effort `decision` asks for (Auto's when the model supports it, else the
-/// model's default; Provider default's from Codex's config for the thread's folder, else the
-/// model's default). Refused (`UnsupportedThinking`) when the model doesn't list it, and when
-/// eevee names no such effort. For a blocking thread.
+/// thread's model as Codex opened it, its efforts and default from `models`, the app-server's
+/// `model/list` (it must be listed once), and the effort `decision` asks for (Auto's when the
+/// model supports it, else the model's default; Provider default's from `configured`, Codex's
+/// config for the thread's folder, else the model's default). Refused (`UnsupportedThinking`)
+/// when the model doesn't list it, and when eevee names no such effort. For a blocking thread.
 pub(super) fn thinking(
-    server: &Arc<CodexServer>,
+    models: Result<Vec<ModelInfo>, EeveeError>,
+    configured: impl FnOnce(&Path) -> Result<Option<String>, EeveeError>,
     opened: &Opened,
     folder: &Path,
     decision: &ThinkingDecision,
 ) -> Result<(ThinkingConfiguration, Effort), ProviderError> {
+    let models = models.map_err(|error| catalog_error(&error))?;
     let model = opened.model.as_deref().ok_or_else(unsupported_thinking)?;
-    let models = server.models().map_err(|error| catalog_error(&error))?;
     let mut listed = models.iter().filter(|info| info.id == model);
     let info: &ModelInfo = listed.next().ok_or_else(unsupported_thinking)?;
     if listed.next().is_some() {
@@ -143,8 +143,7 @@ pub(super) fn thinking(
                 .cwd
                 .as_deref()
                 .map_or_else(|| folder.to_path_buf(), PathBuf::from);
-            server
-                .configured_effort(&cwd)
+            configured(&cwd)
                 .map_err(|error| catalog_error(&error))?
                 .unwrap_or(default)
         }
@@ -160,7 +159,7 @@ pub(super) fn thinking(
 }
 
 /// eevee's effort for Codex's name `name`; one eevee doesn't name, such as `none`, is refused.
-pub(super) fn effort_named(name: &str) -> Result<Effort, ProviderError> {
+fn effort_named(name: &str) -> Result<Effort, ProviderError> {
     Ok(match name {
         "minimal" => Effort::Minimal,
         "low" => Effort::Low,
@@ -174,8 +173,12 @@ pub(super) fn effort_named(name: &str) -> Result<Effort, ProviderError> {
 }
 
 /// A failed `model/list` or `config/read`: a list or config that doesn't read is unsupported
-/// thinking; any other failure is the request's.
+/// thinking; a paused session's new sandbox, refused or lost as it resumed for the list, is
+/// the sandbox's; any other failure is the request's.
 fn catalog_error(error: &EeveeError) -> ProviderError {
+    if let Kind::Sandbox(_) = error.kind {
+        return super::Bridged::Codex.error("sandbox-refused");
+    }
     ProviderError::NotDispatched {
         category: match error.kind {
             Kind::Protocol => ProviderErrorCategory::UnsupportedThinking,

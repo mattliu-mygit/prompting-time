@@ -7,7 +7,7 @@ edition.workspace = true
 async-trait.workspace = true
 base64 = "0.22"
 # eevee's agent layer, which packs and unpacks a CLI's session for a move. Same rev as the core's.
-eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "6b5d7644fd0f9ca97952951d5f280dc36435c09a" }
+eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "68786e699cff35c421a1c27e83d0cad003464c73" }
 percent-encoding = "2"
 prompting-time-core = { path = "../prompting-time-core" }
 serde.workspace = true
