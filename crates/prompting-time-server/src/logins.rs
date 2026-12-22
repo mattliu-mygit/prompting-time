@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::process::{Child, Command};
-use tokio::sync::mpsc;
+use tokio::sync::{Mutex, mpsc};
 
 /// W&B's GraphQL API, which saves Matt's personal Forge secrets.
 const GRAPHQL_URL: &str = "https://api.wandb.ai/graphql";
@@ -237,6 +237,11 @@ pub struct Logins {
     pub timeout: Duration,
 }
 
+/// Held while a check reads the saved logins and refuses the turns of those that failed, and while
+/// a sign-in lets its agent work again and records its login, so a check that read the login a
+/// sign-in replaced can't refuse the new one's turns.
+static REFUSING: Mutex<()> = Mutex::const_new(());
+
 impl Logins {
     /// PT_FORGE_KEY, and PT_FORGE_GRAPHQL_URL when set; None without the key.
     pub fn from_environment() -> Option<Self> {
@@ -282,6 +287,7 @@ impl Logins {
             return Err(format!("W&B didn't save it ({status})"));
         }
         // Forge has the new login, so its agent works whether or not the record below lands.
+        let _refusing = REFUSING.lock().await;
         if let Some(provider) = cli.provider() {
             core.set_login_failed(provider, false);
         }
@@ -627,6 +633,7 @@ pub async fn check(
     now: SystemTime,
     failing: &[SavedLogin],
 ) -> Result<Vec<Notice>, String> {
+    let _refusing = REFUSING.lock().await;
     let saved = core
         .store()
         .saved_logins()
