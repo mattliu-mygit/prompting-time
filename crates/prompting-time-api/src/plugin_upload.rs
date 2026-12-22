@@ -2,12 +2,14 @@
 //! (`transfer`), and the cloud installs it from its own disk once it's whole, as an archive install,
 //! so it goes through every check a release install does. Each request names the whole archive, so
 //! the cloud keeps nothing but the parts, in its plugins' staging folder, which it empties when it
-//! starts. An upload abandoned partway stays there until then.
+//! starts. An upload abandoned partway stays there until then, or until it has gone a day without
+//! a part (`remove_abandoned_uploads`).
 
 use std::fs;
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use prompting_time_core::plugins::{
     MAX_ARCHIVE_BYTES, PluginError, PluginHost, PluginSource as CorePluginSource, is_sha256_hex,
@@ -17,6 +19,12 @@ use specta::Type;
 
 use crate::transfer::{self, FileManifest, PART_SIZE, TransferError};
 use crate::{CommandError, PluginSnapshot, Request, Response};
+
+/// How long an upload's parts stay without a new part: far longer than a connection cut off
+/// partway takes to come back.
+pub const ABANDONED_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+/// What starts the name of an upload's folder in the staging folder.
+const UPLOAD_PREFIX: &str = "upload-";
 
 /// Errors from these that mean the cloud may hold some of the parts already.
 const LOST_CONNECTION: &[&str] = &["cloud-unreachable", "outcome-unknown", "cloud-restarting"];
@@ -107,7 +115,7 @@ fn folder(plugins: &PluginHost, file: &FileManifest) -> Result<PathBuf, CommandE
     }
     Ok(plugins
         .staging_dir()
-        .join(format!("upload-{}", file.sha256)))
+        .join(format!("{UPLOAD_PREFIX}{}", file.sha256)))
 }
 
 /// The cloud's first step: the parts of `file` it lacks.
@@ -166,6 +174,26 @@ pub(crate) async fn install(
     };
     let _ = fs::remove_dir_all(&folder);
     Ok(installed?.into())
+}
+
+/// Removes the uploads in the staging folder that went `ABANDONED_AFTER` without a part, each of
+/// which writes a file into its folder. An upload tried again after starts over.
+pub fn remove_abandoned_uploads(plugins: &PluginHost) {
+    let Ok(entries) = fs::read_dir(plugins.staging_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let upload = entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(UPLOAD_PREFIX);
+        let modified = entry.metadata().and_then(|metadata| metadata.modified());
+        let abandoned = modified
+            .is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age >= ABANDONED_AFTER));
+        if upload && abandoned {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// The Mac's side: sends the archive at `path` on this Mac to the cloud instance through `cloud`,
@@ -331,6 +359,51 @@ mod tests {
                 .exists()
         );
         assert!(plugins.list().await.is_empty());
+    }
+
+    #[test]
+    fn an_upload_a_day_without_a_part_is_removed_and_the_rest_of_the_staging_folder_stays() {
+        let root = tempfile::tempdir().unwrap();
+        let plugins = host(root.path());
+        let (file, parts) = archive();
+        let abandoned = FileManifest {
+            sha256: "a".repeat(64),
+            ..file.clone()
+        };
+        for upload in [&file, &abandoned] {
+            receive(&plugins, upload).unwrap();
+            write(&plugins, upload, 0, &parts[0]).unwrap();
+        }
+        let staging = plugins.staging_dir();
+        let release = staging.join("release-download");
+        fs::create_dir(&release).unwrap();
+        let day_ago = std::time::SystemTime::now() - ABANDONED_AFTER;
+        for folder in [
+            staging.join(format!("upload-{}", abandoned.sha256)),
+            release.clone(),
+        ] {
+            fs::File::open(folder)
+                .unwrap()
+                .set_modified(day_ago)
+                .unwrap();
+        }
+
+        remove_abandoned_uploads(&plugins);
+
+        let mut left: Vec<_> = fs::read_dir(&staging)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                release.file_name().unwrap().to_owned(),
+                format!("upload-{}", file.sha256).into()
+            ]
+        );
+        assert_eq!(receive(&plugins, &file).unwrap().missing, [1, 2]);
+        assert_eq!(receive(&plugins, &abandoned).unwrap().missing, [0, 1, 2]);
     }
 
     #[test]

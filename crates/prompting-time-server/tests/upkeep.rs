@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use prompting_time_api::{
-    ApprovalListKind, ApprovalPage, ApprovalResponse, ArchiveConversationRequest,
+    ABANDONED_AFTER, ApprovalListKind, ApprovalPage, ApprovalResponse, ArchiveConversationRequest,
     ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest,
     ExportBackupRequest, Host, HostOptions, InstallPluginRequest, InterruptRunRequest,
     LoadApprovalsRequest, LoadConversationRequest, LoadTimelineRequest, MessageRole,
@@ -423,6 +423,41 @@ async fn idle_hours_take_no_snapshot_and_the_replacement_still_takes_its_own() {
         ]
     );
     drop(replaced);
+    instance.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn each_hour_removes_the_plugin_uploads_a_day_without_a_part_before_its_snapshot() {
+    let instance = Instance::start().await;
+    let staging = instance.host.handler().plugins().unwrap().staging_dir();
+    let (abandoned, sending) = (
+        staging.join("upload-abandoned"),
+        staging.join("upload-sending"),
+    );
+    for upload in [&abandoned, &sending] {
+        fs::create_dir_all(upload).unwrap();
+        fs::write(upload.join("part"), "invented part").unwrap();
+    }
+    let day_ago = SystemTime::now() - ABANDONED_AFTER;
+    fs::File::open(&abandoned)
+        .unwrap()
+        .set_modified(day_ago)
+        .unwrap();
+    let upkeep = instance.upkeep(
+        SystemTime::now() + Duration::from_secs(3600),
+        Duration::from_millis(200),
+    );
+    let (_upgrades, received) = mpsc::channel(1);
+
+    let running = tokio::spawn({
+        let host = Arc::clone(&instance.host);
+        async move { upkeep.run(&host, received).await }
+    });
+    instance.appears("calls").await;
+    running.abort();
+
+    assert!(!abandoned.exists());
+    assert!(sending.join("part").exists());
     instance.host.shutdown().await;
 }
 

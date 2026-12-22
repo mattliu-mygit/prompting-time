@@ -87,7 +87,8 @@ pub use moving::{
     cancel_move, move_conversation, reconcile_moves,
 };
 pub use plugin_upload::{
-    PluginUploadParts, UploadPluginRequest, WritePluginUploadPartRequest, upload_plugin,
+    ABANDONED_AFTER, PluginUploadParts, UploadPluginRequest, WritePluginUploadPartRequest,
+    remove_abandoned_uploads, upload_plugin,
 };
 
 /// The version of what the Mac app and the cloud instance send each other. A server refuses a
