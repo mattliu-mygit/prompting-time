@@ -108,12 +108,75 @@ both engines; these differences are decided, and each is asserted where a test c
   ago (`remove_old_transcripts`), as it removes archived chats' worktrees by age when it opens.
   Chats are archived, never deleted, so there is no deletion to remove them with.
 
+- **Environment.** Claude starts with Prompting Time's own environment, less `CLAUDECODE`, as
+  the native adapter starts it (`provider_command`); until 2026-12-20 the bridge gave it only
+  eevee's minimal one (its PATH, home, user, shell, temporary folder, and locale), so a tool
+  Claude ran lacked variables such as `SSH_AUTH_SOCK`.
+
 A stop kills Claude at once on both engines: eevee's session is stopped (`Session::stop`), and
 the chat's next turn opens it again under its id, resuming it once a message reached Claude.
 
 Errors map to dispatch certainty as before: what eevee refuses before the message, a missing
 Claude, or one too old is `NotDispatched`; everything else, including a failure to resume,
 is `MayHaveDispatched`, so the runtime never sends the turn again or to a fallback.
+
+## Devin on eevee: what differs from the native adapter
+
+Devin's chats switched second (`engine.devin` in config.json; the same bridge, `providers/eevee.rs`,
+with `providers/eevee/acp.rs` reading eevee's ACP events). `adapter_contract.rs`'s
+`devin_engines` runs every Devin contract on both engines against one stand-in
+(`tests/fixtures/devin_stand_in.py`), and `app.rs` the restart (Review Focus 5). What matches:
+
+- **The command line and settings:** `devin acp [--model <name>]` with the user's own Devin
+  config, rules, and MCP servers (`settings: user`), Prompting Time's environment less
+  `ACP_BACKEND` and `DEVIN_MODEL`, `session/new` asking Devin to keep the session, and an empty
+  `mcpServers`. eevee puts its own `--model` before `acp`, where Devin ignores it (seen
+  2026-12-20 with Devin 3000.11.234: the session ran Devin's default model), so the bridge
+  passes the model after `acp` as the native adapter does.
+- **One `devin acp` per turn:** each turn's end stops it and the next turn loads the session
+  (`session/load`), so no Devin runs between turns and each turn reads the user's config anew.
+- **Waits:** a turn's start (opening the session and sending the message) waits 60 s, the
+  native `SETUP_TIMEOUT`, failing `devin-setup-timeout`; an interrupt waits 10 s.
+- **Thinking:** only Auto and Provider default, neither changing anything; the turn reports the
+  model and thought level Devin's session names, else the configured model; a context budget is
+  accepted but not sent.
+- **Steering stays refused** (Prompting Time's rule), though eevee's would cancel the turn and
+  send the text as the next.
+- **Errors:** the native categories (`devin-native-session-missing-start-new-conversation`,
+  `devin-stop-max-tokens`, `devin-stop-max-turn-requests`, `devin-stop-refusal`,
+  `devin-prompt-failed`, `devin-result-with-pending-control`, a Devin that exits during the
+  turn as `ProcessExited`), with the same dispatch certainty; Manual thinking, a missing or too
+  old Devin, and a session id Devin never names are refused before Devin starts.
+
+These differences are decided:
+
+- **A new chat's first turn** runs on the `devin acp` that created its session rather than a
+  second one, saving a start. Devin then titles the session from that first message, as it
+  doesn't when the session is loaded first (seen in `devin list`).
+- **Thinking read from the transcript.** eevee keeps a session's configuration to itself, so the
+  bridge reads the model and thought level from the latest `configOptions` result in the
+  session's transcript (`stream.jsonl`, every line both ways): the same values the native
+  adapter reads from `session/load`.
+- **CLI version floor:** a Devin older than eevee runs (3000.11.234) is unavailable, saying so;
+  each turn's open runs `devin --version` (about 0.1 s) for eevee's check.
+- **The mode:** eevee puts the session in `accept-edits` (level `ask`), Devin's default; a
+  session another client left in another mode is switched back, where the native adapter
+  leaves it.
+- **A start stopped while Devin loads the session** (its 60 s passed, the turn cancelled, or the
+  app shutting down) sends no message on either engine, but eevee can't stop a session it is
+  still opening: that `devin acp` runs until Devin answers the load, when the bridge stops it,
+  or until eevee's own 180 s wait for the answer ends; the native adapter kills it at once.
+- **Tool calls** read from eevee's events rather than Devin's lines: a call's input is eevee's
+  detail (its command, path, pattern, query, or URL; natively its command or path); a call
+  Devin rejected (`_meta`'s `cognition.ai/rejected`) or of a kind the native adapter doesn't
+  know counts as maybe having changed something, where natively it changed nothing; its output
+  falls back to Devin's `rawOutput` text; one without a title is "Tool call", not "Devin tool";
+  and an update for a call the turn never announced shows rather than being dropped.
+- **Lines eevee reads alike for every session:** updates aren't checked against the session's
+  id (each `devin acp` runs one session), and a prompt's answer without a stop reason completes
+  the turn rather than failing it.
+- **Transcripts** go in `eevee-transcripts/`, one folder per turn's `devin acp`, removed a week
+  after they last changed, as Claude's.
 
 ## Not in scope
 

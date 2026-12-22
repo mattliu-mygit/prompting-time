@@ -14,7 +14,7 @@ use prompting_time_core::providers::claude::ClaudeAdapter;
 use prompting_time_core::providers::codex::CodexAdapter;
 use prompting_time_core::providers::devin::DevinAdapter;
 use prompting_time_core::providers::eevee::{
-    EeveeClaudeAdapter, TRANSCRIPT_RETENTION, remove_old_transcripts,
+    EeveeAdapter, TRANSCRIPT_RETENTION, remove_old_transcripts,
 };
 use prompting_time_core::providers::{
     ApprovalResponse, ProviderAdapter, ProviderCapabilities, ProviderError, ProviderErrorCategory,
@@ -33,7 +33,7 @@ use crate::commands::{APP_EVENT_NAME, AppEvent};
 
 const DATABASE_FILE: &str = "prompting-time.sqlite3";
 const PLUGINS_DIR: &str = "plugins";
-/// Where eevee writes the transcripts of Claude's chats when they run on it, a week's worth
+/// Where eevee writes the transcripts of the chats that run on it, a week's worth
 /// (`remove_old_transcripts` as Prompting Time opens).
 const EEVEE_TRANSCRIPTS_DIR: &str = "eevee-transcripts";
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -340,25 +340,35 @@ impl AppState {
             },
             Err(diagnostic) => diagnostic.clone(),
         };
+        let transcripts = app_data_dir.join(EEVEE_TRANSCRIPTS_DIR);
+        if [ProviderId::Claude, ProviderId::Devin]
+            .into_iter()
+            .any(|provider| config.engine(provider) == Engine::Eevee)
+        {
+            remove_old_transcripts(&transcripts, TRANSCRIPT_RETENTION);
+        }
         let claude_model = config.model(ProviderId::Claude).map(str::to_owned);
         let (claude_adapter, claude) = match config.engine(ProviderId::Claude) {
             Engine::Native => claude_provider(PathBuf::from("claude"), claude_model).await,
             Engine::Eevee => {
-                let transcripts = app_data_dir.join(EEVEE_TRANSCRIPTS_DIR);
-                remove_old_transcripts(&transcripts, TRANSCRIPT_RETENTION);
-                provider_with(Arc::new(EeveeClaudeAdapter::new(
+                provider_with(Arc::new(EeveeAdapter::claude(
                     PathBuf::from("claude"),
                     claude_model,
-                    transcripts,
+                    transcripts.clone(),
                 )))
                 .await
             }
         };
         adapters.push(claude_adapter);
-        let (devin_adapter, devin) = devin_provider(
-            PathBuf::from("devin"),
-            config.model(ProviderId::Devin).map(str::to_owned),
-        )
+        let devin_model = config.model(ProviderId::Devin).map(str::to_owned);
+        let (devin_adapter, devin) = devin_provider(match config.engine(ProviderId::Devin) {
+            Engine::Native => Arc::new(DevinAdapter::new(PathBuf::from("devin"), devin_model)),
+            Engine::Eevee => Arc::new(EeveeAdapter::devin(
+                PathBuf::from("devin"),
+                devin_model,
+                transcripts,
+            )),
+        })
         .await;
         adapters.push(devin_adapter);
 
@@ -936,11 +946,10 @@ async fn provider_with(
     )
 }
 
+/// Devin's provider on `adapter`, either engine's, by its health.
 async fn devin_provider(
-    binary: PathBuf,
-    model: Option<String>,
+    adapter: Arc<dyn ProviderAdapter>,
 ) -> (Arc<dyn ProviderAdapter>, ProviderDiagnostic) {
-    let adapter = DevinAdapter::new(binary, model);
     let health = adapter.health().await;
     if let Ok(ProviderHealth::Healthy { version }) = &health {
         let diagnostic = available_diagnostic(
@@ -952,7 +961,7 @@ async fn devin_provider(
             },
             adapter.capabilities(),
         );
-        return (Arc::new(adapter), diagnostic);
+        return (adapter, diagnostic);
     }
     let category = match &health {
         Ok(ProviderHealth::Unavailable { category }) => category.as_str(),
@@ -968,6 +977,11 @@ async fn devin_provider(
             true,
             "Devin's sign-in could not be verified.",
             "Run `devin auth status` and `devin auth login`, then restart Prompting Time.",
+        ),
+        prompting_time_core::providers::eevee::EEVEE_DEVIN_VERSION_CATEGORY => (
+            true,
+            "Devin is older than the eevee engine runs.",
+            "Update Devin (`devin update`), or set engine.devin to \"native\" in config.json, then restart Prompting Time.",
         ),
         _ => (
             false,

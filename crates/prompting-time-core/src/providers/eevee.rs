@@ -1,31 +1,53 @@
-//! Claude chats on eevee's `Session` (`engine.claude = "eevee"` in config.json): the provider
-//! trait `claude.rs` implements, with eevee speaking Claude's protocol.
+//! Claude's and Devin's chats on eevee's `Session` (`engine.claude` and `engine.devin` set to
+//! "eevee" in config.json): the provider trait `claude.rs` and `devin.rs` implement, with eevee
+//! speaking each CLI's protocol. One [`EeveeAdapter`] runs one CLI's chats.
 //!
-//! - A session is an `eevee::session::Session` at level `ask` with `settings: none`, partial
-//!   messages, and Claude's settings reported each turn. `settings: none` starts Claude with the
-//!   native adapter's flags (`--setting-sources=`, `--strict-mcp-config`, and an empty
-//!   `--mcp-config`), so neither engine loads the user's settings files, hooks, plugins, or MCP
-//!   servers. A turn reports the model and effort Claude applied as the native adapter does.
-//!   `start_session` takes the id eevee chose; `resume_session` resumes a Claude session id,
-//!   whichever engine started it.
+//! Both CLIs:
+//! - A session is an `eevee::session::Session` at level `ask`, started with Prompting Time's own
+//!   environment as the native adapters start their CLI (`provider_command`), less the variables
+//!   each removes. `resume_session` resumes a session id, whichever engine started it.
+//! - eevee's errors: a refusal before the message, a missing CLI, or a CLI too old is
+//!   `NotDispatched`; every other error is `MayHaveDispatched`, so the runtime never retries it.
+//! - eevee's blocking `Turn` runs on a blocking thread of its own, which forwards its events
+//!   and takes answers and interrupts through a channel, since a `Turn` can't be shared.
+//! - A stop (the turn's owner dropped or shut down, a cancelled start, an interrupt the CLI
+//!   doesn't honor in time, the adapter's shutdown) stops the eevee session, which kills the
+//!   CLI at once, as the native adapters kill their process; the next turn opens the session
+//!   again under its id.
+//! - Steering stays refused, as with the native adapters (Prompting Time's rule for both).
+//!
+//! Claude:
+//! - `settings: none`, partial messages, and Claude's settings reported each turn. `settings:
+//!   none` starts Claude with the native adapter's flags (`--setting-sources=`,
+//!   `--strict-mcp-config`, and an empty `--mcp-config`), so neither engine loads the user's
+//!   settings files, hooks, plugins, or MCP servers. A turn reports the model and effort Claude
+//!   applied as the native adapter does. `start_session` takes the id eevee chose.
 //! - A turn's `TurnRequest` becomes eevee's `TurnOptions` (effort, context budget). eevee
 //!   refuses an effort Claude doesn't apply before the turn's message; on Auto the bridge asks
 //!   again once with the effort Claude reported, so Auto still shows a capped effort.
-//! - eevee's errors: a refusal before the message, a missing CLI, or a CLI too old is
-//!   `NotDispatched`; every other error is `MayHaveDispatched`, so the runtime never retries it.
 //! - A turn's start waits for Claude as long as the native adapter does (its
 //!   `OPERATION_TIMEOUT`, 30 s), Auto's second start included: past it the start fails
 //!   `claude-initialize-timeout` and the session stops, killing Claude. eevee's own wait for
 //!   each answer (180 s) is for the user's MCP servers, which `settings: none` doesn't load.
-//! - eevee's blocking `Turn` runs on a blocking thread of its own, which forwards its events
-//!   and takes answers and interrupts through a channel, since a `Turn` can't be shared.
-//! - A stop (the turn's owner dropped or shut down, a cancelled start, an interrupt Claude
-//!   doesn't honor in time, the adapter's shutdown) stops the eevee session, which kills
-//!   Claude at once, as the native adapter kills its process; the next turn opens the session
-//!   again under its id, resuming it once a message reached Claude.
+//!   A stopped session's next turn resumes it once a message reached Claude.
 //!
-//! Where this differs from `claude.rs` is written in the chats-on-eevee design
+//! Devin (`acp.rs` reads its events):
+//! - `settings: user`, the user's own Devin config, rules, and MCP servers, and the native
+//!   adapter's command line, `devin acp [--model <name>]`. `start_session` creates the session,
+//!   which Devin keeps (`keep_session`); the first turn runs on that `devin acp`.
+//! - As the native adapter runs one `devin acp` per turn, each turn ends by stopping the
+//!   session, and the next opens it again by loading it (`Session::resume`). A turn's start
+//!   (opening the session
+//!   and sending the message) waits as long as the native adapter's (60 s); past it the start
+//!   fails `devin-setup-timeout`. The model and thought level a turn reports are Devin's
+//!   session's, read from the session's transcript.
+//! - Only Auto and Provider default thinking are taken, neither changing anything, and a
+//!   context budget is accepted but not sent, as natively.
+//!
+//! Where this differs from `claude.rs` and `devin.rs` is written in the chats-on-eevee design
 //! (`docs/superpowers/specs/2026-12-19-chats-on-eevee-design.md`).
+
+mod acp;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -39,15 +61,17 @@ use eevee::events::{EndReason, Event, StepStatus, ToolCall};
 use eevee::registry::Cli;
 use eevee::session::{Answer, Session, Turn, TurnOptions};
 use eevee::spec::{
-    Additions, Agent, ClaudeOptions, Effort, Level, Login, Placement, Profile, RunSpec, Settings,
+    Additions, Agent, ClaudeOptions, DevinOptions, Effort, Level, Login, Placement, Profile,
+    RunSpec, Settings,
 };
 use serde_json::{Value, json};
-use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
+use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use uuid::Uuid;
 
 use super::claude::{ClaudeAdapter, MAX_IDENTITIES, MAX_TEXT_BYTES, OPERATION_TIMEOUT, operations};
+use super::devin::{self as native_devin, DevinAdapter};
 use super::process::{EVENT_CHANNEL_CAPACITY, MAX_LINE_BYTES};
 use super::{
     ApprovalRequestDetails, ApprovalResponse, NativeAgentStatus, NativeChildStatus,
@@ -62,7 +86,8 @@ use crate::thinking::{ThinkingConfiguration, ThinkingPreference};
 use crate::tool_operation::ToolOperation;
 
 const MAX_SESSION_BINDINGS: usize = 4096;
-const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long Claude's interrupt waits for the turn's end, as `claude.rs`'s does.
+const CLAUDE_INTERRUPT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often a turn's thread checks for answers, interrupts, and a stop between eevee's events.
 const POLL: Duration = Duration::from_millis(20);
 /// Where a request's scope is when Claude names no file, as `claude.rs` says it.
@@ -103,20 +128,74 @@ pub fn remove_old_transcripts(transcripts: &Path, older_than: Duration) {
     }
 }
 
-/// Claude's chats on eevee. Cloning shares its sessions.
+/// The CLI an [`EeveeAdapter`] runs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Bridged {
+    Claude,
+    Devin,
+}
+
+impl Bridged {
+    fn provider(self) -> ProviderId {
+        match self {
+            Bridged::Claude => ProviderId::Claude,
+            Bridged::Devin => ProviderId::Devin,
+        }
+    }
+
+    /// A protocol error named as the CLI's native adapter names it, such as
+    /// `devin-setup-timeout`.
+    fn error(self, category: &str) -> ProviderError {
+        let cli = match self {
+            Bridged::Claude => "claude",
+            Bridged::Devin => "devin",
+        };
+        ProviderError::Protocol {
+            category: format!("{cli}-{category}"),
+        }
+    }
+
+    /// How long a turn's start waits for the CLI, as its native adapter's does.
+    fn start_timeout(self) -> Duration {
+        match self {
+            Bridged::Claude => OPERATION_TIMEOUT,
+            Bridged::Devin => native_devin::SETUP_TIMEOUT,
+        }
+    }
+
+    fn interrupt_timeout(self) -> Duration {
+        match self {
+            Bridged::Claude => CLAUDE_INTERRUPT_TIMEOUT,
+            Bridged::Devin => native_devin::INTERRUPT_TIMEOUT,
+        }
+    }
+
+    /// What the start's timeout is called, as the native adapter calls it.
+    fn start_timeout_category(self) -> &'static str {
+        match self {
+            Bridged::Claude => "initialize-timeout",
+            Bridged::Devin => "setup-timeout",
+        }
+    }
+}
+
+/// One CLI's chats on eevee: Claude's or Devin's. Cloning shares its sessions.
 #[derive(Clone)]
-pub struct EeveeClaudeAdapter {
+pub struct EeveeAdapter {
     inner: Arc<Inner>,
     start_timeout: Duration,
 }
 
 struct Inner {
+    cli: Bridged,
     binary: PathBuf,
     model: Option<String>,
     /// Where eevee writes each session's transcript.
     transcripts: PathBuf,
     sessions: Mutex<HashMap<String, Arc<Binding>>>,
     stopped: AtomicBool,
+    /// Wakes the turns still starting when the adapter shuts down.
+    stopping: Notify,
 }
 
 struct Binding {
@@ -125,8 +204,9 @@ struct Binding {
     workspace: PathBuf,
     /// eevee's session; None once a stop ended it, until the next turn opens it again.
     session: Mutex<Option<Arc<Session>>>,
-    /// Whether Claude may have the session saved: it was resumed, or a turn's message went to
-    /// it. Opened again, it then resumes the session; else it opens it under its id again.
+    /// Whether the CLI may have the session saved: it was resumed, a turn's message went to it,
+    /// or Devin created it (which keeps it). Opened again, it then resumes the session; else
+    /// it opens it under its id again (Claude's).
     dispatched: AtomicBool,
     /// Set while a turn starts, so a second start on the session is refused.
     starting: AtomicBool,
@@ -134,7 +214,7 @@ struct Binding {
 }
 
 impl Binding {
-    /// Stops Claude now, whatever it is doing, and waits until it has: eevee kills it, giving
+    /// Stops the CLI now, whatever it is doing, and waits until it has: eevee kills it, giving
     /// it 2 s to exit. For a blocking thread.
     fn halt_blocking(&self) {
         let session = self.session.lock().unwrap().take();
@@ -177,7 +257,7 @@ impl Active {
         !self.stop.load(Ordering::Acquire) && self.terminal.borrow().is_none()
     }
 
-    /// Stops the turn, its Claude killed unless the turn has ended, and waits for its thread.
+    /// Stops the turn, its CLI killed unless the turn has ended, and waits for its thread.
     async fn stop(&self) {
         self.stop.store(true, Ordering::Release);
         if self.terminal.borrow().is_none()
@@ -194,8 +274,20 @@ impl Active {
 /// A request waiting for the user's answer, by the id the runtime knows it by.
 struct Pending {
     eevee_id: String,
-    /// A question request's questions: the id the runtime answers by, and Claude's text.
-    questions: Option<Vec<(String, String)>>,
+    asked: Asked,
+}
+
+/// What a waiting request asks.
+enum Asked {
+    /// Claude's approval, answered `allow` or `deny`.
+    Approval,
+    /// Claude's questions: the id the runtime answers each by, and Claude's text.
+    Questions(Vec<(String, String)>),
+    /// Devin's permission request: the ids of its options that allow and reject the call once.
+    Permission {
+        allow: Option<String>,
+        reject: Option<String>,
+    },
 }
 
 enum Command {
@@ -239,54 +331,93 @@ impl Drop for Inner {
     }
 }
 
-impl EeveeClaudeAdapter {
-    /// `binary` is the `claude` eevee runs: eevee finds `claude` on PATH, so its folder goes
-    /// first there. `model` is a name `claude --model` takes, None keeping Claude's default.
-    /// `transcripts` is where eevee writes each session's transcript.
-    pub fn new(binary: PathBuf, model: Option<String>, transcripts: PathBuf) -> Self {
+impl EeveeAdapter {
+    /// Claude's chats. `binary` is the `claude` eevee runs: eevee finds `claude` on PATH, so
+    /// its folder goes first there. `model` is a name `claude --model` takes, None keeping
+    /// Claude's default. `transcripts` is where eevee writes each session's transcript.
+    pub fn claude(binary: PathBuf, model: Option<String>, transcripts: PathBuf) -> Self {
+        Self::new(Bridged::Claude, binary, model, transcripts)
+    }
+
+    /// Devin's chats. `binary` is the `devin` eevee runs, found as Claude's is. `model` is a
+    /// name `devin models` lists, such as `claude-opus-5-5-high-fast`, for new sessions; None
+    /// keeps Devin's default. `transcripts` is where eevee writes each session's transcript.
+    pub fn devin(binary: PathBuf, model: Option<String>, transcripts: PathBuf) -> Self {
+        Self::new(Bridged::Devin, binary, model, transcripts)
+    }
+
+    fn new(cli: Bridged, binary: PathBuf, model: Option<String>, transcripts: PathBuf) -> Self {
         Self {
             inner: Arc::new(Inner {
+                cli,
                 binary,
                 model,
                 transcripts,
                 sessions: Mutex::new(HashMap::new()),
                 stopped: AtomicBool::new(false),
+                stopping: Notify::new(),
             }),
-            start_timeout: OPERATION_TIMEOUT,
+            start_timeout: cli.start_timeout(),
         }
     }
 
-    /// How long a turn's start waits for Claude, `OPERATION_TIMEOUT` unless tests shorten it.
+    fn cli(&self) -> Bridged {
+        self.inner.cli
+    }
+
+    /// How long a turn's start waits for the CLI, as its native adapter's does unless tests
+    /// shorten it.
     pub fn with_start_timeout(mut self, limit: Duration) -> Self {
         self.start_timeout = limit;
         self
     }
 
+    /// The spec of a session in `workspace`.
     fn spec(&self, workspace: PathBuf) -> RunSpec {
-        let mut path = self
-            .inner
-            .binary
-            .parent()
-            .filter(|folder| folder.is_absolute())
-            .map(|folder| vec![folder.to_path_buf()])
-            .unwrap_or_default();
-        path.extend(std::env::split_paths(&child_path()));
-        let path = std::env::join_paths(path)
-            .unwrap_or_else(|_| child_path())
-            .to_string_lossy()
-            .into_owned();
-        RunSpec {
-            agent: Agent::Claude {
-                model: self.inner.model.clone(),
-                options: ClaudeOptions {
-                    partial_messages: true,
-                    report_settings: true,
-                    ..ClaudeOptions::default()
+        let (agent, settings, mut env) = match self.cli() {
+            Bridged::Claude => (
+                Agent::Claude {
+                    model: self.inner.model.clone(),
+                    options: ClaudeOptions {
+                        partial_messages: true,
+                        report_settings: true,
+                        ..ClaudeOptions::default()
+                    },
                 },
-            },
+                Settings::None,
+                native_env(&self.inner.binary, &["CLAUDECODE"]),
+            ),
+            // `devin acp --model <name>`, the native adapter's command line: Devin takes the
+            // model only after `acp`, not before it, where eevee puts its own `--model`.
+            Bridged::Devin => (
+                Agent::Devin {
+                    model: None,
+                    options: DevinOptions {
+                        extra_args_unchecked: self
+                            .inner
+                            .model
+                            .iter()
+                            .flat_map(|model| ["--model".to_owned(), model.clone()])
+                            .collect(),
+                        ..DevinOptions::default()
+                    },
+                },
+                Settings::User,
+                // Devin Desktop's terminals set ACP_BACKEND, which makes the CLI report no login.
+                native_env(&self.inner.binary, &["ACP_BACKEND", "DEVIN_MODEL"]),
+            ),
+        };
+        if self.cli() == Bridged::Claude {
+            env.insert(
+                "CLAUDE_CODE_ENTRYPOINT".to_owned(),
+                "prompting-time".to_owned(),
+            );
+        }
+        RunSpec {
+            agent,
             profile: Profile {
                 level: Level::Ask,
-                settings: Settings::None,
+                settings,
                 folders: Vec::new(),
                 network: true,
                 web: true,
@@ -297,19 +428,13 @@ impl EeveeClaudeAdapter {
             placement: Placement::Local,
             login: Login::Stored,
             additions: Additions {
-                env: BTreeMap::from([
-                    ("PATH".to_owned(), path),
-                    (
-                        "CLAUDE_CODE_ENTRYPOINT".to_owned(),
-                        "prompting-time".to_owned(),
-                    ),
-                ]),
+                env,
                 ..Additions::default()
             },
             system_prompt: None,
             answer_schema: None,
             resume: None,
-            // A chat's turn has no deadline, as with the native adapter.
+            // A chat's turn has no deadline, as with the native adapters.
             timeout: Duration::MAX,
             transcript_dir: self.inner.transcripts.clone(),
             allow_full_locally: false,
@@ -326,10 +451,11 @@ impl EeveeClaudeAdapter {
         conversation: ConversationId,
         working_directory: PathBuf,
     ) -> Result<ProviderSession, ProviderError> {
-        if resume
-            .as_deref()
-            .is_some_and(|id| Uuid::parse_str(id).is_err())
-        {
+        let valid = |id: &str| match self.cli() {
+            Bridged::Claude => Uuid::parse_str(id).is_ok(),
+            Bridged::Devin => native_devin::valid_session_id(id),
+        };
+        if resume.as_deref().is_some_and(|id| !valid(id)) {
             return Err(rejected());
         }
         let workspace = working_directory.canonicalize().map_err(|_| rejected())?;
@@ -340,19 +466,30 @@ impl EeveeClaudeAdapter {
             && let Some(binding) = self.inner.sessions.lock().unwrap().get(id)
         {
             return if binding.conversation == conversation && binding.workspace == workspace {
-                Ok(claude_session(id.clone()))
+                Ok(self.session(id.clone()))
             } else {
                 Err(rejected())
             };
         }
         if self.inner.sessions.lock().unwrap().len() >= MAX_SESSION_BINDINGS {
-            return Err(protocol_error(
-                "session-binding-capacity-create-new-adapter",
-            ));
+            return Err(self
+                .cli()
+                .error("session-binding-capacity-create-new-adapter"));
         }
-        let dispatched = resume.is_some();
-        let session = self.open(workspace.clone(), resume, dispatched).await?;
-        let id = session.id().to_owned();
+        // Claude may have a session saved once it was resumed; Devin keeps every session.
+        let (id, session, dispatched) = match (self.cli(), resume) {
+            // As with the native adapter, a resumed Devin session is loaded by its turn.
+            (Bridged::Devin, Some(id)) => (id, None, true),
+            (Bridged::Devin, None) => {
+                let session = self.create_devin(workspace.clone()).await?;
+                (session.id().to_owned(), Some(session), true)
+            }
+            (Bridged::Claude, resume) => {
+                let dispatched = resume.is_some();
+                let session = self.open(workspace.clone(), resume, dispatched).await?;
+                (session.id().to_owned(), Some(session), dispatched)
+            }
+        };
         let mut sessions = self.inner.sessions.lock().unwrap();
         if self.inner.stopped.load(Ordering::Acquire) {
             return Err(rejected());
@@ -372,7 +509,7 @@ impl EeveeClaudeAdapter {
                         native_id: id.clone(),
                         conversation,
                         workspace,
-                        session: Mutex::new(Some(Arc::new(session))),
+                        session: Mutex::new(session.map(Arc::new)),
                         dispatched: AtomicBool::new(dispatched),
                         starting: AtomicBool::new(false),
                         active: Mutex::new(None),
@@ -380,10 +517,33 @@ impl EeveeClaudeAdapter {
                 );
             }
         }
-        Ok(claude_session(id))
+        Ok(self.session(id))
     }
 
-    /// Opens an eevee session in `workspace`: resuming `id` when Claude may have it saved
+    fn session(&self, native_id: String) -> ProviderSession {
+        ProviderSession {
+            provider: self.cli().provider(),
+            native_id,
+            native_group_id: None,
+        }
+    }
+
+    /// Creates a Devin session in `workspace`, which Devin keeps, waiting as long as the native
+    /// adapter's `session/new` (60 s). A session eevee opens after that is stopped.
+    async fn create_devin(&self, workspace: PathBuf) -> Result<Session, ProviderError> {
+        let spec = self.spec(workspace);
+        let opened = tokio::task::spawn_blocking(move || Session::start(&spec));
+        timeout(self.start_timeout, opened)
+            .await
+            .map_err(|_| self.cli().error("setup-timeout"))?
+            .map_err(|_| self.cli().error("session-start-stopped"))?
+            .map_err(|error| match error.kind {
+                Kind::CliMissing | Kind::CliVersion | Kind::Refused => start_error(&error),
+                _ => self.cli().error("session-new-rejected"),
+            })
+    }
+
+    /// Opens a Claude session in `workspace`: resuming `id` when Claude may have it saved
     /// (`dispatched`), else a new one, under `id` when given.
     async fn open(
         &self,
@@ -404,7 +564,7 @@ impl EeveeClaudeAdapter {
         .map_err(|error| start_error(&error))
     }
 
-    /// The binding's eevee session, opened again under its id when a stop ended it.
+    /// The binding's Claude session, opened again under its id when a stop ended it.
     async fn session_of(&self, binding: &Binding) -> Result<Arc<Session>, ProviderError> {
         if let Some(session) = binding.session.lock().unwrap().clone() {
             return Ok(session);
@@ -422,7 +582,7 @@ impl EeveeClaudeAdapter {
     }
 
     fn binding(&self, session: &ProviderSession) -> Result<Arc<Binding>, ProviderError> {
-        if session.provider != ProviderId::Claude
+        if session.provider != self.cli().provider()
             || session.native_group_id.is_some()
             || self.inner.stopped.load(Ordering::Acquire)
         {
@@ -463,15 +623,20 @@ impl EeveeClaudeAdapter {
 }
 
 /// Clears a binding's `starting` mark however the start ends. A start whose future is dropped
-/// before eevee answered stops the session, so Claude, still starting, gets no message.
+/// before eevee answered stops the session, so the CLI, still starting, gets no message; a
+/// Devin session the start is still opening is stopped as it opens (`cancelled`).
 struct Starting {
     binding: Arc<Binding>,
     answered: bool,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl Drop for Starting {
     fn drop(&mut self) {
         if !self.answered {
+            // Set before the session is taken, which the opening start checks under the same
+            // lock, so a session opened late is stopped either way.
+            self.cancelled.store(true, Ordering::Release);
             self.binding.halt_soon();
         }
         self.binding.starting.store(false, Ordering::Release);
@@ -479,33 +644,44 @@ impl Drop for Starting {
 }
 
 #[async_trait]
-impl ProviderAdapter for EeveeClaudeAdapter {
+impl ProviderAdapter for EeveeAdapter {
     fn id(&self) -> ProviderId {
-        ProviderId::Claude
+        self.cli().provider()
     }
 
+    /// The native adapter's: Devin's has no child agents.
     fn capabilities(&self) -> ProviderCapabilities {
-        [
+        let mut capabilities = vec![
             ProviderCapability::Streaming,
             ProviderCapability::DeferredApproval,
             ProviderCapability::Interruption,
             ProviderCapability::Resume,
-            ProviderCapability::ChildAgents,
-        ]
-        .into()
+        ];
+        if self.cli() == Bridged::Claude {
+            capabilities.push(ProviderCapability::ChildAgents);
+        }
+        capabilities.into_iter().collect()
     }
 
     /// The native adapter's check (version and login), with eevee's own version floor.
     async fn health(&self) -> Result<ProviderHealth, ProviderError> {
-        let health = ClaudeAdapter::new(self.inner.binary.clone())
-            .health()
-            .await?;
+        let binary = self.inner.binary.clone();
+        let (health, minimum, category) = match self.cli() {
+            Bridged::Claude => (
+                ClaudeAdapter::new(binary).health().await?,
+                Cli::Claude.minimum_version(),
+                EEVEE_VERSION_CATEGORY,
+            ),
+            Bridged::Devin => (
+                DevinAdapter::new(binary, None).health().await?,
+                Cli::Devin.minimum_version(),
+                EEVEE_DEVIN_VERSION_CATEGORY,
+            ),
+        };
         Ok(match health {
-            ProviderHealth::Healthy { version }
-                if !at_least(&version, Cli::Claude.minimum_version()) =>
-            {
+            ProviderHealth::Healthy { version } if !at_least(&version, minimum) => {
                 ProviderHealth::Unavailable {
-                    category: EEVEE_VERSION_CATEGORY.into(),
+                    category: category.into(),
                 }
             }
             health => health,
@@ -544,27 +720,55 @@ impl ProviderAdapter for EeveeClaudeAdapter {
             .preference
             .validate()
             .map_err(|_| unsupported_thinking())?;
-        let auto = match (
-            &request.thinking.preference,
-            &request.thinking.requested_effort,
-        ) {
-            (ThinkingPreference::ProviderDefault, None) => false,
-            (ThinkingPreference::Manual { level }, Some(requested)) if level == requested => false,
-            (ThinkingPreference::Auto, Some(_)) => true,
-            _ => return Err(unsupported_thinking()),
+        let (auto, options) = match self.cli() {
+            Bridged::Claude => {
+                let auto = match (
+                    &request.thinking.preference,
+                    &request.thinking.requested_effort,
+                ) {
+                    (ThinkingPreference::ProviderDefault, None) => false,
+                    (ThinkingPreference::Manual { level }, Some(requested))
+                        if level == requested =>
+                    {
+                        false
+                    }
+                    (ThinkingPreference::Auto, Some(_)) => true,
+                    _ => return Err(unsupported_thinking()),
+                };
+                let options = TurnOptions {
+                    effort: request
+                        .thinking
+                        .requested_effort
+                        .as_deref()
+                        .map(effort)
+                        .transpose()?,
+                    context_budget: request.context_budget.requested_tokens(),
+                };
+                (auto, options)
+            }
+            // Devin's effort is part of its model's name: Auto and Provider default change
+            // nothing, and the context budget isn't sent, as with the native adapter.
+            Bridged::Devin => {
+                if matches!(
+                    request.thinking.preference,
+                    ThinkingPreference::Manual { .. }
+                ) {
+                    return Err(unsupported_thinking());
+                }
+                (false, TurnOptions::default())
+            }
         };
-        let options = TurnOptions {
-            effort: request
-                .thinking
-                .requested_effort
-                .as_deref()
-                .map(effort)
-                .transpose()?,
-            context_budget: request.context_budget.requested_tokens(),
+        // The line eevee writes the CLI, as the native adapter bounds it.
+        let line = match self.cli() {
+            Bridged::Claude => {
+                json!({"type":"user", "message":{"role":"user", "content":request.prompt},
+                "parent_tool_use_id":null, "session_id":session.native_id})
+            }
+            Bridged::Devin => {
+                json!({"jsonrpc":"2.0","id":0,"method":"session/prompt",
+                "params":{"sessionId":session.native_id,"prompt":[{"type":"text","text":request.prompt}]}})
+            }
         };
-        // The line eevee writes Claude, as the native adapter bounds it.
-        let line = json!({"type":"user", "message":{"role":"user", "content":request.prompt},
-            "parent_tool_use_id":null, "session_id":session.native_id});
         if serde_json::to_vec(&line).map_err(|_| rejected())?.len() > MAX_LINE_BYTES {
             return Err(rejected());
         }
@@ -582,56 +786,70 @@ impl ProviderAdapter for EeveeClaudeAdapter {
         let mut starting = Starting {
             binding: Arc::clone(&binding),
             answered: true,
+            cancelled: Arc::new(AtomicBool::new(false)),
         };
         let previous = binding.active.lock().unwrap().take();
         if let Some(previous) = previous {
             previous.stop().await;
         }
-        let eevee_session = self.session_of(&binding).await?;
         let prompt = request.prompt;
-        let sent = Arc::clone(&binding);
+        let started = match self.cli() {
+            Bridged::Claude => {
+                let eevee_session = self.session_of(&binding).await?;
+                let sent = Arc::clone(&binding);
+                tokio::task::spawn_blocking(move || {
+                    claude_start(&eevee_session, &prompt, options, auto, &sent)
+                })
+            }
+            Bridged::Devin => {
+                let existing = binding.session.lock().unwrap().clone();
+                let spec = self.spec(binding.workspace.clone());
+                let opening = Arc::clone(&binding);
+                let cancelled = Arc::clone(&starting.cancelled);
+                let model = self.inner.model.clone();
+                tokio::task::spawn_blocking(move || {
+                    let session = match existing {
+                        Some(session) => session,
+                        None => devin_open(&spec, &opening, &cancelled)?,
+                    };
+                    // The message goes out with the turn's start; a refusal sends none.
+                    let turn = session
+                        .turn_with(&prompt, &options)
+                        .map_err(|_| rejected())?;
+                    Ok((turn, acp::thinking(&session.transcript().raw, model)))
+                })
+            }
+        };
         // From here a dropped future stops the session (`Starting`), which ends the start
-        // before Claude has the message, or kills Claude once it has.
+        // before the CLI has the message, or kills the CLI once it has.
         starting.answered = false;
-        let started = tokio::task::spawn_blocking(move || {
-            let turn = match eevee_session.turn_with(&prompt, &options) {
-                // Auto shows the effort Claude applies, capped or not: ask once more with it.
-                Err(error) if error.kind == Kind::Refused && auto => {
-                    let applied = eevee_session
-                        .claude_settings()
-                        .map(|applied| applied.effort);
-                    let requested = options.effort.map(effort_name);
-                    match applied {
-                        Some(applied) if applied.as_deref() != requested => {
-                            let retry = TurnOptions {
-                                effort: applied.as_deref().map(effort).transpose()?,
-                                ..options
-                            };
-                            eevee_session
-                                .turn_with(&prompt, &retry)
-                                .map_err(|error| turn_error(&error, retry))
-                        }
-                        _ => Err(turn_error(&error, options)),
-                    }
-                }
-                result => result.map_err(|error| turn_error(&error, options)),
-            }?;
-            // Claude has the message: from now on the session is opened again by resuming it.
-            sent.dispatched.store(true, Ordering::Release);
-            Ok::<_, ProviderError>((turn, thinking(&eevee_session)))
-        });
-        // Returning unanswered stops the session (`Starting`), killing the Claude that is late.
-        let started = timeout(self.start_timeout, started)
-            .await
-            .map_err(|_| protocol_error("initialize-timeout"))?;
+        // Returning unanswered stops the session (`Starting`), killing the CLI that is late, as
+        // does the adapter's shutdown, which a Devin session still opening doesn't see.
+        let shutdown = self.inner.stopping.notified();
+        tokio::pin!(shutdown);
+        shutdown.as_mut().enable();
+        if self.inner.stopped.load(Ordering::Acquire) {
+            return Err(ProviderError::StreamClosed);
+        }
+        let started = tokio::select! {
+            started = timeout(self.start_timeout, started) => started
+                .map_err(|_| self.cli().error(self.cli().start_timeout_category()))?,
+            () = &mut shutdown => return Err(ProviderError::StreamClosed),
+        };
         starting.answered = true;
-        let (turn, thinking) = started.map_err(|_| protocol_error("start-worker-stopped"))??;
+        let (turn, thinking) = started.map_err(|_| self.cli().error("start-worker-stopped"))??;
         let generation = Uuid::now_v7().to_string();
         let (events, receiver) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
         let (commands, inbox) = std_mpsc::channel();
         let (terminal_sender, terminal) = watch::channel(None);
         let stop = Arc::new(AtomicBool::new(false));
         let pending = Arc::new(Mutex::new(HashMap::new()));
+        let mapper = match self.cli() {
+            Bridged::Claude => {
+                Mapping::Claude(Mapper::new(generation.clone(), session.native_id.clone()))
+            }
+            Bridged::Devin => Mapping::Devin(acp::DevinMapper::new(generation.clone())),
+        };
         let pump = Pump {
             turn,
             inbox,
@@ -639,9 +857,10 @@ impl ProviderAdapter for EeveeClaudeAdapter {
             terminal: terminal_sender,
             stop: Arc::clone(&stop),
             pending: Arc::clone(&pending),
-            mapper: Mapper::new(generation.clone(), session.native_id.clone()),
+            mapper,
             binding: Arc::downgrade(&binding),
             failed: false,
+            ended_with: None,
         };
         let active = Arc::new(Active {
             binding: Arc::downgrade(&binding),
@@ -664,7 +883,8 @@ impl ProviderAdapter for EeveeClaudeAdapter {
         })
     }
 
-    /// Steering stays refused, as with the native adapter (Prompting Time's rule for Claude).
+    /// Steering stays refused, as with the native adapters (Prompting Time's rule for Claude
+    /// and Devin; eevee would cancel a Devin turn and send the text as the next).
     async fn steer(&self, _: &ProviderSession, _: &str, _: &str) -> Result<(), ProviderError> {
         Err(rejected())
     }
@@ -716,18 +936,19 @@ impl ProviderAdapter for EeveeClaudeAdapter {
             .send(Command::Interrupt)
             .map_err(|_| rejected())?;
         let mut terminal = active.terminal.clone();
-        let result = timeout(INTERRUPT_TIMEOUT, async {
+        let cli = self.cli();
+        let result = timeout(cli.interrupt_timeout(), async {
             loop {
                 if let Some(result) = terminal.borrow_and_update().clone() {
                     return result;
                 }
                 if terminal.changed().await.is_err() {
-                    return Err(protocol_error("interrupt-owner-stopped"));
+                    return Err(cli.error("interrupt-owner-stopped"));
                 }
             }
         })
         .await
-        .unwrap_or_else(|_| Err(protocol_error("interrupt-terminal-timeout")));
+        .unwrap_or_else(|_| Err(cli.error("interrupt-terminal-timeout")));
         active.stop().await;
         result
     }
@@ -735,6 +956,7 @@ impl ProviderAdapter for EeveeClaudeAdapter {
     /// Stops every session, a turn still starting included, and waits for each turn's thread.
     async fn shutdown(&self) -> Result<(), ProviderError> {
         self.inner.stopped.store(true, Ordering::Release);
+        self.inner.stopping.notify_waiters();
         let bindings = self.bindings();
         for binding in &bindings {
             if let Some(active) = binding.active.lock().unwrap().as_ref() {
@@ -753,6 +975,7 @@ impl ProviderAdapter for EeveeClaudeAdapter {
 
     fn force_shutdown(&self) {
         self.inner.stopped.store(true, Ordering::Release);
+        self.inner.stopping.notify_waiters();
         for binding in self.bindings() {
             if let Some(active) = binding.active.lock().unwrap().as_ref() {
                 active.stop.store(true, Ordering::Release);
@@ -762,9 +985,90 @@ impl ProviderAdapter for EeveeClaudeAdapter {
     }
 }
 
+/// Starts a Claude turn of `prompt` with `options`: on Auto (`auto`), once more with the
+/// effort Claude applies when eevee refused the one asked for. Marks `binding` dispatched once
+/// Claude has the message. For a blocking thread.
+fn claude_start(
+    session: &Session,
+    prompt: &str,
+    options: TurnOptions,
+    auto: bool,
+    binding: &Binding,
+) -> Result<(Turn, Option<ThinkingConfiguration>), ProviderError> {
+    let turn = match session.turn_with(prompt, &options) {
+        // Auto shows the effort Claude applies, capped or not: ask once more with it.
+        Err(error) if error.kind == Kind::Refused && auto => {
+            let applied = session.claude_settings().map(|applied| applied.effort);
+            let requested = options.effort.map(effort_name);
+            match applied {
+                Some(applied) if applied.as_deref() != requested => {
+                    let retry = TurnOptions {
+                        effort: applied.as_deref().map(effort).transpose()?,
+                        ..options
+                    };
+                    session
+                        .turn_with(prompt, &retry)
+                        .map_err(|error| turn_error(&error, retry))
+                }
+                _ => Err(turn_error(&error, options)),
+            }
+        }
+        result => result.map_err(|error| turn_error(&error, options)),
+    }?;
+    // Claude has the message: from now on the session is opened again by resuming it.
+    binding.dispatched.store(true, Ordering::Release);
+    Ok((turn, thinking(session)))
+}
+
+/// Opens `binding`'s Devin session again by loading it, as the native adapter loads it for
+/// each turn, and keeps it as the binding's unless the start was `cancelled` meanwhile, when
+/// it is stopped. For a blocking thread.
+fn devin_open(
+    spec: &RunSpec,
+    binding: &Binding,
+    cancelled: &AtomicBool,
+) -> Result<Arc<Session>, ProviderError> {
+    let session = Arc::new(
+        Session::resume(spec, &binding.native_id).map_err(|error| acp::open_error(&error))?,
+    );
+    let mut slot = binding.session.lock().unwrap();
+    if cancelled.load(Ordering::Acquire) {
+        drop(slot);
+        let _ = session.stop();
+        return Err(ProviderError::StreamClosed);
+    }
+    *slot = Some(Arc::clone(&session));
+    Ok(session)
+}
+
 /// What `health` reports for a Claude older than eevee runs
 /// (`eevee::registry::Cli::minimum_version`).
 pub const EEVEE_VERSION_CATEGORY: &str = "claude-older-than-eevee-runs";
+
+/// What `health` reports for a Devin older than eevee runs.
+pub const EEVEE_DEVIN_VERSION_CATEGORY: &str = "devin-older-than-eevee-runs";
+
+/// The environment a native adapter starts its CLI with (`provider_command`): Prompting Time's
+/// own without `removed`, its PATH the child PATH with `binary`'s folder first, since eevee finds
+/// the CLI on PATH. eevee sets `HOME` to the user's, which this keeps.
+fn native_env(binary: &Path, removed: &[&str]) -> BTreeMap<String, String> {
+    let mut env = eevee::env::process_env();
+    for name in removed {
+        env.remove(*name);
+    }
+    let mut path = binary
+        .parent()
+        .filter(|folder| folder.is_absolute())
+        .map(|folder| vec![folder.to_path_buf()])
+        .unwrap_or_default();
+    path.extend(std::env::split_paths(&child_path()));
+    let path = std::env::join_paths(path)
+        .unwrap_or_else(|_| child_path())
+        .to_string_lossy()
+        .into_owned();
+    env.insert("PATH".to_owned(), path);
+    env
+}
 
 /// Whether the dotted version `version` is at least `minimum`, part by part.
 fn at_least(version: &str, minimum: &str) -> bool {
@@ -774,14 +1078,6 @@ fn at_least(version: &str, minimum: &str) -> bool {
     match (parts(version), parts(minimum)) {
         (Some(version), Some(minimum)) => version >= minimum,
         _ => false,
-    }
-}
-
-fn claude_session(native_id: String) -> ProviderSession {
-    ProviderSession {
-        provider: ProviderId::Claude,
-        native_id,
-        native_group_id: None,
     }
 }
 
@@ -863,12 +1159,25 @@ fn turn_error(error: &EeveeError, options: TurnOptions) -> ProviderError {
 
 /// The answer eevee takes for the runtime's `response` to `waiting`.
 fn answer(waiting: &Pending, response: ApprovalResponse) -> Result<Answer, ProviderError> {
-    let Some(questions) = &waiting.questions else {
-        return match response {
-            ApprovalResponse::Approved => Ok(Answer::Option("allow".into())),
-            ApprovalResponse::Denied => Ok(Answer::Option("deny".into())),
-            _ => Err(rejected()),
-        };
+    let questions = match &waiting.asked {
+        Asked::Approval => {
+            return match response {
+                ApprovalResponse::Approved => Ok(Answer::Option("allow".into())),
+                ApprovalResponse::Denied => Ok(Answer::Option("deny".into())),
+                _ => Err(rejected()),
+            };
+        }
+        // The option that allows or rejects the call once, as `devin.rs` answers.
+        Asked::Permission { allow, reject } => {
+            return match response {
+                ApprovalResponse::Approved => allow.clone(),
+                ApprovalResponse::Denied => reject.clone(),
+                _ => None,
+            }
+            .map(Answer::Option)
+            .ok_or_else(rejected);
+        }
+        Asked::Questions(questions) => questions,
     };
     let answers = match response {
         ApprovalResponse::Denied => return Ok(Answer::Cancel),
@@ -893,6 +1202,12 @@ fn answer(waiting: &Pending, response: ApprovalResponse) -> Result<Answer, Provi
     Ok(Answer::Answers(native))
 }
 
+/// One turn's reading of eevee's events, by the CLI's.
+enum Mapping {
+    Claude(Mapper),
+    Devin(acp::DevinMapper),
+}
+
 /// A turn's thread: reads eevee's events into the runtime's, and carries out answers,
 /// interrupts, and a stop.
 struct Pump {
@@ -902,11 +1217,13 @@ struct Pump {
     terminal: watch::Sender<Option<Result<(), ProviderError>>>,
     stop: Arc<AtomicBool>,
     pending: Arc<Mutex<HashMap<String, Pending>>>,
-    mapper: Mapper,
+    mapper: Mapping,
     binding: Weak<Binding>,
-    /// Set once the turn failed on something Claude said: its Claude was stopped, and the
+    /// Set once the turn failed on something the CLI said: its CLI was stopped, and the
     /// rest of its events go nowhere.
     failed: bool,
+    /// The error the turn's `TurnEnded` said, read with its end.
+    ended_with: Option<String>,
 }
 
 impl Pump {
@@ -947,10 +1264,17 @@ impl Pump {
                 }
                 continue;
             }
-            let mut mapped = match self.mapper.map(event, None) {
+            if let Event::TurnEnded { error, .. } = &event {
+                self.ended_with.clone_from(error);
+            }
+            let mapped = match &mut self.mapper {
+                Mapping::Claude(mapper) => mapper.map(event, None),
+                Mapping::Devin(mapper) => mapper.map(event),
+            };
+            let mut mapped = match mapped {
                 Ok(events) => events.into_iter().map(Ok).collect::<Vec<_>>(),
-                // As the native adapter fails a turn on a stream it can't read: the turn ends
-                // with the error, its Claude stopped.
+                // As the native adapters fail a turn on a stream they can't read: the turn
+                // ends with the error, its CLI stopped.
                 Err(error) => {
                     self.failed = true;
                     self.terminal.send_replace(Some(Err(error.clone())));
@@ -961,18 +1285,23 @@ impl Pump {
                     continue;
                 }
             };
+            let (filed, cancel) = match &mut self.mapper {
+                Mapping::Claude(mapper) => (std::mem::take(&mut mapper.pending), Vec::new()),
+                Mapping::Devin(mapper) => (
+                    std::mem::take(&mut mapper.pending),
+                    std::mem::take(&mut mapper.cancel),
+                ),
+            };
+            for (pending, event) in filed {
+                self.pending.lock().unwrap().insert(pending, event);
+            }
+            for request in cancel {
+                let _ = self.turn.respond(&request, Answer::Cancel);
+            }
             if ending {
                 ended = true;
-                let result = match self.turn.wait() {
-                    Ok(EndReason::Completed) => Ok(ProviderEvent::TurnCompleted),
-                    Ok(EndReason::Interrupted) => Ok(ProviderEvent::Interrupted),
-                    Ok(EndReason::Failed) => Err(protocol_error("result-failed-or-deferred")),
-                    Err(error) => Err(match error.kind {
-                        Kind::Cancelled => ProviderError::StreamClosed,
-                        kind => protocol_error(&format!("eevee-{kind}")),
-                    }),
-                };
-                // A stop ends the turn as the native adapter's does: its stream closed.
+                let result = self.end();
+                // A stop ends the turn as the native adapters' does: its stream closed.
                 let result = if stopping && result.is_ok() {
                     Err(ProviderError::StreamClosed)
                 } else {
@@ -981,9 +1310,6 @@ impl Pump {
                 self.terminal
                     .send_replace(Some(result.as_ref().map(|_| ()).map_err(Clone::clone)));
                 mapped.push(result);
-            }
-            for (pending, event) in self.mapper.pending.drain(..) {
-                self.pending.lock().unwrap().insert(pending, event);
             }
             for event in mapped {
                 self.send(event);
@@ -995,6 +1321,34 @@ impl Pump {
             self.send(Err(error));
         }
         self.pending.lock().unwrap().clear();
+        // As the native adapter runs one `devin acp` per turn, Devin is stopped once its turn
+        // has ended; the next turn loads the session again. The next turn's start waits for
+        // this thread, so it never finds the session being stopped.
+        if matches!(self.mapper, Mapping::Devin(_))
+            && let Some(binding) = self.binding.upgrade()
+        {
+            binding.halt_blocking();
+        }
+    }
+
+    /// How the turn ended, once eevee says it has.
+    fn end(&mut self) -> Result<ProviderEvent, ProviderError> {
+        let result = self.turn.wait();
+        match self.mapper {
+            Mapping::Claude(_) => match result {
+                Ok(EndReason::Completed) => Ok(ProviderEvent::TurnCompleted),
+                Ok(EndReason::Interrupted) => Ok(ProviderEvent::Interrupted),
+                Ok(EndReason::Failed) => Err(protocol_error("result-failed-or-deferred")),
+                Err(error) => Err(match error.kind {
+                    Kind::Cancelled => ProviderError::StreamClosed,
+                    kind => protocol_error(&format!("eevee-{kind}")),
+                }),
+            },
+            Mapping::Devin(_) => {
+                let unanswered = !self.pending.lock().unwrap().is_empty();
+                acp::end(result, self.ended_with.as_deref(), unanswered)
+            }
+        }
     }
 
     /// Sends `event` unless the turn is stopped or nobody reads it: a slow reader can't hold
@@ -1148,7 +1502,7 @@ impl Mapper {
                     id.clone(),
                     Pending {
                         eevee_id: request_id,
-                        questions: None,
+                        asked: Asked::Approval,
                     },
                 ));
                 events.push(ProviderEvent::ApprovalRequested {
@@ -1188,7 +1542,7 @@ impl Mapper {
                     id.clone(),
                     Pending {
                         eevee_id: request_id,
-                        questions: Some(
+                        asked: Asked::Questions(
                             questions
                                 .iter()
                                 .map(|question| (question.id.clone(), question.question.clone()))
@@ -1380,19 +1734,25 @@ mod tests {
     use std::fs::{self, File};
     use std::time::{Duration, SystemTime};
 
-    use super::{ClaudeAdapter, EeveeClaudeAdapter, OPERATION_TIMEOUT, remove_old_transcripts};
+    use super::{ClaudeAdapter, EeveeAdapter, OPERATION_TIMEOUT, remove_old_transcripts};
+    use crate::providers::devin;
 
-    /// A turn's start waits 30 s for Claude on both engines unless a test shortens it.
+    /// A turn's start waits for the CLI as long on both engines unless a test shortens it:
+    /// Claude 30 s, Devin 60 s, the native adapters' own limits.
     #[test]
-    fn a_start_waits_30_seconds_on_both_engines() {
+    fn a_start_waits_as_long_on_both_engines() {
         let binary = std::path::PathBuf::from("claude");
         assert_eq!(OPERATION_TIMEOUT, Duration::from_secs(30));
         assert_eq!(
             ClaudeAdapter::new(binary.clone()).start_timeout,
             OPERATION_TIMEOUT
         );
-        let eevee = EeveeClaudeAdapter::new(binary, None, std::path::PathBuf::from("transcripts"));
+        let transcripts = std::path::PathBuf::from("transcripts");
+        let eevee = EeveeAdapter::claude(binary, None, transcripts.clone());
         assert_eq!(eevee.start_timeout, OPERATION_TIMEOUT);
+        assert_eq!(devin::SETUP_TIMEOUT, Duration::from_secs(60));
+        let eevee = EeveeAdapter::devin("devin".into(), None, transcripts);
+        assert_eq!(eevee.start_timeout, devin::SETUP_TIMEOUT);
     }
 
     #[test]
