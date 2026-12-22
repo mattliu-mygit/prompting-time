@@ -7,7 +7,7 @@ mod moves;
 mod operations;
 mod proposals;
 mod slack;
-pub use backups::{BackupRows, RestoredCopy, RestoredOrigin, StoredBackup};
+pub use backups::{BackupRows, RestoredCopy, RestoredOrigin, StoredBackup, backup_session};
 pub use conversations::{ArchivedConversation, ConversationBinding, ConversationPath};
 pub use logins::SavedLogin;
 pub use moves::{

@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use uuid::Uuid;
 
-use crate::backups::{decompress, environment_secrets, redact};
+use crate::backups::{decompress, environment_secrets, redact_value};
 use crate::transfer::{self, FileManifest, TransferError};
 use crate::{
     BackupChunk, CommandError, ConversationSummary, Handler, LoadConversationRequest, ProviderId,
@@ -233,7 +233,7 @@ fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     fs::rename(partial, path)
 }
 
-fn cli(provider: CoreProviderId) -> Result<Cli, CommandError> {
+pub(crate) fn cli(provider: CoreProviderId) -> Result<Cli, CommandError> {
     match provider {
         CoreProviderId::Claude => Ok(Cli::Claude),
         CoreProviderId::Codex => Ok(Cli::Codex),
@@ -291,7 +291,7 @@ impl SessionPlace {
     /// Writes the session `native` of the chat `conversation` to `save` in eevee's archive format.
     /// The Mac packs it for the cloud's sandbox, which starts the chat in `start_in`, a task on a
     /// repo's checkout, or for a chat with no repo, in eevee's own folder.
-    fn pack(
+    pub(crate) fn pack(
         &self,
         cli: Cli,
         native: &str,
@@ -323,7 +323,7 @@ impl SessionPlace {
     /// this place's CLI resumes it, the chat running in `workdir`: the cloud keeps the archive as
     /// the Mac packed it, and the Mac unpacks it, eevee moving Claude's to the project folder
     /// named after `workdir`, as Claude looks there.
-    fn place(
+    pub(crate) fn place(
         &self,
         cli: Cli,
         native: &str,
@@ -547,7 +547,7 @@ async fn record(
 
 /// The version of `provider`'s CLI this instance's chats run on: the number its `--version`
 /// prints. On the cloud instance its sandboxes are made from its own image, so it's theirs too.
-async fn cli_version(handler: &Handler, provider: CoreProviderId) -> Option<String> {
+pub(crate) async fn cli_version(handler: &Handler, provider: CoreProviderId) -> Option<String> {
     let name = cli(provider).ok()?.binary();
     let binary =
         (handler.cli_dir.as_ref()).map_or_else(|| PathBuf::from(name), |dir| dir.join(name));
@@ -661,7 +661,7 @@ async fn build(
     rows.values_mut()
         .flatten()
         .flat_map(|row| row.values_mut())
-        .for_each(|value| redact(value, &secrets));
+        .for_each(|value| redact_value(value, &secrets));
     let content = serde_json::to_vec(&rows).expect("rows encode as JSON");
     let compressed = zstd::encode_all(content.as_slice(), 3).map_err(io_error)?;
     fs::write(folder.join(ROWS_FILE), compressed).map_err(io_error)?;

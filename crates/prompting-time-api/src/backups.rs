@@ -1,8 +1,9 @@
 //! "Sync with cloud": the cloud instance exports its finished tasks as a backup, the Mac downloads
 //! it in parts into `<app data>/backups/<date>/` (manifest.json and one `<task-id>.zst` per task,
-//! read-only), and restores the tasks Matt picks as new local tasks.
+//! read-only), and restores the tasks Matt picks as new local tasks, each resuming its CLI's saved
+//! session when it can.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::future::Future;
 use std::io::Read;
@@ -11,19 +12,24 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use prompting_time_core::app::{AppError, PromptingTime};
-use prompting_time_core::store::{BackupRows, RestoredOrigin, StoreError, StoredBackup};
+use prompting_time_core::domain::ConversationId;
+use prompting_time_core::providers::ProviderId as CoreProviderId;
+use prompting_time_core::store::{
+    BackupRows, RestoredOrigin, StoreError, StoredBackup, backup_session,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use specta::Type;
 use uuid::Uuid;
 
+use crate::moving::{cli, cli_version};
 use crate::transfer::{self, FileManifest, TransferError};
 use crate::{CommandError, Handler, Request, Response};
 
 /// The backup format this Prompting Time writes, and the newest it reads. Bump it when a table a
 /// backup carries changes in a way an older restore can't insert, and teach the restore to read
-/// the older ones.
-pub const BACKUP_FORMAT_VERSION: u32 = 1;
+/// the older ones. Format 2 adds the CLI's saved session; a format 1 task restores without one.
+pub const BACKUP_FORMAT_VERSION: u32 = 2;
 /// Where the cloud instance keeps its newest export until the Mac has downloaded it.
 const EXPORTS_DIR: &str = "backup-exports";
 const BACKUPS_DIR: &str = "backups";
@@ -97,10 +103,22 @@ pub struct BackupTask {
     pub file: FileManifest,
 }
 
-/// A task's file, before zstd: the rows of its chat (`Store::export_conversation`).
+/// A task's file, before zstd: the rows of its chat (`Store::export_conversation`), and the saved
+/// session of the CLI whose provider session they keep.
 #[derive(Deserialize, Serialize)]
 struct TaskFile {
     rows: BackupRows,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session: Option<SavedSession>,
+}
+
+/// A CLI's saved session in eevee's archive format, its secrets blanked, and the version of the
+/// CLI that saved it, which a restore resumes only with the same version, as a move does.
+#[derive(Deserialize, Serialize)]
+struct SavedSession {
+    cli_version: String,
+    #[serde(with = "crate::dto::base64_bytes")]
+    archive: Vec<u8>,
 }
 
 /// The finished tasks changed after `since` (milliseconds by the cloud's clock), or all of them.
@@ -288,9 +306,10 @@ fn is_task_file(name: &str) -> bool {
 /// The cloud's side of a sync: writes each finished task changed after `since` to a file of its
 /// own in a new export, which replaces the one before, and returns the export's manifest.
 pub(crate) async fn export(
-    core: &PromptingTime,
+    handler: &Handler,
     since: Option<i64>,
 ) -> Result<BackupManifest, CommandError> {
+    let core = handler.core()?;
     // Taken before the tasks are read. A write stamped before it that commits after the read isn't
     // in this export; the Mac's next sync asks from SINCE_MARGIN earlier, so it's in that one.
     let created_at = now_millis();
@@ -305,19 +324,31 @@ pub(crate) async fn export(
     let folder = exports.join(&id);
     fs::create_dir_all(&folder).map_err(io_error)?;
     let secrets = environment_secrets();
+    let mut versions = HashMap::new();
     let mut tasks = Vec::new();
     for overview in core.finished_conversations(since).await? {
         let conversation_id = overview.conversation.id;
+        let saved = saved_session(handler, &core, conversation_id, &folder, &mut versions).await?;
         let mut rows = core
             .store()
-            .export_conversation(conversation_id)
+            .export_conversation(
+                conversation_id,
+                saved.as_ref().map(|(provider, _)| *provider),
+            )
             .await
             .map_err(AppError::from)?;
         rows.values_mut()
             .flatten()
             .flat_map(|row| row.values_mut())
-            .for_each(|value| redact(value, &secrets));
-        let content = serde_json::to_vec(&TaskFile { rows }).expect("rows encode as JSON");
+            .for_each(|value| redact_value(value, &secrets));
+        let session = match saved {
+            Some((_, session)) => Some(SavedSession {
+                archive: redact_archive(&session.archive, &secrets).map_err(io_error)?,
+                ..session
+            }),
+            None => None,
+        };
+        let content = serde_json::to_vec(&TaskFile { rows, session }).expect("rows encode as JSON");
         let name = format!("{conversation_id}.zst");
         let compressed = zstd::encode_all(content.as_slice(), 3).map_err(io_error)?;
         fs::write(folder.join(&name), compressed).map_err(io_error)?;
@@ -335,6 +366,95 @@ pub(crate) async fn export(
         created_at,
         tasks,
     })
+}
+
+/// The saved session of the finished chat `conversation_id`'s newest CLI, by that CLI, once it
+/// has let go of it, so the save holds the last turn; `versions` keeps each CLI's version this
+/// export asked for. None for a Devin chat, as eevee can't pack one Devin session alone, and for a
+/// session this instance hasn't saved or a CLI whose version it can't tell: the copy then
+/// continues from the chat's messages.
+async fn saved_session(
+    handler: &Handler,
+    core: &PromptingTime,
+    conversation_id: ConversationId,
+    folder: &Path,
+    versions: &mut HashMap<CoreProviderId, Option<String>>,
+) -> Result<Option<(CoreProviderId, SavedSession)>, CommandError> {
+    let Some((provider, native)) = core.release_finished_session(conversation_id).await? else {
+        return Ok(None);
+    };
+    let Ok(cli) = cli(provider) else {
+        return Ok(None);
+    };
+    let version = match versions.get(&provider) {
+        Some(version) => version.clone(),
+        None => {
+            let version = cli_version(handler, provider).await;
+            versions.insert(provider, version.clone());
+            version
+        }
+    };
+    let Some(cli_version) = version else {
+        return Ok(None);
+    };
+    let save = folder.join("session.tar.gz");
+    let id = conversation_id.to_string();
+    let packed = (handler.sessions.pack(cli, &native, &id, &save, None))
+        .and_then(|()| fs::read(&save).map_err(io_error));
+    let _ = fs::remove_file(&save);
+    let Ok(archive) = packed else {
+        return Ok(None);
+    };
+    let session = SavedSession {
+        cli_version,
+        archive,
+    };
+    Ok(Some((provider, session)))
+}
+
+/// `archive`, a CLI's saved session in eevee's archive format (a gzip tar), with every file's
+/// secrets blanked as `redact` blanks a row's, a file that isn't text losing only `secrets`.
+fn redact_archive(archive: &[u8], secrets: &[String]) -> std::io::Result<Vec<u8>> {
+    let mut entries = tar::Archive::new(flate2::read::GzDecoder::new(archive));
+    let mut redacted = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::default(),
+    ));
+    for entry in entries.entries()? {
+        let mut entry = entry?;
+        let path = entry.path()?.into_owned();
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes)?;
+        let bytes = match String::from_utf8(bytes) {
+            Ok(mut text) => {
+                redact(&mut text, secrets);
+                text.into_bytes()
+            }
+            Err(binary) => secrets.iter().fold(binary.into_bytes(), |bytes, secret| {
+                blank(&bytes, secret.as_bytes())
+            }),
+        };
+        let mut header = entry.header().clone();
+        header.set_size(bytes.len() as u64);
+        redacted.append_data(&mut header, path, bytes.as_slice())?;
+    }
+    redacted.into_inner()?.finish()
+}
+
+/// `bytes` with each `secret` in them replaced by `[redacted]`.
+fn blank(bytes: &[u8], secret: &[u8]) -> Vec<u8> {
+    let mut blanked = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if !secret.is_empty() && bytes[at..].starts_with(secret) {
+            blanked.extend_from_slice(REDACTED.as_bytes());
+            at += secret.len();
+        } else {
+            blanked.push(bytes[at]);
+            at += 1;
+        }
+    }
+    blanked
 }
 
 /// The cloud's side of a download: one part of a file in its newest export.
@@ -385,14 +505,18 @@ fn secrets_in(variables: impl Iterator<Item = (String, String)>) -> Vec<String> 
         .collect()
 }
 
-/// Blanks every secret in `value`'s strings, the password of every `scheme://user:password@host`
-/// URL in them, such as a DATABASE_URL an agent printed, and every word starting like a known
-/// token. Secrets are matched as they're spelled, so one said another way, such as percent- or
-/// base64-encoded or split across lines, stays.
-pub(crate) fn redact(value: &mut Value, secrets: &[String]) {
-    let Value::String(text) = value else {
-        return;
-    };
+/// Blanks the secrets in `value` when it's a string, as `redact` does.
+pub(crate) fn redact_value(value: &mut Value, secrets: &[String]) {
+    if let Value::String(text) = value {
+        redact(text, secrets);
+    }
+}
+
+/// Blanks every secret in `text`, the password of every `scheme://user:password@host` URL in it,
+/// such as a DATABASE_URL an agent printed, and every word starting like a known token. Secrets
+/// are matched as they're spelled, so one said another way, such as percent- or base64-encoded or
+/// split across lines, stays.
+pub(crate) fn redact(text: &mut String, secrets: &[String]) {
     for secret in secrets {
         if text.contains(secret.as_str()) {
             *text = text.replace(secret.as_str(), REDACTED);
@@ -721,9 +845,10 @@ pub(crate) async fn load(
 /// is skipped, and one whose copy changed gets a second copy or replaces the copies here, as
 /// `on_changed` says. The cloud's tasks are untouched.
 pub(crate) async fn restore(
-    core: &PromptingTime,
+    handler: &Handler,
     request: RestoreBackupRequest,
 ) -> Result<RestoreOutcome, CommandError> {
+    let core = &*handler.core()?;
     let (backup, folder, manifest) = open(core, &request.backup_id).await?;
     let picked = request
         .conversation_ids
@@ -743,7 +868,7 @@ pub(crate) async fn restore(
         let local_id = if state == CopyState::Same {
             None
         } else {
-            let rows = read_task(&folder, task)?;
+            let TaskFile { rows, session } = read_task(&folder, task)?;
             let replaced = if replace {
                 core.store()
                     .restored_copies(&task.conversation_id)
@@ -764,7 +889,8 @@ pub(crate) async fn restore(
                 source_id: task.conversation_id.clone(),
                 content_hash: task.content_hash.clone(),
             };
-            let restored = match core.restore_copy(&rows, &origin).await {
+            let place = placing(handler, core, &rows, session).await;
+            let restored = match core.restore_copy(rows, &origin, place).await {
                 Err(AppError::ConversationPersistence {
                     source:
                         StoreError::InvalidData {
@@ -794,6 +920,41 @@ pub(crate) async fn restore(
     Ok(RestoreOutcome { tasks })
 }
 
+/// What puts the saved session `session` of the CLI session `rows` keep where a copy, given its ID
+/// and folder, resumes it, and says whether it did: only with the same version of the CLI here.
+async fn placing<'a>(
+    handler: &'a Handler,
+    core: &PromptingTime,
+    rows: &BackupRows,
+    session: Option<SavedSession>,
+) -> impl FnOnce(ConversationId, &Path) -> bool + use<'a> {
+    let kept = backup_session(rows).map(|(provider, native)| (provider, native.to_owned()));
+    let usable = match (&kept, session) {
+        (Some((provider, _)), Some(session))
+            if cli_version(handler, *provider).await.as_ref() == Some(&session.cli_version) =>
+        {
+            Some(session.archive)
+        }
+        _ => None,
+    };
+    let archive = core
+        .data_dir()
+        .join(BACKUPS_DIR)
+        .join(format!(".session-{}.tar.gz", Uuid::new_v4()));
+    move |conversation_id: ConversationId, workdir: &Path| {
+        let (Some((provider, native)), Some(bytes)) = (kept, usable) else {
+            return false;
+        };
+        let placed = fs::write(&archive, bytes).is_ok()
+            && cli(provider).is_ok_and(|cli| {
+                let id = conversation_id.to_string();
+                (handler.sessions.place(cli, &native, &id, &archive, workdir)).is_ok()
+            });
+        let _ = fs::remove_file(&archive);
+        placed
+    }
+}
+
 fn damaged_task(task: &BackupTask) -> CommandError {
     error(
         "damaged",
@@ -802,8 +963,8 @@ fn damaged_task(task: &BackupTask) -> CommandError {
     )
 }
 
-/// A task's rows, once its file and content match the manifest's SHA-256s.
-fn read_task(folder: &Path, task: &BackupTask) -> Result<BackupRows, CommandError> {
+/// A task's file, once it and its content match the manifest's SHA-256s.
+fn read_task(folder: &Path, task: &BackupTask) -> Result<TaskFile, CommandError> {
     let compressed = fs::read(folder.join(&task.file.name)).map_err(io_error)?;
     if transfer::sha256(&compressed) != task.file.sha256 {
         return Err(damaged_task(task));
@@ -812,8 +973,7 @@ fn read_task(folder: &Path, task: &BackupTask) -> Result<BackupRows, CommandErro
     if transfer::sha256(&content) != task.content_hash {
         return Err(damaged_task(task));
     }
-    let file: TaskFile = serde_json::from_slice(&content).map_err(|_| damaged_task(task))?;
-    Ok(file.rows)
+    serde_json::from_slice(&content).map_err(|_| damaged_task(task))
 }
 
 /// `compressed` decompressed, or None when it isn't zstd or decompresses past `limit` bytes.
@@ -833,26 +993,23 @@ mod tests {
 
     #[test]
     fn redaction_blanks_secret_values_and_token_words() {
-        let mut value = Value::from(
+        let mut value = String::from(
             "token invented-secret-value, then xoxb-invented-123, xoxr-invented-4 and \
              sk-ant-invented_9. done",
         );
         redact(&mut value, &["invented-secret-value".to_owned()]);
         assert_eq!(
             value,
-            Value::from("token [redacted], then [redacted], [redacted] and [redacted]. done")
+            "token [redacted], then [redacted], [redacted] and [redacted]. done"
         );
-        let mut words = Value::from("plot the highs_and_lows, then call mask-ant-fix");
+        let mut words = String::from("plot the highs_and_lows, then call mask-ant-fix");
         redact(&mut words, &[]);
-        assert_eq!(
-            words,
-            Value::from("plot the highs_and_lows, then call mask-ant-fix")
-        );
+        assert_eq!(words, "plot the highs_and_lows, then call mask-ant-fix");
     }
 
     #[test]
     fn a_url_password_is_blanked_whatever_its_variable_and_an_ordinary_url_is_kept() {
-        let mut value = Value::from(
+        let mut value = String::from(
             "DATABASE_URL=postgres://app:invented-pass-1@db.example.test:5432/app and \
              redis://:invented-pass-2@cache.example.test, see https://docs.example.test/a@b \
              or https://someone@example.test/path?x=1",
@@ -860,11 +1017,9 @@ mod tests {
         redact(&mut value, &[]);
         assert_eq!(
             value,
-            Value::from(
-                "DATABASE_URL=postgres://app:[redacted]@db.example.test:5432/app and \
-                 redis://:[redacted]@cache.example.test, see https://docs.example.test/a@b \
-                 or https://someone@example.test/path?x=1"
-            )
+            "DATABASE_URL=postgres://app:[redacted]@db.example.test:5432/app and \
+             redis://:[redacted]@cache.example.test, see https://docs.example.test/a@b \
+             or https://someone@example.test/path?x=1"
         );
     }
 
@@ -882,6 +1037,52 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_sessions_files_lose_their_secrets_and_keep_their_paths() {
+        let files: [(&str, &[u8]); 2] = [
+            (
+                ".claude/projects/invented/s.jsonl",
+                b"{\"said\":\"invented-secret-value and xoxb-invented-1\"}\n",
+            ),
+            (
+                ".claude/projects/invented/s/b.bin",
+                b"\xffinvented-secret-value\xfe",
+            ),
+        ];
+        let mut archive = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::default(),
+        ));
+        for (path, bytes) in files {
+            let mut header = tar::Header::new_gnu();
+            header.set_mode(0o600);
+            header.set_size(bytes.len() as u64);
+            archive.append_data(&mut header, path, bytes).unwrap();
+        }
+        let archive = archive.into_inner().unwrap().finish().unwrap();
+        let redacted = redact_archive(&archive, &["invented-secret-value".to_owned()]).unwrap();
+        let mut entries = tar::Archive::new(flate2::read::GzDecoder::new(redacted.as_slice()));
+        let read: Vec<(String, Vec<u8>)> = (entries.entries().unwrap())
+            .map(|entry| {
+                let mut entry = entry.unwrap();
+                let mut bytes = Vec::new();
+                entry.read_to_end(&mut bytes).unwrap();
+                (entry.path().unwrap().display().to_string(), bytes)
+            })
+            .collect();
+        let expected: [(&str, &[u8]); 2] = [
+            (
+                ".claude/projects/invented/s.jsonl",
+                b"{\"said\":\"[redacted] and [redacted]\"}\n",
+            ),
+            (".claude/projects/invented/s/b.bin", b"\xff[redacted]\xfe"),
+        ];
+        assert_eq!(
+            read,
+            expected.map(|(path, bytes)| (path.to_owned(), bytes.to_vec()))
+        );
+    }
+
+    #[test]
     fn a_task_file_decompressing_past_the_limit_is_refused() {
         let content = vec![b'x'; 64 * 1024];
         let compressed = zstd::encode_all(content.as_slice(), 3).unwrap();
@@ -893,7 +1094,11 @@ mod tests {
 
     #[test]
     fn a_newer_manifest_is_refused_with_update_prompting_time() {
-        let error = read_manifest(br#"{"formatVersion": 2, "anything": "new"}"#).unwrap_err();
+        let manifest = format!(
+            r#"{{"formatVersion": {}, "anything": "new"}}"#,
+            BACKUP_FORMAT_VERSION + 1
+        );
+        let error = read_manifest(manifest.as_bytes()).unwrap_err();
         assert_eq!(error.code, "update-required");
         assert_eq!(
             error.action.as_deref(),
