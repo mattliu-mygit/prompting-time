@@ -5044,33 +5044,43 @@ result()
         .unwrap();
     }
 
-    /// A stop kills a Claude that ignores its turn's end, within the runtime's 2 s for a turn's
-    /// shutdown, and the next turn starts at once and resumes the session.
+    /// A stop kills a Claude that ignores its turn's end at once, rather than after the 5 s each
+    /// adapter gives Claude to honor an interrupt, and Claude is gone when the stop returns; the
+    /// next turn starts and resumes the session. Claude's end is timed by a lock it holds until it
+    /// exits, not by the stop's return, since eevee's stop goes on to read the process table, nor
+    /// is the next turn's start timed, which starts Python: a loaded machine slows both.
     #[tokio::test]
     async fn stopping_a_turn_kills_claude_and_the_next_turn_resumes() {
         for engine in ENGINES {
-            let claude = Claude::new(engine, "time.sleep(120)");
+            let claude = Claude::new(
+                engine,
+                r#"
+import fcntl
+alive = open(root / 'alive', 'w')
+fcntl.flock(alive, fcntl.LOCK_EX)
+record('alive.ready', True)
+time.sleep(120)
+"#,
+            );
             let session = claude.session().await;
             let mut turn = claude.turn(&session, TurnRequest::new("first")).await;
             assert!(matches!(
                 next(&mut turn).await,
                 Ok(ProviderEvent::TurnStarted { .. })
             ));
+            wait_for(claude.path("alive.ready")).await;
             let pid = claude.read("pid").as_u64().unwrap();
+            let alive = fs::File::open(claude.path("alive")).unwrap();
             let since = std::time::Instant::now();
+            let ended = tokio::task::spawn_blocking(move || alive.lock().map(|()| since.elapsed()));
             turn.shutdown().await.unwrap();
-            assert!(
-                since.elapsed() < Duration::from_secs(2),
-                "{engine:?}: {:?}",
-                since.elapsed()
-            );
+            let ended = ended.await.unwrap().unwrap();
+            assert!(ended < Duration::from_secs(5), "{engine:?}: {ended:?}");
             assert!(gone(pid), "{engine:?}: Claude still runs");
             drop(turn);
 
             executable(&claude.path("claude"), &format!("{STAND_IN}\nresult()\n"));
-            let since = std::time::Instant::now();
             let mut turn = claude.turn(&session, TurnRequest::new("second")).await;
-            assert!(since.elapsed() < Duration::from_secs(5), "{engine:?}");
             assert_eq!(
                 ok(&collect(&mut turn).await).last(),
                 Some(&ProviderEvent::TurnCompleted),
@@ -6089,27 +6099,37 @@ stop('cancelled')
         }
     }
 
-    /// A stop kills a Devin that ignores its turn's end, within the runtime's 2 s for a turn's
-    /// shutdown, and the next turn loads the session again.
+    /// A stop kills a Devin that ignores its turn's end at once, rather than after the 10 s each
+    /// adapter gives Devin to honor an interrupt, and the next turn loads the session again.
+    /// Devin's end is timed by a lock it holds until it exits, not by the stop's return, since
+    /// eevee's stop goes on to read the process table, which a loaded machine slows.
     #[tokio::test]
     async fn stopping_a_turn_kills_devin_and_the_next_turn_loads_the_session() {
         for engine in ENGINES {
-            let devin = Devin::new(engine, "time.sleep(120)");
+            let devin = Devin::new(
+                engine,
+                r#"
+import fcntl
+alive = open(root / 'alive', 'w')
+fcntl.flock(alive, fcntl.LOCK_EX)
+record('alive.ready', True)
+time.sleep(120)
+"#,
+            );
             let session = devin.session().await;
             let mut turn = devin.turn(&session, "first").await;
             assert!(matches!(
                 next(&mut turn).await,
                 ProviderEvent::TurnStarted { .. }
             ));
-            wait_for(devin.path("prompt")).await;
+            wait_for(devin.path("alive.ready")).await;
             let pid = devin.read("pid").as_u64().unwrap();
+            let alive = fs::File::open(devin.path("alive")).unwrap();
             let since = std::time::Instant::now();
+            let ended = tokio::task::spawn_blocking(move || alive.lock().map(|()| since.elapsed()));
             turn.shutdown().await.unwrap();
-            assert!(
-                since.elapsed() < Duration::from_secs(2),
-                "{engine:?}: {:?}",
-                since.elapsed()
-            );
+            let ended = ended.await.unwrap().unwrap();
+            assert!(ended < Duration::from_secs(10), "{engine:?}: {ended:?}");
             wait_gone(pid, engine).await;
             drop(turn);
 
