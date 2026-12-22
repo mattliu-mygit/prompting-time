@@ -1,11 +1,12 @@
 import type { PluginsSnapshot } from "../../app/store";
 import { readPreference, savePreference } from "../../app/preferences";
-import type { MenuBarAction, MenuBarControl, UpdateMenuBarRequest } from "../../bridge/types";
+import type { ConversationSummary, MenuBarAction, MenuBarChat, MenuBarControl, MenuBarSection, UpdateMenuBarRequest } from "../../bridge/types";
+import { conversationState } from "../work/AllWork";
 import { menuBarButtons, type AgentAction } from "./agentMenu";
 import { describeAgent } from "./status";
 import { readStatusV2 } from "./statusV2";
 
-/** Whether the user keeps the background agents in the macOS menu bar, which this device remembers. */
+/** Whether the user keeps the menu bar extra in the macOS menu bar, which this device remembers. */
 const MENU_BAR_PREFERENCE = "prompting-time.menu-bar";
 
 /** On unless the user turned it off. */
@@ -17,17 +18,36 @@ export function saveMenuBarEnabled(enabled: boolean): void {
   savePreference(MENU_BAR_PREFERENCE, enabled ? "on" : "off");
 }
 
+/** How many of the other chats Recent lists. */
+const RECENT_CHATS = 5;
+
 const isMenuBarAction = (action: AgentAction): action is MenuBarAction => action === "pause" || action === "resume" || action === "start" || action === "poll";
 
 /**
- * What the menu bar extra shows: each plugin's status words, as its row in the sidebar's Plugins
- * section shows them, Pause or Resume (Start while stopped) and Poll now with what runs now
- * (`pending`), and how many items need you.
- * An agent whose row is red, because it fails or can't start, puts a dot on the icon, as does an
- * agent whose status format 2 lists a blocker. The extra shows while the user keeps it on and at
- * least one background agent is installed.
+ * The chats the menu bar extra lists, from the root chats in list order (most recent first): those
+ * under the sidebar's Needs you (`waiting`, by ID), those whose row has the dot of a chat that runs
+ * (working, queued, or preparing its repo), then the most recent others. Each has its row's status
+ * words, and says whether it is a cloud task.
  */
-export function menuBarRequest(plugins: PluginsSnapshot, pending: Readonly<Record<string, AgentAction>>, needsYou: number, enabled: boolean): UpdateMenuBarRequest {
+export function menuBarChats(roots: readonly ConversationSummary[], waiting: readonly string[]): MenuBarChat[] {
+  const chats = roots.filter(({ archived }) => !archived).map((chat): MenuBarChat => {
+    const { words, status } = conversationState(chat);
+    const section = waiting.includes(chat.id) ? "needsYou" : status === "running" ? "running" : "recent";
+    return { id: chat.id, title: chat.title, state: words, section, cloud: chat.instance === "cloud" };
+  });
+  const listed = (section: MenuBarSection) => chats.filter((chat) => chat.section === section);
+  return [...listed("needsYou"), ...listed("running"), ...listed("recent").slice(0, RECENT_CHATS)];
+}
+
+/**
+ * What the menu bar extra shows: the chats `menuBarChats` lists; each plugin's status words, as its
+ * row in the sidebar's Plugins section shows them, Pause or Resume (Start while stopped) and Poll
+ * now with what runs now (`pending`); and how many items need you.
+ * An agent whose row is red, because it fails or can't start, puts a dot on the icon, as does an
+ * agent whose status format 2 lists a blocker. The extra shows while the user keeps it on and it has
+ * a chat or a background agent to list.
+ */
+export function menuBarRequest(plugins: PluginsSnapshot, pending: Readonly<Record<string, AgentAction>>, needsYou: number, chats: MenuBarChat[], enabled: boolean): UpdateMenuBarRequest {
   const agents = plugins.items.map((plugin) => {
     const status = plugins.statuses[plugin.name];
     const words = describeAgent(plugin, status);
@@ -42,5 +62,5 @@ export function menuBarRequest(plugins: PluginsSnapshot, pending: Readonly<Recor
       )),
     };
   });
-  return { visible: enabled && agents.length > 0, agents, needsYou };
+  return { visible: enabled && (agents.length > 0 || chats.length > 0), chats, agents, needsYou };
 }

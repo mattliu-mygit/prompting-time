@@ -6,7 +6,7 @@ import { AgentScreen } from "../features/agents/AgentScreen";
 import { agentMenuItems, itemsInProgress, type AgentAction, type AgentTab } from "../features/agents/agentMenu";
 import { installItems, PluginsSection, type InstallKind } from "../features/agents/PluginsSection";
 import { InstallPluginDialog } from "../features/agents/InstallPluginDialog";
-import { menuBarRequest, readMenuBarEnabled, saveMenuBarEnabled } from "../features/agents/menuBar";
+import { menuBarChats, menuBarRequest, readMenuBarEnabled, saveMenuBarEnabled } from "../features/agents/menuBar";
 import { SettingsScreen } from "../features/settings/SettingsScreen";
 import { PluginInspector } from "../features/agents/PluginSettings";
 import { describeAgent } from "../features/agents/status";
@@ -125,7 +125,7 @@ export function App(props: { store: AppStore }) {
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   // What the sidebar's search holds; its results replace the sections while it has words.
   const [query, setQuery] = createSignal("");
-  // Whether the background agents show in the macOS menu bar, which the palette turns off and on.
+  // Whether the menu bar extra shows in the macOS menu bar, which the palette turns off and on.
   const [menuBarEnabled, setMenuBarEnabled] = createSignal(readMenuBarEnabled());
   // Light or dark: the user's choice in Appearance, or macOS's while they choose System.
   const [themeChoice, setThemeChoice] = createSignal(readThemeChoice());
@@ -184,8 +184,11 @@ export function App(props: { store: AppStore }) {
   const openNeedsYou = (entry: NeedsYouEntry) => (entry.plugin === null ? selectConversation(entry.key) : openEntry(entry.plugin, entry.key, entry.route!));
   /** The format-2 items under Needs you that the user didn't hide, in list order: the menu bar counts them and opens the first. */
   const needsYouItems = () => unhidden().filter(({ kind }) => kind === "item");
-  // The menu bar extra shows what the Plugins section and Needs you show, and changes with them.
-  createEffect(() => menuBarRequest(snapshot().plugins, agentPending(), needsYouItems().length, menuBarEnabled()), (request) => store.updateMenuBar(request));
+  /** The chats under Needs you, the running ones, and the most recent others, for the menu bar. */
+  const menuChats = () => menuBarChats(snapshot().conversationIds.flatMap((id) => snapshot().conversationsById[id] ?? []),
+    unhidden().flatMap(({ kind, key }) => (kind === "chat" ? [key] : [])));
+  // The menu bar extra shows what the chats, the Plugins section, and Needs you show, and changes with them.
+  createEffect(() => menuBarRequest(snapshot().plugins, agentPending(), needsYouItems().length, menuChats(), menuBarEnabled()), (request) => store.updateMenuBar(request));
   /** The key of what the list shows as selected: the item or blocker the page shows, or the conversation when no plugin shows. */
   const currentKey = () => {
     const view = pluginView();
@@ -407,6 +410,7 @@ export function App(props: { store: AppStore }) {
   function runMenuBarCommand(command: MenuBarCommand) {
     if (command.kind === "agent") void runAgentAction(command.plugin, command.action);
     else if (command.kind === "openAgent") openHome(command.plugin);
+    else if (command.kind === "openChat") selectConversation(command.id);
     else if (command.kind === "openSettings") openSettings();
     else {
       const first = needsYouItems()[0];
@@ -1113,7 +1117,7 @@ export function App(props: { store: AppStore }) {
                 { id: "command:parent", label: "Go to parent conversation", disabled: !parent() },
                 { id: "command:sidebar", label: folded() ? "Unfold All work" : "Fold All work" },
                 ...installItems(snapshot().instance).map((item) => ({ id: `command:install-${item.value}`, label: `Add plugin: ${item.label}`, disabled: item.disabled === true })),
-                { id: "command:menu-bar", label: menuBarEnabled() ? "Hide plugins from the menu bar" : "Show plugins in the menu bar" },
+                { id: "command:menu-bar", label: menuBarEnabled() ? "Hide Prompting Time from the menu bar" : "Show Prompting Time in the menu bar" },
                 { id: "command:theme-switch", label: themeMode() === "dark" ? "Switch to light mode (⇧⌘L)" : "Switch to dark mode (⇧⌘L)" },
                 { id: "command:theme-system", label: "Appearance: System, which follows macOS", disabled: themeChoice() === "system" },
                 { id: "command:inspector", label: inspectorOpen() ? "Hide inspector" : "Show inspector" },

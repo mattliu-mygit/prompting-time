@@ -102,8 +102,8 @@ describe("status format 2", () => {
     // What stops the plugin from running still comes first.
     expect(describeAgent(fixtureV2Plugin({ process: { kind: "notRunning", exit: { code: 2, output: "" } } }), read(fixtureV2Status())).meta).toBe("Exited with code 2");
 
-    const blocked = menuBarRequest(plugins([fixtureV2Plugin()], { "fixture-runs": fixtureV2Status() }), {}, 2, true);
+    const blocked = menuBarRequest(plugins([fixtureV2Plugin()], { "fixture-runs": fixtureV2Status() }), {}, 2, [], true);
     expect(blocked.agents[0]).toMatchObject({ plugin: "fixture-runs", status: "Idle · last run 2 min ago", alert: true });
-    expect(menuBarRequest(plugins([fixtureV2Plugin()], { "fixture-runs": fixtureV2Status({ blockers: [] }) }), {}, 0, true).agents[0]!.alert).toBe(false);
+    expect(menuBarRequest(plugins([fixtureV2Plugin()], { "fixture-runs": fixtureV2Status({ blockers: [] }) }), {}, 0, [], true).agents[0]!.alert).toBe(false);
   });
 });

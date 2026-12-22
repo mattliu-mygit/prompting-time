@@ -368,14 +368,20 @@ checks, starts, and stops them, and the window shows them.
   from a release URL or a release archive on this Mac, checked by its SHA-256, or by running a
   plugin folder in place, for development. In the cloud, only a release URL works, which the cloud
   instance downloads; the choices on this Mac are off, since the cloud can't read its files.
-- **Menu bar.** While a plugin is installed, Prompting Time puts a clock in the macOS menu
-  bar, a template image that macOS draws in the menu bar's own color, with a dot at its top right
-  while a plugin's row is red, its status lists a blocker, or it can't start. Its menu repeats the
-  Plugins section's rows, from the same status in the same words: each plugin's name, which opens its page;
-  its status words; its Pause or Resume (Start while it is stopped) and Poll now; then how many
-  items need you, which opens the first; then Open Prompting Time and Quit Prompting Time. It is
-  on by default; the palette's "Hide plugins from the menu bar" turns it off and "Show
-  plugins in the menu bar" back on, and this device remembers the choice.
+- **Menu bar.** While there is a chat or a plugin to list, Prompting Time puts a clock in the
+  macOS menu bar, a template image that macOS draws in the menu bar's own color, with a dot at its
+  top right while a chat waits on you, or a plugin's row is red, its status lists a blocker, or it
+  can't start. Its menu starts with the chats, from both instances while the cloud is connected,
+  each with its title, "(cloud)" for a cloud task, and its row's status words, such as "Auth
+  refactor · working"; choosing one opens it. Needs you lists the chats waiting on you that the
+  sidebar's Needs you shows, then how many items need you, which opens the first; Running, the chats that
+  work, wait for their turn, or prepare their repo; Recent, the five most recent others. Each
+  section lists eight chats at most and counts the rest, and a long title is cut short. Then it
+  repeats the Plugins section's rows, from the same status in the same words: each plugin's name,
+  which opens its page; its status words; its Pause or Resume (Start while it is stopped) and Poll
+  now; then Open Prompting Time and Quit Prompting Time. It is on by default; the palette's "Hide
+  Prompting Time from the menu bar" turns it off and "Show Prompting Time in the menu bar" back on,
+  and this device remembers the choice.
 
 - **Install.** A plugin is a release archive holding one folder with `prompting-time-plugin.json`,
   in the format of [`docs/prompting-time-plugin.schema.json`](docs/prompting-time-plugin.schema.json),

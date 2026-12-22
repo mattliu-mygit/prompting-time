@@ -710,6 +710,18 @@ export type MenuBarAgent = {
 	controls: MenuBarControl[],
 };
 
+/**  One root chat in the menu bar extra, from either instance. */
+export type MenuBarChat = {
+	/**  The chat's ID, which choosing it carries back to the window. */
+	id: string,
+	title: string,
+	/**  The status words of its sidebar row, such as "waiting for you" or "working". */
+	state: string,
+	section: MenuBarSection,
+	/**  Whether it runs on the cloud instance, which "(cloud)" after its title marks. */
+	cloud: boolean,
+};
+
 /**
  *  A choice in the menu bar extra that the window carries out as the sidebar would. Prompting Time
  *  sends it as the `prompting-time://menu-bar` event, and brings the window forward first for one
@@ -720,6 +732,8 @@ export type MenuBarCommand =
 { kind: "agent"; plugin: string; action: MenuBarAction } | 
 /**  The agent's screen. */
 { kind: "openAgent"; plugin: string } | 
+/**  The chat, by its ID. */
+{ kind: "openChat"; id: string } | 
 /**  The first item under Needs you. */
 { kind: "openNeedsYou" } | 
 /**  The Settings screen, from the app menu's Settings… (⌘,). */
@@ -731,6 +745,15 @@ export type MenuBarControl = {
 	label: string,
 	enabled: boolean,
 };
+
+/**  Where a chat shows in the menu bar extra, in the menu's order. */
+export type MenuBarSection = 
+/**  It waits on an approval, a question, or a proposed environment file. */
+"needsYou" | 
+/**  It runs, waits for its turn, or prepares its repo. */
+"running" | 
+/**  One of the most recent others. */
+"recent";
 
 export type MessageRole = "user" | "assistant";
 
@@ -1194,15 +1217,18 @@ export type ToolOperationSummary = {
 };
 
 /**
- *  What the menu bar extra shows, as the window's sidebar shows it: each background agent's status
- *  in the same words, with its row's buttons, and how many items need you.
+ *  What the menu bar extra shows, as the window's sidebar shows it: the chats that matter at a
+ *  glance, each background agent's status in the same words, with its row's buttons, and how many
+ *  items need you.
  */
 export type UpdateMenuBarRequest = {
 	/**
-	 *  False removes the icon from the menu bar: the user turned it off, or no background agent is
-	 *  installed.
+	 *  False removes the icon from the menu bar: the user turned it off, or there is no chat and no
+	 *  background agent to show.
 	 */
 	visible: boolean,
+	/**  The chats waiting on you, those that run, and the few most recent others, each in list order. */
+	chats: MenuBarChat[],
 	agents: MenuBarAgent[],
 	/**  The items of status format 2 under Needs you. */
 	needsYou: number,

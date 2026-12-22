@@ -1,14 +1,16 @@
-//! The menu bar extra: Prompting Time's icon on the right of the macOS menu bar. Its menu lists each
-//! background agent with its status, its Pause or Resume (Start while it is stopped) and Poll now,
-//! how many items need you, Open Prompting Time, and Quit. The window sends what its sidebar shows
-//! (`UpdateMenuBarRequest`), so the menu reads the same plugin status in the same words. A choice
-//! that acts on an agent or opens a screen goes back to the window as a `MenuBarCommand`, which the
-//! window runs as the sidebar would.
+//! The menu bar extra: Prompting Time's icon on the right of the macOS menu bar. Its menu lists the
+//! chats waiting on you with how many items need you, the chats that run, and the most recent
+//! others; then each background agent with its status, its Pause or Resume (Start while it is
+//! stopped) and Poll now; then Open Prompting Time and Quit. The window sends what its sidebar shows
+//! (`UpdateMenuBarRequest`), so the menu reads the same chat and plugin status in the same words. A
+//! choice that acts on an agent or opens a chat or a screen goes back to the window as a
+//! `MenuBarCommand`, which the window runs as the sidebar would.
 //!
 //! The app menu's Settings… (⌘,) comes back to the window the same way, as `OpenSettings`.
 //!
 //! The icon is a template image: macOS draws it in the menu bar's own color, so it suits light and
-//! dark menu bars, and a dot marks it while an agent fails, is blocked, or can't start.
+//! dark menu bars, and a dot marks it while a chat waits on you or an agent fails, is blocked, or
+//! can't start.
 
 use std::sync::{Mutex, PoisonError};
 
@@ -19,7 +21,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::commands::{MenuBarCommand, UpdateMenuBarRequest};
+use crate::commands::{MenuBarChat, MenuBarCommand, MenuBarSection, UpdateMenuBarRequest};
 
 /// The event that carries a `MenuBarCommand` to the window.
 pub const MENU_BAR_EVENT: &str = "prompting-time://menu-bar";
@@ -32,6 +34,15 @@ const SETTINGS_SHORTCUT: &str = "CmdOrCtrl+,";
 const ICON: Image<'static> = tauri::include_image!("icons/menu-bar.png");
 /// The clock with a dot at its top right.
 const ALERT_ICON: Image<'static> = tauri::include_image!("icons/menu-bar-alert.png");
+/// The chats a section lists; a count stands for the rest, so a busy day keeps the menu short.
+const SECTION_CHATS: usize = 8;
+/// The characters of a chat's title the menu shows, so a long title doesn't widen the menu.
+const TITLE_CHARS: usize = 48;
+const SECTIONS: [(MenuBarSection, &str); 3] = [
+    (MenuBarSection::NeedsYou, "Needs you"),
+    (MenuBarSection::Running, "Running"),
+    (MenuBarSection::Recent, "Recent"),
+];
 
 /// The icon while the window says to show it, and what it shows.
 #[derive(Default)]
@@ -156,9 +167,11 @@ enum Choice {
     Window(MenuBarCommand),
 }
 
-/// The menu for `request`. For each agent: its title, which opens its screen; its status words,
-/// which are inert; and its row's buttons. Then how many items need you, which opens the first;
-/// then Open Prompting Time and Quit.
+/// The menu for `request`. First Needs you, Running, and Recent, each with its inert heading and
+/// its chats, which open them, in the window's order, and a count of those it leaves out; Needs you
+/// ends with how many items need you, which opens the first, or says "Nothing needs you" alone. Then
+/// for each agent: its title, which opens its screen; its status words, which are inert; and its
+/// row's buttons. Then Open Prompting Time and Quit.
 fn lines(request: &UpdateMenuBarRequest) -> Vec<Line> {
     let item = |id: String, text: &str, enabled: bool| Line::Item {
         id,
@@ -166,6 +179,51 @@ fn lines(request: &UpdateMenuBarRequest) -> Vec<Line> {
         enabled,
     };
     let mut lines = Vec::new();
+    if waiting_chats(request) == 0 && request.needs_you == 0 {
+        lines.push(item(
+            command_id(&MenuBarCommand::OpenNeedsYou),
+            "Nothing needs you",
+            false,
+        ));
+        lines.push(Line::Separator);
+    }
+    for (section, heading) in SECTIONS {
+        let chats: Vec<_> = request
+            .chats
+            .iter()
+            .filter(|chat| chat.section == section)
+            .collect();
+        let items = section == MenuBarSection::NeedsYou && request.needs_you > 0;
+        if chats.is_empty() && !items {
+            continue;
+        }
+        lines.push(item(format!("heading:{heading}"), heading, false));
+        for chat in chats.iter().take(SECTION_CHATS) {
+            lines.push(item(
+                command_id(&MenuBarCommand::OpenChat {
+                    id: chat.id.clone(),
+                }),
+                &chat_text(chat),
+                true,
+            ));
+        }
+        if chats.len() > SECTION_CHATS {
+            let more = format!("{} more", chats.len() - SECTION_CHATS);
+            lines.push(item(format!("more:{heading}"), &more, false));
+        }
+        if items {
+            let count = match request.needs_you {
+                1 => "1 item needs you".to_owned(),
+                count => format!("{count} items need you"),
+            };
+            lines.push(item(
+                command_id(&MenuBarCommand::OpenNeedsYou),
+                &count,
+                true,
+            ));
+        }
+        lines.push(Line::Separator);
+    }
     for agent in &request.agents {
         lines.push(item(
             command_id(&MenuBarCommand::OpenAgent {
@@ -191,20 +249,29 @@ fn lines(request: &UpdateMenuBarRequest) -> Vec<Line> {
         }
         lines.push(Line::Separator);
     }
-    let needs_you = match request.needs_you {
-        0 => "Nothing needs you".to_owned(),
-        1 => "1 item needs you".to_owned(),
-        count => format!("{count} items need you"),
-    };
-    lines.push(item(
-        command_id(&MenuBarCommand::OpenNeedsYou),
-        &needs_you,
-        request.needs_you > 0,
-    ));
-    lines.push(Line::Separator);
     lines.push(item(OPEN_ID.to_owned(), "Open Prompting Time", true));
     lines.push(item(QUIT_ID.to_owned(), "Quit Prompting Time", true));
     lines
+}
+
+/// The chat's title, cut short when long, "(cloud)" for a cloud task, and its status words.
+fn chat_text(chat: &MenuBarChat) -> String {
+    let title = if chat.title.chars().count() > TITLE_CHARS {
+        let kept: String = chat.title.chars().take(TITLE_CHARS - 1).collect();
+        format!("{}…", kept.trim_end())
+    } else {
+        chat.title.clone()
+    };
+    let cloud = if chat.cloud { " (cloud)" } else { "" };
+    format!("{title}{cloud} · {}", chat.state)
+}
+
+fn waiting_chats(request: &UpdateMenuBarRequest) -> usize {
+    request
+        .chats
+        .iter()
+        .filter(|chat| chat.section == MenuBarSection::NeedsYou)
+        .count()
 }
 
 /// A command's menu item ID is the command as JSON, so a click reads it back whole.
@@ -226,16 +293,23 @@ fn menu_text(text: &str) -> String {
 }
 
 fn alert(request: &UpdateMenuBarRequest) -> bool {
-    request.agents.iter().any(|agent| agent.alert)
+    waiting_chats(request) > 0 || request.agents.iter().any(|agent| agent.alert)
 }
 
 fn icon(request: &UpdateMenuBarRequest) -> Image<'static> {
     if alert(request) { ALERT_ICON } else { ICON }
 }
 
-/// "Prompting Time", then each agent and its status words on a line of its own.
+/// "Prompting Time", how many chats wait on you, then each agent and its status words, each on a
+/// line of its own.
 fn tooltip(request: &UpdateMenuBarRequest) -> String {
+    let waiting = match waiting_chats(request) {
+        0 => None,
+        1 => Some("1 chat needs you".to_owned()),
+        count => Some(format!("{count} chats need you")),
+    };
     std::iter::once("Prompting Time".to_owned())
+        .chain(waiting)
         .chain(
             request
                 .agents
@@ -280,6 +354,7 @@ fn show_window(app: &AppHandle) {
 mod tests {
     use super::*;
     use crate::commands::{MenuBarAction, MenuBarAgent, MenuBarControl};
+    use MenuBarSection::{NeedsYou, Recent, Running};
 
     fn control(action: MenuBarAction, label: &str, enabled: bool) -> MenuBarControl {
         MenuBarControl {
@@ -305,8 +380,26 @@ mod tests {
     fn request(agents: Vec<MenuBarAgent>, needs_you: u32) -> UpdateMenuBarRequest {
         UpdateMenuBarRequest {
             visible: true,
+            chats: Vec::new(),
             agents,
             needs_you,
+        }
+    }
+
+    fn chat(id: &str, state: &str, section: MenuBarSection) -> MenuBarChat {
+        MenuBarChat {
+            id: id.to_owned(),
+            title: format!("Chat {id}"),
+            state: state.to_owned(),
+            section,
+            cloud: false,
+        }
+    }
+
+    fn with_chats(chats: Vec<MenuBarChat>, needs_you: u32) -> UpdateMenuBarRequest {
+        UpdateMenuBarRequest {
+            chats,
+            ..request(Vec::new(), needs_you)
         }
     }
 
@@ -334,17 +427,18 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_lists_each_agent_with_its_status_and_buttons_then_what_needs_you_open_and_quit() {
+    fn the_menu_lists_what_needs_you_then_each_agent_with_its_status_and_buttons_open_and_quit() {
         let lines = lines(&request(vec![agent("Running · next poll 3:45 PM")], 3));
         assert_eq!(
             texts(&lines),
             [
+                "Needs you (off)",
+                "3 items need you",
+                "-",
                 "Whooper",
                 "Running · next poll 3:45 PM (off)",
                 "Pause",
                 "Poll now",
-                "-",
-                "3 items need you",
                 "-",
                 "Open Prompting Time",
                 "Quit Prompting Time",
@@ -406,34 +500,41 @@ mod tests {
             ..agent("Running")
         };
         assert_eq!(
-            texts(&lines(&request(vec![paused], 1)))[..6],
+            texts(&lines(&request(vec![paused], 1)))[..7],
             [
+                "Needs you (off)",
+                "1 item needs you",
+                "-",
                 "Whooper",
                 "Paused (off)",
                 "Resume",
                 "Poll now",
-                "-",
-                "1 item needs you"
             ]
         );
         assert_eq!(
             texts(&lines(&request(vec![polling], 0)))[..6],
             [
+                "Nothing needs you (off)",
+                "-",
                 "Whooper",
                 "Polling now (off)",
                 "Pause (off)",
                 "Polling… (off)",
-                "-",
-                "Nothing needs you (off)"
             ]
         );
         assert_eq!(
-            texts(&lines(&request(vec![stopped], 0)))[2..4],
+            texts(&lines(&request(vec![stopped], 0)))[4..6],
             ["Start", "Poll now (off)"]
         );
         assert_eq!(
-            texts(&lines(&request(vec![without_actions], 0)))[..3],
-            ["Whooper", "Running (off)", "-"]
+            texts(&lines(&request(vec![without_actions], 0)))[..5],
+            [
+                "Nothing needs you (off)",
+                "-",
+                "Whooper",
+                "Running (off)",
+                "-"
+            ]
         );
     }
 
@@ -448,7 +549,7 @@ mod tests {
         let lines = lines(&request);
         // AppKit shows "&&" as one "&".
         assert_eq!(
-            texts(&lines)[1],
+            texts(&lines)[3],
             "Can't review · Docker && gh aren't ready (off)"
         );
         assert!(alert(&request));
@@ -470,7 +571,7 @@ mod tests {
         };
         let lines = lines(&request(vec![agent("Running"), other], 2));
         assert_eq!(
-            texts(&lines)[..10],
+            texts(&lines)[3..13],
             [
                 "Whooper",
                 "Running (off)",
@@ -517,6 +618,111 @@ mod tests {
     }
 
     #[test]
+    fn chats_show_under_needs_you_running_and_recent_and_open_when_chosen() {
+        let cloud = MenuBarChat {
+            title: "Deploy & verify".to_owned(),
+            cloud: true,
+            ..chat("b", "waiting for you", NeedsYou)
+        };
+        // The menu keeps its sections' order and the window's order inside each, whatever the order sent.
+        let request = with_chats(
+            vec![
+                chat("r", "completed", Recent),
+                chat("w", "working", Running),
+                chat("a", "waiting for you", NeedsYou),
+                cloud,
+                chat("q", "queued", Running),
+            ],
+            2,
+        );
+        let lines = lines(&request);
+        assert_eq!(
+            texts(&lines),
+            [
+                "Needs you (off)",
+                "Chat a · waiting for you",
+                "Deploy && verify (cloud) · waiting for you",
+                "2 items need you",
+                "-",
+                "Running (off)",
+                "Chat w · working",
+                "Chat q · queued",
+                "-",
+                "Recent (off)",
+                "Chat r · completed",
+                "-",
+                "Open Prompting Time",
+                "Quit Prompting Time",
+            ]
+        );
+        assert_eq!(
+            choice_of(&lines, "Deploy && verify (cloud) · waiting for you"),
+            Some(Choice::Window(MenuBarCommand::OpenChat {
+                id: "b".to_owned()
+            }))
+        );
+        assert_eq!(
+            choice_of(&lines, "Chat r · completed"),
+            Some(Choice::Window(MenuBarCommand::OpenChat {
+                id: "r".to_owned()
+            }))
+        );
+        assert_eq!(tooltip(&request), "Prompting Time\n2 chats need you");
+    }
+
+    #[test]
+    fn a_chat_waiting_on_you_marks_the_icon_and_replaces_nothing_needs_you() {
+        let waiting = with_chats(vec![chat("a", "waiting for you", NeedsYou)], 0);
+        assert!(alert(&waiting));
+        assert_eq!(
+            texts(&lines(&waiting))[..3],
+            ["Needs you (off)", "Chat a · waiting for you", "-"]
+        );
+        assert_eq!(tooltip(&waiting), "Prompting Time\n1 chat needs you");
+        // Running and recent chats, and items under Needs you, leave the icon plain.
+        let calm = with_chats(
+            vec![chat("w", "working", Running), chat("r", "failed", Recent)],
+            4,
+        );
+        assert!(!alert(&calm));
+        assert_eq!(tooltip(&calm), "Prompting Time");
+        assert_eq!(
+            texts(&lines(&calm))[..3],
+            ["Needs you (off)", "4 items need you", "-"]
+        );
+    }
+
+    #[test]
+    fn a_long_section_and_a_long_title_are_cut_short() {
+        let mut chats: Vec<_> = (0..SECTION_CHATS + 3)
+            .map(|index| chat(&index.to_string(), "working", Running))
+            .collect();
+        chats[0].title = "A title much longer than the menu should be wide, by far".to_owned();
+        let lines = lines(&with_chats(chats, 0));
+        let texts = texts(&lines);
+        let running = texts
+            .iter()
+            .position(|text| text == "Running (off)")
+            .unwrap();
+        assert_eq!(
+            texts[running + 1],
+            "A title much longer than the menu should be wid… · working"
+        );
+        assert_eq!(texts[running + SECTION_CHATS], "Chat 7 · working");
+        assert_eq!(texts[running + SECTION_CHATS + 1], "3 more (off)");
+        assert_eq!(texts[running + SECTION_CHATS + 2], "-");
+        // A title just at the limit stays whole.
+        let whole = MenuBarChat {
+            title: "x".repeat(TITLE_CHARS),
+            ..chat("x", "ready", Recent)
+        };
+        assert_eq!(
+            chat_text(&whole),
+            format!("{} · ready", "x".repeat(TITLE_CHARS))
+        );
+    }
+
+    #[test]
     fn the_app_menus_settings_item_opens_the_settings_screen() {
         assert_eq!(SETTINGS_SHORTCUT, "CmdOrCtrl+,");
         assert_eq!(
@@ -556,9 +762,17 @@ mod tests {
             serde_json::to_value(MenuBarCommand::OpenNeedsYou).unwrap(),
             serde_json::json!({ "kind": "openNeedsYou" })
         );
+        assert_eq!(
+            serde_json::to_value(MenuBarCommand::OpenChat {
+                id: "c1".to_owned()
+            })
+            .unwrap(),
+            serde_json::json!({ "kind": "openChat", "id": "c1" })
+        );
         let request: UpdateMenuBarRequest = serde_json::from_value(serde_json::json!({
             "visible": true,
             "needsYou": 2,
+            "chats": [{ "id": "c1", "title": "Auth refactor", "state": "working", "section": "running", "cloud": true }],
             "agents": [{
                 "plugin": "whooper", "title": "Whooper", "status": "Paused", "alert": false,
                 "controls": [{ "action": "resume", "label": "Resume", "enabled": true }],
@@ -566,6 +780,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(request.needs_you, 2);
+        assert_eq!(request.chats[0].section, Running);
         assert_eq!(request.agents[0].controls[0].action, MenuBarAction::Resume);
     }
 

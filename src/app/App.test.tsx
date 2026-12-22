@@ -779,7 +779,7 @@ describe("agent controls", () => {
 
 describe("menu bar", () => {
   /** Whooper whose row is red, with reviews in each group; its controls succeed, and `choose` makes a choice in the menu bar. */
-  function menuBarApi() {
+  function menuBarApi(overrides: Partial<AppApi> = {}) {
     const status = fixtureStatus("Can't review · Docker isn't running", { agent: { words: "Can't review · Docker isn't running", dot: "error" }, items: fixtureWhooperItems() });
     const pluginRequest = vi.fn(async (sent: PluginActionRequest) => (sent.action === "status"
       ? actionResult({ stdout: JSON.stringify(status) })
@@ -796,6 +796,7 @@ describe("menu bar", () => {
         handler = next;
         return () => {};
       }),
+      ...overrides,
     });
     const lastRequest = () => vi.mocked(api.updateMenuBar).mock.lastCall?.[0];
     const choose = (command: MenuBarCommand) => {
@@ -813,6 +814,7 @@ describe("menu bar", () => {
       visible: true,
       // One item each in Ready to approve, Needs a look, and Review failed.
       needsYou: 3,
+      chats: [{ id: "c1", title: "Auth refactor", state: "queued", section: "running", cloud: false }],
       agents: [{
         plugin: "whooper", title: "Whooper", status: "Can't review · Docker isn't running", alert: true,
         controls: [{ action: "pause", label: "Pause", enabled: true }, { action: "poll", label: "Poll now", enabled: true }],
@@ -834,6 +836,39 @@ describe("menu bar", () => {
     // The plugin's name opens its page at its home route, as its row in the sidebar does, and no row stays selected.
     expect(document.querySelector("iframe.plugin-frame")).not.toBeNull();
     expect(selectedRow()).toBeUndefined();
+  });
+
+  it("lists the chats as the sidebar does, sends only what changed, and opens a chat chosen there", async () => {
+    const waiting = createdConversation({ id: "first", title: "Evaluation rows", provider: "codex", runStatus: "waiting", rollupStatus: "needsAttention", currentRunId: "run-first" });
+    const root = createdConversation({ id: "c1", title: "Auth refactor", projectRoot: null, workspaceId: null, currentRunId: "run-1", provider: "codex", runStatus: "queued", rollupStatus: "active" });
+    const { api, lastRequest, choose } = menuBarApi({
+      listConversations: vi.fn().mockResolvedValue({ items: [root, waiting], nextCursor: null, cloud: "off" as const }),
+      loadConversation: vi.fn(async ({ conversationId }) => (conversationId === waiting.id ? waiting : root)),
+    });
+    const { store } = renderApp(api);
+    await waitFor(() => expect(lastRequest()?.chats).toEqual([
+      { id: "first", title: "Evaluation rows", state: "waiting for you", section: "needsYou", cloud: false },
+      { id: "c1", title: "Auth refactor", state: "queued", section: "running", cloud: false },
+    ]));
+    await settle();
+    const sent = vi.mocked(api.updateMenuBar).mock.calls.length;
+
+    // Reading a chat again unchanged, or selecting one, changes nothing the menu shows, so nothing goes to it.
+    store.refreshConversation("c1");
+    await settle();
+    choose({ kind: "openChat", id: "first" });
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1, name: "Evaluation rows" })).toBeInTheDocument());
+    expect(api.updateMenuBar).toHaveBeenCalledTimes(sent);
+
+    // Hiding the chat from Needs you moves it among the others, which the menu gets once.
+    fireEvent.click(within(screen.getByRole("tree", { name: "Needs you" })).getByRole("button", { name: "Actions for Evaluation rows" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Hide" }));
+    await waitFor(() => expect(lastRequest()?.chats.map(({ id, section }) => [id, section])).toEqual([["c1", "running"], ["first", "recent"]]));
+    await settle();
+    expect(api.updateMenuBar).toHaveBeenCalledTimes(sent + 1);
+
+    choose({ kind: "openChat", id: "c1" });
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1, name: "Auth refactor" })).toBeInTheDocument());
   });
 
   it("opens the Settings screen from the app menu's Settings… and leaves it for a chat", async () => {
@@ -950,10 +985,10 @@ describe("menu bar", () => {
       fireEvent.keyDown(input, { key: "Enter" });
       flush();
     };
-    await runCommand("Hide plugins from the menu bar");
+    await runCommand("Hide Prompting Time from the menu bar");
     await waitFor(() => expect(lastRequest()?.visible).toBe(false));
     expect(window.localStorage.getItem("prompting-time.menu-bar")).toBe("off");
-    await runCommand("Show plugins in the menu bar");
+    await runCommand("Show Prompting Time in the menu bar");
     await waitFor(() => expect(lastRequest()?.visible).toBe(true));
     expect(window.localStorage.getItem("prompting-time.menu-bar")).toBe("on");
   });

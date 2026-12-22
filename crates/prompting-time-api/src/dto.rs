@@ -1288,17 +1288,46 @@ pub struct SavePluginSettingsRequest {
     pub values: String,
 }
 
-/// What the menu bar extra shows, as the window's sidebar shows it: each background agent's status
-/// in the same words, with its row's buttons, and how many items need you.
+/// What the menu bar extra shows, as the window's sidebar shows it: the chats that matter at a
+/// glance, each background agent's status in the same words, with its row's buttons, and how many
+/// items need you.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateMenuBarRequest {
-    /// False removes the icon from the menu bar: the user turned it off, or no background agent is
-    /// installed.
+    /// False removes the icon from the menu bar: the user turned it off, or there is no chat and no
+    /// background agent to show.
     pub visible: bool,
+    /// The chats waiting on you, those that run, and the few most recent others, each in list order.
+    pub chats: Vec<MenuBarChat>,
     pub agents: Vec<MenuBarAgent>,
     /// The items of status format 2 under Needs you.
     pub needs_you: u32,
+}
+
+/// One root chat in the menu bar extra, from either instance.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MenuBarChat {
+    /// The chat's ID, which choosing it carries back to the window.
+    pub id: String,
+    pub title: String,
+    /// The status words of its sidebar row, such as "waiting for you" or "working".
+    pub state: String,
+    pub section: MenuBarSection,
+    /// Whether it runs on the cloud instance, which "(cloud)" after its title marks.
+    pub cloud: bool,
+}
+
+/// Where a chat shows in the menu bar extra, in the menu's order.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum MenuBarSection {
+    /// It waits on an approval, a question, or a proposed environment file.
+    NeedsYou,
+    /// It runs, waits for its turn, or prepares its repo.
+    Running,
+    /// One of the most recent others.
+    Recent,
 }
 
 /// One background agent in the menu bar extra.
@@ -1352,6 +1381,8 @@ pub enum MenuBarCommand {
     },
     /// The agent's screen.
     OpenAgent { plugin: String },
+    /// The chat, by its ID.
+    OpenChat { id: String },
     /// The first item under Needs you.
     OpenNeedsYou,
     /// The Settings screen, from the app menu's Settings… (⌘,).
