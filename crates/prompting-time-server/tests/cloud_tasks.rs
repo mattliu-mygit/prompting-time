@@ -1025,6 +1025,48 @@ async fn cancelling_a_proposed_environment_file_writes_none_and_fails_the_waitin
     );
     assert!(stores_of(&sandboxes, BARE_REPO).is_empty() && sandboxes.live().is_empty());
     assert_eq!(task_now(&host, &task.id).await.environment_proposal, None);
+    // The instance's store forgot it: approving it now is refused.
+    let approved = answer(&host, &proposal, &proposal.sha256, true).await;
+    assert_eq!(approved.unwrap_err().code, "environment-proposal");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_proposed_environment_file_survives_a_restart_and_approves_with_its_hash() {
+    let (folder, sandboxes, host) = cloud(REPO_TURN, None).await;
+    gadgets(&sandboxes);
+    let task = create(&host, on(BARE_REPO, None)).await.unwrap();
+    submit(&host, &task.id, ProviderId::Claude, "Invented question?")
+        .await
+        .unwrap();
+    let proposal = proposed(&host, &task.id).await;
+    host.shutdown().await;
+    // A Cargo lockfile on the default branch meanwhile: a starter made again would differ.
+    sandboxes.commit(BARE_REPO, "main", &[("Cargo.lock", "# invented\n")]);
+
+    let host = support::sandboxes::host(
+        folder.path(),
+        REPO_TURN,
+        Some(sandboxes.sandboxes(None)),
+        SECRET_VARIABLES,
+    )
+    .await;
+    sign_in(&host, ProviderId::Claude.into()).await;
+    submit(
+        &host,
+        &task.id,
+        ProviderId::Claude,
+        "Invented question again?",
+    )
+    .await
+    .unwrap();
+    assert_eq!(proposed(&host, &task.id).await, proposal);
+    answer(&host, &proposal, &proposal.sha256, true)
+        .await
+        .unwrap();
+    let path = sandboxes.stores().environment_path(BARE_REPO).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), proposal.text);
+    assert_eq!(ended(&host, &task.id).await, RollupStatus::Completed);
     host.shutdown().await;
 }
 

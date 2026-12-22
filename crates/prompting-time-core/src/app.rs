@@ -1134,7 +1134,7 @@ impl PromptingTime {
 
     /// Matt's answer to the environment file proposed for `repository`, whose hash is `sha256`:
     /// approved, eevee gets it and the tasks waiting on it start; cancelled, they fail.
-    pub fn answer_environment_proposal(
+    pub async fn answer_environment_proposal(
         &self,
         repository: &str,
         sha256: &str,
@@ -1145,7 +1145,7 @@ impl PromptingTime {
                 "Only the cloud instance proposes environment files.".into(),
             )
         })?;
-        (repos.answer(repository, sha256, approve)).map_err(AppError::EnvironmentProposal)
+        (repos.answer(repository, sha256, approve).await).map_err(AppError::EnvironmentProposal)
     }
 
     pub async fn load_conversation_overview(

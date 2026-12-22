@@ -9,9 +9,10 @@
 //!   its default branch, naming the instance's own image), which the task shows Matt, and its
 //!   session waits: nothing runs from the file, whose setup gets the repo's setup secrets, until
 //!   he approves it ([`Repos::answer`]), which writes it where eevee reads it. The tasks on the
-//!   repo meanwhile share the one proposal. Then the repo's first store is built, as
-//!   `eevee-env store build` does, and the session starts from it. Cancelling writes nothing and
-//!   fails the waiting turns.
+//!   repo meanwhile share the one proposal, which the instance's store keeps until he answers it,
+//!   so a restart shows the same file and the answer naming its hash still takes. Then the repo's
+//!   first store is built, as `eevee-env store build` does, and the session starts from it.
+//!   Cancelling writes nothing and fails the waiting turns.
 //! - A hit (`Stores::find`) starts the sandbox from the store's snapshot. A near miss is topped
 //!   up first (`Stores::prepare`): a setup environment from the store installs what the task's
 //!   branch changed, minutes meanwhile, which the task's status says, and the session starts
@@ -56,7 +57,7 @@ use eevee_env::runner::{Hooks, Labels, PUT_PART, Role, Runner};
 use eevee_env::shared::{
     self, Environment, FromStore, Report, SessionPlacement, Stores, TopUp, Topped,
 };
-use eevee_env::starter::{self, Starter};
+use eevee_env::starter;
 use eevee_env::stores::{Git, Kept, Lookup, ROOT, Target};
 use eevee_env::{Format, Minted};
 use eevee_sandbox::client::Provider;
@@ -67,7 +68,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::domain::{ConversationId, RemoteRepo};
-use crate::store::Store;
+use crate::store::{Store, StoredProposal};
 
 /// The product name eevee's stores know Prompting Time's use by.
 const PRODUCT: &str = "prompting-time";
@@ -142,6 +143,9 @@ pub struct Repos {
     /// The environment files proposed for repos with none, and the condition their answers wake
     /// the waiting sessions with.
     proposals: Arc<(Mutex<Proposals>, Condvar)>,
+    /// Taken by an answer, and by a proposal while it reads or keeps the file in the store and
+    /// shares it with its task, so an answer never misses a task about to wait on the file.
+    answering: Arc<tokio::sync::Mutex<()>>,
     /// Builds a repo's first store once Matt approved its file; None leaves it to the next sync.
     build: Option<Builder>,
 }
@@ -251,7 +255,7 @@ struct Proposals {
 /// A proposed environment file, and the tasks whose sessions wait on Matt's answer.
 struct Pending {
     number: u64,
-    starter: Starter,
+    text: String,
     sha256: String,
     waiting: HashSet<ConversationId>,
 }
@@ -285,6 +289,7 @@ impl Repos {
             preparing: Arc::default(),
             told: Arc::default(),
             proposals: Arc::default(),
+            answering: Arc::default(),
             build,
         }
     }
@@ -296,33 +301,37 @@ impl Repos {
             .find(|(_, pending)| pending.waiting.contains(&conversation))?;
         Some(EnvironmentProposal {
             repository: repository.clone(),
-            text: pending.starter.text(),
+            text: pending.text.clone(),
             sha256: pending.sha256.clone(),
         })
     }
 
     /// Matt's answer to the environment file proposed for `repository`, whose hash is `sha256`:
-    /// approved, it's written where eevee reads it, never over a file there; either way the
-    /// sessions waiting on it go on. Refused when no such proposal waits, as when it was
-    /// answered already or a new one replaced it.
-    pub fn answer(&self, repository: &str, sha256: &str, approve: bool) -> Result<(), String> {
-        let (lock, answered) = &*self.proposals;
-        let mut proposals = lock.lock().unwrap();
-        let Some(pending) = (proposals.pending.get(repository)).filter(|p| p.sha256 == sha256)
-        else {
+    /// approved, it's written where eevee reads it, never over a file there; either way the store
+    /// forgets it and the sessions waiting on it go on. Refused when no such proposal waits, as
+    /// when it was answered already or a new one replaced it.
+    pub async fn answer(
+        &self,
+        repository: &str,
+        sha256: &str,
+        approve: bool,
+    ) -> Result<(), String> {
+        let store = self.told.get().ok_or("The instance's store isn't open.")?;
+        let _answering = self.answering.lock().await;
+        let kept = (store.environment_proposal(repository).await).map_err(|e| e.to_string())?;
+        let Some(kept) = kept.filter(|kept| kept.sha256 == sha256) else {
             return Err(format!(
                 "No environment file proposed for {repository} waits on an answer: it was answered, or another was proposed since."
             ));
         };
         if approve {
-            pending
-                .starter
-                .write_new(&self.stores.environment_path(repository)?)?;
+            write_new(&self.stores.environment_path(repository)?, &kept.text)?;
         }
-        let pending = proposals.pending.remove(repository).expect("it was there");
+        (store.forget_environment_proposal(repository, sha256).await).map_err(|e| e.to_string())?;
+        let (lock, answered) = &*self.proposals;
+        let pending = lock.lock().unwrap().pending.remove(repository);
         answered.notify_all();
-        drop(proposals);
-        for conversation in pending.waiting {
+        for conversation in pending.into_iter().flat_map(|pending| pending.waiting) {
             self.changed(conversation);
         }
         Ok(())
@@ -524,9 +533,10 @@ impl Repos {
     }
 
     /// Proposes an environment file for `repo`, fetched from `url`, unless one is proposed
-    /// already, which `conversation`'s task then shares: a starter from the lockfiles on the
-    /// default branch, naming `image`. Waits until Matt answers it, or until `stopped` says the
-    /// start was given up. Ok once he approved it, which wrote it.
+    /// already, which `conversation`'s task then shares: the one the store keeps, else a starter
+    /// from the lockfiles on the default branch, naming `image`, which the store then keeps. Waits
+    /// until Matt answers it, or until `stopped` says the start was given up. Ok once he approved
+    /// it, which wrote it.
     fn propose(
         &self,
         repo: &str,
@@ -537,25 +547,45 @@ impl Repos {
     ) -> Result<(), Refusal> {
         let (lock, answered) = &*self.proposals;
         let mut proposals = lock.lock().unwrap();
+        let mut answering = None;
         if !proposals.pending.contains_key(repo) {
             drop(proposals);
-            let starter = {
-                let _git = GIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                let git = self.clone(repo, url).map_err(Refusal::Unreadable)?;
-                let head = git.default_head().map_err(Refusal::Unreadable)?;
-                let files = starter::files_at(&git, &head).map_err(Refusal::Unreadable)?;
-                starter::starter(&files, image, repo, "Prompting Time")
+            let store = (self.told.get()).ok_or(Refusal::Unreadable("no store is open".into()))?;
+            let runtime = tokio::runtime::Handle::current();
+            let unreadable =
+                |error: crate::store::StoreError| Refusal::Unreadable(error.to_string());
+            answering = Some(self.answering.blocking_lock());
+            let proposal = match runtime
+                .block_on(store.environment_proposal(repo))
+                .map_err(unreadable)?
+            {
+                Some(proposal) => proposal,
+                None => {
+                    drop(answering.take());
+                    let starter = {
+                        let _git = GIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let git = self.clone(repo, url).map_err(Refusal::Unreadable)?;
+                        let head = git.default_head().map_err(Refusal::Unreadable)?;
+                        let files = starter::files_at(&git, &head).map_err(Refusal::Unreadable)?;
+                        starter::starter(&files, image, repo, "Prompting Time")
+                    };
+                    if starter.tools.is_empty() {
+                        return Err(Refusal::NoLockfile);
+                    }
+                    let text = starter.text();
+                    let sha256 = format!("{:x}", Sha256::digest(&text));
+                    answering = Some(self.answering.blocking_lock());
+                    let kept = store.propose_environment(repo, &text, &sha256);
+                    runtime.block_on(kept).map_err(unreadable)?
+                }
             };
-            if starter.tools.is_empty() {
-                return Err(Refusal::NoLockfile);
-            }
+            let StoredProposal { text, sha256 } = proposal;
             proposals = lock.lock().unwrap();
             let number = proposals.next;
             proposals.next += 1;
-            let sha256 = format!("{:x}", Sha256::digest(starter.text()));
             (proposals.pending.entry(repo.to_owned())).or_insert(Pending {
                 number,
-                starter,
+                text,
                 sha256,
                 waiting: HashSet::new(),
             });
@@ -563,7 +593,7 @@ impl Repos {
         let pending = proposals.pending.get_mut(repo).expect("it was proposed");
         let number = pending.number;
         pending.waiting.insert(conversation);
-        drop(proposals);
+        drop((proposals, answering));
         self.changed(conversation);
         let mut proposals = lock.lock().unwrap();
         loop {
@@ -571,7 +601,7 @@ impl Repos {
                 Some(pending) if pending.number == number => {
                     if stopped.load(Ordering::Acquire) {
                         pending.waiting.remove(&conversation);
-                        // Shown by no task now, so it goes; the next task proposes it again.
+                        // Shown by no task now, so it goes; the store keeps it for the next task.
                         if pending.waiting.is_empty() {
                             proposals.pending.remove(repo);
                         }
@@ -839,6 +869,15 @@ impl Repos {
         git.run(&["config", "credential.helper", CREDENTIAL_HELPER], None)?;
         Ok(git)
     }
+}
+
+/// Writes `text` at `path`, making its folder, but never over a file there, even one that
+/// appeared meanwhile, as `Starter::write_new` does.
+fn write_new(path: &Path, text: &str) -> Result<(), String> {
+    (fs::create_dir_all(path.parent().unwrap_or(Path::new("."))))
+        .and_then(|()| fs::File::create_new(path))
+        .and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()))
+        .map_err(|error| format!("couldn't write {}: {error}", path.display()))
 }
 
 /// Whether a session of `uses` starts from the store `snapshot`.
