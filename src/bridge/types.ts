@@ -117,6 +117,17 @@ export const commands = {
 	createdAt: string,
 	taskCount: number,
 } | null, CommandError>(__TAURI_INVOKE("sync_with_cloud")),
+	/**
+	 *  "Sync environment files": sends this Mac's eevee environment files, and the images config.json
+	 *  names for proposed files, to the cloud instance, which reports what it did with each. A file
+	 *  that differs from the cloud's is left until `replace_environment_files` sends it again.
+	 */
+	syncEnvironmentFiles: () => typedError<EnvironmentSyncReport, CommandError>(__TAURI_INVOKE("sync_environment_files")),
+	/**
+	 *  Replaces the cloud's environment files that differ from this Mac's, once Matt confirmed what
+	 *  changes: each copy names the cloud's file it replaces, as the report showed it.
+	 */
+	replaceEnvironmentFiles: (files: EnvironmentFileCopy[]) => typedError<EnvironmentSyncReport, CommandError>(__TAURI_INVOKE("replace_environment_files", { files })),
 	/**  The backups on this Mac, newest first. */
 	listBackups: () => typedError<BackupSummary[], CommandError>(__TAURI_INVOKE("list_backups")),
 	loadBackup: (request: LoadBackupRequest) => typedError<BackupContents, CommandError>(__TAURI_INVOKE("load_backup", { request })),
@@ -415,6 +426,33 @@ export type DiagnosticsPage = {
 	nextCursor: string | null,
 };
 
+/**  One of the Mac's environment files, for `repository`, `owner/name`. */
+export type EnvironmentFileCopy = {
+	repository: string,
+	text: string,
+	/**
+	 *  The SHA-256 of the cloud's file this copy replaces, as a report named it; a copy that
+	 *  differs from the cloud's file is written only when this names it.
+	 */
+	replaces?: string | null,
+};
+
+/**
+ *  The images a proposed environment file starts from: its repo owner's, else the default, else
+ *  the cloud instance's own.
+ */
+export type EnvironmentImages = {
+	defaultImage: string | null,
+	imagesByOwner: { [key in string]: string },
+};
+
+/**  A key the sync changes, as JSON before and after; null where the file lacks it. */
+export type EnvironmentKeyChange = {
+	key: string,
+	before: string | null,
+	after: string | null,
+};
+
 /**
  *  An environment file proposed for a repo, as eevee would read it, and the hash of its text,
  *  which an answer names.
@@ -423,6 +461,30 @@ export type EnvironmentProposal = {
 	repository: string,
 	text: string,
 	sha256: string,
+	/**  The image the file names, which must hold `claude`, `codex` and `git`. */
+	image?: string | null,
+};
+
+export type EnvironmentSyncOutcome = 
+/**  Written, over the cloud's file when `replaced`. */
+{ kind: "synced"; replaced: boolean } | { kind: "unchanged" } | 
+/**  Not written: why, and the setup secrets to save as Forge secrets first. */
+{ kind: "refused"; reason: string; forgeSecrets: string[] } | 
+/**
+ *  Not written: the cloud's file differs. Replacing it changes `changes`; the Mac sends `text`
+ *  again with `replaces` to do so.
+ */
+{ kind: "differs"; text: string; replaces: string; changes: EnvironmentKeyChange[] };
+
+/**  What the cloud instance did with each file, and the images its proposed files name now. */
+export type EnvironmentSyncReport = {
+	files: EnvironmentSyncResult[],
+	images: EnvironmentImages,
+};
+
+export type EnvironmentSyncResult = {
+	repository: string,
+	outcome: EnvironmentSyncOutcome,
 };
 
 export type EventDetailSnapshot = {

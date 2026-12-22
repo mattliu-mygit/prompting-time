@@ -83,7 +83,10 @@ mod codex_operations;
 mod health;
 mod repo;
 
-pub use repo::{Builder, CREDENTIAL_HELPER, EnvironmentProposal, Repos};
+pub use repo::{
+    Builder, CREDENTIAL_HELPER, EnvironmentProposal, FileCopy, KeyChange, ProposalImages, Repos,
+    Synced,
+};
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};

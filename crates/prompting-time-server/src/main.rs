@@ -288,8 +288,9 @@ fn upkeep(data: &Path) -> Result<Option<Upkeep>, String> {
 /// from this sandbox's own image (`PT_IMAGE`, which holds both), or from its repo's dependency
 /// store, by eevee's CoreWeave provider installed in the image, with the instance's Forge key
 /// (`PT_FORGE_KEY`). eevee's config gets the stores' settings it lacks, repos are cloned under
-/// `<data>/repos`, and a repo's first store is built as the sync builds stores. None elsewhere, such as a server run on a Mac, whose agents run as processes, as
-/// the app's do.
+/// `<data>/repos`, the images proposed environment files name, which the Mac syncs, are kept in
+/// `<data>/proposal-images.json`, and a repo's first store is built as the sync builds stores.
+/// None elsewhere, such as a server run on a Mac, whose agents run as processes, as the app's do.
 fn sandboxes(data: &Path) -> Option<Sandboxes> {
     set("CW_SANDBOX_ID")?;
     let provider = installed::list(&installed::providers_dir())
@@ -307,7 +308,7 @@ fn sandboxes(data: &Path) -> Option<Sandboxes> {
                 set("PT_FORGE_KEY"),
                 set("GH_TOKEN"),
             );
-            Repos::new(stores, data.join("repos"), Some(build))
+            Repos::new(stores, data, Some(build))
         });
     if let Err(error) = &repos {
         eprintln!("prompting-time-server: tasks on a repo can't start: {error}");

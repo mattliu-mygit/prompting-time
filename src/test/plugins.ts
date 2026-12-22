@@ -3,7 +3,7 @@ import type { AppApi } from "../app/store";
 import type { PluginActionResult, PluginSnapshot } from "../bridge/types";
 
 /** The plugin half of a fake bridge with no plugins installed, and no backups, for tests about other things. */
-export function noPlugins(): Pick<AppApi, "listPlugins" | "installPlugin" | "pluginRequest" | "savePluginSettings" | "openUrl" | "openPluginFile" | "pickPluginFolder" | "pickPluginArchive" | "stopPlugin" | "startPlugin" | "readPluginLog" | "updateMenuBar" | "listenToMenuBar" | "loadExecutionSettings" | "saveExecutionSettings" | "installExecutionProvider" | "checkExecutionProvider" | "setExecutionProviderKey" | "pickProviderArchive" | "syncWithCloud" | "listBackups" | "loadBackup" | "restoreBackup" | "moveConversation" | "cancelMove"> {
+export function noPlugins(): Pick<AppApi, "listPlugins" | "installPlugin" | "pluginRequest" | "savePluginSettings" | "openUrl" | "openPluginFile" | "pickPluginFolder" | "pickPluginArchive" | "stopPlugin" | "startPlugin" | "readPluginLog" | "updateMenuBar" | "listenToMenuBar" | "loadExecutionSettings" | "saveExecutionSettings" | "installExecutionProvider" | "checkExecutionProvider" | "setExecutionProviderKey" | "pickProviderArchive" | "syncWithCloud" | "syncEnvironmentFiles" | "replaceEnvironmentFiles" | "listBackups" | "loadBackup" | "restoreBackup" | "moveConversation" | "cancelMove"> {
   return {
     listPlugins: vi.fn().mockResolvedValue([]),
     installPlugin: vi.fn(),
@@ -25,6 +25,8 @@ export function noPlugins(): Pick<AppApi, "listPlugins" | "installPlugin" | "plu
     setExecutionProviderKey: vi.fn(),
     pickProviderArchive: vi.fn().mockResolvedValue(null),
     syncWithCloud: vi.fn().mockResolvedValue(null),
+    syncEnvironmentFiles: vi.fn().mockResolvedValue({ files: [], images: { defaultImage: null, imagesByOwner: {} } }),
+    replaceEnvironmentFiles: vi.fn().mockResolvedValue({ files: [], images: { defaultImage: null, imagesByOwner: {} } }),
     listBackups: vi.fn().mockResolvedValue([]),
     loadBackup: vi.fn(),
     restoreBackup: vi.fn(),

@@ -160,6 +160,7 @@ impl From<ConversationOverview> for ConversationSummary {
                     repository: proposal.repository,
                     text: proposal.text,
                     sha256: proposal.sha256,
+                    image: Some(proposal.image),
                 }),
         }
     }
@@ -1272,6 +1273,11 @@ impl From<AppError> for CommandError {
                 code: "environment-proposal".into(),
                 message: error.to_string(),
                 action: Some("Look at the task again.".to_owned()),
+            },
+            AppError::EnvironmentSync(_) => Self {
+                code: "environment-sync".into(),
+                message: error.to_string(),
+                action: None,
             },
             AppError::ConversationPersistence { .. } => Self {
                 code: "storage-error".into(),
