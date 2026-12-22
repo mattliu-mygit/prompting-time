@@ -19,7 +19,8 @@
 //!   pause, which deletes the sandbox, keeps the task's commits and edits.
 //! - The sandbox gets `GH_TOKEN` by name ([`PUSH_SECRET`]), the Forge secret "sign in to github"
 //!   saved, which the provider resolves, so the instance's own value never reaches it; its hosts
-//!   add `github.com`. The checkout's `origin` is the repo on GitHub with the same credential
+//!   add `github.com` and `api.github.com` ([`PUSH_HOSTS`]), so `gh` can open a pull request too.
+//!   The checkout's `origin` is the repo on GitHub with the same credential
 //!   helper, which reads the variable of the git that asks, so the agent's `git push origin
 //!   <branch>` signs in with the token in no file or command line. The bundle stays: a pause
 //!   still keeps the commits the agent didn't push.
@@ -49,8 +50,9 @@ const CARRY_AT: &str = "/workspace/.prompting-time";
 const BUNDLE_OUTPUT: &str = "/workspace/.prompting-time-out/task.bundle";
 /// The Forge secret a task's sandbox gets by name, which the credential helper reads to push.
 pub(super) const PUSH_SECRET: &str = "GH_TOKEN";
-/// The host git reaches over HTTPS to fetch and push.
-pub(super) const PUSH_HOST: &str = "github.com";
+/// The hosts git reaches over HTTPS to fetch and push, and `gh` reaches to open a pull request
+/// (Matt, 2026-12-22); `gh` takes `GH_TOKEN` from the environment.
+pub(super) const PUSH_HOSTS: [&str; 2] = ["github.com", "api.github.com"];
 /// git's credential helper that answers with `GH_TOKEN` from the environment of the git that
 /// asks, when set; the instance's clones and eevee's stores' sync fetch with it, and a task's
 /// sandbox pushes with it.

@@ -1023,7 +1023,9 @@ impl EeveeAdapter {
         if let Some(placed) = placed {
             spec.before = placed.before;
             spec.after = placed.after;
-            spec.additions.hosts.push(repo::PUSH_HOST.to_owned());
+            spec.additions
+                .hosts
+                .extend(repo::PUSH_HOSTS.map(str::to_owned));
         }
         spec.placement = Placement::Provider(ProviderPlacement {
             provider,

@@ -766,7 +766,7 @@ async fn a_task_on_a_repo_starts_from_its_store_with_its_branch_checked_out() {
     );
     assert_eq!(
         live[0]["network"]["hosts"],
-        json!(["api.anthropic.com", "github.com"])
+        json!(["api.anthropic.com", "github.com", "api.github.com"])
     );
     let env: Value = serde_json::from_str(&sandboxes.read("env")).unwrap();
     assert_eq!(env["GH_TOKEN"], GITHUB_LOGIN);
