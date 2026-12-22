@@ -18,7 +18,7 @@ use prompting_time_api::{
     LoadBackupRequest, LoadConversationRequest, LoadTimelineRequest, OnChanged, ProviderId,
     ReadBackupChunkRequest, Request, RespondToApprovalRequest, Response, RestoreBackupRequest,
     RestoreOutcome, RestoreResult, RollupStatus, RoutingProfile, SubmitMessageRequest,
-    TimelinePage, sync_with_cloud,
+    TimelinePage, keep_out_of_backups, sync_with_cloud,
 };
 use prompting_time_core::providers::ProviderHealth;
 use tempfile::TempDir;
@@ -35,14 +35,22 @@ assistant([{'type':'text','text':'INVENTED-ANSWER ' + os.environ.get('PT_INVENTE
 result()";
 /// A secret in the cloud's environment, by a name that says so.
 const SECRET: &str = "invented-backup-secret-4711";
+/// One of the cloud's own secrets, which it withholds from agent CLIs, by a name that doesn't say
+/// so and of letters alone.
+const WITHHELD: (&str, &str) = ("PT_INVENTED_WITHHELD", "InventedWithheldLettersOnly");
+/// A token in a login the cloud saved, which looks like no known token.
+const LOGIN_TOKEN: &str = "inventedLoginAccessToken0123";
 const WAIT: Duration = Duration::from_secs(20);
 
 /// Every test sets the same variable before it starts a host, so no host reads the environment
 /// while it changes.
 fn seed_environment() {
     static SEED: Once = Once::new();
-    // SAFETY: the first test sets it before any host or stand-in starts, and none sets it again.
-    SEED.call_once(|| unsafe { std::env::set_var("PT_INVENTED_BACKUP_TOKEN", SECRET) });
+    // SAFETY: the first test sets them before any host or stand-in starts, and none sets them again.
+    SEED.call_once(|| unsafe {
+        std::env::set_var("PT_INVENTED_BACKUP_TOKEN", SECRET);
+        std::env::set_var(WITHHELD.0, WITHHELD.1);
+    });
 }
 
 /// Writes `body` to `path` as an executable through `sh`, so this process never holds `path` open
@@ -87,7 +95,7 @@ impl Pair {
             Host::start(HostOptions {
                 data_dir: folder.path().join(name).join("data"),
                 plugin_state_dir: None,
-                withheld_variables: &[],
+                withheld_variables: &[WITHHELD.0],
                 plugin_users: false,
                 forge_key_file: None,
                 max_root_runs: 4,
@@ -590,6 +598,40 @@ async fn no_secret_from_the_clouds_environment_is_in_a_backup() {
         copied.contains("INVENTED-ANSWER [redacted] [redacted]"),
         "{copied}"
     );
+    pair.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_clouds_own_secrets_and_saved_logins_are_in_no_backup_whatever_they_look_like() {
+    keep_out_of_backups(&format!(
+        r#"{{"tokens": {{"access_token": "{LOGIN_TOKEN}", "account_id": "invented"}}}}"#
+    ));
+    let pair = Pair::start_with(|_| {
+        format!(
+            "assistant([{{'type':'text','text':'INVENTED-ANSWER {} {LOGIN_TOKEN}'}}])\nresult()",
+            WITHHELD.1
+        )
+    })
+    .await;
+    let task = finished_task(&pair.cloud, "Invented known secrets").await;
+    let said = timeline(&pair.cloud, &task.id).await.join("\n");
+    assert!(
+        said.contains(WITHHELD.1) && said.contains(LOGIN_TOKEN),
+        "{said}"
+    );
+
+    pair.sync().await;
+    for (path, bytes) in files(&pair.backups()) {
+        assert!(
+            !contains(&bytes, WITHHELD.1),
+            "{path:?} holds the cloud's secret"
+        );
+        assert!(!contains(&bytes, LOGIN_TOKEN), "{path:?} holds the login");
+    }
+    let said = files(&pair.backups())
+        .into_iter()
+        .any(|(_, bytes)| contains(&bytes, "INVENTED-ANSWER [redacted] [redacted]"));
+    assert!(said, "the backup holds the answer, blanked");
     pair.shutdown().await;
 }
 

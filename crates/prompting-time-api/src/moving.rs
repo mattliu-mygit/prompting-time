@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use uuid::Uuid;
 
-use crate::backups::{decompress, environment_secrets, redact_value};
+use crate::backups::{decompress, redact_value, secrets};
 use crate::transfer::{self, FileManifest, TransferError};
 use crate::{
     BackupChunk, CommandError, ConversationSummary, Handler, LoadConversationRequest, ProviderId,
@@ -652,7 +652,7 @@ async fn build(
         pack_workspace(&workspace.execution_path, &folder.join(WORKSPACE_FILE))?;
         names.push(WORKSPACE_FILE);
     }
-    let secrets = environment_secrets();
+    let secrets = secrets();
     let mut rows = core
         .store()
         .export_move(conversation_id, source.provider)

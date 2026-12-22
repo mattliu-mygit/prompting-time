@@ -23,8 +23,8 @@ use crate::thinking::{ThinkingConfiguration, ThinkingDecision};
 mod command;
 pub mod eevee;
 
-pub(crate) use command::{child_path, withheld};
-pub use command::{provider_command, withhold_from_providers};
+pub(crate) use command::child_path;
+pub use command::{provider_command, withheld, withhold_from_providers};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]

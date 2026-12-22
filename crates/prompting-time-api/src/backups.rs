@@ -9,11 +9,12 @@ use std::future::Future;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use prompting_time_core::app::{AppError, PromptingTime};
 use prompting_time_core::domain::ConversationId;
-use prompting_time_core::providers::ProviderId as CoreProviderId;
+use prompting_time_core::providers::{ProviderId as CoreProviderId, withheld};
 use prompting_time_core::store::{
     BackupRows, RestoredOrigin, StoreError, StoredBackup, backup_session,
 };
@@ -323,7 +324,7 @@ pub(crate) async fn export(
     let _ = fs::remove_dir_all(&exports);
     let folder = exports.join(&id);
     fs::create_dir_all(&folder).map_err(io_error)?;
-    let secrets = environment_secrets();
+    let secrets = secrets();
     let mut versions = HashMap::new();
     let mut tasks = Vec::new();
     for overview in core.finished_conversations(since).await? {
@@ -482,10 +483,60 @@ pub(crate) fn read_chunk(
     }
 }
 
-/// The values of the environment variables whose names say they hold a secret, such as
-/// PT_BEARER_TOKEN, SLACK_BOT_TOKEN or CLAUDE_CODE_OAUTH_TOKEN.
-pub(crate) fn environment_secrets() -> Vec<String> {
-    secrets_in(std::env::vars())
+/// The logins this instance has saved since it started (`keep_out_of_backups`).
+static LOGINS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Keeps `credential`, a login this instance saves, out of every backup and move it makes from now
+/// on: it whole, and each value in it, such as the tokens in Codex's `auth.json`. They're kept in
+/// this process alone, never on disk, so after a restart a login saved before it is blanked only
+/// where it looks like a token; keep a hash of each on disk if that turns out to let one through.
+pub fn keep_out_of_backups(credential: &str) {
+    let mut logins = LOGINS.lock().unwrap_or_else(PoisonError::into_inner);
+    logins.extend(login_values(credential).map(str::to_owned));
+}
+
+/// What a login's credential holds that a backup never carries: the credential, and each run of 16
+/// or more characters in it between whitespace, quotes and the `:,=[]{}` that JSON and TOML put
+/// between keys and values, as `auth.json` holds its tokens.
+fn login_values(credential: &str) -> impl Iterator<Item = &str> {
+    let separators =
+        |character: char| character.is_whitespace() || "\"':,=[]{}".contains(character);
+    let values = (credential.split(separators)).filter(|value| value.chars().count() >= 16);
+    std::iter::once(credential.trim())
+        .chain(values)
+        .filter(|value| !value.is_empty())
+}
+
+/// The values a backup or a move never carries (`known_secrets`), as this instance knows them now.
+pub(crate) fn secrets() -> Vec<String> {
+    let logins = LOGINS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    known_secrets(&withheld(), std::env::vars().collect(), logins)
+}
+
+/// The values a backup or a move never carries, each blanked exactly as it is before `redact`
+/// looks for token-like words, longest first, so a secret holding another is blanked whole: the
+/// values of `variables` named in `withheld`, the instance's own secrets (PT_BEARER_TOKEN,
+/// PT_FORGE_KEY, the Slack tokens, GH_TOKEN), whatever they look like; the `logins` it has saved;
+/// and the values of the other variables whose names and values look like a secret's
+/// (`secrets_in`), such as CLAUDE_CODE_OAUTH_TOKEN's.
+fn known_secrets(
+    withheld: &[&str],
+    variables: Vec<(String, String)>,
+    logins: Vec<String>,
+) -> Vec<String> {
+    let mut secrets = secrets_in(variables.iter().cloned());
+    secrets.extend(logins);
+    secrets.extend(
+        (variables.into_iter())
+            .filter(|(name, value)| !value.is_empty() && withheld.contains(&name.as_str()))
+            .map(|(_, value)| value),
+    );
+    secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    secrets.dedup();
+    secrets
 }
 
 /// The values of `variables` whose names say they hold a secret and that look like one: one word
@@ -1034,6 +1085,35 @@ mod tests {
         ]
         .map(|(name, value)| (name.to_owned(), value.to_owned()));
         assert_eq!(secrets_in(variables.into_iter()), ["invented-key-4711"]);
+    }
+
+    #[test]
+    fn known_secrets_count_exactly_whatever_they_look_like_and_go_longest_first() {
+        let variables = [
+            ("PT_INVENTED_WITHHELD", "InventedLettersOnly"),
+            ("PT_INVENTED_EMPTY", ""),
+            ("PT_INVENTED_TOKEN", "invented-token-4711"),
+            ("PT_INVENTED_NOTE", "InventedNote"),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.to_owned()));
+        let login = r#"{"tokens": {"access_token": "inventedAccess.token-0123", "id": "short"}}"#;
+        let secrets = known_secrets(
+            &["PT_INVENTED_WITHHELD", "PT_INVENTED_EMPTY"],
+            variables.to_vec(),
+            login_values(login).map(str::to_owned).collect(),
+        );
+        assert_eq!(
+            secrets,
+            [
+                login,
+                "inventedAccess.token-0123",
+                "InventedLettersOnly",
+                "invented-token-4711"
+            ]
+        );
+        let mut text = format!("InventedLettersOnly, inventedAccess.token-0123 and {login}");
+        redact(&mut text, &secrets);
+        assert_eq!(text, "[redacted], [redacted] and [redacted]");
     }
 
     #[test]

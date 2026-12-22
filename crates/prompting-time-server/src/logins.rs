@@ -254,8 +254,8 @@ impl Logins {
         })
     }
 
-    /// Saves `credential` as Matt's personal secret for `cli`, lets `cli`'s agent take new turns
-    /// again, and records when. Answers a note for Matt when it saved the login but couldn't
+    /// Saves `credential` as Matt's personal secret for `cli`, keeping it out of this instance's
+    /// backups and moves, lets `cli`'s agent take new turns again, and records when. Answers a note for Matt when it saved the login but couldn't
     /// record when.
     ///
     /// The mutation names only the secret and its value; whether W&B also wants the organization
@@ -266,6 +266,7 @@ impl Logins {
         cli: Cli,
         credential: &str,
     ) -> Result<Option<String>, String> {
+        prompting_time_api::keep_out_of_backups(credential);
         let body = json!({
             "query": UPSERT_USER_SECRET,
             "variables": { "input": { "secretName": cli.secret(), "secretValue": credential } },
