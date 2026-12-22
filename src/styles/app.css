@@ -755,12 +755,6 @@ button.queue-count:hover {
   line-height: var(--s-leading-relaxed);
 }
 
-/* solid-ditto's `.pt-markdown :is(p, …)` margin comes after its `> :last-child` rule at the same
- * specificity, so a message's last paragraph kept 12px below it. */
-.pt-markdown > :last-child:is(p, ul, ol, blockquote, .pt-code-block, .pt-markdown-table) {
-  margin-block-end: 0;
-}
-
 .timeline-activity {
   color: var(--s-text-muted);
   font-size: var(--s-size-sm);

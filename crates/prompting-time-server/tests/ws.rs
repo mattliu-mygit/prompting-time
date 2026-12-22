@@ -7,11 +7,12 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use prompting_time_api::{
-    ClientFrame, ConversationPage, ConversationSummary, ConversationWorkspaceRequest,
+    CLOSE_UPDATE, ClientFrame, ConversationPage, ConversationSummary, ConversationWorkspaceRequest,
     CreateConversationRequest, Host, HostEvent, HostOptions, InstallPluginRequest,
     ListConversationsRequest, LoadTimelineRequest, MessageRole, PROTOCOL_VERSION,
     PluginActionRequest, PluginActionResult, PluginSource, ProviderId, Request, Response,
     RoutingProfile, ServerFrame, StartupDiagnostic, SubmitMessageRequest, TimelinePage,
+    UPDATE_CLOUD,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -230,7 +231,7 @@ async fn health_is_503_when_the_host_started_without_its_conversations() {
 }
 
 #[tokio::test]
-async fn another_protocol_version_is_closed_with_update_prompting_time() {
+async fn another_protocol_version_is_closed_with_this_servers_version() {
     let server = Server::start().await;
     let mut client = server.connect(Some(TOKEN)).await.unwrap();
     client
@@ -240,11 +241,46 @@ async fn another_protocol_version_is_closed_with_update_prompting_time() {
         .await;
     match client.message().await {
         Message::Close(Some(frame)) => {
-            assert_eq!(u16::from(frame.code), 4000);
-            assert_eq!(frame.reason.as_str(), "update Prompting Time");
+            assert_eq!(u16::from(frame.code), CLOSE_UPDATE);
+            assert_eq!(
+                frame.reason.as_str(),
+                format!("protocol {PROTOCOL_VERSION}")
+            );
         }
         other => panic!("not closed: {other:?}"),
     }
+    server.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_call_this_server_cant_read_is_unsupported_and_the_socket_stays() {
+    let server = Server::start().await;
+    let mut client = server.client().await;
+    let call =
+        json!({"frame": "call", "id": 7, "request": {"command": "added_later", "request": {}}});
+    client
+        .socket
+        .send(Message::text(call.to_string()))
+        .await
+        .unwrap();
+    loop {
+        if let ServerFrame::Reply { id: 7, result } = client.frame().await {
+            let error = result.unwrap_err();
+            assert_eq!(error.code, "unsupported-request");
+            assert!(error.message.contains("added_later"), "{}", error.message);
+            assert!(error.message.contains(UPDATE_CLOUD), "{}", error.message);
+            break;
+        }
+    }
+    let page: ConversationPage = client
+        .call(Request::ListConversations(ListConversationsRequest {
+            cursor: None,
+            limit: 20,
+        }))
+        .await
+        .try_into()
+        .unwrap();
+    assert!(page.items.is_empty());
     server.host.shutdown().await;
 }
 

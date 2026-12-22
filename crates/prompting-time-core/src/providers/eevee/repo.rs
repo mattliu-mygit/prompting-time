@@ -5,10 +5,15 @@
 //! - The instance keeps a blob-less clone of each repo under `Repos::clones`, fetched from eevee's
 //!   `[stores] remote` with `GH_TOKEN`, which git's credential helper reads from the instance's
 //!   environment; the token never goes on a command line or into a file.
-//! - A hit or a near miss (`Stores::find`) starts the sandbox from that store's snapshot, held for
-//!   as long as this process runs. A near miss isn't topped up: the agent installs what its
-//!   branch changed itself. A miss fails the turn; the next `eevee-env store sync` builds the
-//!   store.
+//! - A hit or a near miss (`Stores::find`) starts the sandbox from that store's snapshot. A near
+//!   miss isn't topped up: the agent installs what its branch changed itself. A miss fails the
+//!   turn; the next `eevee-env store sync` builds the store.
+//! - A store stays held (`Stores::hold`) and reported in use (`Stores::report`) while a task not
+//!   archived uses it, an idle-paused one included: eevee resumes a paused session from the same
+//!   snapshot. Archiving a task lets go of its store ([`Repos::release`]); the store sync reports
+//!   again before each run, so the report doesn't lapse; and a restart, which ends the holds,
+//!   holds again the stores the tasks not archived used, as their carry folders record
+//!   ([`Repos::hold_again`]).
 //! - The session's carry folder (`<sessions>/<session>/`) is put at `/workspace/.prompting-time`
 //!   in each sandbox the session opens, idle resumes included: the store checkout's pack, and the
 //!   task's work from the last save. A before command, as root, checks the commit the task
@@ -25,17 +30,19 @@
 //!   <branch>` signs in with the token in no file or command line. The bundle stays: a pause
 //!   still keeps the commits the agent didn't push.
 
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use eevee::spec::Mount;
 use eevee_env::Format;
-use eevee_env::shared::{self, FromStore, Stores};
+use eevee_env::shared::{self, FromStore, Report, Stores};
 use eevee_env::stores::{Git, Lookup, Target};
+use uuid::Uuid;
 
-use crate::domain::RemoteRepo;
+use crate::domain::{ConversationId, RemoteRepo};
 
 /// The product name eevee's stores know Prompting Time's use by.
 const PRODUCT: &str = "prompting-time";
@@ -97,6 +104,14 @@ pub struct Repos {
     pub stores: Stores,
     /// Where the instance keeps its clone of each repo.
     pub clones: PathBuf,
+    /// The store each session uses, by its carry folder; clones share it.
+    uses: Arc<Mutex<HashMap<PathBuf, Use>>>,
+}
+
+/// The store a task's session uses.
+struct Use {
+    conversation: ConversationId,
+    snapshot: String,
 }
 
 /// Why a task's sandbox can't start on its repo.
@@ -148,11 +163,25 @@ pub(super) struct Placed {
 static GIT: Mutex<()> = Mutex::new(());
 
 impl Repos {
-    /// Places a session of `remote`'s task, whose carry folder is `carry`: the store it starts
-    /// from, and what puts the task's branch, and its work since, over the store's checkout. The
-    /// commit the task started from is kept in the carry folder, so a session opened again, as
-    /// after the instance restarted, goes on from the same commit. Blocks on git.
-    pub(super) fn place(&self, remote: &RemoteRepo, carry: &Path) -> Result<Placed, Refusal> {
+    pub fn new(stores: Stores, clones: PathBuf) -> Repos {
+        Repos {
+            stores,
+            clones,
+            uses: Arc::default(),
+        }
+    }
+
+    /// Places a session of `remote`'s task, `conversation`, whose carry folder is `carry`: the
+    /// store it starts from, and what puts the task's branch, and its work since, over the
+    /// store's checkout. The commit the task started from and the store are kept in the carry
+    /// folder, so a session opened again, as after the instance restarted, goes on from the same
+    /// commit. Blocks on git.
+    pub(super) fn place(
+        &self,
+        remote: &RemoteRepo,
+        carry: &Path,
+        conversation: ConversationId,
+    ) -> Result<Placed, Refusal> {
         let _git = GIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let repo = &remote.repository;
         let environment = (self.stores.environment(repo, &Format::default()))
@@ -212,20 +241,19 @@ impl Repos {
             second: None,
         })
         .map_err(Refusal::NoStore)?;
-        // While this process runs: eevee resumes a paused session from the same snapshot.
-        if let Err(error) = self.stores.hold(PRODUCT, &store.snapshot) {
-            eprintln!("prompting-time: {repo}: couldn't hold its store: {error}");
-        }
         let written = (|| {
             fs::create_dir_all(carry)?;
             fs::write(carry.join("head"), &head)?;
             fs::write(carry.join("branch"), &branch)?;
+            fs::write(carry.join("store"), &store.snapshot)?;
+            fs::write(carry.join("conversation"), conversation.to_string())?;
             let pack = puts.into_iter().next().map(|put| put.bytes);
             fs::write(carry.join("store.pack"), pack.unwrap_or_default())
         })();
         written.map_err(|error| {
             Refusal::Unreadable(format!("can't keep the task's start: {error}"))
         })?;
+        self.hold(carry.to_owned(), conversation, store.snapshot.clone());
         let checkout = shell_words(&checkout.argv);
         let restore = shell_words(&[
             "sh".into(),
@@ -254,6 +282,98 @@ impl Repos {
             before: vec![before],
             after: vec![AFTER.to_owned()],
         })
+    }
+
+    /// Records that the session whose carry folder is `carry`, `conversation`'s, uses the store
+    /// `snapshot`: holds it unless another session's use already does, lets go of the one the
+    /// session used before when no other uses it, and reports.
+    fn hold(&self, carry: PathBuf, conversation: ConversationId, snapshot: String) {
+        let mut uses = self.uses.lock().unwrap();
+        if !used(&uses, &snapshot)
+            && let Err(error) = self.stores.hold(PRODUCT, &snapshot)
+        {
+            eprintln!("prompting-time: couldn't hold the store {snapshot}: {error}");
+        }
+        let before = uses.insert(
+            carry,
+            Use {
+                conversation,
+                snapshot,
+            },
+        );
+        if let Some(before) = before {
+            self.release_unused(&uses, [before]);
+        }
+        self.report_uses(&uses);
+    }
+
+    /// Lets go of the stores `conversation`'s sessions use, as its task was archived: each is
+    /// released once no other task's session uses it, and the report says so.
+    pub fn release(&self, conversation: ConversationId) {
+        let mut uses = self.uses.lock().unwrap();
+        let gone: Vec<Use> = (uses.extract_if(|_, session| session.conversation == conversation))
+            .map(|(_, gone)| gone)
+            .collect();
+        if !gone.is_empty() {
+            self.release_unused(&uses, gone);
+            self.report_uses(&uses);
+        }
+    }
+
+    /// Lets go of every store, as the instance stops, which would end the holds anyway; the last
+    /// report stands until it lapses or the next start reports.
+    pub fn release_all(&self) {
+        let mut uses = self.uses.lock().unwrap();
+        let gone = std::mem::take(&mut *uses).into_values();
+        self.release_unused(&uses, gone);
+    }
+
+    /// After a restart, which ended this process's holds: holds again the stores that the
+    /// sessions of `open`, the tasks not archived, used, as their carry folders under `sessions`
+    /// record them, and reports.
+    pub fn hold_again(&self, sessions: &Path, open: &HashSet<ConversationId>) {
+        for carry in fs::read_dir(sessions).into_iter().flatten().flatten() {
+            let carry = carry.path();
+            let recorded = |name: &str| fs::read_to_string(carry.join(name)).ok();
+            if let (Some(conversation), Some(snapshot)) =
+                (recorded("conversation"), recorded("store"))
+                && let Ok(conversation) = Uuid::parse_str(&conversation).map(ConversationId::from)
+                && open.contains(&conversation)
+            {
+                self.hold(carry, conversation, snapshot);
+            }
+        }
+    }
+
+    /// Says again which stores the tasks use, which eevee counts for an hour (`shared::FRESH`).
+    pub fn report(&self) {
+        self.report_uses(&self.uses.lock().unwrap());
+    }
+
+    /// Releases each store of `gone` that none of `uses` uses.
+    fn release_unused(&self, uses: &HashMap<PathBuf, Use>, gone: impl IntoIterator<Item = Use>) {
+        let gone: BTreeSet<String> = gone.into_iter().map(|gone| gone.snapshot).collect();
+        for snapshot in gone.iter().filter(|snapshot| !used(uses, snapshot)) {
+            if let Err(error) = self.stores.release(PRODUCT, snapshot) {
+                eprintln!("prompting-time: couldn't release the store {snapshot}: {error}");
+            }
+        }
+    }
+
+    /// Tells eevee the stores `uses` use, and that Prompting Time keeps no snapshot of its own
+    /// there: its sessions' archives are on the instance.
+    fn report_uses(&self, uses: &HashMap<PathBuf, Use>) {
+        let in_use: BTreeSet<&str> = uses
+            .values()
+            .map(|session| session.snapshot.as_str())
+            .collect();
+        let report = Report {
+            in_use: in_use.into_iter().map(str::to_owned).collect(),
+            kept: Vec::new(),
+        };
+        if let Err(error) = self.stores.report(PRODUCT, &report) {
+            eprintln!("prompting-time: couldn't report the stores its tasks use: {error}");
+        }
     }
 
     /// Where the repo is fetched from: eevee's `[stores] remote`, as eevee's own clone is.
@@ -287,6 +407,11 @@ impl Repos {
         git.run(&["config", "credential.helper", CREDENTIAL_HELPER], None)?;
         Ok(git)
     }
+}
+
+/// Whether a session of `uses` uses the store `snapshot`.
+fn used(uses: &HashMap<PathBuf, Use>, snapshot: &str) -> bool {
+    uses.values().any(|session| session.snapshot == snapshot)
 }
 
 /// The commit `branch`, or the default branch when None, is at on origin, fetched into `git`, and

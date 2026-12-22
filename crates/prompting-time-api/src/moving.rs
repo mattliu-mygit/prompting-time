@@ -138,7 +138,7 @@ pub struct WriteHandoffPartRequest {
 }
 
 /// The parts of a bundle the destination lacks.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 pub struct MissingParts {
     pub parts: Vec<HandoffPart>,
 }

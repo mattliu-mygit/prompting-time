@@ -781,7 +781,13 @@ impl EeveeAdapter {
             (Bridged::Claude, resume) => {
                 let dispatched = resume.is_some();
                 let session = self
-                    .open(workspace.clone(), remote.clone(), resume, dispatched)
+                    .open(
+                        workspace.clone(),
+                        remote.clone(),
+                        conversation,
+                        resume,
+                        dispatched,
+                    )
                     .await?;
                 (session.id().to_owned(), Some(session), dispatched)
             }
@@ -868,7 +874,7 @@ impl EeveeAdapter {
                     &sandboxes,
                     &archive,
                     resume.is_some(),
-                    remote.as_ref(),
+                    remote.as_ref().map(|remote| (remote, conversation)),
                 )?;
                 match resume {
                     Some(id) => Session::resume(&spec, &id),
@@ -940,12 +946,13 @@ impl EeveeAdapter {
             })
     }
 
-    /// Opens a Claude session in `workspace`: resuming `id` when Claude may have it saved
-    /// (`dispatched`), else a new one, under `id` when given.
+    /// Opens a Claude session of `conversation` in `workspace`: resuming `id` when Claude may
+    /// have it saved (`dispatched`), else a new one, under `id` when given.
     async fn open(
         &self,
         workspace: PathBuf,
         remote: Option<RemoteRepo>,
+        conversation: ConversationId,
         id: Option<String>,
         dispatched: bool,
     ) -> Result<Session, ProviderError> {
@@ -963,7 +970,8 @@ impl EeveeAdapter {
         let adapter = self.clone();
         tokio::task::spawn_blocking(move || {
             if let (Some(sandboxes), Some(id)) = (&adapter.inner.sandboxes, &id) {
-                adapter.place(&mut spec, sandboxes, id, dispatched, remote.as_ref())?;
+                let remote = remote.as_ref().map(|remote| (remote, conversation));
+                adapter.place(&mut spec, sandboxes, id, dispatched, remote)?;
             }
             match id {
                 Some(id) if dispatched => Session::resume(&spec, &id),
@@ -977,16 +985,16 @@ impl EeveeAdapter {
 
     /// Moves `spec` into a sandbox of its own on `sandboxes`' provider, session `id` carried
     /// between sandboxes in an archive in `sandboxes.sessions`, restored from it when `resuming`.
-    /// A task on `remote` starts from the repo's dependency store, in its checkout, its work
-    /// carried with the session in the folder `<sessions>/<id>` (`repo.rs`). Blocks while the
-    /// provider starts, and on git.
+    /// A task on `remote`, with its conversation, starts from the repo's dependency store, in its
+    /// checkout, its work carried with the session in the folder `<sessions>/<id>` (`repo.rs`).
+    /// Blocks while the provider starts, and on git.
     fn place(
         &self,
         spec: &mut RunSpec,
         sandboxes: &Sandboxes,
         id: &str,
         resuming: bool,
-        remote: Option<&RemoteRepo>,
+        remote: Option<(&RemoteRepo, ConversationId)>,
     ) -> Result<(), ProviderError> {
         let cli = self.cli();
         let image = (sandboxes.image.clone()).ok_or_else(|| cli.error("sandbox-no-image"))?;
@@ -996,17 +1004,19 @@ impl EeveeAdapter {
         let carry = sandboxes.sessions.join(id);
         let placed = match remote {
             None => None,
-            Some(remote) => {
+            Some((remote, conversation)) => {
                 let repos = (sandboxes.repos.as_ref())
                     .ok_or_else(|| cli.error(repo::Refusal::NoStores.code()))?;
-                let placed = repos.place(remote, &carry).map_err(|refusal| {
-                    eprintln!(
-                        "prompting-time: {}'s sandbox can't start on {}: {refusal}",
-                        cli.binary(),
-                        remote.repository
-                    );
-                    cli.error(refusal.code())
-                })?;
+                let placed = repos
+                    .place(remote, &carry, conversation)
+                    .map_err(|refusal| {
+                        eprintln!(
+                            "prompting-time: {}'s sandbox can't start on {}: {refusal}",
+                            cli.binary(),
+                            remote.repository
+                        );
+                        cli.error(refusal.code())
+                    })?;
                 Some(placed)
             }
         };
@@ -1096,6 +1106,7 @@ impl EeveeAdapter {
             self.open(
                 binding.workspace.clone(),
                 binding.remote.clone(),
+                binding.conversation,
                 Some(binding.native_id.clone()),
                 binding.dispatched.load(Ordering::Acquire),
             )
@@ -1752,6 +1763,27 @@ impl ProviderAdapter for EeveeAdapter {
         }
     }
 
+    /// Stops the sessions of an archived task on a repo, saving them, and forgets their
+    /// bindings, so a restored task's next turn places them again; then lets go of its store.
+    async fn release_conversation(&self, conversation: ConversationId) {
+        let Some(repos) = (self.inner.sandboxes.as_ref()).and_then(|s| s.repos.as_ref()) else {
+            return;
+        };
+        let bindings: Vec<Arc<Binding>> = (self.inner.sessions.lock().unwrap())
+            .extract_if(|_, binding| {
+                binding.conversation == conversation && binding.remote.is_some()
+            })
+            .map(|(_, binding)| binding)
+            .collect();
+        for binding in bindings {
+            let session = binding.session.lock().unwrap().take();
+            if let Some(session) = session {
+                let _ = tokio::task::spawn_blocking(move || session.stop()).await;
+            }
+        }
+        repos.release(conversation);
+    }
+
     /// Stops every session, a turn still starting included, and waits for each turn's thread.
     async fn shutdown(&self) -> Result<(), ProviderError> {
         self.inner.stopped.store(true, Ordering::Release);
@@ -1772,6 +1804,9 @@ impl ProviderAdapter for EeveeAdapter {
             if let Some(active) = active {
                 active.stop().await;
             }
+        }
+        if let Some(repos) = (self.inner.sandboxes.as_ref()).and_then(|s| s.repos.as_ref()) {
+            repos.release_all();
         }
         Ok(())
     }

@@ -160,6 +160,9 @@ async fn main() -> ExitCode {
                 withheld: SECRET_VARIABLES,
                 forge_key: set("PT_FORGE_KEY"),
                 github_token: set("GH_TOKEN"),
+                repos: sandboxes
+                    .as_ref()
+                    .and_then(|sandboxes| sandboxes.repos.clone()),
                 every: SYNC_EVERY,
             }
             .run(),
@@ -274,10 +277,7 @@ fn sandboxes(data: &Path) -> Option<Sandboxes> {
         .map_err(|error| error.to_string())
         .and_then(|config| configure(config.path(), provider.as_deref()))
         .and_then(|()| Stores::open())
-        .map(|stores| Repos {
-            stores,
-            clones: data.join("repos"),
-        });
+        .map(|stores| Repos::new(stores, data.join("repos")));
     if let Err(error) = &repos {
         eprintln!("prompting-time-server: tasks on a repo can't start: {error}");
     }

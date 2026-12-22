@@ -34,6 +34,7 @@ async fn the_stores_sync_on_their_schedule_with_githubs_token_and_the_forge_key_
             withheld: &["INVENTED_WITHHELD"],
             forge_key: Some("invented-forge-key".to_owned()),
             github_token: Some("invented-github-token".to_owned()),
+            repos: None,
             every: Duration::from_millis(200),
         }
         .run(),

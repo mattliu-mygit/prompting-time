@@ -15,7 +15,8 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use prompting_time_api::{
-    ClientFrame, CommandError, HostEvent, PROTOCOL_VERSION, Request, Response, ServerFrame,
+    CLOSE_UPDATE, ClientFrame, CommandError, HostEvent, PROTOCOL_VERSION, Request, Response,
+    ServerFrame, update_message,
 };
 use prompting_time_core::ai_config::CloudLocation;
 use prompting_time_core::plugins::PAGE_FILE_LIMIT;
@@ -41,8 +42,6 @@ const FIND_TIMEOUT: Duration = Duration::from_secs(60);
 const NONE_RUNNING: i32 = 3;
 const FIRST_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
-/// The close code of a server that speaks another protocol version.
-const CLOSE_UPDATE: u16 = 4000;
 const KEYCHAIN_SERVICE: &str = "prompting-time.cloud";
 const KEYCHAIN_ACCOUNT: &str = "bearer-token";
 /// A Keychain that asks the user something waits for them; this only stops a hang.
@@ -260,9 +259,7 @@ async fn open(target: CloudTarget) -> Result<Socket, CommandError> {
             }
             Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
             Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code) == CLOSE_UPDATE => {
-                return Err(cloud_unreachable(
-                    "The cloud instance runs another version: update Prompting Time.",
-                ));
+                return Err(cloud_unreachable(update_message(&frame.reason)));
             }
             _ => {
                 return Err(cloud_unreachable(
@@ -312,9 +309,27 @@ async fn serve(
                         let _ = events.send(event);
                     }
                     Ok(ServerFrame::Welcome) => {}
-                    Err(_) => break cloud_unreachable("The cloud instance sent a frame Prompting Time can't read: update Prompting Time."),
+                    // A later build's frame that PROTOCOL_VERSION didn't catch: only a reply's call
+                    // fails, and an event the shell can't read reloads everything, as a lost one does.
+                    Err(_) => {
+                        let frame: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+                        match (frame["frame"].as_str(), frame["id"].as_u64()) {
+                            (Some("reply"), Some(id)) => {
+                                if let Some((reply, _)) = waiting.remove(&id) {
+                                    let _ = reply.send(Err(unreadable_reply()));
+                                }
+                            }
+                            (Some("event"), _) => {
+                                let _ = events.send(HostEvent::Lagged);
+                            }
+                            _ => break cloud_unreachable("The cloud instance sent a frame Prompting Time can't read: update Prompting Time."),
+                        }
+                    }
                 },
                 Some(Ok(Message::Pong(_))) => last_pong = Instant::now(),
+                Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code) == CLOSE_UPDATE => {
+                    break cloud_unreachable(update_message(&frame.reason));
+                }
                 Some(Ok(Message::Ping(_) | Message::Binary(_) | Message::Frame(_))) => {}
                 Some(Ok(Message::Close(_)) | Err(_)) | None => {
                     break cloud_unreachable("The cloud instance closed the connection.");
@@ -346,6 +361,14 @@ async fn send(socket: &mut Socket, frame: &ClientFrame) -> Result<(), CommandErr
         .send(Message::text(text))
         .await
         .map_err(|_| cloud_unreachable("The cloud instance closed the connection."))
+}
+
+fn unreadable_reply() -> CommandError {
+    CommandError {
+        code: "unexpected-response".into(),
+        message: "The cloud instance runs a newer version, whose answer Prompting Time can't read: update Prompting Time.".to_owned(),
+        action: None,
+    }
 }
 
 pub fn cloud_unreachable(message: impl Into<String>) -> CommandError {

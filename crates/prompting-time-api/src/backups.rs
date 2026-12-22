@@ -76,7 +76,7 @@ const REDACTED: &str = "[redacted]";
 
 /// A backup's list: its format, the cloud's ID for it, when the cloud made it (milliseconds by
 /// its clock), and its tasks.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupManifest {
     pub format_version: u32,
@@ -87,7 +87,7 @@ pub struct BackupManifest {
 
 /// A task in a backup: the cloud's task, its title and last change, the SHA-256 of its content
 /// (which tells a restore whether it changed), and its file.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupTask {
     pub conversation_id: String,
@@ -119,9 +119,10 @@ pub struct ReadBackupChunkRequest {
     pub index: u32,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 pub struct BackupChunk {
     #[serde(with = "crate::dto::base64_bytes")]
+    #[specta(type = String)]
     pub bytes: Vec<u8>,
 }
 

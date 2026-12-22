@@ -5,7 +5,8 @@ use std::time::Duration;
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use futures_util::FutureExt;
 use prompting_time_api::{
-    ClientFrame, CommandError, Host, HostEvent, PROTOCOL_VERSION, Response, ServerFrame,
+    CLOSE_UPDATE, ClientFrame, CommandError, Host, HostEvent, PROTOCOL_VERSION, Response,
+    ServerFrame, UPDATE_CLOUD, update_reason,
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
@@ -13,9 +14,6 @@ use tokio::time::Instant;
 const PING_INTERVAL: Duration = Duration::from_secs(10);
 /// How long the socket may go without a pong, or before the client's `Hello`, before it closes.
 const PONG_TIMEOUT: Duration = Duration::from_secs(30);
-/// The close code for a client that speaks another protocol version or sends a frame this server
-/// can't read.
-const CLOSE_UPDATE: u16 = 4000;
 
 /// Serves one connected client until either side closes the socket: answers its `Hello`, runs each
 /// `Call` at once and replies with its id, and forwards the host's changes and each call's
@@ -60,7 +58,14 @@ pub async fn serve(mut socket: WebSocket, host: Arc<Host>) {
                         });
                     }
                     Ok(ClientFrame::Hello { .. }) => {}
-                    Err(_) => return close_for_update(socket).await,
+                    Err(_) => {
+                        let frame: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+                        let Some(id) = frame["id"].as_u64().filter(|_| frame["frame"] == "call") else {
+                            return close_for_update(socket).await;
+                        };
+                        let result = Err(unsupported(frame["request"]["command"].as_str()));
+                        let _ = frames.send(ServerFrame::Reply { id, result });
+                    }
                 },
                 Some(Ok(Message::Pong(_))) => last_pong = Instant::now(),
                 Some(Ok(Message::Ping(_) | Message::Binary(_))) => {}
@@ -112,6 +117,21 @@ async fn answered(
     })
 }
 
+/// The answer to a call this server can't read: within one protocol version, a later build's, such
+/// as a request this one predates.
+fn unsupported(command: Option<&str>) -> CommandError {
+    CommandError {
+        code: "unsupported-request".into(),
+        message: format!(
+            "The cloud instance runs an older version that can't read this {}request: {UPDATE_CLOUD}.",
+            command
+                .map(|command| format!("{command} "))
+                .unwrap_or_default()
+        ),
+        action: None,
+    }
+}
+
 async fn send(socket: &mut WebSocket, frame: &ServerFrame) -> Result<(), axum::Error> {
     let text = serde_json::to_string(frame).expect("frames encode as JSON");
     socket.send(Message::Text(text.into())).await
@@ -121,7 +141,7 @@ async fn close_for_update(mut socket: WebSocket) {
     let _ = socket
         .send(Message::Close(Some(CloseFrame {
             code: CLOSE_UPDATE,
-            reason: "update Prompting Time".into(),
+            reason: update_reason().into(),
         })))
         .await;
 }

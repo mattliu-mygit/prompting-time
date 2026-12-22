@@ -68,7 +68,9 @@ pub use backups::{
     sync_with_cloud,
 };
 pub use dto::*;
-pub use frames::{ClientFrame, ServerFrame};
+pub use frames::{
+    CLOSE_UPDATE, ClientFrame, ServerFrame, UPDATE_CLOUD, update_message, update_reason,
+};
 pub use handler::{
     Handler, ProviderDiagnostic, StartupDiagnostic, StateError, parse_conversation_id,
 };
@@ -79,6 +81,17 @@ pub use moving::{
     cancel_move, move_conversation, reconcile_moves,
 };
 
+/// The version of what the Mac app and the cloud instance send each other. A server refuses a
+/// client on another version (`ClientFrame::Hello`), so a change that a peer on an earlier or later
+/// build of the same version still reads keeps it:
+/// - a field added, which reads as None, or as its `#[serde(default)]`, where it's missing; readers
+///   ignore unknown fields, so an earlier build drops it, which a field of a request must survive;
+/// - a request added, with its response, or a variant added to an enum in a request, which a
+///   server that predates it answers with "unsupported-request" and `UPDATE_CLOUD`.
+///
+/// Anything else bumps it: a field removed, renamed, retyped or made required; a variant added to
+/// an enum the server sends, such as a status or a kind of change; a new frame; or a request that
+/// means something else. `wire.ts` snapshots these types so that such a change isn't missed.
 pub const PROTOCOL_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
@@ -206,7 +219,7 @@ impl Request {
 
 macro_rules! responses {
     ($($variant:ident($value:ty)),* $(,)?) => {
-        #[derive(Debug, Deserialize, Serialize)]
+        #[derive(Debug, Deserialize, Serialize, Type)]
         #[serde(tag = "response", content = "value", rename_all = "snake_case")]
         pub enum Response {
             $($variant($value)),*
