@@ -6054,13 +6054,27 @@ stop('cancelled')
             ),
             ("sys.exit(1)", Err(ProviderError::ProcessExited)),
         ];
+        // A Devin that exits reads as its stream closed or its process exited, whichever the
+        // native adapter sees first.
+        let exited = |end: Option<&Result<ProviderEvent, ProviderError>>| {
+            matches!(
+                end,
+                Some(Err(
+                    ProviderError::ProcessExited | ProviderError::StreamClosed
+                ))
+            )
+        };
         for engine in ENGINES {
             for (body, end) in &cases {
                 let devin = Devin::new(engine, body);
                 let session = devin.session().await;
                 let mut turn = devin.turn(&session, "Go").await;
                 let events = collect(&mut turn).await;
-                assert_eq!(events.last(), Some(end), "{engine:?} {body}: {events:?}");
+                if *body == "sys.exit(1)" {
+                    assert!(exited(events.last()), "{engine:?}: {events:?}");
+                } else {
+                    assert_eq!(events.last(), Some(end), "{engine:?} {body}: {events:?}");
+                }
                 assert_eq!(
                     events
                         .iter()
@@ -6293,7 +6307,12 @@ stop('cancelled')
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(run.status, RunStatus::Completed, "{engine:?}");
+            assert_eq!(
+                run.status,
+                RunStatus::Completed,
+                "{engine:?}: {:?}",
+                store.load_run(run.primary_run_id).await
+            );
             let native = store
                 .load_provider_session(conversation.id, ProviderId::Devin)
                 .await
