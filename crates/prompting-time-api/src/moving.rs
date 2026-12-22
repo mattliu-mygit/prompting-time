@@ -48,8 +48,9 @@ const WORKSPACE_LIMIT: u64 = 256 * 1024 * 1024;
 const SANDBOX_WORKDIR: &str = "/tmp/eevee-run-session/work";
 /// How long a CLI's `--version` may take.
 const VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-/// The codes of a call whose connection failed: the move goes on at the next reconnect.
-const LOST_CONNECTION: &[&str] = &["cloud-unreachable", "outcome-unknown"];
+/// The codes of a call whose connection failed, or that the cloud didn't run as it replaces
+/// itself: the move goes on at the next reconnect.
+const LOST_CONNECTION: &[&str] = &["cloud-unreachable", "outcome-unknown", "cloud-restarting"];
 
 /// Where this instance's CLIs keep the sessions a move carries.
 #[derive(Clone, Debug)]
@@ -919,8 +920,8 @@ struct Ends<'a, F> {
     to: Place,
 }
 
-/// Why a drive stopped: the cloud couldn't be reached, and the move goes on at the next reconnect;
-/// or an end refused a step.
+/// Why a drive stopped: the cloud couldn't be reached, or a call-off was cut short, and the move
+/// goes on at the next reconnect; or an end refused a step.
 enum Stop {
     Lost(CommandError),
     Refused(CommandError),
@@ -993,7 +994,6 @@ where
         &self,
         handoff_id: &str,
         conversation_id: &str,
-        cancelled: bool,
     ) -> Result<ConversationSummary, Stop> {
         match self.status(false, handoff_id).await? {
             HandoffStatus::Accepted => {
@@ -1001,7 +1001,6 @@ where
                 return self.moved(conversation_id).await;
             }
             HandoffStatus::Aborted => return Err(self.call_off(handoff_id).await),
-            _ if cancelled => return Err(self.call_off(handoff_id).await),
             _ => {}
         }
         let export = ExportHandoffRequest {
@@ -1013,9 +1012,11 @@ where
             },
         };
         let sent = async {
+            self.go_on(handoff_id).await?;
             let manifest: HandoffManifest = self.call(true, Request::ExportHandoff(export)).await?;
             let missing: MissingParts = self.call(false, Request::ReceiveHandoff(manifest)).await?;
             for part in missing.parts {
+                self.go_on(handoff_id).await?;
                 let chunk: BackupChunk = self
                     .call(true, Request::ReadHandoffPart(part.clone()))
                     .await?;
@@ -1027,6 +1028,7 @@ where
                 };
                 let () = self.call(false, Request::WriteHandoffPart(write)).await?;
             }
+            self.go_on(handoff_id).await?;
             let request = HandoffRequest {
                 handoff_id: handoff_id.to_owned(),
             };
@@ -1035,8 +1037,14 @@ where
         };
         let moved = match sent.await {
             Err(Stop::Refused(error)) => {
-                let _ = self.call_off(handoff_id).await;
-                return Err(Stop::Refused(error));
+                // Called off from here, so a call-off cut short ends at the next reconcile.
+                if let Ok(core) = self.local.core() {
+                    let _ = core.store().cancel_drive(handoff_id).await;
+                }
+                return Err(match self.call_off(handoff_id).await {
+                    Stop::Lost(_) => Stop::Lost(error),
+                    _ => Stop::Refused(error),
+                });
             }
             moved => moved?,
         };
@@ -1044,8 +1052,27 @@ where
         Ok(moved)
     }
 
+    /// Refuses to go on once Matt called the move off; "Call off the move" waits for this drive.
+    async fn go_on(&self, handoff_id: &str) -> Result<(), Stop> {
+        let core = self.local.core().map_err(CommandError::from)?;
+        match core
+            .store()
+            .drive_cancelled(handoff_id)
+            .await
+            .map_err(store)?
+        {
+            true => Err(Stop::Refused(error(
+                "move-cancelled",
+                "The move was called off.",
+                None,
+            ))),
+            false => Ok(()),
+        }
+    }
+
     /// Calls the move off on both ends, the destination first so it can't accept it after the
-    /// source takes turns again; once accepted, finishes it instead.
+    /// source takes turns again; once accepted, finishes it instead. A call-off cut short, however
+    /// it failed, stops as lost, so it goes on at the next reconcile.
     async fn call_off(&self, handoff_id: &str) -> Stop {
         let called_off = async {
             match self.status(false, handoff_id).await? {
@@ -1059,7 +1086,7 @@ where
             if self.status(true, handoff_id).await? != HandoffStatus::NotSeen {
                 self.step(true, handoff_id, Request::AbortHandoff).await?;
             }
-            Ok(true)
+            Ok::<_, Stop>(true)
         };
         match called_off.await {
             Ok(true) => Stop::Refused(error("move-cancelled", "The move was called off.", None)),
@@ -1068,7 +1095,7 @@ where
                 "The chat had already moved, so the move wasn't called off.",
                 None,
             )),
-            Err(stop) => stop,
+            Err(stop) => Stop::Lost(stop.error()),
         }
     }
 }
@@ -1100,7 +1127,7 @@ where
         cloud: &cloud,
         to,
     };
-    match ends.drive(&handoff_id, conversation_id, false).await {
+    match ends.drive(&handoff_id, conversation_id).await {
         Err(Stop::Lost(error)) => Err(error),
         done => {
             let _ = core.store().end_drive(&handoff_id).await;
@@ -1125,10 +1152,7 @@ where
             to: drive.to,
         };
         let conversation_id = drive.conversation_id.to_string();
-        match ends
-            .drive(&drive.id, &conversation_id, drive.cancelled)
-            .await
-        {
+        match ends.drive(&drive.id, &conversation_id).await {
             Err(Stop::Lost(error)) => return Err(error),
             _ => core.store().end_drive(&drive.id).await.map_err(store)?,
         }

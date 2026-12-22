@@ -575,6 +575,25 @@ impl Store {
         Ok(())
     }
 
+    /// Marks the Mac's move `handoff_id` as called off.
+    pub async fn cancel_drive(&self, handoff_id: &str) -> Result<(), StoreError> {
+        sqlx::query("UPDATE handoff_drives SET cancelled = 1 WHERE id = ?")
+            .bind(handoff_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Whether the Mac's move `handoff_id` was called off.
+    pub async fn drive_cancelled(&self, handoff_id: &str) -> Result<bool, StoreError> {
+        let cancelled: Option<bool> =
+            sqlx::query_scalar("SELECT cancelled FROM handoff_drives WHERE id = ?")
+                .bind(handoff_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(cancelled.unwrap_or(false))
+    }
+
     pub async fn end_drive(&self, handoff_id: &str) -> Result<(), StoreError> {
         sqlx::query("DELETE FROM handoff_drives WHERE id = ?")
             .bind(handoff_id)

@@ -2019,3 +2019,202 @@ async fn a_devin_chat_is_refused_with_why() {
     state.shutdown().await;
     server.stop().await;
 }
+
+/// The handoff `handoff_id`'s status on the Mac and on the cloud.
+async fn statuses(state: &AppState, handoff_id: &str) -> Vec<HandoffStatus> {
+    let mut statuses = Vec::new();
+    for instance in [Instance::Local, Instance::Cloud] {
+        let request = Request::HandoffStatus(handoff(handoff_id));
+        let response = state.route(instance, request, &|_| {}).await.unwrap();
+        statuses.push(response.try_into().unwrap());
+    }
+    statuses
+}
+
+#[tokio::test]
+async fn a_move_called_off_during_its_upload_stops_and_reopens_the_chat() {
+    let folder = tempfile::tempdir().unwrap();
+    let (state, server) = moving_pair(folder.path()).await;
+    let chat = create(&state, Instance::Local, "Invented chat").await;
+    turn_in(&state, Instance::Local, &chat.id, "Hello?").await;
+    let core = state.handler().core().unwrap();
+    let wire = Wire::default();
+    // Each part waits until Matt has called the move off.
+    let moving = prompting_time_api::move_conversation(
+        state.handler(),
+        |request| {
+            let (state, core, wire) = (&state, &core, &wire);
+            async move {
+                if matches!(request, Request::WriteHandoffPart(_)) {
+                    while !core.store().drives().await.unwrap()[0].cancelled {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                }
+                wire.call(state, request, None).await
+            }
+        },
+        &chat.id,
+        MoveDirection::ToCloud,
+    );
+    let calling_off = async {
+        while core.store().drives().await.unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        prompting_time_api::cancel_move(
+            state.handler(),
+            |request| state.route(Instance::Cloud, request, &|_| {}),
+            &chat.id,
+        )
+        .await
+    };
+    let (moved, called_off) = timeout(WAIT, async { tokio::join!(moving, calling_off) })
+        .await
+        .unwrap();
+    assert_eq!(moved.unwrap_err().code, "move-cancelled");
+    called_off.unwrap();
+    assert_eq!(
+        load(&state, Instance::Local, &chat.id)
+            .await
+            .unwrap()
+            .handoff,
+        None
+    );
+    let aborted = vec![HandoffStatus::Aborted; 2];
+    assert_eq!(statuses(&state, &wire.handoff_id()).await, aborted);
+    assert!(load(&state, Instance::Cloud, &chat.id).await.is_err());
+    state.shutdown().await;
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_move_the_cloud_refuses_while_it_replaces_itself_goes_on_or_is_called_off_later() {
+    let folder = tempfile::tempdir().unwrap();
+    let (state, server) = moving_pair(folder.path()).await;
+    let chat = create(&state, Instance::Local, "Invented chat").await;
+    turn_in(&state, Instance::Local, &chat.id, "Hello?").await;
+    // The cloud starts replacing itself after the parts arrived, before the accept.
+    let replacing = Mutex::new(None);
+    let cut = prompting_time_api::move_conversation(
+        state.handler(),
+        |request| {
+            let (replacing, state, server) = (&replacing, &state, &server);
+            async move {
+                if matches!(request, Request::AcceptHandoff(_)) {
+                    let host = Arc::clone(&server.host);
+                    let held = server
+                        .runtime
+                        .spawn(async move { host.hold_writes_to_replace(Duration::ZERO).await });
+                    *replacing.lock().unwrap() = Some(held.await.unwrap());
+                }
+                state.route(Instance::Cloud, request, &|_| {}).await
+            }
+        },
+        &chat.id,
+        MoveDirection::ToCloud,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(cut.code, "cloud-restarting");
+    let core = state.handler().core().unwrap();
+    assert_eq!(
+        core.store().drives().await.unwrap().len(),
+        1,
+        "the move waits for a reconnect"
+    );
+    // The replacement fails and writes resume; Matt calls the move off.
+    drop(replacing.lock().unwrap().take());
+    prompting_time_api::cancel_move(
+        state.handler(),
+        |request| state.route(Instance::Cloud, request, &|_| {}),
+        &chat.id,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        load(&state, Instance::Local, &chat.id)
+            .await
+            .unwrap()
+            .handoff,
+        None
+    );
+    assert!(core.store().drives().await.unwrap().is_empty());
+    turn_in(&state, Instance::Local, &chat.id, "Still here?").await;
+    state.shutdown().await;
+    server.stop().await;
+}
+
+/// Moves the chat `direction`, the cloud refusing the first call `refused` matches, as a CLI
+/// version mismatch or a disk error does, and every cloud call after it finding the connection
+/// gone; then reconnects, and checks that the move was called off on both ends and the chat
+/// stayed where it was.
+async fn a_refusal_then_a_lost_connection(direction: MoveDirection, refused: fn(&Request) -> bool) {
+    let folder = tempfile::tempdir().unwrap();
+    let (state, server) = moving_pair(folder.path()).await;
+    let home = match direction {
+        MoveDirection::ToCloud => Instance::Local,
+        MoveDirection::ToMac => Instance::Cloud,
+    };
+    let chat = create(&state, home, "Invented chat").await;
+    turn_in(&state, home, &chat.id, "Hello?").await;
+    let gone = std::sync::atomic::AtomicBool::new(false);
+    let wire = Wire::default();
+    let failed = prompting_time_api::move_conversation(
+        state.handler(),
+        |request| {
+            let (gone, wire, state) = (&gone, &wire, &state);
+            async move {
+                if gone.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(cloud::cloud_unreachable("The invented connection dropped."));
+                }
+                if refused(&request) {
+                    gone.store(true, std::sync::atomic::Ordering::SeqCst);
+                    return Err(CommandError {
+                        code: "invented-refusal".into(),
+                        message: "The invented end refused.".into(),
+                        action: None,
+                    });
+                }
+                wire.call(state, request, None).await
+            }
+        },
+        &chat.id,
+        direction,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(failed.code, "invented-refusal");
+    state.reconcile_moves().await.unwrap();
+    assert!(
+        state
+            .handler()
+            .core()
+            .unwrap()
+            .store()
+            .drives()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let aborted = vec![HandoffStatus::Aborted; 2];
+    assert_eq!(statuses(&state, &wire.handoff_id()).await, aborted);
+    assert_eq!(load(&state, home, &chat.id).await.unwrap().handoff, None);
+    turn_in(&state, home, &chat.id, "Still here?").await;
+    state.shutdown().await;
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_move_to_the_cloud_refused_then_cut_off_is_called_off_at_the_reconnect() {
+    a_refusal_then_a_lost_connection(MoveDirection::ToCloud, |request| {
+        matches!(request, Request::AcceptHandoff(_))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_move_to_the_mac_refused_then_cut_off_is_called_off_at_the_reconnect() {
+    a_refusal_then_a_lost_connection(MoveDirection::ToMac, |request| {
+        matches!(request, Request::ReadHandoffPart(_))
+    })
+    .await;
+}
