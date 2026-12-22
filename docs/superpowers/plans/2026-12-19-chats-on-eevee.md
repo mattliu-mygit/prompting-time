@@ -52,14 +52,14 @@
 - [ ] Contract tests pass on both engines for Claude; Review Focus 1, 2, 5 tests. Gates (PT's full list in AGENTS.md / earlier plans). Set `[engine] claude = "eevee"`. Commit, Whooper review on CoreWeave, install (database backup).
 
 ### Task 6: Devin switch
-- [ ] Contract tests on both engines for Devin; steer stays refused. Set `[engine] devin = "eevee"`. Commit, review, install.
+- [x] Contract tests on both engines for Devin; steer stays refused. Set `[engine] devin = "eevee"`. Commit, review, install.
 
 ### Task 7: eevee shared Codex app-server and model discovery (G5, G6)
 **Files:** `session/codex.rs` (`CodexServer::start(spec) -> Arc<CodexServer>`; `Session::start_on(server, spec)`, sessions as threads; `CodexServer::models() -> Vec<ModelInfo { id, supported_efforts, default_effort }>`).
 - [ ] Tests with the recorded app-server protocol; Review Focus 4. Commit, review, push.
 
 ### Task 8: Codex switch
-- [ ] Bridge uses one `CodexServer` for all chats; contract tests on both engines for Codex; model discovery feeds PT's `ThinkingConfiguration`. Set `[engine] codex = "eevee"`. Commit, review, install.
+- [x] Bridge uses one `CodexServer` for all chats; contract tests on both engines for Codex; model discovery feeds PT's `ThinkingConfiguration`. Set `[engine] codex = "eevee"`. Commit, review, install.
 
 ### Task 9: Remove the native adapters (a week after each switch)
 - [ ] For each CLI with a week of Matt's use and no regression: delete its native adapter, `process.rs`/`command.rs`/`codex_children.rs` once unused, and its `[engine]` value. Commit, review, install.

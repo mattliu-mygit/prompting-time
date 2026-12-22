@@ -4061,7 +4061,7 @@ mod claude_engines {
     use prompting_time_core::context_compaction::CompactionPhase;
     use prompting_time_core::domain::{ConversationId, MutationState, RunStatus};
     use prompting_time_core::providers::claude::ClaudeAdapter;
-    use prompting_time_core::providers::eevee::EeveeClaudeAdapter;
+    use prompting_time_core::providers::eevee::EeveeAdapter;
     use prompting_time_core::providers::{
         ApprovalRequestDetails, ApprovalResponse, DispatchCertainty, NativeAgentStatus,
         ProviderAdapter, ProviderError, ProviderErrorCategory, ProviderEvent, ProviderHealth,
@@ -4167,7 +4167,7 @@ mod claude_engines {
         let binary = folder.join("claude");
         match engine {
             Engine::Native => Arc::new(ClaudeAdapter::new(binary)),
-            Engine::Eevee => Arc::new(EeveeClaudeAdapter::new(
+            Engine::Eevee => Arc::new(EeveeAdapter::claude(
                 binary,
                 None,
                 folder.join("transcripts"),
@@ -4334,6 +4334,45 @@ mod claude_engines {
         );
     }
 
+    /// Claude runs with Prompting Time's own environment on both engines, less CLAUDECODE, which
+    /// a Claude Code terminal sets, and with Prompting Time's entrypoint. A test can't safely set
+    /// a variable in its own process while other tests run, so this one runs itself again with
+    /// the variables set.
+    #[tokio::test]
+    async fn claude_runs_with_the_apps_environment_less_claudecode() {
+        if std::env::var_os("CLAUDECODE").is_none() {
+            let run = tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "claude_engines::claude_runs_with_the_apps_environment_less_claudecode",
+                ])
+                .env("CLAUDECODE", "1")
+                .env("INVENTED_VARIABLE", "kept")
+                .output()
+                .await
+                .unwrap();
+            let output = String::from_utf8_lossy(&run.stdout);
+            assert!(
+                run.status.success(),
+                "the run with CLAUDECODE set failed:\n{output}"
+            );
+            assert!(output.contains("1 passed"), "{output}");
+            return;
+        }
+        for engine in ENGINES {
+            let claude = Claude::new(engine, "result()");
+            let session = claude.session().await;
+            let mut turn = claude.turn(&session, TurnRequest::new("Go")).await;
+            collect(&mut turn).await;
+            assert_eq!(
+                claude.read("env"),
+                json!({"INVENTED_VARIABLE": "kept", "CLAUDECODE": null,
+                       "CLAUDE_CODE_ENTRYPOINT": "prompting-time"}),
+                "{engine:?}"
+            );
+        }
+    }
+
     /// The adapter for `engine` and a clone of it, sharing its sessions, whose turn start waits
     /// `limit` for Claude rather than `OPERATION_TIMEOUT`'s 30 s.
     fn adapters_with_start_timeout(
@@ -4349,7 +4388,7 @@ mod claude_engines {
                 (Arc::new(adapter), Arc::new(quick))
             }
             Engine::Eevee => {
-                let adapter = EeveeClaudeAdapter::new(binary, None, folder.join("transcripts"));
+                let adapter = EeveeAdapter::claude(binary, None, folder.join("transcripts"));
                 let quick = adapter.clone().with_start_timeout(limit);
                 (Arc::new(adapter), Arc::new(quick))
             }
@@ -5265,6 +5304,2558 @@ result()
                 }
                 app.shutdown().await.unwrap();
             }
+        }
+    }
+}
+
+/// Every Devin contract, run on both of Prompting Time's Devin engines: the native adapter
+/// (`providers/devin.rs`) and eevee's Session (`providers/eevee.rs`), against one stand-in `devin`
+/// (`fixtures/devin_stand_in.py`).
+mod devin_engines {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use prompting_time_core::app::{ConversationRequest, PromptingTime, SubmitRequest};
+    use prompting_time_core::context_budget::ContextBudget;
+    use prompting_time_core::domain::{ConversationId, MutationState, RunStatus};
+    use prompting_time_core::providers::devin::DevinAdapter;
+    use prompting_time_core::providers::eevee::{EEVEE_DEVIN_VERSION_CATEGORY, EeveeAdapter};
+    use prompting_time_core::providers::{
+        ApprovalRequestDetails, ApprovalResponse, DispatchCertainty, FileChangeApprovalDetail,
+        FileChangeKind, ProviderAdapter, ProviderError, ProviderEvent, ProviderHealth, ProviderId,
+        ProviderSession, ProviderTurn, ResumeSession, StartSession, TurnRequest,
+    };
+    use prompting_time_core::router::{Router, RoutingReason};
+    use prompting_time_core::runtime::MAX_CONCURRENT_ROOT_RUNS;
+    use prompting_time_core::store::Store;
+    use prompting_time_core::thinking::{ThinkingDecision, ThinkingPreference};
+    use prompting_time_core::tool_operation::ToolOperationStatus;
+    use prompting_time_core::workspace::WorkspaceManager;
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
+    use tokio::time::timeout;
+
+    use super::executable;
+
+    const STAND_IN: &str = include_str!("fixtures/devin_stand_in.py");
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Engine {
+        Native,
+        Eevee,
+    }
+
+    const ENGINES: [Engine; 2] = [Engine::Native, Engine::Eevee];
+
+    /// A stand-in `devin` in a folder of its own, with the workspace beside it.
+    struct Devin {
+        directory: TempDir,
+        adapter: Arc<dyn ProviderAdapter>,
+        conversation: ConversationId,
+    }
+
+    impl Devin {
+        fn new(engine: Engine, body: &str) -> Self {
+            Self::with_model(engine, body, None)
+        }
+
+        fn with_model(engine: Engine, body: &str, model: Option<&str>) -> Self {
+            let directory = tempfile::tempdir().unwrap();
+            fs::create_dir(directory.path().join("work")).unwrap();
+            write_stand_in(directory.path(), body);
+            let adapter = adapter(engine, directory.path(), model);
+            Self {
+                directory,
+                adapter,
+                conversation: ConversationId::new(),
+            }
+        }
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.directory.path().join(name)
+        }
+
+        fn write(&self, name: &str, value: impl AsRef<[u8]>) {
+            fs::write(self.path(name), value).unwrap();
+        }
+
+        fn read(&self, name: &str) -> Value {
+            serde_json::from_slice(&fs::read(self.path(name)).unwrap()).unwrap()
+        }
+
+        /// Each line the stand-in appended to `name`.
+        fn lines(&self, name: &str) -> Vec<Value> {
+            fs::read_to_string(self.path(name))
+                .unwrap_or_default()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        }
+
+        async fn session(&self) -> ProviderSession {
+            self.adapter
+                .start_session(StartSession {
+                    context_budget: ContextBudget::default(),
+                    conversation_id: self.conversation,
+                    working_directory: self.path("work"),
+                })
+                .await
+                .unwrap()
+        }
+
+        async fn resume_on(
+            &self,
+            adapter: &dyn ProviderAdapter,
+            native_id: &str,
+        ) -> Result<ProviderSession, ProviderError> {
+            adapter
+                .resume_session(
+                    native_id,
+                    ResumeSession {
+                        context_budget: ContextBudget::provider_default(),
+                        conversation_id: self.conversation,
+                        working_directory: self.path("work"),
+                    },
+                )
+                .await
+        }
+
+        async fn turn(&self, session: &ProviderSession, prompt: &str) -> ProviderTurn {
+            self.adapter
+                .start_turn(session, TurnRequest::new(prompt))
+                .await
+                .unwrap()
+        }
+    }
+
+    fn write_stand_in(folder: &Path, body: &str) {
+        executable(&folder.join("devin"), &format!("{STAND_IN}\n{body}\n"));
+    }
+
+    fn adapter(engine: Engine, folder: &Path, model: Option<&str>) -> Arc<dyn ProviderAdapter> {
+        let binary = folder.join("devin");
+        let model = model.map(str::to_owned);
+        match engine {
+            Engine::Native => Arc::new(DevinAdapter::new(binary, model)),
+            Engine::Eevee => Arc::new(EeveeAdapter::devin(
+                binary,
+                model,
+                folder.join("transcripts"),
+            )),
+        }
+    }
+
+    async fn next(turn: &mut ProviderTurn) -> ProviderEvent {
+        timeout(Duration::from_secs(10), turn.recv())
+            .await
+            .expect("bounded event wait")
+            .expect("event")
+            .expect("no error")
+    }
+
+    /// The turn's events through its end, then its owner shut down.
+    async fn collect(turn: &mut ProviderTurn) -> Vec<Result<ProviderEvent, ProviderError>> {
+        let mut events = Vec::new();
+        while let Some(value) = timeout(Duration::from_secs(10), turn.recv()).await.unwrap() {
+            events.push(value);
+        }
+        turn.shutdown().await.unwrap();
+        events
+    }
+
+    fn ok(events: &[Result<ProviderEvent, ProviderError>]) -> Vec<ProviderEvent> {
+        events
+            .iter()
+            .filter_map(|event| event.clone().ok())
+            .collect()
+    }
+
+    fn text(events: &[ProviderEvent]) -> String {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                ProviderEvent::AssistantMessageDelta { content, .. } => Some(content.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn gone(pid: u64) -> bool {
+        // Signal 0 checks that the process exists; a zombie counts as gone once reaped.
+        !std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    async fn wait_gone(pid: u64, engine: Engine) {
+        timeout(Duration::from_secs(15), async {
+            while !gone(pid) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{engine:?}: Devin still runs"));
+    }
+
+    async fn wait_for(path: PathBuf) {
+        timeout(Duration::from_secs(10), async {
+            while !path.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn health_reads_the_version_and_the_sign_in() {
+        for engine in ENGINES {
+            let devin = Devin::new(engine, "");
+            assert_eq!(
+                devin.adapter.health().await.unwrap(),
+                ProviderHealth::Healthy {
+                    version: "3000.11.234".into()
+                },
+                "{engine:?}"
+            );
+            devin.write("auth", "Not logged in");
+            assert_eq!(
+                devin.adapter.health().await.unwrap(),
+                ProviderHealth::Unavailable {
+                    category: "devin-login-required-run-devin-auth-login".into()
+                },
+                "{engine:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn health_names_a_devin_older_than_the_engine_runs() {
+        for engine in ENGINES {
+            let devin = Devin::new(engine, "");
+            devin.write("version", "devin 3000.10.1 (invented)");
+            let health = devin.adapter.health().await.unwrap();
+            match engine {
+                Engine::Native => assert!(matches!(health, ProviderHealth::Healthy { .. })),
+                Engine::Eevee => assert_eq!(
+                    health,
+                    ProviderHealth::Unavailable {
+                        category: EEVEE_DEVIN_VERSION_CATEGORY.into()
+                    }
+                ),
+            }
+        }
+    }
+
+    /// Devin runs with Prompting Time's own environment on both engines, less ACP_BACKEND, which
+    /// Devin Desktop's terminals set and with which the CLI reports no login, and DEVIN_MODEL. A
+    /// test can't safely set a variable in its own process while other tests run, so this one
+    /// runs itself again with the variables set.
+    #[tokio::test]
+    async fn devin_runs_with_the_apps_environment_less_acp_backend_and_devin_model() {
+        if std::env::var_os("ACP_BACKEND").is_none() {
+            let run = tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "devin_engines::devin_runs_with_the_apps_environment_less_acp_backend_and_devin_model",
+                ])
+                .env("ACP_BACKEND", "windsurf")
+                .env("DEVIN_MODEL", "invented-other-model")
+                .env("INVENTED_VARIABLE", "kept")
+                .output()
+                .await
+                .unwrap();
+            let output = String::from_utf8_lossy(&run.stdout);
+            assert!(
+                run.status.success(),
+                "the run with ACP_BACKEND set failed:\n{output}"
+            );
+            assert!(output.contains("1 passed"), "{output}");
+            return;
+        }
+        for engine in ENGINES {
+            let devin = Devin::new(engine, "stop()");
+            assert!(
+                matches!(
+                    devin.adapter.health().await.unwrap(),
+                    ProviderHealth::Healthy { .. }
+                ),
+                "{engine:?}"
+            );
+            let session = devin.session().await;
+            let mut turn = devin.turn(&session, "Say hello").await;
+            let events = collect(&mut turn).await;
+            assert_eq!(
+                events.last(),
+                Some(&Ok(ProviderEvent::TurnCompleted)),
+                "{engine:?}"
+            );
+            assert_eq!(
+                devin.read("env"),
+                json!({"INVENTED_VARIABLE": "kept", "DEVIN_MODEL": null, "ACP_BACKEND": null}),
+                "{engine:?}"
+            );
+        }
+    }
+
+    /// A session is created and kept, with the configured model after `acp`, where Devin takes
+    /// it; each turn reports the model and thought level Devin's session says; a later turn loads
+    /// the session, discarding the history Devin replays.
+    #[tokio::test]
+    async fn a_session_is_created_kept_and_loaded_and_text_streams() {
+        for engine in ENGINES {
+            let devin = Devin::with_model(
+                engine,
+                r#"
+text('Hello ')
+text('there')
+update('agent_thought_chunk', content={'type':'text','text':'PRIVATE-THOUGHT'})
+update('usage_update', used=1, size=2)
+update('plan', entries=[{'content':'PRIVATE-PLAN','status':'pending'}])
+stop()
+"#,
+                Some("invented-fast"),
+            );
+            let session = devin.session().await;
+            assert_eq!(session.native_id, "invented-session", "{engine:?}");
+            let new = devin.read("new");
+            let cwd = devin.path("work").canonicalize().unwrap();
+            assert_eq!(new["cwd"], json!(cwd), "{engine:?}");
+            assert_eq!(new["mcpServers"], json!([]), "{engine:?}");
+            assert_eq!(new["_meta"]["cognition.ai/persistOnCreate"], true);
+            for prompt in ["Say hello", "Again"] {
+                let mut turn = devin.turn(&session, prompt).await;
+                let thinking = turn.thinking().cloned().unwrap();
+                assert_eq!(thinking.model, "invented-model", "{engine:?}");
+                assert_eq!(thinking.configured_effort.as_deref(), Some("high"));
+                assert!(thinking.supported_efforts.is_empty());
+                let events = collect(&mut turn).await;
+                assert!(events.iter().all(Result::is_ok), "{engine:?}: {events:?}");
+                let events = ok(&events);
+                assert!(
+                    matches!(events.first(), Some(ProviderEvent::TurnStarted { .. })),
+                    "{engine:?}: {events:?}"
+                );
+                // The history session/load replays, Devin's thoughts, and its plan never reach
+                // the timeline.
+                assert_eq!(text(&events), "Hello there", "{engine:?}");
+                assert_eq!(events.len(), 4, "{engine:?}: {events:?}");
+                assert_eq!(events.last(), Some(&ProviderEvent::TurnCompleted));
+                assert_eq!(
+                    devin.read("prompt")["prompt"],
+                    json!([{"type":"text","text":prompt}])
+                );
+                assert_eq!(devin.read("prompt")["sessionId"], "invented-session");
+            }
+            let load = devin.read("load");
+            assert_eq!(load["sessionId"], "invented-session");
+            assert_eq!(load["cwd"], json!(cwd));
+            assert_eq!(load["mcpServers"], json!([]));
+            // Natively, one process creates the session, then one runs each turn; on eevee the
+            // first turn runs on the process that created the session.
+            assert_eq!(
+                devin.lines("argvs"),
+                vec![
+                    json!(["acp", "--model", "invented-fast"]);
+                    if engine == Engine::Native { 3 } else { 2 }
+                ],
+                "{engine:?}"
+            );
+            assert_eq!(
+                devin.lines("loads").len(),
+                if engine == Engine::Native { 2 } else { 1 }
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn tool_calls_and_an_approved_permission_reach_the_timeline() {
+        for engine in ENGINES {
+            let devin = Devin::new(
+                engine,
+                r#"
+text('Looking')
+update('tool_call', toolCallId='tool-1', title='Ran touch', kind='execute', status='pending', rawInput={'command':'touch invented'})
+permission()
+reply = receive()
+record('reply', reply)
+update('tool_call_update', toolCallId='tool-1', status='completed', content=[{'type':'content','content':{'type':'text','text':'done'}}])
+update('tool_call', toolCallId='tool-2', title='Edit notes', kind='edit', status='completed', locations=[{'path':'/invented/notes.md'}])
+text('Finished')
+stop()
+"#,
+            );
+            let session = devin.session().await;
+            let mut turn = devin.turn(&session, "Touch a file").await;
+            let ProviderEvent::TurnStarted { native_turn_id } = next(&mut turn).await else {
+                panic!("{engine:?}: started");
+            };
+            let ProviderEvent::AssistantMessageDelta {
+                native_item_id: first_text,
+                ..
+            } = next(&mut turn).await
+            else {
+                panic!("{engine:?}: text");
+            };
+            assert_eq!(first_text, format!("{native_turn_id}:text:0"));
+            let ProviderEvent::NativeItemActivity {
+                native_item_id,
+                operation: Some(operation),
+                mutation,
+                ..
+            } = next(&mut turn).await
+            else {
+                panic!("{engine:?}: tool call");
+            };
+            assert_eq!(native_item_id, "tool-1");
+            assert_eq!(operation.title, "Ran touch");
+            assert_eq!(operation.input.as_deref(), Some("touch invented"));
+            assert_eq!(operation.status, ToolOperationStatus::Running);
+            assert_eq!(mutation, MutationState::Unknown);
+            let ProviderEvent::ApprovalRequested {
+                request_id,
+                operation,
+                scope,
+                details,
+            } = next(&mut turn).await
+            else {
+                panic!("{engine:?}: permission");
+            };
+            assert_eq!(operation, "Exec(touch)");
+            assert_eq!(scope, "Current Devin session workspace");
+            assert_eq!(
+                details,
+                Some(ApprovalRequestDetails::CommandExecution {
+                    command: Some("touch invented".into()),
+                    cwd: None
+                })
+            );
+            devin
+                .adapter
+                .respond(&session, &request_id, ApprovalResponse::Approved)
+                .await
+                .unwrap();
+            // A second answer to the same request is refused.
+            assert!(
+                devin
+                    .adapter
+                    .respond(&session, &request_id, ApprovalResponse::Denied)
+                    .await
+                    .is_err(),
+                "{engine:?}"
+            );
+            let ProviderEvent::NativeItemActivity {
+                operation: Some(operation),
+                mutation,
+                ..
+            } = next(&mut turn).await
+            else {
+                panic!("{engine:?}: tool update");
+            };
+            assert_eq!(operation.status, ToolOperationStatus::Succeeded);
+            assert_eq!(operation.output.as_deref(), Some("done"));
+            assert_eq!(mutation, MutationState::Unknown);
+            let ProviderEvent::NativeItemActivity {
+                operation: Some(operation),
+                mutation,
+                ..
+            } = next(&mut turn).await
+            else {
+                panic!("{engine:?}: edit");
+            };
+            assert_eq!(operation.input.as_deref(), Some("/invented/notes.md"));
+            assert_eq!(mutation, MutationState::Observed, "{engine:?}");
+            let ProviderEvent::AssistantMessageDelta { native_item_id, .. } = next(&mut turn).await
+            else {
+                panic!("{engine:?}: text after the tools");
+            };
+            // Text after a tool call is a timeline item of its own.
+            assert_eq!(native_item_id, format!("{native_turn_id}:text:2"));
+            let rest = collect(&mut turn).await;
+            assert_eq!(
+                rest.last().unwrap().as_ref().unwrap(),
+                &ProviderEvent::TurnCompleted,
+                "{engine:?}"
+            );
+            assert_eq!(
+                devin.read("reply"),
+                json!({"jsonrpc":"2.0","id":"permission-1","result":{"outcome":{"outcome":"selected","optionId":"allow_once"}}}),
+                "{engine:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_denied_permission_answers_reject_once_and_a_failed_tool_shows_its_error() {
+        for engine in ENGINES {
+            let devin = Devin::new(
+                engine,
+                r#"
+update('tool_call', toolCallId='tool-1', title='Ran touch', kind='execute', rawInput={'command':'touch invented'})
+permission()
+record('reply', receive())
+update('tool_call_update', toolCallId='tool-1', status='failed', content=[{'type':'content','content':{'type':'text','text':'rejected'}}])
+stop()
+"#,
+            );
+            let session = devin.session().await;
+            let mut turn = devin.turn(&session, "Touch a file").await;
+            let request_id = loop {
+                if let ProviderEvent::ApprovalRequested { request_id, .. } = next(&mut turn).await {
+                    break request_id;
+                }
+            };
+            devin
+                .adapter
+                .respond(&session, &request_id, ApprovalResponse::Denied)
+                .await
+                .unwrap();
+            let ProviderEvent::NativeItemActivity {
+                operation: Some(operation),
+                ..
+            } = next(&mut turn).await
+            else {
+                panic!("{engine:?}: tool update");
+            };
+            assert_eq!(operation.status, ToolOperationStatus::Failed);
+            assert_eq!(operation.error.as_deref(), Some("rejected"), "{engine:?}");
+            assert_eq!(operation.output, None);
+            collect(&mut turn).await;
+            assert_eq!(
+                devin.read("reply")["result"]["outcome"]["optionId"],
+                "reject_once",
+                "{engine:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_delete_permission_shows_a_delete_and_a_move_shows_no_file_change() {
+        for engine in ENGINES {
+            let devin = Devin::new(
+                engine,
+                r#"
+update('tool_call', toolCallId='tool-1', title='Delete notes', kind='delete', locations=[{'path':'/invented/notes.md'}])
+permission('permission-1', 'tool-1')
+update('tool_call', toolCallId='tool-2', title='Move notes', kind='move', locations=[{'path':'/invented/notes.md'}])
+permission('permission-2', 'tool-2')
+time.sleep(60)
+"#,
+            );
+            let session = devin.session().await;
+            let mut turn = devin.turn(&session, "Tidy up").await;
+            let mut shown = Vec::new();
+            while shown.len() < 2 {
+                if let ProviderEvent::ApprovalRequested { details, scope, .. } =
+                    next(&mut turn).await
+                {
+                    shown.push((details, scope));
+                }
+            }
+            assert_eq!(
+                shown,
+                [
+                    (
+                        Some(ApprovalRequestDetails::FileChange {
+                            changes: vec![FileChangeApprovalDetail {
+                                path: "/invented/notes.md".into(),
+                                change: FileChangeKind::Delete,
+                            }],
+                            grant_root: None,
+                            reason: None,
+                        }),
+                        "/invented/notes.md".to_owned()
+                    ),
+                    (None, "/invented/notes.md".to_owned()),
+                ],
+                "{engine:?}"
+            );
+            turn.shutdown().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn interrupt_cancels_the_session_and_answers_a_pending_permission_as_cancelled() {
+        for engine in ENGINES {
+            let devin = Devin::new(
+                engine,
+                r#"
+permission()
+first = receive()
+second = receive()
+record('cancel', [first, second])
+stop('cancelled')
+"#,
+            );
+            let session = devin.session().await;
+            let mut turn = devin.turn(&session, "Wait").await;
+            let ProviderEvent::TurnStarted { native_turn_id } = next(&mut turn).await else {
+                panic!("{engine:?}: started");
+            };
+            assert!(matches!(
+                next(&mut turn).await,
+                ProviderEvent::ApprovalRequested { .. }
+            ));
+            devin
+                .adapter
+                .interrupt(&session, &native_turn_id)
+                .await
+                .unwrap();
+            let rest = collect(&mut turn).await;
+            assert_eq!(
+                rest.last().unwrap().as_ref().unwrap(),
+                &ProviderEvent::Interrupted,
+                "{engine:?}"
+            );
+            assert_eq!(
+                devin.read("cancel"),
+                json!([
+                    {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"invented-session"}},
+                    {"jsonrpc":"2.0","id":"permission-1","result":{"outcome":{"outcome":"cancelled"}}}
+                ]),
+                "{engine:?}"
+            );
+        }
+    }
+
+    /// Steering a Devin turn stays refused on both engines (Prompting Time's rule), with the
+    /// turn going on untouched.
+    #[tokio::test]
+    async fn steering_a_devin_turn_is_refused() {
+        for engine in ENGINES {
+            let devin = Devin::new(engine, "barrier('steer')\ntext('UNTOUCHED')\nstop()");
+            let session = devin.session().await;
+            let mut turn = devin.turn(&session, "Go").await;
+            let ProviderEvent::TurnStarted { native_turn_id } = next(&mut turn).await else {
+                panic!("{engine:?}: started");
+            };
+            wait_for(devin.path("steer.ready")).await;
+            assert!(
+                matches!(
+                    devin
+                        .adapter
+                        .steer(&session, &native_turn_id, "Also this")
+                        .await,
+                    Err(ProviderError::NotDispatched { .. })
+                ),
+                "{engine:?}"
+            );
+            devin.write("steer.release", "");
+            let events = ok(&collect(&mut turn).await);
+            assert_eq!(text(&events), "UNTOUCHED", "{engine:?}");
+            assert_eq!(events.last(), Some(&ProviderEvent::TurnCompleted));
+            assert_eq!(devin.lines("prompts"), [json!("Go")], "{engine:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_devin_no_longer_has_fails_the_turn_and_manual_thinking_is_refused() {
+        for engine in ENGINES {
+            let devin = Devin::new(engine, "stop()");
+            let session = devin
+                .resume_on(devin.adapter.as_ref(), "invented-session")
+                .await
+                .unwrap();
+            let manual = TurnRequest::new("x").with_thinking(
+                ThinkingDecision::resolve(
+                    ThinkingPreference::Manual {
+                        level: "high".into(),
+                    },
+                    "x",
+                )
+                .unwrap(),
+            );
+            assert!(
+                matches!(
+                    devin.adapter.start_turn(&session, manual).await,
+                    Err(ProviderError::NotDispatched { .. })
+                ),
+                "{engine:?}"
+            );
+            assert!(!devin.path("argvs").exists(), "{engine:?}");
+            devin.write("missing", "");
+            let error = devin
+                .adapter
+                .start_turn(&session, TurnRequest::new("x"))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error,
+                ProviderError::Protocol {
+                    category: "devin-native-session-missing-start-new-conversation".into()
+                },
+                "{engine:?}"
+            );
+            assert_eq!(
+                error.dispatch_certainty(),
+                DispatchCertainty::MayHaveDispatched
+            );
+            assert!(devin.lines("prompts").is_empty());
+            // An id Devin never names is refused before anything runs.
+            assert!(
+                devin
+                    .resume_on(devin.adapter.as_ref(), "not a session")
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
+    /// A chat's first turn refused before its message leaves no Devin running, on both engines:
+    /// eevee stops the `devin acp` that created the session, which the native adapter already has.
+    #[tokio::test]
+    async fn a_refused_first_turn_leaves_no_devin_running() {
+        for engine in ENGINES {
+            let devin = Devin::new(engine, "stop()");
+            let session = devin.session().await;
+            let manual = TurnRequest::new("x").with_thinking(
+                ThinkingDecision::resolve(
+                    ThinkingPreference::Manual {
+                        level: "high".into(),
+                    },
+                    "x",
+                )
+                .unwrap(),
+            );
+            assert!(devin.adapter.start_turn(&session, manual).await.is_err());
+            wait_gone(devin.read("pid").as_u64().unwrap(), engine).await;
+            let mut turn = devin.turn(&session, "Go").await;
+            collect(&mut turn).await;
+            assert_eq!(devin.lines("prompts"), [json!("Go")], "{engine:?}");
+        }
+    }
+
+    /// How a turn ends reads alike on both engines: Devin's stop reasons, a turn that completes
+    /// with a request unanswered, and a Devin that exits during the turn.
+    #[tokio::test]
+    async fn a_turn_s_end_reads_alike_on_both_engines() {
+        let cases: [(&str, Result<ProviderEvent, ProviderError>); 5] = [
+            ("stop('cancelled')", Ok(ProviderEvent::Interrupted)),
+            (
+                "stop('max_tokens')",
+                Err(ProviderError::Protocol {
+                    category: "devin-stop-max-tokens".into(),
+                }),
+            ),
+            (
+                "stop('refusal')",
+                Err(ProviderError::Protocol {
+                    category: "devin-stop-refusal".into(),
+                }),
+            ),
+            (
+                "permission()\nstop()",
+                Err(ProviderError::Protocol {
+                    category: "devin-result-with-pending-control".into(),
+                }),
+            ),
+            ("sys.exit(1)", Err(ProviderError::ProcessExited)),
+        ];
+        // A Devin that exits reads as its stream closed or its process exited, whichever the
+        // native adapter sees first.
+        let exited = |end: Option<&Result<ProviderEvent, ProviderError>>| {
+            matches!(
+                end,
+                Some(Err(
+                    ProviderError::ProcessExited | ProviderError::StreamClosed
+                ))
+            )
+        };
+        for engine in ENGINES {
+            for (body, end) in &cases {
+                let devin = Devin::new(engine, body);
+                let session = devin.session().await;
+                let mut turn = devin.turn(&session, "Go").await;
+                let events = collect(&mut turn).await;
+                if *body == "sys.exit(1)" {
+                    assert!(exited(events.last()), "{engine:?}: {events:?}");
+                } else {
+                    assert_eq!(events.last(), Some(end), "{engine:?} {body}: {events:?}");
+                }
+                assert_eq!(
+                    events
+                        .iter()
+                        .filter(|event| event.as_ref().map_or(true, ProviderEvent::is_terminal))
+                        .count(),
+                    1,
+                    "{engine:?} {body}: {events:?}"
+                );
+            }
+        }
+    }
+
+    /// A stop kills a Devin that ignores its turn's end, within the runtime's 2 s for a turn's
+    /// shutdown, and the next turn loads the session again.
+    #[tokio::test]
+    async fn stopping_a_turn_kills_devin_and_the_next_turn_loads_the_session() {
+        for engine in ENGINES {
+            let devin = Devin::new(engine, "time.sleep(120)");
+            let session = devin.session().await;
+            let mut turn = devin.turn(&session, "first").await;
+            assert!(matches!(
+                next(&mut turn).await,
+                ProviderEvent::TurnStarted { .. }
+            ));
+            wait_for(devin.path("prompt")).await;
+            let pid = devin.read("pid").as_u64().unwrap();
+            let since = std::time::Instant::now();
+            turn.shutdown().await.unwrap();
+            assert!(
+                since.elapsed() < Duration::from_secs(2),
+                "{engine:?}: {:?}",
+                since.elapsed()
+            );
+            wait_gone(pid, engine).await;
+            drop(turn);
+
+            write_stand_in(devin.directory.path(), "stop()");
+            let mut turn = devin.turn(&session, "second").await;
+            assert_eq!(
+                ok(&collect(&mut turn).await).last(),
+                Some(&ProviderEvent::TurnCompleted),
+                "{engine:?}"
+            );
+            assert_eq!(devin.read("load")["sessionId"], session.native_id);
+            assert_eq!(
+                devin.lines("prompts"),
+                [json!("first"), json!("second")],
+                "{engine:?}"
+            );
+        }
+    }
+
+    /// A turn's Devin is gone once the turn has ended, on both engines: one `devin acp` per
+    /// turn, none left between turns.
+    #[tokio::test]
+    async fn no_devin_runs_between_turns() {
+        for engine in ENGINES {
+            let devin = Devin::new(engine, "stop()\ntime.sleep(120)");
+            let session = devin.session().await;
+            let mut turn = devin.turn(&session, "Go").await;
+            collect(&mut turn).await;
+            wait_gone(devin.read("pid").as_u64().unwrap(), engine).await;
+        }
+    }
+
+    /// eevee's start waits as long as the native adapter's (60 s, `devin.rs`'s SETUP_TIMEOUT),
+    /// opening the session included; past it the start fails as the native adapter's does, its
+    /// Devin killed, no message sent, and the next turn starts. The limit is shortened here.
+    #[tokio::test]
+    async fn a_start_devin_never_answers_fails_after_its_limit() {
+        // Long enough for the stand-in to start twice (its `--version`, then `acp`) and hold the
+        // load on a loaded Mac.
+        const LIMIT: Duration = Duration::from_secs(10);
+        let devin = Devin::new(Engine::Eevee, "stop()");
+        let quick = EeveeAdapter::devin(devin.path("devin"), None, devin.path("transcripts"))
+            .with_start_timeout(LIMIT);
+        let session = devin.resume_on(&quick, "invented-session").await.unwrap();
+        devin.write("hold-load", "");
+        let began = std::time::Instant::now();
+        let error = quick
+            .start_turn(&session, TurnRequest::new("first"))
+            .await
+            .unwrap_err();
+        let waited = began.elapsed();
+        assert_eq!(
+            error,
+            ProviderError::Protocol {
+                category: "devin-setup-timeout".into()
+            }
+        );
+        assert!(
+            (LIMIT..LIMIT + Duration::from_secs(10)).contains(&waited),
+            "{waited:?}"
+        );
+        assert!(devin.path("load.ready").exists());
+        // eevee can't stop a session it is still opening: the Devin it opened is stopped once
+        // it answers the load, before any message.
+        fs::remove_file(devin.path("hold-load")).unwrap();
+        devin.write("load.release", "");
+        wait_gone(devin.read("pid").as_u64().unwrap(), Engine::Eevee).await;
+        assert!(devin.lines("prompts").is_empty());
+        let mut turn = quick
+            .start_turn(&session, TurnRequest::new("second"))
+            .await
+            .unwrap();
+        collect(&mut turn).await;
+        assert_eq!(devin.lines("prompts"), [json!("second")]);
+    }
+
+    /// A start cancelled, or stopped by the adapter's shutdown, while Devin loads the session
+    /// sends no message, on both engines, and stops its Devin; a turn started after the
+    /// cancelled one runs.
+    #[tokio::test]
+    async fn a_start_stopped_before_the_message_sends_none() {
+        for engine in ENGINES {
+            for shutdown in [false, true] {
+                let devin = Devin::new(engine, "stop()");
+                let session = devin
+                    .resume_on(devin.adapter.as_ref(), "invented-session")
+                    .await
+                    .unwrap();
+                devin.write("hold-load", "");
+                let adapter = Arc::clone(&devin.adapter);
+                let starting = tokio::spawn({
+                    let session = session.clone();
+                    async move {
+                        adapter
+                            .start_turn(&session, TurnRequest::new("first"))
+                            .await
+                    }
+                });
+                wait_for(devin.path("load.ready")).await;
+                let pid = devin.read("pid").as_u64().unwrap();
+                if shutdown {
+                    devin.adapter.shutdown().await.unwrap();
+                    assert!(starting.await.unwrap().is_err(), "{engine:?}");
+                } else {
+                    starting.abort();
+                    let _ = starting.await;
+                }
+                // The native adapter kills Devin at once; eevee, which can't stop a session it
+                // is still opening, once Devin answers the load.
+                if engine == Engine::Native {
+                    wait_gone(pid, engine).await;
+                }
+                devin.write("load.release", "");
+                wait_gone(pid, engine).await;
+                if shutdown {
+                    assert!(devin.lines("prompts").is_empty(), "{engine:?}");
+                    continue;
+                }
+                fs::remove_file(devin.path("hold-load")).unwrap();
+                let mut turn = devin.turn(&session, "second").await;
+                collect(&mut turn).await;
+                assert_eq!(devin.lines("prompts"), [json!("second")], "{engine:?}");
+            }
+        }
+    }
+
+    /// Review Focus 1: a chat started on one engine resumes the same Devin session on the other.
+    #[tokio::test]
+    async fn devin_session_resumes_across_engines_and_restarts() {
+        for first in ENGINES {
+            for second in ENGINES {
+                let devin =
+                    Devin::new(first, "text(prompt['params']['prompt'][0]['text'])\nstop()");
+                let session = devin.session().await;
+                let mut turn = devin.turn(&session, "Remember").await;
+                assert_eq!(text(&ok(&collect(&mut turn).await)), "Remember");
+
+                // The app restarts on `second`: a new adapter resumes the stored id.
+                let restarted = adapter(second, devin.directory.path(), None);
+                let resumed = devin
+                    .resume_on(restarted.as_ref(), &session.native_id)
+                    .await
+                    .unwrap();
+                assert_eq!(resumed, session, "{first:?} then {second:?}");
+                let mut turn = restarted
+                    .start_turn(&resumed, TurnRequest::new("Recall"))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    text(&ok(&collect(&mut turn).await)),
+                    "Recall",
+                    "{first:?} then {second:?}"
+                );
+                assert_eq!(devin.read("load")["sessionId"], session.native_id);
+                assert_eq!(devin.read("prompt")["sessionId"], session.native_id);
+            }
+        }
+    }
+
+    fn submit(conversation: ConversationId, content: &str) -> SubmitRequest {
+        SubmitRequest {
+            context_budget: None,
+            thinking: None,
+            command_id: uuid::Uuid::now_v7().to_string(),
+            conversation_id: conversation,
+            content: content.into(),
+            provider_override: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_app_routes_to_a_configured_default_devin_and_stores_its_runs() {
+        for engine in ENGINES {
+            let devin = Devin::new(engine, "text('STORED')\nstop()");
+            let store = Store::open(&devin.path("app.sqlite")).await.unwrap();
+            let app = PromptingTime::new(
+                store.clone(),
+                Router::with_default_provider(Some(ProviderId::Devin)),
+                WorkspaceManager::new(devin.path("work")),
+                vec![Arc::clone(&devin.adapter)],
+                MAX_CONCURRENT_ROOT_RUNS,
+            )
+            .unwrap();
+            let conversation = app
+                .create_conversation(ConversationRequest::projectless("Invented Devin chat"))
+                .await
+                .unwrap();
+            let submission = app
+                .submit(SubmitRequest {
+                    conversation_id: conversation.id,
+                    ..submit(conversation.id, "Say STORED")
+                })
+                .await
+                .unwrap();
+            assert_eq!(submission.decision.provider, ProviderId::Devin);
+            assert_eq!(submission.decision.reason, RoutingReason::ConfiguredDefault);
+            let run = timeout(Duration::from_secs(10), submission.handle.wait())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                run.status,
+                RunStatus::Completed,
+                "{engine:?}: {:?}",
+                store.load_run(run.primary_run_id).await
+            );
+            let native = store
+                .load_provider_session(conversation.id, ProviderId::Devin)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(native.native_id, "invented-session");
+            app.shutdown().await.unwrap();
+        }
+    }
+
+    /// Review Focus 1, in the app: the engine changes between app runs (config.json is read at
+    /// start), and the chat's next turn resumes its stored Devin session.
+    #[tokio::test]
+    async fn switching_engines_between_app_runs_resumes_the_chats_devin_session() {
+        for first in ENGINES {
+            for second in ENGINES {
+                let devin =
+                    Devin::new(first, "text(prompt['params']['prompt'][0]['text'])\nstop()");
+                let database = devin.path("app.sqlite");
+                let app = |engine: Engine, store: Store| {
+                    PromptingTime::new(
+                        store,
+                        Router::default(),
+                        WorkspaceManager::new(devin.path("work")),
+                        vec![adapter(engine, devin.directory.path(), None)],
+                        MAX_CONCURRENT_ROOT_RUNS,
+                    )
+                    .unwrap()
+                };
+                let store = Store::open(&database).await.unwrap();
+                let running = app(first, store.clone());
+                let conversation = running
+                    .create_conversation(ConversationRequest::projectless("Switch"))
+                    .await
+                    .unwrap();
+                let mut request = submit(conversation.id, "Remember");
+                request.provider_override = Some(ProviderId::Devin);
+                let submission = running.submit(request).await.unwrap();
+                let outcome = timeout(Duration::from_secs(10), submission.handle.wait())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(outcome.status, RunStatus::Completed);
+                let native = store
+                    .load_provider_session(conversation.id, ProviderId::Devin)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                running.shutdown().await.unwrap();
+                drop(running);
+                drop(store);
+
+                let store = Store::open(&database).await.unwrap();
+                let running = app(second, store.clone());
+                assert_eq!(running.reconcile_startup().await.unwrap(), 0);
+                let mut request = submit(conversation.id, "INVENTED-RECALL");
+                request.provider_override = Some(ProviderId::Devin);
+                let submission = running.submit(request).await.unwrap();
+                let outcome = timeout(Duration::from_secs(10), submission.handle.wait())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    outcome.status,
+                    RunStatus::Completed,
+                    "{first:?} then {second:?}"
+                );
+                assert_eq!(
+                    store
+                        .load_provider_session(conversation.id, ProviderId::Devin)
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                    native
+                );
+                assert_eq!(devin.read("load")["sessionId"], native.native_id);
+                let timeline = running
+                    .load_timeline_snapshot(conversation.id, None, 80)
+                    .await
+                    .unwrap();
+                assert!(
+                    timeline
+                        .events
+                        .items
+                        .iter()
+                        .any(|record| record.event.content.contains("INVENTED-RECALL")),
+                    "{first:?} then {second:?}"
+                );
+                running.shutdown().await.unwrap();
+            }
+        }
+    }
+
+    /// Review Focus 2, in the app: a Devin turn that failed after its message is never sent
+    /// again, to Devin or to a fallback provider; one refused before it falls back.
+    #[tokio::test]
+    async fn a_devin_turn_that_failed_after_dispatch_is_never_retried() {
+        for engine in ENGINES {
+            for (missing, dispatched) in [(false, true), (true, false)] {
+                let devin = Devin::new(engine, "sys.exit(1)");
+                let mut request = submit(ConversationId::new(), "Go");
+                if missing {
+                    // Refused before Devin starts: Devin's effort is part of its model.
+                    request.thinking = Some(ThinkingPreference::Manual {
+                        level: "high".into(),
+                    });
+                }
+                let codex = Arc::new(super::FakeAdapter::new(super::Script::Approval));
+                let store = Store::open_in_memory().await.unwrap();
+                let app = PromptingTime::new(
+                    store.clone(),
+                    Router::with_default_provider(Some(ProviderId::Devin)),
+                    WorkspaceManager::new(devin.path("work")),
+                    vec![Arc::clone(&devin.adapter), codex.clone()],
+                    MAX_CONCURRENT_ROOT_RUNS,
+                )
+                .unwrap();
+                let conversation = app
+                    .create_conversation(ConversationRequest::projectless("Dispatch"))
+                    .await
+                    .unwrap();
+                let outcome = timeout(
+                    Duration::from_secs(20),
+                    app.submit(SubmitRequest {
+                        conversation_id: conversation.id,
+                        ..request
+                    })
+                    .await
+                    .unwrap()
+                    .handle
+                    .wait(),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                let run = store.load_run(outcome.primary_run_id).await.unwrap();
+                if dispatched {
+                    assert_eq!(outcome.status, RunStatus::Failed, "{engine:?}");
+                    assert!(outcome.fallback_run_id.is_none(), "{engine:?}");
+                    assert_eq!(
+                        run.dispatch_certainty,
+                        Some(DispatchCertainty::MayHaveDispatched)
+                    );
+                    assert_eq!(devin.lines("prompts").len(), 1, "{engine:?}");
+                    assert_eq!(codex.turns(), 0, "{engine:?}");
+                } else {
+                    assert!(outcome.fallback_run_id.is_some(), "{engine:?}: {outcome:?}");
+                    assert!(devin.lines("prompts").is_empty(), "{engine:?}");
+                    assert_eq!(codex.turns(), 1, "{engine:?}");
+                }
+                app.shutdown().await.unwrap();
+            }
+        }
+    }
+
+    /// One tiny prompt through the installed, signed-in `devin` on each engine; deletes its
+    /// sessions afterwards. `PROMPTING_TIME_LIVE_DEVIN_MODEL` picks the model, else Devin's
+    /// default.
+    #[tokio::test]
+    #[ignore = "requires PROMPTING_TIME_LIVE_DEVIN=1 and a signed-in devin"]
+    async fn live_devin_turn_in_an_empty_temporary_folder() {
+        if std::env::var("PROMPTING_TIME_LIVE_DEVIN").as_deref() != Ok("1") {
+            return;
+        }
+        for engine in ENGINES {
+            let directory = tempfile::tempdir().unwrap();
+            let model = std::env::var("PROMPTING_TIME_LIVE_DEVIN_MODEL").ok();
+            let adapter: Arc<dyn ProviderAdapter> = match engine {
+                Engine::Native => Arc::new(DevinAdapter::new("devin".into(), model)),
+                Engine::Eevee => Arc::new(EeveeAdapter::devin(
+                    "devin".into(),
+                    model,
+                    directory.path().join("transcripts"),
+                )),
+            };
+            assert!(matches!(
+                adapter.health().await.unwrap(),
+                ProviderHealth::Healthy { .. }
+            ));
+            let work = directory.path().join("work");
+            fs::create_dir(&work).unwrap();
+            let session = adapter
+                .start_session(StartSession {
+                    context_budget: ContextBudget::default(),
+                    conversation_id: ConversationId::new(),
+                    working_directory: work.clone(),
+                })
+                .await
+                .unwrap();
+            let mut last = None;
+            let mut text = String::new();
+            for _ in 0..2 {
+                let mut turn = adapter
+                    .start_turn(
+                        &session,
+                        TurnRequest::new(
+                            "Reply with exactly the word PONG and nothing else. Use no tools.",
+                        ),
+                    )
+                    .await
+                    .unwrap();
+                eprintln!("{engine:?} thinking: {:?}", turn.thinking());
+                while let Some(event) = timeout(Duration::from_secs(180), turn.recv())
+                    .await
+                    .unwrap()
+                {
+                    let event = event.unwrap();
+                    if let ProviderEvent::AssistantMessageDelta { content, .. } = &event {
+                        text.push_str(content);
+                    }
+                    last = Some(event);
+                }
+                turn.shutdown().await.unwrap();
+            }
+            let removed = std::process::Command::new("devin")
+                .args(["rm", &session.native_id, "--force"])
+                .current_dir(&work)
+                .env_remove("ACP_BACKEND")
+                .status()
+                .unwrap();
+            assert!(removed.success());
+            assert_eq!(last, Some(ProviderEvent::TurnCompleted), "{engine:?}");
+            assert!(text.contains("PONG"), "{engine:?}: {text}");
+        }
+    }
+}
+
+/// Every Codex contract on both engines: Prompting Time's own app-server adapter (`codex.rs`) and
+/// eevee's shared app-server (`providers/eevee.rs`), against one stand-in
+/// (`tests/fixtures/codex_stand_in.py`). Where both engines must show the same, a test runs the
+/// turn on each and compares what the runtime got. The tests above this module pin the native
+/// adapter's own protocol layer (request ids, capacities, buffering), which eevee's
+/// `session_codex.rs` pins for eevee.
+mod codex_engines {
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use prompting_time_core::context_budget::ContextBudget;
+    use prompting_time_core::context_compaction::CompactionPhase;
+    use prompting_time_core::domain::{ConversationId, MutationState};
+    use prompting_time_core::providers::codex::CodexAdapter;
+    use prompting_time_core::providers::eevee::EeveeAdapter;
+    use prompting_time_core::providers::{
+        ApprovalRequestDetails, ApprovalResponse, DispatchCertainty, NativeChildEvent,
+        ProviderAdapter, ProviderCapability, ProviderError, ProviderErrorCategory, ProviderEvent,
+        ProviderHealth, ProviderId, ProviderSession, ProviderTurn, ResumeSession, StartSession,
+        TurnRequest,
+    };
+    use prompting_time_core::thinking::{ThinkingDecision, ThinkingPreference};
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
+    use tokio::time::timeout;
+
+    use super::executable;
+
+    const STAND_IN: &str = include_str!("fixtures/codex_stand_in.py");
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Engine {
+        Native,
+        Eevee,
+    }
+
+    const ENGINES: [Engine; 2] = [Engine::Native, Engine::Eevee];
+
+    /// A stand-in `codex` in a folder of its own, its adapter, and a workspace beside it.
+    struct Codex {
+        directory: TempDir,
+        adapter: Arc<dyn ProviderAdapter>,
+        conversation: ConversationId,
+    }
+
+    impl Codex {
+        async fn new(engine: Engine) -> Self {
+            Self::with(engine, |_| {}).await
+        }
+
+        /// With `prepare` writing the stand-in's files before it starts.
+        async fn with(engine: Engine, prepare: impl FnOnce(&Path)) -> Self {
+            let directory = tempfile::tempdir().unwrap();
+            fs::create_dir(directory.path().join("work")).unwrap();
+            let binary = directory.path().join("codex");
+            executable(&binary, STAND_IN);
+            prepare(directory.path());
+            let adapter = adapter(engine, directory.path()).await;
+            Self {
+                directory,
+                adapter,
+                conversation: ConversationId::new(),
+            }
+        }
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.directory.path().join(name)
+        }
+
+        /// Every message the stand-in read.
+        fn log(&self) -> Vec<Value> {
+            fs::read_to_string(self.path("log.jsonl"))
+                .unwrap_or_default()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        }
+
+        /// The params of each request `method` the stand-in read.
+        fn sent(&self, method: &str) -> Vec<Value> {
+            self.log()
+                .into_iter()
+                .filter(|message| message["method"] == method)
+                .map(|message| message["params"].clone())
+                .collect()
+        }
+
+        /// The answers the adapter sent to the stand-in's requests, by their ids.
+        fn answers(&self) -> Vec<Value> {
+            self.log()
+                .into_iter()
+                .filter(|message| message.get("method").is_none())
+                .collect()
+        }
+
+        fn start_request(&self, budget: ContextBudget) -> StartSession {
+            StartSession {
+                context_budget: budget,
+                conversation_id: self.conversation,
+                working_directory: self.path("work"),
+            }
+        }
+
+        async fn session(&self) -> ProviderSession {
+            self.adapter
+                .start_session(self.start_request(ContextBudget::provider_default()))
+                .await
+                .unwrap()
+        }
+
+        async fn resume_on(
+            &self,
+            adapter: &dyn ProviderAdapter,
+            native_id: &str,
+        ) -> Result<ProviderSession, ProviderError> {
+            adapter
+                .resume_session(
+                    native_id,
+                    ResumeSession {
+                        context_budget: ContextBudget::provider_default(),
+                        conversation_id: self.conversation,
+                        working_directory: self.path("work"),
+                    },
+                )
+                .await
+        }
+
+        async fn turn(&self, session: &ProviderSession, prompt: &str) -> ProviderTurn {
+            self.adapter
+                .start_turn(session, auto(prompt))
+                .await
+                .unwrap()
+        }
+
+        fn pid(&self) -> u32 {
+            fs::read_to_string(self.path("pid"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap()
+        }
+    }
+
+    async fn adapter(engine: Engine, folder: &Path) -> Arc<dyn ProviderAdapter> {
+        let binary = folder.join("codex");
+        match engine {
+            Engine::Native => Arc::new(CodexAdapter::connect(binary).await.unwrap()),
+            Engine::Eevee => Arc::new(
+                EeveeAdapter::codex(
+                    binary,
+                    None,
+                    folder.join("transcripts"),
+                    Duration::from_secs(10),
+                )
+                .await
+                .unwrap(),
+            ),
+        }
+    }
+
+    /// A turn of `prompt` whose effort Auto picks.
+    fn auto(prompt: &str) -> TurnRequest {
+        TurnRequest::new(prompt)
+            .with_thinking(ThinkingDecision::resolve(ThinkingPreference::Auto, prompt).unwrap())
+    }
+
+    async fn next(turn: &mut ProviderTurn) -> ProviderEvent {
+        timeout(Duration::from_secs(10), turn.recv())
+            .await
+            .expect("bounded event wait")
+            .expect("event")
+            .expect("no error")
+    }
+
+    /// The turn's events through its end, then its owner shut down.
+    async fn collect(turn: &mut ProviderTurn) -> Vec<Result<ProviderEvent, ProviderError>> {
+        let mut events = Vec::new();
+        while let Some(value) = timeout(Duration::from_secs(10), turn.recv()).await.unwrap() {
+            let end = value.as_ref().map_or(true, ProviderEvent::is_terminal);
+            events.push(value);
+            if end {
+                break;
+            }
+        }
+        turn.shutdown().await.unwrap();
+        events
+    }
+
+    /// The session as the runtime answers its sub-agent's requests.
+    fn child(session: &ProviderSession) -> ProviderSession {
+        ProviderSession {
+            native_id: "thread-1-child".into(),
+            ..session.clone()
+        }
+    }
+
+    /// The events until the first `wanted` one, which is last.
+    async fn until(
+        turn: &mut ProviderTurn,
+        wanted: impl Fn(&ProviderEvent) -> bool,
+    ) -> Vec<ProviderEvent> {
+        let mut events = Vec::new();
+        loop {
+            let event = next(turn).await;
+            let found = wanted(&event);
+            events.push(event);
+            if found {
+                return events;
+            }
+        }
+    }
+
+    fn gone(pid: u32) -> bool {
+        !std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    async fn wait_for(path: PathBuf) {
+        timeout(Duration::from_secs(10), async {
+            while !path.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    /// The same turn on each engine: what the runtime got, and the stand-in's folder.
+    async fn on_both<F, Fut>(run: F) -> Vec<Vec<Result<ProviderEvent, ProviderError>>>
+    where
+        F: Fn(Codex) -> Fut,
+        Fut: std::future::Future<Output = Vec<Result<ProviderEvent, ProviderError>>>,
+    {
+        let mut all = Vec::new();
+        for engine in ENGINES {
+            all.push(run(Codex::new(engine).await).await);
+        }
+        all
+    }
+
+    fn same(all: &[Vec<Result<ProviderEvent, ProviderError>>]) {
+        assert_eq!(all[0], all[1], "native, then eevee");
+    }
+
+    #[tokio::test]
+    async fn health_and_capabilities_are_the_app_servers() {
+        for engine in ENGINES {
+            let codex = Codex::new(engine).await;
+            assert!(
+                matches!(
+                    codex.adapter.health().await.unwrap(),
+                    ProviderHealth::Healthy { .. }
+                ),
+                "{engine:?}"
+            );
+            let capabilities = codex.adapter.capabilities();
+            for capability in [
+                ProviderCapability::Streaming,
+                ProviderCapability::Steering,
+                ProviderCapability::DeferredApproval,
+                ProviderCapability::Interruption,
+                ProviderCapability::Resume,
+                ProviderCapability::ChildAgents,
+            ] {
+                assert!(
+                    capabilities.supports(capability),
+                    "{engine:?}: {capability:?}"
+                );
+            }
+            assert_eq!(codex.adapter.id(), ProviderId::Codex);
+        }
+    }
+
+    #[tokio::test]
+    async fn sessions_open_threads_with_the_native_policy_and_resume_them() {
+        for engine in ENGINES {
+            let codex = Codex::new(engine).await;
+            let session = codex.session().await;
+            assert_eq!(session.provider, ProviderId::Codex);
+            assert_eq!(session.native_id, "thread-1", "{engine:?}");
+            assert_eq!(
+                session.native_group_id.as_deref(),
+                Some("session-thread-1"),
+                "{engine:?}"
+            );
+            let cwd = codex.path("work").display().to_string();
+            let started = codex.sent("thread/start");
+            assert_eq!(started.len(), 1);
+            assert_eq!(started[0]["cwd"], cwd.as_str(), "{engine:?}");
+            assert_eq!(started[0]["approvalPolicy"], "on-request");
+            assert_eq!(started[0]["sandbox"], "workspace-write");
+            assert_eq!(started[0].get("config"), None, "{engine:?}");
+
+            let resumed = codex
+                .resume_on(codex.adapter.as_ref(), "thread-9")
+                .await
+                .unwrap();
+            assert_eq!(resumed.native_id, "thread-9");
+            assert_eq!(resumed.native_group_id.as_deref(), Some("session-thread-9"));
+            let resume = codex.sent("thread/resume");
+            assert_eq!(resume.len(), 1);
+            assert_eq!(resume[0]["threadId"], "thread-9");
+            assert_eq!(resume[0]["cwd"], cwd.as_str());
+            assert_eq!(resume[0]["approvalPolicy"], "on-request");
+            assert_eq!(resume[0]["sandbox"], "workspace-write");
+            assert!(
+                codex
+                    .resume_on(codex.adapter.as_ref(), "missing-thread")
+                    .await
+                    .is_err()
+            );
+            // One app-server for every chat.
+            assert_eq!(
+                fs::read_to_string(codex.path("argvs"))
+                    .unwrap()
+                    .lines()
+                    .count(),
+                1,
+                "{engine:?}"
+            );
+            codex.adapter.shutdown().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turn_streams_its_items_alike_and_reports_its_thinking() {
+        let all = on_both(|codex| async move {
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "Look around.").await;
+            let thinking = turn.thinking().cloned().unwrap();
+            assert_eq!(thinking.model, "stand-in-model");
+            assert_eq!(
+                thinking.supported_efforts,
+                ["low", "medium", "high", "xhigh", "ultra"]
+            );
+            assert_eq!(thinking.configured_effort.as_deref(), Some("high"));
+            let events = collect(&mut turn).await;
+            let start = codex.sent("turn/start");
+            assert_eq!(start[0]["effort"], "high");
+            assert_eq!(start[0]["threadId"], "thread-1");
+            assert_eq!(
+                start[0]["input"],
+                json!([{"type": "text", "text": "Look around."}])
+            );
+            events
+        })
+        .await;
+        same(&all);
+        let events = &all[0];
+        assert_eq!(
+            events[0],
+            Ok(ProviderEvent::TurnStarted {
+                native_turn_id: "turn-1".into()
+            })
+        );
+        assert_eq!(events.last(), Some(&Ok(ProviderEvent::TurnCompleted)));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Ok(ProviderEvent::NativeItemActivity {
+                native_item_id,
+                mutation: MutationState::Observed,
+                ..
+            }) if native_item_id == "edit-2"
+        )));
+        let commands = events
+            .iter()
+            .filter(|event| matches!(event, Ok(ProviderEvent::NativeItemActivity { native_item_id, .. }) if native_item_id == "cmd-1"))
+            .count();
+        assert_eq!(commands, 2);
+    }
+
+    #[tokio::test]
+    async fn approvals_go_by_codexs_ids_and_take_accept_or_decline() {
+        for (prompt, id, response) in [
+            ("approve", "string:approval-1", ApprovalResponse::Approved),
+            ("approve number", "number:7", ApprovalResponse::Denied),
+            (
+                "approve string-seven",
+                "string:7",
+                ApprovalResponse::Approved,
+            ),
+        ] {
+            let all = on_both(|codex| {
+                let response = response.clone();
+                async move {
+                    let session = codex.session().await;
+                    let mut turn = codex.turn(&session, prompt).await;
+                    let mut events: Vec<_> =
+                        until(&mut turn, |event| event.control_request_id().is_some())
+                            .await
+                            .into_iter()
+                            .map(Ok)
+                            .collect();
+                    codex
+                        .adapter
+                        .respond(&session, id, response.clone())
+                        .await
+                        .unwrap();
+                    // Answered once: a second answer is refused.
+                    assert!(
+                        codex
+                            .adapter
+                            .respond(&session, id, ApprovalResponse::Approved)
+                            .await
+                            .is_err()
+                    );
+                    events.extend(collect(&mut turn).await);
+                    let decision = if response == ApprovalResponse::Approved {
+                        "accept"
+                    } else {
+                        "decline"
+                    };
+                    let answers = codex.answers();
+                    assert_eq!(answers.len(), 1, "{prompt}: {answers:?}");
+                    assert_eq!(answers[0]["result"], json!({"decision": decision}));
+                    events
+                }
+            })
+            .await;
+            same(&all);
+            assert!(all[0].iter().any(|event| matches!(
+                event,
+                Ok(ProviderEvent::ApprovalRequested { request_id, operation, scope, details: Some(ApprovalRequestDetails::CommandExecution { .. }) })
+                    if request_id == id && operation == "command execution" && scope == "Write a file."
+            )), "{prompt}: {:?}", all[0]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_approval_names_its_paths_but_not_the_patch() {
+        let all = on_both(|codex| async move {
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "file").await;
+            let mut events: Vec<_> = until(&mut turn, |event| event.control_request_id().is_some())
+                .await
+                .into_iter()
+                .map(Ok)
+                .collect();
+            codex
+                .adapter
+                .respond(&session, "string:file-1", ApprovalResponse::Approved)
+                .await
+                .unwrap();
+            events.extend(collect(&mut turn).await);
+            events
+        })
+        .await;
+        same(&all);
+        let approval = all[0]
+            .iter()
+            .find_map(|event| match event {
+                Ok(ProviderEvent::ApprovalRequested { details, .. }) => details.clone(),
+                _ => None,
+            })
+            .unwrap();
+        let ApprovalRequestDetails::FileChange { changes, .. } = &approval else {
+            panic!("{approval:?}");
+        };
+        assert_eq!(changes[0].path, "/invented/work/notes.md");
+        assert!(!serde_json::to_string(&approval).unwrap().contains("SECRET"));
+    }
+
+    #[tokio::test]
+    async fn a_permission_request_is_granted_exactly_what_it_asked_or_nothing() {
+        for (response, granted) in [
+            (
+                ApprovalResponse::Approved,
+                json!({"permissions": {"network": {"enabled": true}}, "scope": "turn"}),
+            ),
+            (
+                ApprovalResponse::Denied,
+                json!({"permissions": {}, "scope": "turn"}),
+            ),
+        ] {
+            let all = on_both(|codex| {
+                let response = response.clone();
+                let granted = granted.clone();
+                async move {
+                    let session = codex.session().await;
+                    let mut turn = codex.turn(&session, "permissions").await;
+                    let mut events: Vec<_> =
+                        until(&mut turn, |event| event.control_request_id().is_some())
+                            .await
+                            .into_iter()
+                            .map(Ok)
+                            .collect();
+                    codex
+                        .adapter
+                        .respond(&session, "string:permissions-1", response)
+                        .await
+                        .unwrap();
+                    events.extend(collect(&mut turn).await);
+                    assert_eq!(codex.answers()[0]["result"], granted);
+                    events
+                }
+            })
+            .await;
+            same(&all);
+        }
+    }
+
+    #[tokio::test]
+    async fn questions_show_as_codex_asks_them_and_take_answers_by_id() {
+        let all = on_both(|codex| async move {
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "question").await;
+            let mut events: Vec<_> = until(&mut turn, |event| event.control_request_id().is_some())
+                .await
+                .into_iter()
+                .map(Ok)
+                .collect();
+            // Every question's answer, by its id.
+            assert!(
+                codex
+                    .adapter
+                    .respond(
+                        &session,
+                        "string:question-1",
+                        ApprovalResponse::Answers(BTreeMap::from([(
+                            "color".into(),
+                            vec!["Red".into()]
+                        )]))
+                    )
+                    .await
+                    .is_err()
+            );
+            codex
+                .adapter
+                .respond(
+                    &session,
+                    "string:question-1",
+                    ApprovalResponse::Answers(BTreeMap::from([
+                        ("color".into(), vec!["Red".into()]),
+                        ("name".into(), vec!["Ada".into()]),
+                    ])),
+                )
+                .await
+                .unwrap();
+            events.extend(collect(&mut turn).await);
+            assert_eq!(
+                codex.answers()[0]["result"],
+                json!({"answers": {"color": {"answers": ["Red"]}, "name": {"answers": ["Ada"]}}})
+            );
+            events
+        })
+        .await;
+        same(&all);
+        let Some(Ok(ProviderEvent::UserInputRequested {
+            questions,
+            auto_resolution_ms,
+            ..
+        })) = all[0]
+            .iter()
+            .find(|event| matches!(event, Ok(ProviderEvent::UserInputRequested { .. })))
+        else {
+            panic!("{:?}", all[0]);
+        };
+        assert_eq!(*auto_resolution_ms, Some(60000));
+        assert_eq!(questions[0].header, "Color");
+        assert_eq!(
+            questions[0].options.as_ref().unwrap()[1].description,
+            "Cool."
+        );
+        assert!(questions[0].is_other);
+        assert!(questions[1].is_secret);
+    }
+
+    #[tokio::test]
+    async fn a_steer_goes_into_the_running_turn_it_names() {
+        let all = on_both(|codex| async move {
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "hold").await;
+            let mut events: Vec<_> = until(&mut turn, |event| {
+                matches!(event, ProviderEvent::AssistantMessageDelta { .. })
+            })
+            .await
+            .into_iter()
+            .map(Ok)
+            .collect();
+            // A steer naming another turn is refused, and the turn goes on.
+            assert!(
+                codex
+                    .adapter
+                    .steer(&session, "turn-9", "elsewhere")
+                    .await
+                    .is_err()
+            );
+            codex
+                .adapter
+                .steer(&session, "turn-1", "and more")
+                .await
+                .unwrap();
+            events.extend(collect(&mut turn).await);
+            let steers = codex.sent("turn/steer");
+            let ours = steers.last().unwrap();
+            assert_eq!(ours["threadId"], "thread-1");
+            assert_eq!(ours["expectedTurnId"], "turn-1");
+            assert_eq!(ours["input"], json!([{"type": "text", "text": "and more"}]));
+            events
+        })
+        .await;
+        same(&all);
+        assert!(all[0].contains(&Ok(ProviderEvent::AssistantMessageDelta {
+            native_item_id: "msg-steered".into(),
+            content: "steered: and more".into()
+        })));
+        assert_eq!(all[0].last(), Some(&Ok(ProviderEvent::TurnCompleted)));
+    }
+
+    #[tokio::test]
+    async fn an_interrupt_names_the_turn_and_ends_it_interrupted() {
+        let all = on_both(|codex| async move {
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "hold").await;
+            let mut events: Vec<_> = until(&mut turn, |event| {
+                matches!(event, ProviderEvent::AssistantMessageDelta { .. })
+            })
+            .await
+            .into_iter()
+            .map(Ok)
+            .collect();
+            codex.adapter.interrupt(&session, "turn-1").await.unwrap();
+            events.extend(collect(&mut turn).await);
+            let interrupts = codex.sent("turn/interrupt");
+            assert_eq!(
+                interrupts,
+                [json!({"threadId": "thread-1", "turnId": "turn-1"})]
+            );
+            events
+        })
+        .await;
+        same(&all);
+        assert_eq!(all[0].last(), Some(&Ok(ProviderEvent::Interrupted)));
+    }
+
+    #[tokio::test]
+    async fn an_interrupt_rejects_the_turns_waiting_requests() {
+        for engine in ENGINES {
+            let codex = Codex::new(engine).await;
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "hold approval").await;
+            until(&mut turn, |event| event.control_request_id().is_some()).await;
+            codex.adapter.interrupt(&session, "turn-1").await.unwrap();
+            let events = collect(&mut turn).await;
+            assert_eq!(
+                events.last(),
+                Some(&Ok(ProviderEvent::Interrupted)),
+                "{engine:?}"
+            );
+            assert!(
+                codex
+                    .adapter
+                    .respond(
+                        &session,
+                        "string:approval-hold-1",
+                        ApprovalResponse::Approved
+                    )
+                    .await
+                    .is_err()
+            );
+            timeout(Duration::from_secs(5), async {
+                while codex.answers().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let answers = codex.answers();
+            assert_eq!(answers.len(), 1, "{engine:?}: {answers:?}");
+            assert_eq!(answers[0]["id"], "approval-hold-1");
+            assert!(answers[0].get("error").is_some(), "{engine:?}: {answers:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turns_end_rejects_its_waiting_requests() {
+        for engine in ENGINES {
+            let codex = Codex::new(engine).await;
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "early end").await;
+            let events = collect(&mut turn).await;
+            assert_eq!(
+                events.last(),
+                Some(&Ok(ProviderEvent::TurnCompleted)),
+                "{engine:?}"
+            );
+            assert!(
+                codex
+                    .adapter
+                    .respond(
+                        &session,
+                        "string:approval-early-1",
+                        ApprovalResponse::Approved
+                    )
+                    .await
+                    .is_err()
+            );
+            timeout(Duration::from_secs(5), async {
+                while codex.answers().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let answers = codex.answers();
+            assert_eq!(
+                answers[0]["error"]["message"], "Turn completed before a response",
+                "{engine:?}: {answers:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_turn_fails_and_may_have_dispatched() {
+        let all = on_both(|codex| async move {
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "fail").await;
+            collect(&mut turn).await
+        })
+        .await;
+        same(&all);
+        let Some(Err(error)) = all[0].last() else {
+            panic!("{:?}", all[0]);
+        };
+        assert_eq!(
+            error,
+            &ProviderError::Protocol {
+                category: "turn-failed".into()
+            }
+        );
+        assert_eq!(
+            error.dispatch_certainty(),
+            DispatchCertainty::MayHaveDispatched
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unknown_notification_is_passed_on_by_its_method_alone() {
+        let all = on_both(|codex| async move {
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "unknown").await;
+            collect(&mut turn).await
+        })
+        .await;
+        same(&all);
+        assert!(all[0].contains(&Ok(ProviderEvent::Unrecognized {
+            method: "invented/notification".into()
+        })));
+        assert!(all[0].contains(&Ok(ProviderEvent::Unrecognized {
+            method: "error".into()
+        })));
+        assert!(!format!("{:?}", all[0]).contains("MUST-NOT-RETAIN"));
+    }
+
+    /// A Codex newer than eevee was tested on runs, as natively, with nothing more shown: eevee's
+    /// own note of it isn't Codex's.
+    #[tokio::test]
+    async fn a_newer_codex_shows_the_same_turn() {
+        let mut all = Vec::new();
+        for engine in ENGINES {
+            let codex = Codex::with(engine, |folder| {
+                fs::write(folder.join("version"), "codex-cli 0.199.0").unwrap();
+                fs::write(folder.join("user-agent"), "codex-cli/0.199.0").unwrap();
+            })
+            .await;
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "Hello").await;
+            all.push(collect(&mut turn).await);
+        }
+        same(&all);
+    }
+
+    #[tokio::test]
+    async fn a_compaction_keeps_its_codex_identity() {
+        let all = on_both(|codex| async move {
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "compact").await;
+            collect(&mut turn).await
+        })
+        .await;
+        same(&all);
+        let phases: Vec<_> = all[0]
+            .iter()
+            .filter_map(|event| match event {
+                Ok(ProviderEvent::Compaction { observation }) => Some(observation.phase.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            phases,
+            [
+                CompactionPhase::Started,
+                CompactionPhase::Completed {
+                    boundary_id: json!(["turn-1", "compact-1"]).to_string()
+                }
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn sub_agents_and_their_approvals_are_reported_as_theirs() {
+        let all = on_both(|codex| async move {
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "children").await;
+            let mut events: Vec<_> = until(&mut turn, |event| event.control_request_id().is_some())
+                .await
+                .into_iter()
+                .map(Ok)
+                .collect();
+            // As the runtime answers a sub-agent's request: as the sub-agent's thread.
+            assert!(
+                codex
+                    .adapter
+                    .respond(
+                        &session,
+                        "string:child-approval-1",
+                        ApprovalResponse::Approved
+                    )
+                    .await
+                    .is_err()
+            );
+            codex
+                .adapter
+                .respond(
+                    &child(&session),
+                    "string:child-approval-1",
+                    ApprovalResponse::Approved,
+                )
+                .await
+                .unwrap();
+            events.extend(collect(&mut turn).await);
+            events
+        })
+        .await;
+        for (engine, events) in ENGINES.iter().zip(&all) {
+            assert!(
+                events.iter().any(|event| matches!(
+                    event,
+                    Ok(ProviderEvent::NativeChild {
+                        owner,
+                        event: NativeChildEvent::ApprovalRequested { request_id, .. }
+                    }) if owner.native_thread_id == "thread-1-child"
+                        && owner.native_turn_id == "turn-thread-1-child"
+                        && request_id == "string:child-approval-1"
+                )),
+                "{engine:?}: {events:?}"
+            );
+            assert!(
+                events.iter().any(|event| matches!(
+                    event,
+                    Ok(ProviderEvent::NativeItemActivity { native_item_id, native_agent_id: Some(agent), .. })
+                        if native_item_id == "child-cmd" && agent == "thread-1-child"
+                )),
+                "{engine:?}: {events:?}"
+            );
+        }
+        same(&all);
+    }
+
+    #[tokio::test]
+    async fn a_sub_agent_still_running_when_its_turn_ends_is_interrupted() {
+        for engine in ENGINES {
+            let codex = Codex::new(engine).await;
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "children linger").await;
+            until(&mut turn, |event| event.control_request_id().is_some()).await;
+            // As the runtime answers a sub-agent's request: as the sub-agent's thread.
+            assert!(
+                codex
+                    .adapter
+                    .respond(
+                        &session,
+                        "string:child-approval-1",
+                        ApprovalResponse::Approved
+                    )
+                    .await
+                    .is_err()
+            );
+            codex
+                .adapter
+                .respond(
+                    &child(&session),
+                    "string:child-approval-1",
+                    ApprovalResponse::Approved,
+                )
+                .await
+                .unwrap();
+            let events = collect(&mut turn).await;
+            assert_eq!(
+                events.last(),
+                Some(&Ok(ProviderEvent::TurnCompleted)),
+                "{engine:?}"
+            );
+            timeout(Duration::from_secs(10), async {
+                while !codex.sent("turn/interrupt").contains(
+                    &json!({"threadId": "thread-1-child", "turnId": "turn-thread-1-child"}),
+                ) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{engine:?}: the sub-agent wasn't interrupted"));
+        }
+    }
+
+    #[tokio::test]
+    async fn interrupting_the_root_rejects_its_sub_agents_requests_and_interrupts_them() {
+        for engine in ENGINES {
+            let codex = Codex::new(engine).await;
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "children").await;
+            until(&mut turn, |event| event.control_request_id().is_some()).await;
+            codex.adapter.interrupt(&session, "turn-1").await.unwrap();
+            let events = collect(&mut turn).await;
+            assert_eq!(
+                events.last(),
+                Some(&Ok(ProviderEvent::Interrupted)),
+                "{engine:?}"
+            );
+            assert!(
+                codex
+                    .adapter
+                    .respond(
+                        &child(&session),
+                        "string:child-approval-1",
+                        ApprovalResponse::Approved
+                    )
+                    .await
+                    .is_err()
+            );
+            timeout(Duration::from_secs(10), async {
+                while !codex.sent("turn/interrupt").contains(
+                    &json!({"threadId": "thread-1-child", "turnId": "turn-thread-1-child"}),
+                ) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{engine:?}: the sub-agent wasn't interrupted"));
+            let answers = codex.answers();
+            assert!(
+                answers
+                    .iter()
+                    .any(|answer| answer["id"] == "child-approval-1"
+                        && answer.get("error").is_some()),
+                "{engine:?}: {answers:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_earlier_turns_late_end_ends_nothing() {
+        let all = on_both(|codex| async move {
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "stale").await;
+            collect(&mut turn).await
+        })
+        .await;
+        same(&all);
+        assert!(all[0].contains(&Ok(ProviderEvent::AssistantMessageDelta {
+            native_item_id: "msg-1".into(),
+            content: "lo.".into()
+        })));
+        assert_eq!(all[0].last(), Some(&Ok(ProviderEvent::TurnCompleted)));
+    }
+
+    #[tokio::test]
+    async fn two_interrupts_of_one_turn_share_its_end() {
+        for engine in ENGINES {
+            let codex = Codex::new(engine).await;
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "hold").await;
+            until(&mut turn, |event| {
+                matches!(event, ProviderEvent::AssistantMessageDelta { .. })
+            })
+            .await;
+            let (one, two) = tokio::join!(
+                codex.adapter.interrupt(&session, "turn-1"),
+                codex.adapter.interrupt(&session, "turn-1")
+            );
+            assert_eq!((one, two), (Ok(()), Ok(())), "{engine:?}");
+            assert_eq!(
+                collect(&mut turn).await.last(),
+                Some(&Ok(ProviderEvent::Interrupted))
+            );
+            assert_eq!(codex.sent("turn/interrupt").len(), 1, "{engine:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn effort_and_thinking_are_picked_from_the_model_list() {
+        for engine in ENGINES {
+            let codex = Codex::new(engine).await;
+            let session = codex.session().await;
+            let manual = |level: &str| {
+                TurnRequest::new("Hello").with_thinking(
+                    ThinkingDecision::resolve(
+                        ThinkingPreference::Manual {
+                            level: level.into(),
+                        },
+                        "Hello",
+                    )
+                    .unwrap(),
+                )
+            };
+            let mut turn = codex
+                .adapter
+                .start_turn(&session, manual("ultra"))
+                .await
+                .unwrap();
+            assert_eq!(
+                turn.thinking().unwrap().configured_effort.as_deref(),
+                Some("ultra")
+            );
+            collect(&mut turn).await;
+            // Provider default: the model's default, or the effort Codex's config names.
+            let default = TurnRequest::new("Hello");
+            let mut turn = codex
+                .adapter
+                .start_turn(&session, default.clone())
+                .await
+                .unwrap();
+            assert_eq!(
+                turn.thinking().unwrap().configured_effort.as_deref(),
+                Some("medium"),
+                "{engine:?}"
+            );
+            collect(&mut turn).await;
+            fs::write(codex.path("effort"), "xhigh").unwrap();
+            let mut turn = codex.adapter.start_turn(&session, default).await.unwrap();
+            collect(&mut turn).await;
+            let efforts: Vec<_> = codex
+                .sent("turn/start")
+                .iter()
+                .map(|start| start["effort"].clone())
+                .collect();
+            assert_eq!(
+                efforts,
+                [json!("ultra"), json!("medium"), json!("xhigh")],
+                "{engine:?}"
+            );
+            // An effort the model doesn't list is refused before the prompt.
+            let error = codex
+                .adapter
+                .start_turn(&session, manual("max"))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error,
+                ProviderError::NotDispatched {
+                    category: ProviderErrorCategory::UnsupportedThinking
+                },
+                "{engine:?}"
+            );
+            assert_eq!(codex.sent("turn/start").len(), 3);
+            let reads = codex.sent("config/read");
+            assert_eq!(reads.len(), 2, "{engine:?}");
+            assert_eq!(
+                reads[0],
+                json!({"cwd": codex.path("work").display().to_string(), "includeLayers": false})
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_context_budget_is_refused_where_codex_isnt_known_to_take_it() {
+        for engine in ENGINES {
+            let codex = Codex::new(engine).await;
+            let budget = ContextBudget::Tokens { tokens: 200_000 };
+            assert_eq!(
+                codex
+                    .adapter
+                    .start_session(codex.start_request(budget))
+                    .await
+                    .unwrap_err(),
+                ProviderError::NotDispatched {
+                    category: ProviderErrorCategory::UnsupportedContextBudget
+                },
+                "{engine:?}"
+            );
+            let session = codex.session().await;
+            let error = codex
+                .adapter
+                .start_turn(&session, auto("Hello").with_context_budget(budget))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error,
+                ProviderError::NotDispatched {
+                    category: ProviderErrorCategory::UnsupportedContextBudget
+                },
+                "{engine:?}"
+            );
+            assert!(codex.sent("turn/start").is_empty());
+        }
+    }
+
+    /// Review Focus 4: two chats on the one app-server; interrupting one leaves the other's turn
+    /// running, and the other then ends as it would have.
+    #[tokio::test]
+    async fn two_chats_share_the_app_server_and_an_interrupt_touches_one() {
+        for engine in ENGINES {
+            let codex = Codex::new(engine).await;
+            let first = codex.session().await;
+            let second = codex.session().await;
+            let mut one = codex.turn(&first, "hold").await;
+            let mut two = codex.turn(&second, "hold").await;
+            let started = |events: &[ProviderEvent]| match &events[0] {
+                ProviderEvent::TurnStarted { native_turn_id } => native_turn_id.clone(),
+                other => panic!("{other:?}"),
+            };
+            let one_id = started(
+                &until(&mut one, |event| {
+                    matches!(event, ProviderEvent::AssistantMessageDelta { .. })
+                })
+                .await,
+            );
+            let two_id = started(
+                &until(&mut two, |event| {
+                    matches!(event, ProviderEvent::AssistantMessageDelta { .. })
+                })
+                .await,
+            );
+            codex.adapter.interrupt(&first, &one_id).await.unwrap();
+            assert_eq!(
+                collect(&mut one).await.last(),
+                Some(&Ok(ProviderEvent::Interrupted)),
+                "{engine:?}"
+            );
+            codex
+                .adapter
+                .steer(&second, &two_id, "still here")
+                .await
+                .unwrap();
+            let events = collect(&mut two).await;
+            assert!(events.contains(&Ok(ProviderEvent::AssistantMessageDelta {
+                native_item_id: "msg-steered".into(),
+                content: "steered: still here".into()
+            })));
+            assert_eq!(
+                events.last(),
+                Some(&Ok(ProviderEvent::TurnCompleted)),
+                "{engine:?}"
+            );
+            assert_eq!(
+                fs::read_to_string(codex.path("argvs"))
+                    .unwrap()
+                    .lines()
+                    .count(),
+                1,
+                "{engine:?}: one app-server"
+            );
+            assert_eq!(
+                codex.sent("turn/interrupt"),
+                [json!({"threadId": "thread-1", "turnId": one_id})],
+                "{engine:?}"
+            );
+        }
+    }
+
+    /// Review Focus 2: a turn whose app-server exits after it had the message may have been
+    /// dispatched, so the runtime never sends it again; a refusal before the prompt wasn't.
+    #[tokio::test]
+    async fn an_app_server_that_exits_mid_turn_may_have_had_the_turn() {
+        for engine in ENGINES {
+            let codex = Codex::new(engine).await;
+            let session = codex.session().await;
+            let pid = codex.pid();
+            let mut turn = codex.turn(&session, "crash").await;
+            let mut events = Vec::new();
+            while let Some(value) = timeout(Duration::from_secs(10), turn.recv()).await.unwrap() {
+                let end = value.as_ref().map_or(true, ProviderEvent::is_terminal);
+                events.push(value);
+                if end {
+                    break;
+                }
+            }
+            let _ = turn.shutdown().await;
+            let Some(Err(error)) = events.last() else {
+                panic!("{engine:?}: {events:?}");
+            };
+            assert_eq!(
+                error.dispatch_certainty(),
+                DispatchCertainty::MayHaveDispatched,
+                "{engine:?}: {error:?}"
+            );
+            timeout(Duration::from_secs(10), async {
+                while codex.adapter.health().await.unwrap()
+                    != (ProviderHealth::Unavailable {
+                        category: "codex-app-server-exited".into(),
+                    })
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{engine:?}: still healthy"));
+            timeout(Duration::from_secs(10), async {
+                while !gone(pid) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{engine:?}: the app-server still runs"));
+            assert!(
+                codex
+                    .adapter
+                    .start_turn(&session, auto("again"))
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
+    /// A start dropped before Codex named its turn still interrupts the turn once named, and
+    /// never sends it again.
+    #[tokio::test]
+    async fn a_dropped_start_interrupts_its_turn_once_codex_names_it() {
+        for engine in ENGINES {
+            let codex = Codex::new(engine).await;
+            let session = codex.session().await;
+            let start = codex.adapter.start_turn(&session, auto("late hold"));
+            let ready = codex.path("late.ready");
+            let dropped = tokio::select! {
+                _ = start => false,
+                () = wait_for(ready) => true,
+            };
+            assert!(dropped, "{engine:?}");
+            fs::write(codex.path("late.release"), "").unwrap();
+            timeout(Duration::from_secs(10), async {
+                while codex.sent("turn/interrupt").is_empty() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{engine:?}: the turn wasn't interrupted"));
+            assert_eq!(codex.sent("turn/start").len(), 1, "{engine:?}");
+            // The chat's next turn runs.
+            fs::remove_file(codex.path("late.ready")).unwrap();
+            let mut turn = codex.turn(&session, "Hello").await;
+            assert_eq!(
+                collect(&mut turn).await.last(),
+                Some(&Ok(ProviderEvent::TurnCompleted)),
+                "{engine:?}"
+            );
+        }
+    }
+
+    /// Review Focus 1: a chat started on one engine goes on, on the other, in the same thread.
+    #[tokio::test]
+    async fn an_engine_switch_mid_conversation_resumes_the_same_thread() {
+        for (first, second) in [
+            (Engine::Native, Engine::Eevee),
+            (Engine::Eevee, Engine::Native),
+        ] {
+            let codex = Codex::new(first).await;
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "Hello").await;
+            collect(&mut turn).await;
+            codex.adapter.shutdown().await.unwrap();
+            let other = adapter(second, codex.directory.path()).await;
+            let resumed = codex
+                .resume_on(other.as_ref(), &session.native_id)
+                .await
+                .unwrap();
+            assert_eq!(resumed, session, "{first:?} then {second:?}");
+            let mut turn = other.start_turn(&resumed, auto("Again")).await.unwrap();
+            assert_eq!(
+                collect(&mut turn).await.last(),
+                Some(&Ok(ProviderEvent::TurnCompleted))
+            );
+            let starts = codex.sent("turn/start");
+            assert_eq!(starts.len(), 2);
+            assert!(
+                starts
+                    .iter()
+                    .all(|start| start["threadId"] == session.native_id.as_str())
+            );
+            assert_eq!(
+                codex.sent("thread/resume")[0]["threadId"],
+                session.native_id.as_str()
+            );
+            other.shutdown().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_the_app_server() {
+        for engine in ENGINES {
+            let codex = Codex::new(engine).await;
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "hold").await;
+            until(&mut turn, |event| {
+                matches!(event, ProviderEvent::AssistantMessageDelta { .. })
+            })
+            .await;
+            let pid = codex.pid();
+            codex.adapter.shutdown().await.unwrap();
+            timeout(Duration::from_secs(10), async {
+                while !gone(pid) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{engine:?}: the app-server still runs"));
+            assert!(timeout(Duration::from_secs(10), turn.recv()).await.is_ok());
         }
     }
 }

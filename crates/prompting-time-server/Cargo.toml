@@ -8,7 +8,7 @@ axum = { version = "0.8.9", features = ["ws"] }
 # Finds eevee's installed CoreWeave provider, which makes each cloud task's sandbox. Feature `fake`
 # builds eevee's fake provider into the prompting-time-fake-provider test binary, as bins can't
 # use dev-dependencies. Same rev as prompting-time-core's.
-eevee-sandbox = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "e41f7c058000713d603bdc0ed6d3f41ebf774851", features = ["fake"] }
+eevee-sandbox = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "91702934d1bafa0b4d1f2e627124c5bad5a1ee68", features = ["fake"] }
 futures-util = { version = "0.3", features = ["sink"] }
 prompting-time-api = { path = "../prompting-time-api" }
 prompting-time-core = { path = "../prompting-time-core" }

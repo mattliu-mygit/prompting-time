@@ -108,12 +108,148 @@ both engines; these differences are decided, and each is asserted where a test c
   ago (`remove_old_transcripts`), as it removes archived chats' worktrees by age when it opens.
   Chats are archived, never deleted, so there is no deletion to remove them with.
 
+- **Environment.** Claude starts with Prompting Time's own environment, less `CLAUDECODE`, as
+  the native adapter starts it (`provider_command`); until 2026-12-20 the bridge gave it only
+  eevee's minimal one (its PATH, home, user, shell, temporary folder, and locale), so a tool
+  Claude ran lacked variables such as `SSH_AUTH_SOCK`.
+
 A stop kills Claude at once on both engines: eevee's session is stopped (`Session::stop`), and
 the chat's next turn opens it again under its id, resuming it once a message reached Claude.
 
 Errors map to dispatch certainty as before: what eevee refuses before the message, a missing
 Claude, or one too old is `NotDispatched`; everything else, including a failure to resume,
 is `MayHaveDispatched`, so the runtime never sends the turn again or to a fallback.
+
+## Devin on eevee: what differs from the native adapter
+
+Devin's chats switched second (`engine.devin` in config.json; the same bridge, `providers/eevee.rs`,
+with `providers/eevee/acp.rs` reading eevee's ACP events). `adapter_contract.rs`'s
+`devin_engines` runs every Devin contract on both engines against one stand-in
+(`tests/fixtures/devin_stand_in.py`), and `app.rs` the restart (Review Focus 5). What matches:
+
+- **The command line and settings:** `devin acp [--model <name>]` with the user's own Devin
+  config, rules, and MCP servers (`settings: user`), Prompting Time's environment less
+  `ACP_BACKEND` and `DEVIN_MODEL`, `session/new` asking Devin to keep the session, and an empty
+  `mcpServers`. eevee put its own `--model` before `acp`, where Devin ignores it (seen
+  2026-12-20 with Devin 3000.11.234: the session ran Devin's default model), so the bridge
+  passes the model after `acp` as the native adapter does. eevee `4f37823` (2026-12-21) puts it
+  after `acp` too, as `--model=<name>`, but when it loads a session with a model named it first
+  opens another session and then switches the loaded one to that model, where the native
+  adapter leaves a loaded session on its own model; so the bridge still gives the model as the
+  native adapter does and names none to eevee.
+- **One `devin acp` per turn:** each turn's end stops it and the next turn loads the session
+  (`session/load`), so no Devin runs between turns and each turn reads the user's config anew.
+- **Waits:** a turn's start (opening the session and sending the message) waits 60 s, the
+  native `SETUP_TIMEOUT`, failing `devin-setup-timeout`; an interrupt waits 10 s.
+- **Thinking:** only Auto and Provider default, neither changing anything; the turn reports the
+  model and thought level Devin's session names, else the configured model; a context budget is
+  accepted but not sent.
+- **Steering stays refused** (Prompting Time's rule), though eevee's would cancel the turn and
+  send the text as the next.
+- **Errors:** the native categories (`devin-native-session-missing-start-new-conversation`,
+  `devin-stop-max-tokens`, `devin-stop-max-turn-requests`, `devin-stop-refusal`,
+  `devin-prompt-failed`, `devin-result-with-pending-control`, a Devin that exits during the
+  turn as `ProcessExited`), with the same dispatch certainty; Manual thinking, a missing or too
+  old Devin, and a session id Devin never names are refused before Devin starts.
+
+These differences are decided:
+
+- **A new chat's first turn** runs on the `devin acp` that created its session rather than a
+  second one, saving a start; a first turn that doesn't start stops it, so no Devin runs
+  between turns either way. Devin then titles the session from that first message, as it
+  doesn't when the session is loaded first (seen in `devin list`).
+- **Thinking read from the transcript.** eevee keeps a session's configuration to itself, so the
+  bridge reads the model and thought level from the latest `configOptions` result in the
+  session's transcript (`stream.jsonl`, every line both ways): the same values the native
+  adapter reads from `session/load`.
+- **CLI version floor:** a Devin older than eevee runs (3000.11.234) is unavailable, saying so;
+  each turn's open runs `devin --version` (about 0.1 s) for eevee's check.
+- **The mode:** eevee puts the session in `accept-edits` (level `ask`), Devin's default; a
+  session another client left in another mode is switched back, where the native adapter
+  leaves it.
+- **A start stopped while Devin loads the session** (its 60 s passed, the turn cancelled, or the
+  app shutting down) sends no message on either engine, but eevee can't stop a session it is
+  still opening: that `devin acp` runs until Devin answers the load, when the bridge stops it,
+  or until eevee's own 180 s wait for the answer ends; the native adapter kills it at once.
+- **Tool calls** read from eevee's events rather than Devin's lines: a call's input is eevee's
+  detail (its command, path, pattern, query, or URL; natively its command or path); a call
+  Devin rejected (`_meta`'s `cognition.ai/rejected`) or of a kind the native adapter doesn't
+  know counts as maybe having changed something, where natively it changed nothing; its output
+  falls back to Devin's `rawOutput` text; one without a title is "Tool call", not "Devin tool";
+  and an update for a call the turn never announced shows rather than being dropped.
+- **Lines eevee reads alike for every session:** updates aren't checked against the session's
+  id (each `devin acp` runs one session), and a prompt's answer without a stop reason completes
+  the turn rather than failing it.
+- **Transcripts** go in `eevee-transcripts/`, one folder per turn's `devin acp`, removed a week
+  after they last changed, as Claude's.
+
+## Codex on eevee: what differs from the native adapter
+
+Codex's chats switched third (`engine.codex` in config.json; the same bridge, `providers/eevee.rs`,
+with `providers/eevee/codex.rs` reading eevee's events). `adapter_contract.rs`'s `codex_engines`
+runs the Codex contracts on both engines against one stand-in app-server
+(`tests/fixtures/codex_stand_in.py`), most of them comparing every event the runtime gets from
+the two, and `app.rs` the restart (Review Focus 5). Review Focus 1 (`an_engine_switch_mid_conversation_resumes_the_same_thread`),
+2 (`an_app_server_that_exits_mid_turn_may_have_had_the_turn`, `a_dropped_start_interrupts_its_turn_once_codex_names_it`, and the refusals before the prompt), and
+4 (`two_chats_share_the_app_server_and_an_interrupt_touches_one`) are tests there. The tests above
+`codex_engines` stay on the native adapter alone: they pin its own JSON-RPC layer (request ids,
+pending capacities, buffering before `turn/start`'s answer, connection-fatal lines), which
+eevee's `session_codex.rs` pins for eevee's. What matches:
+
+- **One app-server for every chat:** eevee's `CodexServer`, started with the adapter (10 s for
+  `initialize`, as natively), each chat a thread on it at `approvalPolicy: on-request` and
+  `sandbox: workspace-write` (eevee's level `auto`), with the user's own Codex config
+  (`settings: user`), Prompting Time's environment, and the configured model as `-c model=`. A
+  session's group is Codex's `thread.sessionId`, as natively, so a chat keeps its thread and
+  group when the engine changes.
+- **Thinking:** the thread's model as Codex opened it, its efforts and default from `model/list`
+  (listed once, or the turn is refused), Auto's effort when the model lists it, else its
+  default, Provider default's from `config/read` for the thread's folder, else the model's
+  default; every `turn/start` sends its effort. Refusals come before the prompt
+  (`UnsupportedThinking`), and the turn reports the same configuration.
+- **Events:** the bridge reads the line each eevee event came from in the session's transcript
+  and reads it with `codex.rs`'s own functions, so items, compactions, sub-agent activity,
+  questions (headers, option descriptions, `isOther`, `isSecret`, `autoResolutionMs`), and a
+  sub-agent's requests (as `NativeChild`, answered as the sub-agent's thread) show as natively.
+  An unknown notification of the turn passes on by its method alone.
+- **Steering, interrupts, and ends:** `turn/steer` with the turn's id (30 s), `turn/interrupt`
+  confirmed within 30 s, two interrupts sharing one end, the turn's and its sub-agents' waiting
+  requests rejected when it ends, sub-agents still running interrupted, a failed turn
+  `turn-failed`, and the app-server's exit `MayHaveDispatched` with `health` saying
+  `codex-app-server-exited`.
+- **Context budget:** only on Codex 0.153.4, as natively; another budget reopens the thread with
+  it.
+
+These differences are decided:
+
+- **Efforts by eevee's names.** eevee names `minimal`, `low`, `medium`, `high`, `xhigh`, `max`,
+  and `ultra` (eevee `9170293` added Codex's `max` and `ultra`, which Codex 0.162's models list,
+  and `CodexServer::configured_effort` for Provider default); an effort Codex lists outside them,
+  such as `none`, is refused before the prompt, where the native adapter sends any name. As
+  natively, a turn sends only an effort its model lists: Codex 0.162.1 runs a turn whose model
+  doesn't list its effort without an error (seen 2026-12-21).
+- **The sandbox's network.** eevee says the workspace sandbox's network access on the app-server's
+  command line, where the native adapter leaves it to the user's config; the bridge says Codex's
+  default, off (`-c sandbox_workspace_write.network_access=false`), whatever the config says.
+  Matt's config doesn't set it, so his chats see no change.
+- **Who Codex sees.** `initialize` names the client `eevee`, not `prompting_time`, so the user
+  agent `health` reports, and Codex's own records of the client, say eevee.
+- **The app-server's folder** is Prompting Time's Application Support folder (where the
+  transcripts' folder is), not the app's working folder; no thread runs there.
+- **A context budget change** lets the thread's session go and resumes the thread with the new
+  budget; the native adapter first checks the thread is idle and waits for Codex to unload it
+  (`thread/unsubscribe`). Only Codex 0.153.4 takes a budget at all.
+- **A start's failures:** a turn Codex refuses (`turn/start`'s error) fails `codex-turn-start-failed`,
+  not `rpc-<code>-<message>`; both `MayHaveDispatched`. What eevee refuses before `turn/start`
+  is `NotDispatched`.
+- **A line the native adapter couldn't read** (a required field missing from an item or request
+  eevee did read) fails the turn and interrupts it; natively it stops the whole app-server. A
+  steer naming another turn is refused before it reaches Codex.
+- **Sub-agents** come from eevee's events: a thread Codex starts, a `collabAgentToolCall`, and a
+  `subAgentActivity`; the native adapter also asks Codex about a sub-agent it hasn't seen
+  started (`thread/read`, shown as `resolveIdentity`) and checks each one's depth.
+- **Transcripts** go in `eevee-transcripts/`: the app-server's lines in a folder of its own, and
+  each chat session's in another, removed a week after they last changed, as Claude's.
 
 ## Not in scope
 

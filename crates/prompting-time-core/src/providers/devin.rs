@@ -44,13 +44,13 @@ use crate::thinking::{ThinkingConfiguration, ThinkingPreference};
 use crate::tool_operation::{ToolOperation, ToolOperationStatus};
 
 const MAX_SESSION_BINDINGS: usize = 4096;
-const MAX_CONTROLS: usize = 128;
-const MAX_TOOLS: usize = 1024;
-const MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
+pub(super) const MAX_CONTROLS: usize = 128;
+pub(super) const MAX_TOOLS: usize = 1024;
+pub(super) const MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
 /// Devin connects the user's MCP servers before it answers, which can take a while.
-const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
+pub(super) const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
-const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(10);
+pub(super) const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(10);
 const PROMPT_ID: &str = "prompt";
 
 #[derive(Clone)]
@@ -566,7 +566,7 @@ impl ProviderAdapter for DevinAdapter {
 }
 
 /// Devin's session IDs are short slugs, such as `field-partridge`.
-fn valid_session_id(id: &str) -> bool {
+pub(super) fn valid_session_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 256
         && id
@@ -639,7 +639,7 @@ fn unsupported_request(id: &Value) -> Value {
 /// A config option's current value in a `session/load` result, such as `model` or
 /// `thought_level`. Devin splits `--model claude-opus-5-5-high-fast` into the model
 /// `claude-opus-5-5-medium`, the thought level `high`, and the speed `fast`.
-fn config_value(result: &Value, id: &str) -> Option<String> {
+pub(super) fn config_value(result: &Value, id: &str) -> Option<String> {
     result["configOptions"]
         .as_array()?
         .iter()

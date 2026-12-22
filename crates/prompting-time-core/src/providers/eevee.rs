@@ -1,38 +1,77 @@
-//! Claude chats on eevee's `Session` (`engine.claude = "eevee"` in config.json): the provider
-//! trait `claude.rs` implements, with eevee speaking Claude's protocol.
+//! Claude's, Devin's, and Codex's chats on eevee's `Session` (`engine.claude`, `engine.devin`, and
+//! `engine.codex` set to "eevee" in config.json): the provider trait `claude.rs`, `devin.rs`, and
+//! `codex.rs` implement, with eevee speaking each CLI's protocol. One [`EeveeAdapter`] runs one
+//! CLI's chats.
 //!
-//! - A session is an `eevee::session::Session` at level `ask` with `settings: none`, partial
-//!   messages, and Claude's settings reported each turn. `settings: none` starts Claude with the
-//!   native adapter's flags (`--setting-sources=`, `--strict-mcp-config`, and an empty
-//!   `--mcp-config`), so neither engine loads the user's settings files, hooks, plugins, or MCP
-//!   servers. A turn reports the model and effort Claude applied as the native adapter does.
-//!   `start_session` takes the id eevee chose; `resume_session` resumes a Claude session id,
-//!   whichever engine started it.
+//! Both CLIs:
+//! - A session is an `eevee::session::Session` at level `ask`, started with Prompting Time's own
+//!   environment as the native adapters start their CLI (`provider_command`), less the variables
+//!   each removes. `resume_session` resumes a session id, whichever engine started it.
+//! - eevee's errors: a refusal before the message, a missing CLI, or a CLI too old is
+//!   `NotDispatched`; every other error is `MayHaveDispatched`, so the runtime never retries it.
+//! - eevee's blocking `Turn` runs on a blocking thread of its own, which forwards its events
+//!   and takes answers and interrupts through a channel, since a `Turn` can't be shared.
+//! - A stop (the turn's owner dropped or shut down, a cancelled start, an interrupt the CLI
+//!   doesn't honor in time, the adapter's shutdown) stops Claude's or Devin's eevee session,
+//!   which kills the CLI at once, as the native adapters kill their process; the next turn
+//!   opens the session again under its id. A Codex turn's stop interrupts the turn, as
+//!   `codex.rs` does, and its thread stays on the app-server.
+//! - Claude's and Devin's steering stays refused, as with the native adapters (Prompting Time's
+//!   rule for both); Codex's is Codex's own `turn/steer`.
+//!
+//! Claude:
+//! - `settings: none`, partial messages, and Claude's settings reported each turn. `settings:
+//!   none` starts Claude with the native adapter's flags (`--setting-sources=`,
+//!   `--strict-mcp-config`, and an empty `--mcp-config`), so neither engine loads the user's
+//!   settings files, hooks, plugins, or MCP servers. A turn reports the model and effort Claude
+//!   applied as the native adapter does. `start_session` takes the id eevee chose.
 //! - A turn's `TurnRequest` becomes eevee's `TurnOptions` (effort, context budget). eevee
 //!   refuses an effort Claude doesn't apply before the turn's message; on Auto the bridge asks
 //!   again once with the effort Claude reported, so Auto still shows a capped effort.
-//! - eevee's errors: a refusal before the message, a missing CLI, or a CLI too old is
-//!   `NotDispatched`; every other error is `MayHaveDispatched`, so the runtime never retries it.
 //! - A turn's start waits for Claude as long as the native adapter does (its
 //!   `OPERATION_TIMEOUT`, 30 s), Auto's second start included: past it the start fails
 //!   `claude-initialize-timeout` and the session stops, killing Claude. eevee's own wait for
 //!   each answer (180 s) is for the user's MCP servers, which `settings: none` doesn't load.
-//! - eevee's blocking `Turn` runs on a blocking thread of its own, which forwards its events
-//!   and takes answers and interrupts through a channel, since a `Turn` can't be shared.
-//! - A stop (the turn's owner dropped or shut down, a cancelled start, an interrupt Claude
-//!   doesn't honor in time, the adapter's shutdown) stops the eevee session, which kills
-//!   Claude at once, as the native adapter kills its process; the next turn opens the session
-//!   again under its id, resuming it once a message reached Claude.
-//!
-//! - On the cloud instance ([`EeveeClaudeAdapter::in_sandboxes`]) each session runs in a sandbox
+//!   A stopped session's next turn resumes it once a message reached Claude.
+//! - On the cloud instance ([`EeveeAdapter::in_sandboxes`]) each session runs in a sandbox
 //!   of its own that eevee's provider makes ([`Sandboxes`]), never as a process of the instance:
 //!   Claude signs in there from the Forge secret `CLAUDE_CODE_OAUTH_TOKEN`, which the provider
 //!   resolves, and the session's archive is kept here while its sandbox is gone. eevee keeps the
 //!   sandbox across turns and deletes it after `Sandboxes::idle` between turns, saving the
 //!   session; the next turn resumes it in a new sandbox. A stop saves and deletes it too.
 //!
-//! Where this differs from `claude.rs` is written in the chats-on-eevee design
+//! Devin (`acp.rs` reads its events):
+//! - `settings: user`, the user's own Devin config, rules, and MCP servers, and the native
+//!   adapter's command line, `devin acp [--model <name>]`. `start_session` creates the session,
+//!   which Devin keeps (`keep_session`); the first turn runs on that `devin acp`.
+//! - As the native adapter runs one `devin acp` per turn, each turn ends by stopping the
+//!   session, and the next opens it again by loading it (`Session::resume`). A turn's start
+//!   (opening the session
+//!   and sending the message) waits as long as the native adapter's (60 s); past it the start
+//!   fails `devin-setup-timeout`. The model and thought level a turn reports are Devin's
+//!   session's, read from the session's transcript.
+//! - Only Auto and Provider default thinking are taken, neither changing anything, and a
+//!   context budget is accepted but not sent, as natively.
+//!
+//! Codex (`codex.rs` reads its events):
+//! - One `codex app-server` for all of Codex's chats, as `codex.rs` runs one: eevee's
+//!   [`CodexServer`], started with the adapter, each chat's session a thread on it, at level
+//!   `auto` (`approvalPolicy: on-request`, `sandbox: workspace-write`, the native adapter's), with
+//!   the user's own Codex config (`settings: user`) and Prompting Time's environment, and the
+//!   configured model as `-c model=`. eevee says the workspace sandbox's network access on the
+//!   command line; the bridge says Codex's default, off.
+//! - A turn's model and effort are read as `codex.rs` reads them: the thread's model, its
+//!   efforts and default from `model/list`, and Codex's configured effort (`config/read`) for
+//!   Provider default; every turn sends its effort. A context budget is taken only on the Codex
+//!   version `codex.rs` takes it on (0.153.4); changing it reopens the thread with it.
+//! - A turn's start waits as long as `codex.rs`'s `turn/start` (30 s), and an interrupt as long
+//!   as its `turn/interrupt`.
+//!
+//! Where this differs from `claude.rs`, `devin.rs`, and `codex.rs` is written in the chats-on-eevee design
 //! (`docs/superpowers/specs/2026-12-19-chats-on-eevee-design.md`).
+
+mod acp;
+mod codex;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -44,19 +83,22 @@ use async_trait::async_trait;
 use eevee::error::{Error as EeveeError, Kind};
 use eevee::events::{EndReason, Event, StepStatus, ToolCall};
 use eevee::registry::Cli;
-use eevee::session::{Answer, Session, Turn, TurnOptions};
+use eevee::session::{Answer, CodexServer, Session, Turn, TurnOptions};
 use eevee::spec::{
-    Additions, Agent, ClaudeOptions, DEFAULT_SETUP_TIMEOUT, Effort, Level, Login, Placement,
-    Profile, ProviderPlacement, RunSpec, SessionCarry, Settings,
+    Additions, Agent, ClaudeOptions, CodexOptions, DEFAULT_SETUP_TIMEOUT, DevinOptions, Effort,
+    Level, Login, Placement, Profile, ProviderPlacement, RunSpec, SessionCarry, Settings,
 };
 use eevee_sandbox::client::Provider;
 use serde_json::{Value, json};
-use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
+use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use uuid::Uuid;
 
 use super::claude::{ClaudeAdapter, MAX_IDENTITIES, MAX_TEXT_BYTES, OPERATION_TIMEOUT, operations};
+use super::codex::REQUEST_TIMEOUT as CODEX_REQUEST_TIMEOUT;
+use super::codex::context_budget::budget_supported;
+use super::devin::{self as native_devin, DevinAdapter};
 use super::process::{EVENT_CHANNEL_CAPACITY, MAX_LINE_BYTES};
 use super::{
     ApprovalRequestDetails, ApprovalResponse, NativeAgentStatus, NativeChildStatus,
@@ -71,7 +113,8 @@ use crate::thinking::{ThinkingConfiguration, ThinkingPreference};
 use crate::tool_operation::ToolOperation;
 
 const MAX_SESSION_BINDINGS: usize = 4096;
-const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long Claude's interrupt waits for the turn's end, as `claude.rs`'s does.
+const CLAUDE_INTERRUPT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often a turn's thread checks for answers, interrupts, and a stop between eevee's events.
 const POLL: Duration = Duration::from_millis(20);
 /// Where a request's scope is when Claude names no file, as `claude.rs` says it.
@@ -137,20 +180,94 @@ pub fn remove_old_transcripts(transcripts: &Path, older_than: Duration) {
     }
 }
 
-/// Claude's chats on eevee. Cloning shares its sessions.
+/// The CLI an [`EeveeAdapter`] runs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Bridged {
+    Claude,
+    Devin,
+    Codex,
+}
+
+impl Bridged {
+    fn provider(self) -> ProviderId {
+        match self {
+            Bridged::Claude => ProviderId::Claude,
+            Bridged::Devin => ProviderId::Devin,
+            Bridged::Codex => ProviderId::Codex,
+        }
+    }
+
+    /// A protocol error named as the CLI's native adapter names it, such as
+    /// `devin-setup-timeout`.
+    fn error(self, category: &str) -> ProviderError {
+        let cli = match self {
+            Bridged::Claude => "claude",
+            Bridged::Devin => "devin",
+            Bridged::Codex => "codex",
+        };
+        ProviderError::Protocol {
+            category: format!("{cli}-{category}"),
+        }
+    }
+
+    /// How long a turn's start waits for the CLI, as its native adapter's does.
+    fn start_timeout(self) -> Duration {
+        match self {
+            Bridged::Claude => OPERATION_TIMEOUT,
+            Bridged::Devin => native_devin::SETUP_TIMEOUT,
+            Bridged::Codex => CODEX_REQUEST_TIMEOUT,
+        }
+    }
+
+    fn interrupt_timeout(self) -> Duration {
+        match self {
+            Bridged::Claude => CLAUDE_INTERRUPT_TIMEOUT,
+            Bridged::Devin => native_devin::INTERRUPT_TIMEOUT,
+            Bridged::Codex => CODEX_REQUEST_TIMEOUT,
+        }
+    }
+
+    /// The error a start past its wait fails with, as the native adapter names it.
+    fn start_timeout_error(self) -> ProviderError {
+        match self {
+            Bridged::Claude => self.error("initialize-timeout"),
+            Bridged::Devin => self.error("setup-timeout"),
+            Bridged::Codex => request_timeout(),
+        }
+    }
+
+    /// The error an interrupt past its wait fails with, as the native adapter names it.
+    fn interrupt_timeout_error(self) -> ProviderError {
+        match self {
+            Bridged::Codex => request_timeout(),
+            cli => cli.error("interrupt-terminal-timeout"),
+        }
+    }
+}
+
+/// One CLI's chats on eevee: Claude's, Devin's, or Codex's. Cloning shares its sessions.
 #[derive(Clone)]
-pub struct EeveeClaudeAdapter {
+pub struct EeveeAdapter {
     inner: Arc<Inner>,
     start_timeout: Duration,
 }
 
 struct Inner {
+    cli: Bridged,
     binary: PathBuf,
     model: Option<String>,
     /// Where eevee writes each session's transcript.
     transcripts: PathBuf,
     sessions: Mutex<HashMap<String, Arc<Binding>>>,
     stopped: AtomicBool,
+    /// Wakes the turns still starting when the adapter shuts down.
+    stopping: Notify,
+    /// Codex's app-server, which every Codex chat's session is a thread on.
+    server: Option<Arc<CodexServer>>,
+    /// What Codex's `initialize` said it is, which `health` reports as `codex.rs` does.
+    user_agent: String,
+    /// The environment Codex's app-server started with, which each session's spec repeats.
+    codex_env: BTreeMap<String, String>,
     sandboxes: Option<Sandboxes>,
     /// The provider making the sandboxes, started at the first session that needs it and again
     /// once it has exited.
@@ -163,18 +280,32 @@ struct Binding {
     workspace: PathBuf,
     /// eevee's session; None once a stop ended it, until the next turn opens it again.
     session: Mutex<Option<Arc<Session>>>,
-    /// Whether Claude may have the session saved: it was resumed, or a turn's message went to
-    /// it. Opened again, it then resumes the session; else it opens it under its id again.
+    /// Whether the CLI may have the session saved: it was resumed, a turn's message went to it,
+    /// or Devin created it (which keeps it). Opened again, it then resumes the session; else
+    /// it opens it under its id again (Claude's).
     dispatched: AtomicBool,
     /// Set while a turn starts, so a second start on the session is refused.
     starting: AtomicBool,
     active: Mutex<Option<Arc<Active>>>,
+    /// Codex's thread stays on the app-server when a turn stops: a stop interrupts the turn
+    /// rather than stopping the session.
+    keeps_session: bool,
+    /// Codex's session the thread belongs to (`thread.sessionId`), the session's group.
+    group: Option<String>,
+    /// The context budget Codex's thread was opened with.
+    budget: Mutex<Option<u32>>,
+    /// Held while a Codex turn starts on its blocking thread, so a start whose future was
+    /// dropped finishes, its turn interrupted, before the next starts.
+    start_lock: Arc<Mutex<()>>,
 }
 
 impl Binding {
-    /// Stops Claude now, whatever it is doing, and waits until it has: eevee kills it, giving
+    /// Stops the CLI now, whatever it is doing, and waits until it has: eevee kills it, giving
     /// it 2 s to exit. For a blocking thread.
     fn halt_blocking(&self) {
+        if self.keeps_session {
+            return;
+        }
         let session = self.session.lock().unwrap().take();
         if let Some(session) = session {
             let _ = session.stop();
@@ -190,6 +321,9 @@ impl Binding {
     /// [`Binding::halt_blocking`] on a thread of its own, for a drop, which can't wait. The
     /// session is taken at once, so a turn started right after opens a new one.
     fn halt_soon(&self) {
+        if self.keeps_session {
+            return;
+        }
         if let Some(session) = self.session.lock().unwrap().take() {
             std::thread::spawn(move || {
                 let _ = session.stop();
@@ -201,6 +335,7 @@ impl Binding {
 /// A running turn: its thread, and what the adapter's calls send it.
 struct Active {
     binding: Weak<Binding>,
+    /// The turn's id, as the runtime knows it: Codex's turn id, else one the bridge made.
     generation: String,
     commands: std_mpsc::Sender<Command>,
     stop: Arc<AtomicBool>,
@@ -215,7 +350,7 @@ impl Active {
         !self.stop.load(Ordering::Acquire) && self.terminal.borrow().is_none()
     }
 
-    /// Stops the turn, its Claude killed unless the turn has ended, and waits for its thread.
+    /// Stops the turn, its CLI killed unless the turn has ended, and waits for its thread.
     async fn stop(&self) {
         self.stop.store(true, Ordering::Release);
         if self.terminal.borrow().is_none()
@@ -232,8 +367,27 @@ impl Active {
 /// A request waiting for the user's answer, by the id the runtime knows it by.
 struct Pending {
     eevee_id: String,
-    /// A question request's questions: the id the runtime answers by, and Claude's text.
-    questions: Option<Vec<(String, String)>>,
+    /// The Codex sub-agent thread whose turn asked, which the runtime answers it as; None for
+    /// the session's own.
+    owner: Option<String>,
+    asked: Asked,
+}
+
+/// What a waiting request asks.
+enum Asked {
+    /// Claude's approval, answered `allow` or `deny`.
+    Approval,
+    /// Claude's questions: the id the runtime answers each by, and Claude's text.
+    Questions(Vec<(String, String)>),
+    /// Devin's permission request: the ids of its options that allow and reject the call once.
+    Permission {
+        allow: Option<String>,
+        reject: Option<String>,
+    },
+    /// Codex's approval or permission request, answered `accept` or `decline`.
+    CodexApproval,
+    /// Codex's questions, by the ids the runtime answers them by.
+    CodexQuestions(Vec<String>),
 }
 
 enum Command {
@@ -243,6 +397,10 @@ enum Command {
         reply: oneshot::Sender<bool>,
     },
     Interrupt,
+    Steer {
+        text: String,
+        reply: oneshot::Sender<Result<(), ProviderError>>,
+    },
 }
 
 struct TurnOwner(Arc<Active>);
@@ -274,69 +432,231 @@ impl Drop for Inner {
             }
             binding.halt_soon();
         }
+        stop_server_soon(self.server.as_ref());
     }
 }
 
-impl EeveeClaudeAdapter {
-    /// `binary` is the `claude` eevee runs: eevee finds `claude` on PATH, so its folder goes
-    /// first there. `model` is a name `claude --model` takes, None keeping Claude's default.
-    /// `transcripts` is where eevee writes each session's transcript.
-    pub fn new(binary: PathBuf, model: Option<String>, transcripts: PathBuf) -> Self {
+/// Stops Codex's app-server on a thread of its own, for a caller that can't wait.
+fn stop_server_soon(server: Option<&Arc<CodexServer>>) {
+    if let Some(server) = server.cloned() {
+        std::thread::spawn(move || server.stop());
+    }
+}
+
+impl EeveeAdapter {
+    /// Claude's chats. `binary` is the `claude` eevee runs: eevee finds `claude` on PATH, so
+    /// its folder goes first there. `model` is a name `claude --model` takes, None keeping
+    /// Claude's default. `transcripts` is where eevee writes each session's transcript.
+    pub fn claude(binary: PathBuf, model: Option<String>, transcripts: PathBuf) -> Self {
+        Self::new(Bridged::Claude, binary, model, transcripts)
+    }
+
+    /// Devin's chats. `binary` is the `devin` eevee runs, found as Claude's is. `model` is a
+    /// name `devin models` lists, such as `claude-opus-5-5-high-fast`, for new sessions; None
+    /// keeps Devin's default. `transcripts` is where eevee writes each session's transcript.
+    pub fn devin(binary: PathBuf, model: Option<String>, transcripts: PathBuf) -> Self {
+        Self::new(Bridged::Devin, binary, model, transcripts)
+    }
+
+    /// Codex's chats, on one `codex app-server` started now and initialized within
+    /// `initialization_timeout`, as `codex.rs`'s `connect_with_model` starts it. `binary` is the
+    /// `codex` eevee runs, found as Claude's is; `model`, a name Codex's `-c model=` takes for
+    /// every thread, None keeping the user's config's. `transcripts` is where eevee writes the
+    /// app-server's transcript and each session's; the app-server starts in its parent. A Codex older than eevee runs is refused
+    /// with [`EEVEE_CODEX_VERSION_CATEGORY`].
+    pub async fn codex(
+        binary: PathBuf,
+        model: Option<String>,
+        transcripts: PathBuf,
+        initialization_timeout: Duration,
+    ) -> Result<Self, ProviderError> {
+        let mut adapter = Self::new(Bridged::Codex, binary, model, transcripts);
+        let inner = Arc::get_mut(&mut adapter.inner).expect("a new adapter");
+        inner.codex_env = native_env(&inner.binary, &[]);
+        // It starts in the folder that holds the transcripts' (Prompting Time's own), as no
+        // thread runs there.
+        let folder = inner
+            .transcripts
+            .parent()
+            .filter(|folder| folder.is_absolute())
+            .map_or_else(home_folder, Path::to_path_buf);
+        let spec = adapter.codex_spec(folder, None);
+        let started = tokio::task::spawn_blocking(move || CodexServer::start(&spec));
+        let server = match timeout(initialization_timeout, started).await {
+            Err(_) => {
+                return Err(ProviderError::Transport {
+                    category: "codex-initialization-timeout".into(),
+                });
+            }
+            Ok(Err(_)) => return Err(Bridged::Codex.error("server-start-stopped")),
+            Ok(Ok(Err(error))) => {
+                return Err(match error.kind {
+                    Kind::CliMissing => ProviderError::NotInstalled {
+                        binary: "codex".into(),
+                        diagnostic: error.message,
+                    },
+                    Kind::CliVersion => ProviderError::Protocol {
+                        category: EEVEE_CODEX_VERSION_CATEGORY.into(),
+                    },
+                    kind => Bridged::Codex.error(&format!("eevee-{kind}")),
+                });
+            }
+            Ok(Ok(Ok(server))) => server,
+        };
+        let inner = Arc::get_mut(&mut adapter.inner).expect("a new adapter");
+        inner.user_agent = codex::user_agent(&server.transcript().raw)
+            .unwrap_or_else(|| "codex app-server".into());
+        inner.server = Some(server);
+        Ok(adapter)
+    }
+
+    fn new(cli: Bridged, binary: PathBuf, model: Option<String>, transcripts: PathBuf) -> Self {
         Self {
             inner: Arc::new(Inner {
+                cli,
                 binary,
                 model,
                 transcripts,
                 sessions: Mutex::new(HashMap::new()),
                 stopped: AtomicBool::new(false),
+                stopping: Notify::new(),
+                server: None,
+                user_agent: String::new(),
+                codex_env: BTreeMap::new(),
                 sandboxes: None,
                 provider: Mutex::new(None),
             }),
-            start_timeout: OPERATION_TIMEOUT,
+            start_timeout: cli.start_timeout(),
         }
     }
 
     /// Claude's chats each in a sandbox of its own (`sandboxes`), as on the cloud instance,
     /// where no `claude` runs as a process of the instance.
     pub fn in_sandboxes(model: Option<String>, transcripts: PathBuf, sandboxes: Sandboxes) -> Self {
-        let mut adapter = Self::new(PathBuf::from("claude"), model, transcripts);
+        let mut adapter = Self::claude(PathBuf::from("claude"), model, transcripts);
         Arc::get_mut(&mut adapter.inner)
             .expect("the adapter isn't shared yet")
             .sandboxes = Some(sandboxes);
         adapter
     }
 
-    /// How long a turn's start waits for Claude, `OPERATION_TIMEOUT` unless tests shorten it.
+    /// Whether Codex takes a context budget: only on the version `codex.rs` sets one on.
+    fn codex_takes_budget(&self) -> bool {
+        self.inner
+            .server
+            .as_ref()
+            .and_then(|server| server.version())
+            .is_some_and(|version| budget_supported(&format!("codex-cli {version}")))
+    }
+
+    /// Codex's app-server, while it runs. One that exited is stopped, which reaps it, as
+    /// `codex.rs` reaps its own.
+    fn server(&self) -> Result<Arc<CodexServer>, ProviderError> {
+        match &self.inner.server {
+            Some(server) if server.running() => Ok(Arc::clone(server)),
+            server => {
+                stop_server_soon(server.as_ref());
+                Err(ProviderError::Transport {
+                    category: "codex-dispatcher-closed".into(),
+                })
+            }
+        }
+    }
+
+    /// The spec of a Codex thread in `workspace` with the context budget `budget`, which the
+    /// app-server's own spec matches but for its folder.
+    fn codex_spec(&self, workspace: PathBuf, budget: Option<u32>) -> RunSpec {
+        let mut spec = self.spec(workspace);
+        spec.agent = Agent::Codex {
+            model: self.inner.model.clone(),
+            options: CodexOptions {
+                context_budget: budget,
+                // Codex's own default: eevee says the sandbox's network on the command line,
+                // where `codex.rs` says nothing; the later `-c` wins.
+                extra_args_unchecked: vec![
+                    "-c".into(),
+                    "sandbox_workspace_write.network_access=false".into(),
+                ],
+                ..CodexOptions::default()
+            },
+        };
+        spec
+    }
+
+    fn cli(&self) -> Bridged {
+        self.inner.cli
+    }
+
+    /// How long a turn's start waits for the CLI, as its native adapter's does unless tests
+    /// shorten it.
     pub fn with_start_timeout(mut self, limit: Duration) -> Self {
         self.start_timeout = limit;
         self
     }
 
+    /// The spec of a session in `workspace`.
     fn spec(&self, workspace: PathBuf) -> RunSpec {
-        let mut path = self
-            .inner
-            .binary
-            .parent()
-            .filter(|folder| folder.is_absolute())
-            .map(|folder| vec![folder.to_path_buf()])
-            .unwrap_or_default();
-        path.extend(std::env::split_paths(&child_path()));
-        let path = std::env::join_paths(path)
-            .unwrap_or_else(|_| child_path())
-            .to_string_lossy()
-            .into_owned();
-        RunSpec {
-            agent: Agent::Claude {
-                model: self.inner.model.clone(),
-                options: ClaudeOptions {
-                    partial_messages: true,
-                    report_settings: true,
-                    ..ClaudeOptions::default()
+        let (agent, settings, mut env) = match self.cli() {
+            Bridged::Claude => (
+                Agent::Claude {
+                    model: self.inner.model.clone(),
+                    options: ClaudeOptions {
+                        partial_messages: true,
+                        report_settings: true,
+                        ..ClaudeOptions::default()
+                    },
                 },
-            },
+                Settings::None,
+                native_env(&self.inner.binary, &["CLAUDECODE"]),
+            ),
+            // `devin acp --model <name>`: eevee puts the model after `acp` too (as `--model=`),
+            // but on a load it opens a second session to switch the loaded one to it; the native
+            // adapter's command line, and a loaded session keeping its own model as natively,
+            // need the model given as the native adapter gives it.
+            Bridged::Devin => (
+                Agent::Devin {
+                    model: None,
+                    options: DevinOptions {
+                        extra_args_unchecked: self
+                            .inner
+                            .model
+                            .iter()
+                            .flat_map(|model| ["--model".to_owned(), model.clone()])
+                            .collect(),
+                        ..DevinOptions::default()
+                    },
+                },
+                Settings::User,
+                // Devin Desktop's terminals set ACP_BACKEND, which makes the CLI report no login.
+                native_env(&self.inner.binary, &["ACP_BACKEND", "DEVIN_MODEL"]),
+            ),
+            // `codex_spec` sets the agent; the environment is the app-server's.
+            Bridged::Codex => (
+                Agent::Codex {
+                    model: None,
+                    options: CodexOptions::default(),
+                },
+                Settings::User,
+                self.inner.codex_env.clone(),
+            ),
+        };
+        // `on-request` and `workspace-write`, as `codex.rs` opens every thread.
+        let level = if self.cli() == Bridged::Codex {
+            Level::Auto
+        } else {
+            Level::Ask
+        };
+        if self.cli() == Bridged::Claude {
+            env.insert(
+                "CLAUDE_CODE_ENTRYPOINT".to_owned(),
+                "prompting-time".to_owned(),
+            );
+        }
+        RunSpec {
+            agent,
             profile: Profile {
-                level: Level::Ask,
-                settings: Settings::None,
+                level,
+                settings,
                 folders: Vec::new(),
                 network: true,
                 web: true,
@@ -347,19 +667,13 @@ impl EeveeClaudeAdapter {
             placement: Placement::Local,
             login: Login::Stored,
             additions: Additions {
-                env: BTreeMap::from([
-                    ("PATH".to_owned(), path),
-                    (
-                        "CLAUDE_CODE_ENTRYPOINT".to_owned(),
-                        "prompting-time".to_owned(),
-                    ),
-                ]),
+                env,
                 ..Additions::default()
             },
             system_prompt: None,
             answer_schema: None,
             resume: None,
-            // A chat's turn has no deadline, as with the native adapter.
+            // A chat's turn has no deadline, as with the native adapters.
             timeout: Duration::MAX,
             transcript_dir: self.inner.transcripts.clone(),
             allow_full_locally: false,
@@ -375,34 +689,62 @@ impl EeveeClaudeAdapter {
         resume: Option<String>,
         conversation: ConversationId,
         working_directory: PathBuf,
+        budget: Option<u32>,
     ) -> Result<ProviderSession, ProviderError> {
-        if resume
-            .as_deref()
-            .is_some_and(|id| Uuid::parse_str(id).is_err())
-        {
+        let valid = |id: &str| match self.cli() {
+            Bridged::Claude => Uuid::parse_str(id).is_ok(),
+            Bridged::Devin => native_devin::valid_session_id(id),
+            Bridged::Codex => {
+                !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
+            }
+        };
+        if resume.as_deref().is_some_and(|id| !valid(id)) {
             return Err(rejected());
         }
         let workspace = working_directory.canonicalize().map_err(|_| rejected())?;
         if !workspace.is_dir() || self.inner.stopped.load(Ordering::Acquire) {
             return Err(rejected());
         }
+        // Codex's thread opens in the folder as given, as `codex.rs` gives it.
+        let workspace = if self.cli() == Bridged::Codex {
+            working_directory
+        } else {
+            workspace
+        };
         if let Some(id) = &resume
             && let Some(binding) = self.inner.sessions.lock().unwrap().get(id)
         {
             return if binding.conversation == conversation && binding.workspace == workspace {
-                Ok(claude_session(id.clone()))
+                Ok(self.session(id.clone(), binding.group.clone()))
             } else {
                 Err(rejected())
             };
         }
         if self.inner.sessions.lock().unwrap().len() >= MAX_SESSION_BINDINGS {
-            return Err(protocol_error(
-                "session-binding-capacity-create-new-adapter",
-            ));
+            return Err(self
+                .cli()
+                .error("session-binding-capacity-create-new-adapter"));
         }
-        let dispatched = resume.is_some();
-        let session = self.open(workspace.clone(), resume, dispatched).await?;
-        let id = session.id().to_owned();
+        // Claude may have a session saved once it was resumed; Devin keeps every session.
+        let mut group = None;
+        let (id, session, dispatched) = match (self.cli(), resume) {
+            // As with the native adapter, a resumed Devin session is loaded by its turn.
+            (Bridged::Devin, Some(id)) => (id, None, true),
+            (Bridged::Devin, None) => {
+                let session = self.create_devin(workspace.clone()).await?;
+                (session.id().to_owned(), Some(session), true)
+            }
+            (Bridged::Claude, resume) => {
+                let dispatched = resume.is_some();
+                let session = self.open(workspace.clone(), resume, dispatched).await?;
+                (session.id().to_owned(), Some(session), dispatched)
+            }
+            (Bridged::Codex, resume) => {
+                let session = self.open_codex(workspace.clone(), resume, budget).await?;
+                group = Some(codex_group(&session)?);
+                (session.id().to_owned(), Some(session), true)
+            }
+        };
         let mut sessions = self.inner.sessions.lock().unwrap();
         if self.inner.stopped.load(Ordering::Acquire) {
             return Err(rejected());
@@ -422,18 +764,98 @@ impl EeveeClaudeAdapter {
                         native_id: id.clone(),
                         conversation,
                         workspace,
-                        session: Mutex::new(Some(Arc::new(session))),
+                        session: Mutex::new(session.map(Arc::new)),
                         dispatched: AtomicBool::new(dispatched),
                         starting: AtomicBool::new(false),
                         active: Mutex::new(None),
+                        keeps_session: self.cli() == Bridged::Codex,
+                        group: group.clone(),
+                        budget: Mutex::new(budget),
+                        start_lock: Arc::default(),
                     }),
                 );
             }
         }
-        Ok(claude_session(id))
+        Ok(self.session(id, group))
     }
 
-    /// Opens an eevee session in `workspace`: resuming `id` when Claude may have it saved
+    fn session(&self, native_id: String, native_group_id: Option<String>) -> ProviderSession {
+        ProviderSession {
+            provider: self.cli().provider(),
+            native_id,
+            native_group_id,
+        }
+    }
+
+    /// Opens a Codex thread on the app-server in `workspace` with the context budget `budget`:
+    /// resuming `resume`, else a new one. Waits as long as `codex.rs`'s `thread/start` (30 s);
+    /// a session eevee opens after that is let go.
+    async fn open_codex(
+        &self,
+        workspace: PathBuf,
+        resume: Option<String>,
+        budget: Option<u32>,
+    ) -> Result<Session, ProviderError> {
+        let server = self.server()?;
+        let spec = self.codex_spec(workspace, budget);
+        let opened = tokio::task::spawn_blocking(move || match resume {
+            Some(id) => Session::resume_on(&server, &spec, &id),
+            None => Session::start_on(&server, &spec),
+        });
+        timeout(CODEX_REQUEST_TIMEOUT, opened)
+            .await
+            .map_err(|_| request_timeout())?
+            .map_err(|_| Bridged::Codex.error("session-start-stopped"))?
+            .map_err(|error| match error.kind {
+                Kind::Refused => rejected(),
+                kind => Bridged::Codex.error(&format!("eevee-{kind}")),
+            })
+    }
+
+    /// Opens `binding`'s Codex thread again with the context budget `budget`, as `codex.rs`
+    /// reloads a thread for another budget: its session lets the thread go, and a new one
+    /// resumes it.
+    async fn reload_codex(
+        &self,
+        binding: &Arc<Binding>,
+        budget: Option<u32>,
+    ) -> Result<(), ProviderError> {
+        *binding.budget.lock().unwrap() = None;
+        let old = binding.session.lock().unwrap().take();
+        if let Some(old) = old {
+            let _ = tokio::task::spawn_blocking(move || old.stop()).await;
+        }
+        let session = self
+            .open_codex(
+                binding.workspace.clone(),
+                Some(binding.native_id.clone()),
+                budget,
+            )
+            .await?;
+        if session.id() != binding.native_id || Some(codex_group(&session)?) != binding.group {
+            return Err(unsupported_context_budget());
+        }
+        *binding.session.lock().unwrap() = Some(Arc::new(session));
+        *binding.budget.lock().unwrap() = budget;
+        Ok(())
+    }
+
+    /// Creates a Devin session in `workspace`, which Devin keeps, waiting as long as the native
+    /// adapter's `session/new` (60 s). A session eevee opens after that is stopped.
+    async fn create_devin(&self, workspace: PathBuf) -> Result<Session, ProviderError> {
+        let spec = self.spec(workspace);
+        let opened = tokio::task::spawn_blocking(move || Session::start(&spec));
+        timeout(self.start_timeout, opened)
+            .await
+            .map_err(|_| self.cli().error("setup-timeout"))?
+            .map_err(|_| self.cli().error("session-start-stopped"))?
+            .map_err(|error| match error.kind {
+                Kind::CliMissing | Kind::CliVersion | Kind::Refused => start_error(&error),
+                _ => self.cli().error("session-new-rejected"),
+            })
+    }
+
+    /// Opens a Claude session in `workspace`: resuming `id` when Claude may have it saved
     /// (`dispatched`), else a new one, under `id` when given.
     async fn open(
         &self,
@@ -503,8 +925,10 @@ impl EeveeClaudeAdapter {
             idle: sandboxes.idle,
         });
         spec.login = Login::Secret;
-        // The image's PATH applies there.
-        spec.additions.env.remove("PATH");
+        // The instance's own environment stays here; the image's, PATH included, applies there.
+        spec.additions
+            .env
+            .retain(|name, _| name == "CLAUDE_CODE_ENTRYPOINT");
         spec.timeout = SANDBOX_TURN_LIMIT;
         Ok(())
     }
@@ -535,7 +959,7 @@ impl EeveeClaudeAdapter {
         Ok(Arc::clone(provider.insert(Arc::new(started))))
     }
 
-    /// The binding's eevee session, opened again under its id when a stop ended it.
+    /// The binding's Claude session, opened again under its id when a stop ended it.
     async fn session_of(&self, binding: &Binding) -> Result<Arc<Session>, ProviderError> {
         if let Some(session) = binding.session.lock().unwrap().clone() {
             return Ok(session);
@@ -553,8 +977,8 @@ impl EeveeClaudeAdapter {
     }
 
     fn binding(&self, session: &ProviderSession) -> Result<Arc<Binding>, ProviderError> {
-        if session.provider != ProviderId::Claude
-            || session.native_group_id.is_some()
+        if session.provider != self.cli().provider()
+            || (session.native_group_id.is_some() && self.cli() != Bridged::Codex)
             || self.inner.stopped.load(Ordering::Acquire)
         {
             return Err(rejected());
@@ -566,6 +990,42 @@ impl EeveeClaudeAdapter {
             .get(&session.native_id)
             .cloned()
             .ok_or_else(rejected)
+    }
+
+    /// The running Codex turn whose request `request_id` the session `session` answers: the
+    /// session's own turn's, or, as `codex.rs` takes it, a sub-agent's request answered as the
+    /// sub-agent's thread.
+    fn codex_asker(
+        &self,
+        session: &ProviderSession,
+        request_id: &str,
+    ) -> Result<Arc<Active>, ProviderError> {
+        if session.provider != ProviderId::Codex || self.inner.stopped.load(Ordering::Acquire) {
+            return Err(rejected());
+        }
+        let actives = self.bindings().into_iter().filter_map(|binding| {
+            let active = binding.active.lock().unwrap().clone()?;
+            Some((binding.native_id.clone(), active))
+        });
+        for (thread, active) in actives {
+            if !active.running() {
+                continue;
+            }
+            let owner = active
+                .pending
+                .lock()
+                .unwrap()
+                .get(request_id)
+                .map(|pending| pending.owner.clone().unwrap_or_else(|| thread.clone()));
+            if let Some(owner) = owner {
+                return if owner == session.native_id {
+                    Ok(active)
+                } else {
+                    Err(rejected())
+                };
+            }
+        }
+        Err(rejected())
     }
 
     fn active(&self, session: &ProviderSession) -> Result<Arc<Active>, ProviderError> {
@@ -582,93 +1042,8 @@ impl EeveeClaudeAdapter {
         Ok(active)
     }
 
-    fn bindings(&self) -> Vec<Arc<Binding>> {
-        self.inner
-            .sessions
-            .lock()
-            .unwrap()
-            .values()
-            .cloned()
-            .collect()
-    }
-}
-
-/// Clears a binding's `starting` mark however the start ends. A start whose future is dropped
-/// before eevee answered stops the session, so Claude, still starting, gets no message.
-struct Starting {
-    binding: Arc<Binding>,
-    answered: bool,
-}
-
-impl Drop for Starting {
-    fn drop(&mut self) {
-        if !self.answered {
-            self.binding.halt_soon();
-        }
-        self.binding.starting.store(false, Ordering::Release);
-    }
-}
-
-#[async_trait]
-impl ProviderAdapter for EeveeClaudeAdapter {
-    fn id(&self) -> ProviderId {
-        ProviderId::Claude
-    }
-
-    fn capabilities(&self) -> ProviderCapabilities {
-        [
-            ProviderCapability::Streaming,
-            ProviderCapability::DeferredApproval,
-            ProviderCapability::Interruption,
-            ProviderCapability::Resume,
-            ProviderCapability::ChildAgents,
-        ]
-        .into()
-    }
-
-    /// The native adapter's check (version and login), with eevee's own version floor. In
-    /// sandboxes no `claude` runs here: the instance's routing knows whether a login is saved
-    /// (`PromptingTime::set_login_failed`), and a turn says why its sandbox can't start.
-    async fn health(&self) -> Result<ProviderHealth, ProviderError> {
-        if self.inner.sandboxes.is_some() {
-            return Ok(ProviderHealth::Healthy {
-                version: "sandboxed".into(),
-            });
-        }
-        let health = ClaudeAdapter::new(self.inner.binary.clone())
-            .health()
-            .await?;
-        Ok(match health {
-            ProviderHealth::Healthy { version }
-                if !at_least(&version, Cli::Claude.minimum_version()) =>
-            {
-                ProviderHealth::Unavailable {
-                    category: EEVEE_VERSION_CATEGORY.into(),
-                }
-            }
-            health => health,
-        })
-    }
-
-    async fn start_session(&self, request: StartSession) -> Result<ProviderSession, ProviderError> {
-        self.bind(None, request.conversation_id, request.working_directory)
-            .await
-    }
-
-    async fn resume_session(
-        &self,
-        native_id: &str,
-        request: ResumeSession,
-    ) -> Result<ProviderSession, ProviderError> {
-        self.bind(
-            Some(native_id.to_owned()),
-            request.conversation_id,
-            request.working_directory,
-        )
-        .await
-    }
-
-    async fn start_turn(
+    /// [`ProviderAdapter::start_turn`]'s work.
+    async fn start(
         &self,
         session: &ProviderSession,
         request: TurnRequest,
@@ -682,27 +1057,62 @@ impl ProviderAdapter for EeveeClaudeAdapter {
             .preference
             .validate()
             .map_err(|_| unsupported_thinking())?;
-        let auto = match (
-            &request.thinking.preference,
-            &request.thinking.requested_effort,
-        ) {
-            (ThinkingPreference::ProviderDefault, None) => false,
-            (ThinkingPreference::Manual { level }, Some(requested)) if level == requested => false,
-            (ThinkingPreference::Auto, Some(_)) => true,
-            _ => return Err(unsupported_thinking()),
+        let (auto, options) = match self.cli() {
+            Bridged::Claude => {
+                let auto = match (
+                    &request.thinking.preference,
+                    &request.thinking.requested_effort,
+                ) {
+                    (ThinkingPreference::ProviderDefault, None) => false,
+                    (ThinkingPreference::Manual { level }, Some(requested))
+                        if level == requested =>
+                    {
+                        false
+                    }
+                    (ThinkingPreference::Auto, Some(_)) => true,
+                    _ => return Err(unsupported_thinking()),
+                };
+                let options = TurnOptions {
+                    effort: request
+                        .thinking
+                        .requested_effort
+                        .as_deref()
+                        .map(effort)
+                        .transpose()?,
+                    context_budget: request.context_budget.requested_tokens(),
+                };
+                (auto, options)
+            }
+            // Devin's effort is part of its model's name: Auto and Provider default change
+            // nothing, and the context budget isn't sent, as with the native adapter.
+            Bridged::Devin => {
+                if matches!(
+                    request.thinking.preference,
+                    ThinkingPreference::Manual { .. }
+                ) {
+                    return Err(unsupported_thinking());
+                }
+                (false, TurnOptions::default())
+            }
+            // Codex's effort is chosen below, from its model list, and its budget is the
+            // thread's own.
+            Bridged::Codex => (false, TurnOptions::default()),
         };
-        let options = TurnOptions {
-            effort: request
-                .thinking
-                .requested_effort
-                .as_deref()
-                .map(effort)
-                .transpose()?,
-            context_budget: request.context_budget.requested_tokens(),
+        // The line eevee writes the CLI, as the native adapter bounds it.
+        let line = match self.cli() {
+            Bridged::Claude => {
+                json!({"type":"user", "message":{"role":"user", "content":request.prompt},
+                "parent_tool_use_id":null, "session_id":session.native_id})
+            }
+            Bridged::Devin => {
+                json!({"jsonrpc":"2.0","id":0,"method":"session/prompt",
+                "params":{"sessionId":session.native_id,"prompt":[{"type":"text","text":request.prompt}]}})
+            }
+            Bridged::Codex => {
+                json!({"method":"turn/start","id":0,"params":{"threadId":session.native_id,
+                "input":[{"type":"text","text":request.prompt}],"effort":"medium"}})
+            }
         };
-        // The line eevee writes Claude, as the native adapter bounds it.
-        let line = json!({"type":"user", "message":{"role":"user", "content":request.prompt},
-            "parent_tool_use_id":null, "session_id":session.native_id});
         if serde_json::to_vec(&line).map_err(|_| rejected())?.len() > MAX_LINE_BYTES {
             return Err(rejected());
         }
@@ -720,66 +1130,140 @@ impl ProviderAdapter for EeveeClaudeAdapter {
         let mut starting = Starting {
             binding: Arc::clone(&binding),
             answered: true,
+            cancelled: Arc::new(AtomicBool::new(false)),
         };
         let previous = binding.active.lock().unwrap().take();
         if let Some(previous) = previous {
             previous.stop().await;
         }
-        let eevee_session = self.session_of(&binding).await?;
+        // Codex's thread takes the turn's budget, and the turn the model and effort
+        // `codex.rs` picks, before anything is sent.
+        let codex_thinking = if self.cli() == Bridged::Codex {
+            Some(self.codex_prepare(&binding, &request).await?)
+        } else {
+            None
+        };
         let prompt = request.prompt;
-        let sent = Arc::clone(&binding);
+        let started = match self.cli() {
+            Bridged::Claude => {
+                let eevee_session = self.session_of(&binding).await?;
+                let sent = Arc::clone(&binding);
+                tokio::task::spawn_blocking(move || {
+                    claude_start(&eevee_session, &prompt, options, auto, &sent).map(
+                        |(turn, thinking)| Begun {
+                            turn,
+                            thinking,
+                            early: Vec::new(),
+                            codex: None,
+                        },
+                    )
+                })
+            }
+            Bridged::Codex => {
+                let (thinking, effort) = codex_thinking.expect("Codex's thinking");
+                let session = binding
+                    .session
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .ok_or_else(rejected)?;
+                let options = TurnOptions {
+                    effort: Some(effort),
+                    context_budget: *binding.budget.lock().unwrap(),
+                };
+                let lock = Arc::clone(&binding.start_lock);
+                let cancelled = Arc::clone(&starting.cancelled);
+                tokio::task::spawn_blocking(move || {
+                    let _one = lock.lock().unwrap();
+                    codex_start(&session, &prompt, &options, &cancelled).map(|begun| Begun {
+                        thinking: Some(thinking),
+                        ..begun
+                    })
+                })
+            }
+            Bridged::Devin => {
+                let existing = binding.session.lock().unwrap().clone();
+                let spec = self.spec(binding.workspace.clone());
+                let opening = Arc::clone(&binding);
+                let cancelled = Arc::clone(&starting.cancelled);
+                let model = self.inner.model.clone();
+                tokio::task::spawn_blocking(move || {
+                    let session = match existing {
+                        Some(session) => session,
+                        None => devin_open(&spec, &opening, &cancelled)?,
+                    };
+                    // The message goes out with the turn's start; a refusal sends none.
+                    let turn = session
+                        .turn_with(&prompt, &options)
+                        .map_err(|_| rejected())?;
+                    Ok(Begun {
+                        turn,
+                        thinking: acp::thinking(&session.transcript().raw, model),
+                        early: Vec::new(),
+                        codex: None,
+                    })
+                })
+            }
+        };
         // From here a dropped future stops the session (`Starting`), which ends the start
-        // before Claude has the message, or kills Claude once it has.
+        // before the CLI has the message, or kills the CLI once it has.
         starting.answered = false;
-        let started = tokio::task::spawn_blocking(move || {
-            let turn = match eevee_session.turn_with(&prompt, &options) {
-                // Auto shows the effort Claude applies, capped or not: ask once more with it.
-                Err(error) if error.kind == Kind::Refused && auto => {
-                    let applied = eevee_session
-                        .claude_settings()
-                        .map(|applied| applied.effort);
-                    let requested = options.effort.map(effort_name);
-                    match applied {
-                        Some(applied) if applied.as_deref() != requested => {
-                            let retry = TurnOptions {
-                                effort: applied.as_deref().map(effort).transpose()?,
-                                ..options
-                            };
-                            eevee_session
-                                .turn_with(&prompt, &retry)
-                                .map_err(|error| turn_error(&error, retry))
-                        }
-                        _ => Err(turn_error(&error, options)),
-                    }
-                }
-                result => result.map_err(|error| turn_error(&error, options)),
-            }?;
-            // Claude has the message: from now on the session is opened again by resuming it.
-            sent.dispatched.store(true, Ordering::Release);
-            Ok::<_, ProviderError>((turn, thinking(&eevee_session)))
-        });
-        // Returning unanswered stops the session (`Starting`), killing the Claude that is late.
-        let started = timeout(self.start_timeout, started)
-            .await
-            .map_err(|_| protocol_error("initialize-timeout"))?;
+        // Returning unanswered stops the session (`Starting`), killing the CLI that is late, as
+        // does the adapter's shutdown, which a Devin session still opening doesn't see.
+        let shutdown = self.inner.stopping.notified();
+        tokio::pin!(shutdown);
+        shutdown.as_mut().enable();
+        if self.inner.stopped.load(Ordering::Acquire) {
+            return Err(ProviderError::StreamClosed);
+        }
+        let started = tokio::select! {
+            started = timeout(self.start_timeout, started) => started
+                .map_err(|_| self.cli().start_timeout_error())?,
+            () = &mut shutdown => return Err(ProviderError::StreamClosed),
+        };
         starting.answered = true;
-        let (turn, thinking) = started.map_err(|_| protocol_error("start-worker-stopped"))??;
-        let generation = Uuid::now_v7().to_string();
+        let Begun {
+            turn,
+            thinking,
+            early,
+            codex,
+        } = started.map_err(|_| self.cli().error("start-worker-stopped"))??;
+        // Codex's turn is known by Codex's id, as `codex.rs` names it.
+        let generation = match &codex {
+            Some((turn_id, _)) => turn_id.clone(),
+            None => Uuid::now_v7().to_string(),
+        };
         let (events, receiver) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
         let (commands, inbox) = std_mpsc::channel();
         let (terminal_sender, terminal) = watch::channel(None);
         let stop = Arc::new(AtomicBool::new(false));
         let pending = Arc::new(Mutex::new(HashMap::new()));
+        let mapper = match self.cli() {
+            Bridged::Claude => {
+                Mapping::Claude(Mapper::new(generation.clone(), session.native_id.clone()))
+            }
+            Bridged::Devin => Mapping::Devin(acp::DevinMapper::new(generation.clone())),
+            Bridged::Codex => {
+                let (turn_id, tail) = codex.expect("Codex's turn");
+                Mapping::Codex(codex::CodexMapper::new(
+                    session.native_id.clone(),
+                    turn_id,
+                    tail,
+                ))
+            }
+        };
         let pump = Pump {
+            early: early.into(),
             turn,
             inbox,
             events,
             terminal: terminal_sender,
             stop: Arc::clone(&stop),
             pending: Arc::clone(&pending),
-            mapper: Mapper::new(generation.clone(), session.native_id.clone()),
+            mapper,
             binding: Arc::downgrade(&binding),
             failed: false,
+            ended_with: None,
         };
         let active = Arc::new(Active {
             binding: Arc::downgrade(&binding),
@@ -802,9 +1286,241 @@ impl ProviderAdapter for EeveeClaudeAdapter {
         })
     }
 
-    /// Steering stays refused, as with the native adapter (Prompting Time's rule for Claude).
-    async fn steer(&self, _: &ProviderSession, _: &str, _: &str) -> Result<(), ProviderError> {
-        Err(rejected())
+    /// Before a Codex turn: its thread reopened with the turn's context budget when that is
+    /// another (as `codex.rs` reloads it, on the version it sets one on), then the turn's model
+    /// and effort, picked within `codex.rs`'s 30 s. All refused before anything is sent.
+    async fn codex_prepare(
+        &self,
+        binding: &Arc<Binding>,
+        request: &TurnRequest,
+    ) -> Result<(ThinkingConfiguration, Effort), ProviderError> {
+        let budget = request.context_budget.requested_tokens();
+        if budget != *binding.budget.lock().unwrap() {
+            if !self.codex_takes_budget() {
+                return Err(unsupported_context_budget());
+            }
+            timeout(CODEX_REQUEST_TIMEOUT, self.reload_codex(binding, budget))
+                .await
+                .map_err(|_| unsupported_context_budget())?
+                .map_err(|_| unsupported_context_budget())?;
+        }
+        let server = self
+            .server()
+            .map_err(|error| ProviderError::NotDispatched {
+                category: error.category(),
+            })?;
+        let session = binding
+            .session
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(rejected)?;
+        let opened = codex::opened(&session.transcript().raw, &binding.native_id);
+        let folder = binding.workspace.clone();
+        let decision = request.thinking.clone();
+        let picked = tokio::task::spawn_blocking(move || {
+            codex::thinking(&server, &opened, &folder, &decision)
+        });
+        timeout(CODEX_REQUEST_TIMEOUT, picked)
+            .await
+            .map_err(|_| ProviderError::NotDispatched {
+                category: ProviderErrorCategory::TimedOut,
+            })?
+            .map_err(|_| ProviderError::NotDispatched {
+                category: ProviderErrorCategory::Protocol,
+            })?
+    }
+
+    fn bindings(&self) -> Vec<Arc<Binding>> {
+        self.inner
+            .sessions
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect()
+    }
+}
+
+/// Clears a binding's `starting` mark however the start ends. A start whose future is dropped
+/// before eevee answered stops the session, so the CLI, still starting, gets no message; a
+/// Devin session the start is still opening is stopped as it opens (`cancelled`).
+struct Starting {
+    binding: Arc<Binding>,
+    answered: bool,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        if !self.answered {
+            // Set before the session is taken, which the opening start checks under the same
+            // lock, so a session opened late is stopped either way.
+            self.cancelled.store(true, Ordering::Release);
+            self.binding.halt_soon();
+        }
+        self.binding.starting.store(false, Ordering::Release);
+    }
+}
+
+#[async_trait]
+impl ProviderAdapter for EeveeAdapter {
+    fn id(&self) -> ProviderId {
+        self.cli().provider()
+    }
+
+    /// The native adapter's: Devin's has no child agents, and only Codex steers.
+    fn capabilities(&self) -> ProviderCapabilities {
+        let mut capabilities = vec![
+            ProviderCapability::Streaming,
+            ProviderCapability::DeferredApproval,
+            ProviderCapability::Interruption,
+            ProviderCapability::Resume,
+        ];
+        if self.cli() != Bridged::Devin {
+            capabilities.push(ProviderCapability::ChildAgents);
+        }
+        if self.cli() == Bridged::Codex {
+            capabilities.push(ProviderCapability::Steering);
+        }
+        capabilities.into_iter().collect()
+    }
+
+    /// The native adapter's check (version and login), with eevee's own version floor; Codex's
+    /// is whether its app-server runs, as `codex.rs` says it.
+    async fn health(&self) -> Result<ProviderHealth, ProviderError> {
+        if self.inner.sandboxes.is_some() {
+            return Ok(ProviderHealth::Healthy {
+                version: "sandboxed".into(),
+            });
+        }
+        let binary = self.inner.binary.clone();
+        let (health, minimum, category) = match self.cli() {
+            Bridged::Codex => {
+                return Ok(match self.server() {
+                    Ok(_) => ProviderHealth::Healthy {
+                        version: self.inner.user_agent.clone(),
+                    },
+                    Err(_) => ProviderHealth::Unavailable {
+                        category: "codex-app-server-exited".into(),
+                    },
+                });
+            }
+            Bridged::Claude => (
+                ClaudeAdapter::new(binary).health().await?,
+                Cli::Claude.minimum_version(),
+                EEVEE_VERSION_CATEGORY,
+            ),
+            Bridged::Devin => (
+                DevinAdapter::new(binary, None).health().await?,
+                Cli::Devin.minimum_version(),
+                EEVEE_DEVIN_VERSION_CATEGORY,
+            ),
+        };
+        Ok(match health {
+            ProviderHealth::Healthy { version } if !at_least(&version, minimum) => {
+                ProviderHealth::Unavailable {
+                    category: category.into(),
+                }
+            }
+            health => health,
+        })
+    }
+
+    async fn start_session(&self, request: StartSession) -> Result<ProviderSession, ProviderError> {
+        let budget = request.context_budget.requested_tokens();
+        // A new Codex thread opens with its budget, on the version `codex.rs` sets one on.
+        if self.cli() == Bridged::Codex
+            && (request.context_budget.validate().is_err()
+                || budget.is_some() && !self.codex_takes_budget())
+        {
+            return Err(unsupported_context_budget());
+        }
+        let budget = if self.cli() == Bridged::Codex {
+            budget
+        } else {
+            None
+        };
+        self.bind(
+            None,
+            request.conversation_id,
+            request.working_directory,
+            budget,
+        )
+        .await
+    }
+
+    async fn resume_session(
+        &self,
+        native_id: &str,
+        request: ResumeSession,
+    ) -> Result<ProviderSession, ProviderError> {
+        self.bind(
+            Some(native_id.to_owned()),
+            request.conversation_id,
+            request.working_directory,
+            None,
+        )
+        .await
+    }
+
+    /// A Devin turn that doesn't start leaves no `devin acp` running between turns, as with the
+    /// native adapter: the session opened for it, or created for the chat's first turn, stops.
+    async fn start_turn(
+        &self,
+        session: &ProviderSession,
+        request: TurnRequest,
+    ) -> Result<ProviderTurn, ProviderError> {
+        let started = self.start(session, request).await;
+        if started.is_err()
+            && self.cli() == Bridged::Devin
+            && let Ok(binding) = self.binding(session)
+        {
+            let idle = !binding.starting.load(Ordering::Acquire)
+                && !binding
+                    .active
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|active| active.running());
+            if idle {
+                binding.halt().await;
+            }
+        }
+        started
+    }
+
+    /// Codex's steer is its own `turn/steer` into the running turn, waiting as long as
+    /// `codex.rs`'s request (30 s). Steering stays refused for Claude and Devin, as with the
+    /// native adapters (Prompting Time's rule for both; eevee would cancel a Devin turn and send
+    /// the text as the next).
+    async fn steer(
+        &self,
+        session: &ProviderSession,
+        active_turn: &str,
+        text: &str,
+    ) -> Result<(), ProviderError> {
+        if self.cli() != Bridged::Codex {
+            return Err(rejected());
+        }
+        let active = self.active(session)?;
+        if active.generation != active_turn || active.interrupt_sent.load(Ordering::Acquire) {
+            return Err(rejected());
+        }
+        let (reply, replied) = oneshot::channel();
+        active
+            .commands
+            .send(Command::Steer {
+                text: text.to_owned(),
+                reply,
+            })
+            .map_err(|_| rejected())?;
+        match timeout(CODEX_REQUEST_TIMEOUT, replied).await {
+            Ok(Ok(result)) => result,
+            // The turn ended before its thread read the steer, which never went out.
+            Ok(Err(_)) => Err(rejected()),
+            Err(_) => Err(request_timeout()),
+        }
     }
 
     async fn respond(
@@ -813,7 +1529,10 @@ impl ProviderAdapter for EeveeClaudeAdapter {
         request_id: &str,
         response: ApprovalResponse,
     ) -> Result<(), ProviderError> {
-        let active = self.active(session)?;
+        let active = match self.cli() {
+            Bridged::Codex => self.codex_asker(session, request_id)?,
+            _ => self.active(session)?,
+        };
         let (eevee_id, answer) = {
             let mut pending = active.pending.lock().unwrap();
             let waiting = pending.get(request_id).ok_or_else(rejected)?;
@@ -846,26 +1565,41 @@ impl ProviderAdapter for EeveeClaudeAdapter {
         active_turn: &str,
     ) -> Result<(), ProviderError> {
         let active = self.active(session)?;
-        if active.generation != active_turn || active.interrupt_sent.swap(true, Ordering::AcqRel) {
+        if active.generation != active_turn {
             return Err(rejected());
         }
-        active
-            .commands
-            .send(Command::Interrupt)
-            .map_err(|_| rejected())?;
+        // A second interrupt of a Codex turn waits for the first's end, as `codex.rs` shares
+        // one confirmation between its callers.
+        if active.interrupt_sent.swap(true, Ordering::AcqRel) {
+            if self.cli() != Bridged::Codex {
+                return Err(rejected());
+            }
+        } else {
+            active
+                .commands
+                .send(Command::Interrupt)
+                .map_err(|_| rejected())?;
+        }
         let mut terminal = active.terminal.clone();
-        let result = timeout(INTERRUPT_TIMEOUT, async {
+        let cli = self.cli();
+        let result = timeout(cli.interrupt_timeout(), async {
             loop {
                 if let Some(result) = terminal.borrow_and_update().clone() {
                     return result;
                 }
                 if terminal.changed().await.is_err() {
-                    return Err(protocol_error("interrupt-owner-stopped"));
+                    return Err(cli.error("interrupt-owner-stopped"));
                 }
             }
         })
         .await
-        .unwrap_or_else(|_| Err(protocol_error("interrupt-terminal-timeout")));
+        .unwrap_or_else(|_| {
+            // As `codex.rs` stops its app-server when an interrupt isn't confirmed in time.
+            if cli == Bridged::Codex {
+                stop_server_soon(self.inner.server.as_ref());
+            }
+            Err(cli.interrupt_timeout_error())
+        });
         active.stop().await;
         result
     }
@@ -873,11 +1607,16 @@ impl ProviderAdapter for EeveeClaudeAdapter {
     /// Stops every session, a turn still starting included, and waits for each turn's thread.
     async fn shutdown(&self) -> Result<(), ProviderError> {
         self.inner.stopped.store(true, Ordering::Release);
+        self.inner.stopping.notify_waiters();
         let bindings = self.bindings();
         for binding in &bindings {
             if let Some(active) = binding.active.lock().unwrap().as_ref() {
                 active.stop.store(true, Ordering::Release);
             }
+        }
+        // Codex's app-server stops, ending every turn on it, as `codex.rs` stops its own.
+        if let Some(server) = self.inner.server.clone() {
+            let _ = tokio::task::spawn_blocking(move || server.stop()).await;
         }
         for binding in bindings {
             binding.halt().await;
@@ -891,18 +1630,196 @@ impl ProviderAdapter for EeveeClaudeAdapter {
 
     fn force_shutdown(&self) {
         self.inner.stopped.store(true, Ordering::Release);
+        self.inner.stopping.notify_waiters();
         for binding in self.bindings() {
             if let Some(active) = binding.active.lock().unwrap().as_ref() {
                 active.stop.store(true, Ordering::Release);
             }
             binding.halt_soon();
         }
+        stop_server_soon(self.inner.server.as_ref());
     }
+}
+
+/// Starts a Claude turn of `prompt` with `options`: on Auto (`auto`), once more with the
+/// effort Claude applies when eevee refused the one asked for. Marks `binding` dispatched once
+/// Claude has the message. For a blocking thread.
+fn claude_start(
+    session: &Session,
+    prompt: &str,
+    options: TurnOptions,
+    auto: bool,
+    binding: &Binding,
+) -> Result<(Turn, Option<ThinkingConfiguration>), ProviderError> {
+    let turn = match session.turn_with(prompt, &options) {
+        // Auto shows the effort Claude applies, capped or not: ask once more with it.
+        Err(error) if error.kind == Kind::Refused && auto => {
+            let applied = session.claude_settings().map(|applied| applied.effort);
+            let requested = options.effort.map(effort_name);
+            match applied {
+                Some(applied) if applied.as_deref() != requested => {
+                    let retry = TurnOptions {
+                        effort: applied.as_deref().map(effort).transpose()?,
+                        ..options
+                    };
+                    session
+                        .turn_with(prompt, &retry)
+                        .map_err(|error| turn_error(&error, retry))
+                }
+                _ => Err(turn_error(&error, options)),
+            }
+        }
+        result => result.map_err(|error| turn_error(&error, options)),
+    }?;
+    // Claude has the message: from now on the session is opened again by resuming it.
+    binding.dispatched.store(true, Ordering::Release);
+    Ok((turn, thinking(session)))
+}
+
+/// Opens `binding`'s Devin session again by loading it, as the native adapter loads it for
+/// each turn, and keeps it as the binding's unless the start was `cancelled` meanwhile, when
+/// it is stopped. For a blocking thread.
+fn devin_open(
+    spec: &RunSpec,
+    binding: &Binding,
+    cancelled: &AtomicBool,
+) -> Result<Arc<Session>, ProviderError> {
+    let session = Arc::new(
+        Session::resume(spec, &binding.native_id).map_err(|error| acp::open_error(&error))?,
+    );
+    let mut slot = binding.session.lock().unwrap();
+    if cancelled.load(Ordering::Acquire) {
+        drop(slot);
+        let _ = session.stop();
+        return Err(ProviderError::StreamClosed);
+    }
+    *slot = Some(Arc::clone(&session));
+    Ok(session)
 }
 
 /// What `health` reports for a Claude older than eevee runs
 /// (`eevee::registry::Cli::minimum_version`).
 pub const EEVEE_VERSION_CATEGORY: &str = "claude-older-than-eevee-runs";
+
+/// What `health` reports for a Devin older than eevee runs.
+pub const EEVEE_DEVIN_VERSION_CATEGORY: &str = "devin-older-than-eevee-runs";
+
+/// What [`EeveeAdapter::codex`] fails with for a Codex older than eevee runs.
+pub const EEVEE_CODEX_VERSION_CATEGORY: &str = "codex-older-than-eevee-runs";
+
+/// A turn eevee started: its events so far, and for Codex, Codex's id for it and the
+/// transcript's lines from its start.
+struct Begun {
+    turn: Turn,
+    thinking: Option<ThinkingConfiguration>,
+    early: Vec<Event>,
+    codex: Option<(String, codex::Tail)>,
+}
+
+/// Starts a Codex turn of `prompt` with `options` on `session`, unless the start was
+/// `cancelled` meanwhile, and waits for Codex to name it, as `codex.rs`'s `turn/start` does:
+/// the turn, its events so far, and Codex's id with the transcript from the turn's start; the
+/// caller adds the turn's thinking.
+/// eevee refuses only before `turn/start` goes out, so its errors are `NotDispatched`; a turn
+/// Codex refused fails as `codex.rs`'s request would. A turn started for a start that was
+/// cancelled meanwhile is dropped, which interrupts it. For a blocking thread.
+fn codex_start(
+    session: &Session,
+    prompt: &str,
+    options: &TurnOptions,
+    cancelled: &AtomicBool,
+) -> Result<Begun, ProviderError> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err(ProviderError::StreamClosed);
+    }
+    let raw = session.transcript().raw.clone();
+    let tail = codex::Tail::at_end(raw.clone());
+    let turn =
+        session
+            .turn_with(prompt, options)
+            .map_err(|error| ProviderError::NotDispatched {
+                category: match error.kind {
+                    Kind::Refused => ProviderErrorCategory::Rejected,
+                    _ => ProviderErrorCategory::Transport,
+                },
+            })?;
+    if cancelled.load(Ordering::Acquire) {
+        return Err(ProviderError::StreamClosed);
+    }
+    let mut early = Vec::new();
+    let mut started = false;
+    let mut ended = false;
+    while let Ok(event) = turn.events().try_recv() {
+        match &event {
+            Event::TurnStarted { .. } => started = true,
+            Event::TurnEnded { .. } => ended = true,
+            _ => {}
+        }
+        early.push(event);
+    }
+    // Codex answered `turn/start` with an error: no turn ran.
+    if !started && ended {
+        return Err(Bridged::Codex.error("turn-start-failed"));
+    }
+    // Codex's own id, from `turn/start`'s result, which eevee has read: eevee's events number
+    // the session's turns instead.
+    let named = codex::started_turn(&raw).ok_or_else(|| ProviderError::Protocol {
+        category: "turn-start-id".into(),
+    })?;
+    Ok(Begun {
+        turn,
+        thinking: None,
+        early,
+        codex: Some((named, tail)),
+    })
+}
+
+/// The Codex session a thread belongs to, which `codex.rs` names as the session's group.
+fn codex_group(session: &Session) -> Result<String, ProviderError> {
+    codex::opened(&session.transcript().raw, session.id())
+        .group
+        .ok_or_else(|| ProviderError::Protocol {
+            category: "thread-session-id".into(),
+        })
+}
+
+/// Where Codex's app-server starts: the user's home.
+fn home_folder() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+/// A request to Codex that wasn't answered in time, as `codex.rs` names it.
+fn request_timeout() -> ProviderError {
+    ProviderError::Transport {
+        category: "request-timeout".into(),
+    }
+}
+
+/// The environment a native adapter starts its CLI with (`provider_command`): Prompting Time's
+/// own without `removed` and the variables withheld from providers, its PATH the child PATH with
+/// `binary`'s folder first, since eevee finds the CLI on PATH. eevee sets `HOME` to the user's,
+/// which this keeps.
+fn native_env(binary: &Path, removed: &[&str]) -> BTreeMap<String, String> {
+    let mut env = eevee::env::process_env();
+    for name in removed.iter().copied().chain(withheld()) {
+        env.remove(name);
+    }
+    let mut path = binary
+        .parent()
+        .filter(|folder| folder.is_absolute())
+        .map(|folder| vec![folder.to_path_buf()])
+        .unwrap_or_default();
+    path.extend(std::env::split_paths(&child_path()));
+    let path = std::env::join_paths(path)
+        .unwrap_or_else(|_| child_path())
+        .to_string_lossy()
+        .into_owned();
+    env.insert("PATH".to_owned(), path);
+    env
+}
 
 /// Whether the dotted version `version` is at least `minimum`, part by part.
 fn at_least(version: &str, minimum: &str) -> bool {
@@ -912,14 +1829,6 @@ fn at_least(version: &str, minimum: &str) -> bool {
     match (parts(version), parts(minimum)) {
         (Some(version), Some(minimum)) => version >= minimum,
         _ => false,
-    }
-}
-
-fn claude_session(native_id: String) -> ProviderSession {
-    ProviderSession {
-        provider: ProviderId::Claude,
-        native_id,
-        native_group_id: None,
     }
 }
 
@@ -943,6 +1852,7 @@ fn effort_name(effort: Effort) -> &'static str {
         Effort::High => "high",
         Effort::XHigh => "xhigh",
         Effort::Max => "max",
+        Effort::Ultra => "ultra",
     }
 }
 
@@ -1010,12 +1920,45 @@ fn turn_error(error: &EeveeError, options: TurnOptions) -> ProviderError {
 
 /// The answer eevee takes for the runtime's `response` to `waiting`.
 fn answer(waiting: &Pending, response: ApprovalResponse) -> Result<Answer, ProviderError> {
-    let Some(questions) = &waiting.questions else {
-        return match response {
-            ApprovalResponse::Approved => Ok(Answer::Option("allow".into())),
-            ApprovalResponse::Denied => Ok(Answer::Option("deny".into())),
-            _ => Err(rejected()),
-        };
+    let questions = match &waiting.asked {
+        Asked::Approval => {
+            return match response {
+                ApprovalResponse::Approved => Ok(Answer::Option("allow".into())),
+                ApprovalResponse::Denied => Ok(Answer::Option("deny".into())),
+                _ => Err(rejected()),
+            };
+        }
+        // The option that allows or rejects the call once, as `devin.rs` answers.
+        Asked::Permission { allow, reject } => {
+            return match response {
+                ApprovalResponse::Approved => allow.clone(),
+                ApprovalResponse::Denied => reject.clone(),
+                _ => None,
+            }
+            .map(Answer::Option)
+            .ok_or_else(rejected);
+        }
+        // Codex's request takes `accept` or `decline`, as `codex.rs` answers it.
+        Asked::CodexApproval => {
+            return match response {
+                ApprovalResponse::Approved => Ok(Answer::Option("accept".into())),
+                ApprovalResponse::Denied => Ok(Answer::Option("decline".into())),
+                _ => Err(rejected()),
+            };
+        }
+        // Codex's questions take every question's answers by its id, as `codex.rs` sends them.
+        Asked::CodexQuestions(ids) => {
+            return match response {
+                ApprovalResponse::Answers(answers)
+                    if answers.len() == ids.len()
+                        && ids.iter().all(|id| answers.contains_key(id)) =>
+                {
+                    Ok(Answer::Answers(answers))
+                }
+                _ => Err(rejected()),
+            };
+        }
+        Asked::Questions(questions) => questions,
     };
     let answers = match response {
         ApprovalResponse::Denied => return Ok(Answer::Cancel),
@@ -1040,26 +1983,43 @@ fn answer(waiting: &Pending, response: ApprovalResponse) -> Result<Answer, Provi
     Ok(Answer::Answers(native))
 }
 
+/// One turn's reading of eevee's events, by the CLI's.
+enum Mapping {
+    Claude(Mapper),
+    Devin(acp::DevinMapper),
+    Codex(codex::CodexMapper),
+}
+
 /// A turn's thread: reads eevee's events into the runtime's, and carries out answers,
 /// interrupts, and a stop.
 struct Pump {
+    /// The turn's events its start read already.
+    early: std::collections::VecDeque<Event>,
     turn: Turn,
     inbox: std_mpsc::Receiver<Command>,
     events: mpsc::Sender<Result<ProviderEvent, ProviderError>>,
     terminal: watch::Sender<Option<Result<(), ProviderError>>>,
     stop: Arc<AtomicBool>,
     pending: Arc<Mutex<HashMap<String, Pending>>>,
-    mapper: Mapper,
+    mapper: Mapping,
     binding: Weak<Binding>,
-    /// Set once the turn failed on something Claude said: its Claude was stopped, and the
+    /// Set once the turn failed on something the CLI said: its CLI was stopped, and the
     /// rest of its events go nowhere.
     failed: bool,
+    /// The error the turn's `TurnEnded` said, read with its end.
+    ended_with: Option<String>,
 }
 
 impl Pump {
     fn run(mut self) {
         let mut interrupted = false;
         let mut ended = false;
+        // Codex's turn starts with its id, as `codex.rs` sends it once Codex named the turn.
+        if let Mapping::Codex(mapper) = &self.mapper {
+            self.send(Ok(ProviderEvent::TurnStarted {
+                native_turn_id: mapper.turn().to_owned(),
+            }));
+        }
         while !ended {
             while let Ok(command) = self.inbox.try_recv() {
                 match command {
@@ -1074,6 +2034,14 @@ impl Pump {
                         interrupted = true;
                         let _ = self.turn.interrupt();
                     }
+                    Command::Steer { text, reply } => {
+                        let _ =
+                            reply.send(self.turn.steer(&text).map_err(|error| match error.kind {
+                                Kind::Refused => rejected(),
+                                Kind::Cancelled => ProviderError::StreamClosed,
+                                _ => Bridged::Codex.error("steer-failed"),
+                            }));
+                    }
                 }
             }
             let stopping = self.stop.load(Ordering::Acquire);
@@ -1081,10 +2049,13 @@ impl Pump {
                 interrupted = true;
                 let _ = self.turn.interrupt();
             }
-            let event = match self.turn.events().recv_timeout(POLL) {
-                Ok(event) => event,
-                Err(std_mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(std_mpsc::RecvTimeoutError::Disconnected) => break,
+            let event = match self.early.pop_front() {
+                Some(event) => event,
+                None => match self.turn.events().recv_timeout(POLL) {
+                    Ok(event) => event,
+                    Err(std_mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(std_mpsc::RecvTimeoutError::Disconnected) => break,
+                },
             };
             let ending = matches!(event, Event::TurnEnded { .. });
             if self.failed {
@@ -1094,32 +2065,50 @@ impl Pump {
                 }
                 continue;
             }
-            let mut mapped = match self.mapper.map(event, None) {
+            if let Event::TurnEnded { error, .. } = &event {
+                self.ended_with.clone_from(error);
+            }
+            let mapped = match &mut self.mapper {
+                Mapping::Claude(mapper) => mapper.map(event, None),
+                Mapping::Devin(mapper) => mapper.map(event),
+                Mapping::Codex(mapper) => mapper.map(event),
+            };
+            let mut mapped = match mapped {
                 Ok(events) => events.into_iter().map(Ok).collect::<Vec<_>>(),
-                // As the native adapter fails a turn on a stream it can't read: the turn ends
-                // with the error, its Claude stopped.
+                // As the native adapters fail a turn on a stream they can't read: the turn
+                // ends with the error, its CLI stopped.
                 Err(error) => {
                     self.failed = true;
                     self.terminal.send_replace(Some(Err(error.clone())));
                     self.send(Err(error));
-                    if let Some(binding) = self.binding.upgrade() {
+                    // Codex's turn is interrupted, its app-server going on for the other chats.
+                    if matches!(self.mapper, Mapping::Codex(_)) {
+                        interrupted = true;
+                        let _ = self.turn.interrupt();
+                    } else if let Some(binding) = self.binding.upgrade() {
                         binding.halt_blocking();
                     }
                     continue;
                 }
             };
+            let (filed, cancel) = match &mut self.mapper {
+                Mapping::Claude(mapper) => (std::mem::take(&mut mapper.pending), Vec::new()),
+                Mapping::Devin(mapper) => (
+                    std::mem::take(&mut mapper.pending),
+                    std::mem::take(&mut mapper.cancel),
+                ),
+                Mapping::Codex(mapper) => (std::mem::take(&mut mapper.pending), Vec::new()),
+            };
+            for (pending, event) in filed {
+                self.pending.lock().unwrap().insert(pending, event);
+            }
+            for request in cancel {
+                let _ = self.turn.respond(&request, Answer::Cancel);
+            }
             if ending {
                 ended = true;
-                let result = match self.turn.wait() {
-                    Ok(EndReason::Completed) => Ok(ProviderEvent::TurnCompleted),
-                    Ok(EndReason::Interrupted) => Ok(ProviderEvent::Interrupted),
-                    Ok(EndReason::Failed) => Err(protocol_error("result-failed-or-deferred")),
-                    Err(error) => Err(match error.kind {
-                        Kind::Cancelled => ProviderError::StreamClosed,
-                        kind => eevee_error(kind),
-                    }),
-                };
-                // A stop ends the turn as the native adapter's does: its stream closed.
+                let result = self.end();
+                // A stop ends the turn as the native adapters' does: its stream closed.
                 let result = if stopping && result.is_ok() {
                     Err(ProviderError::StreamClosed)
                 } else {
@@ -1128,9 +2117,6 @@ impl Pump {
                 self.terminal
                     .send_replace(Some(result.as_ref().map(|_| ()).map_err(Clone::clone)));
                 mapped.push(result);
-            }
-            for (pending, event) in self.mapper.pending.drain(..) {
-                self.pending.lock().unwrap().insert(pending, event);
             }
             for event in mapped {
                 self.send(event);
@@ -1142,6 +2128,35 @@ impl Pump {
             self.send(Err(error));
         }
         self.pending.lock().unwrap().clear();
+        // As the native adapter runs one `devin acp` per turn, Devin is stopped once its turn
+        // has ended; the next turn loads the session again. The next turn's start waits for
+        // this thread, so it never finds the session being stopped.
+        if matches!(self.mapper, Mapping::Devin(_))
+            && let Some(binding) = self.binding.upgrade()
+        {
+            binding.halt_blocking();
+        }
+    }
+
+    /// How the turn ended, once eevee says it has.
+    fn end(&mut self) -> Result<ProviderEvent, ProviderError> {
+        let result = self.turn.wait();
+        match self.mapper {
+            Mapping::Claude(_) => match result {
+                Ok(EndReason::Completed) => Ok(ProviderEvent::TurnCompleted),
+                Ok(EndReason::Interrupted) => Ok(ProviderEvent::Interrupted),
+                Ok(EndReason::Failed) => Err(protocol_error("result-failed-or-deferred")),
+                Err(error) => Err(match error.kind {
+                    Kind::Cancelled => ProviderError::StreamClosed,
+                    kind => eevee_error(kind),
+                }),
+            },
+            Mapping::Devin(_) => {
+                let unanswered = !self.pending.lock().unwrap().is_empty();
+                acp::end(result, self.ended_with.as_deref(), unanswered)
+            }
+            Mapping::Codex(_) => codex::end(result),
+        }
     }
 
     /// Sends `event` unless the turn is stopped or nobody reads it: a slow reader can't hold
@@ -1295,7 +2310,8 @@ impl Mapper {
                     id.clone(),
                     Pending {
                         eevee_id: request_id,
-                        questions: None,
+                        owner: None,
+                        asked: Asked::Approval,
                     },
                 ));
                 events.push(ProviderEvent::ApprovalRequested {
@@ -1335,7 +2351,8 @@ impl Mapper {
                     id.clone(),
                     Pending {
                         eevee_id: request_id,
-                        questions: Some(
+                        owner: None,
+                        asked: Asked::Questions(
                             questions
                                 .iter()
                                 .map(|question| (question.id.clone(), question.question.clone()))
@@ -1527,19 +2544,25 @@ mod tests {
     use std::fs::{self, File};
     use std::time::{Duration, SystemTime};
 
-    use super::{ClaudeAdapter, EeveeClaudeAdapter, OPERATION_TIMEOUT, remove_old_transcripts};
+    use super::{ClaudeAdapter, EeveeAdapter, OPERATION_TIMEOUT, remove_old_transcripts};
+    use crate::providers::devin;
 
-    /// A turn's start waits 30 s for Claude on both engines unless a test shortens it.
+    /// A turn's start waits for the CLI as long on both engines unless a test shortens it:
+    /// Claude 30 s, Devin 60 s, the native adapters' own limits.
     #[test]
-    fn a_start_waits_30_seconds_on_both_engines() {
+    fn a_start_waits_as_long_on_both_engines() {
         let binary = std::path::PathBuf::from("claude");
         assert_eq!(OPERATION_TIMEOUT, Duration::from_secs(30));
         assert_eq!(
             ClaudeAdapter::new(binary.clone()).start_timeout,
             OPERATION_TIMEOUT
         );
-        let eevee = EeveeClaudeAdapter::new(binary, None, std::path::PathBuf::from("transcripts"));
+        let transcripts = std::path::PathBuf::from("transcripts");
+        let eevee = EeveeAdapter::claude(binary, None, transcripts.clone());
         assert_eq!(eevee.start_timeout, OPERATION_TIMEOUT);
+        assert_eq!(devin::SETUP_TIMEOUT, Duration::from_secs(60));
+        let eevee = EeveeAdapter::devin("devin".into(), None, transcripts);
+        assert_eq!(eevee.start_timeout, devin::SETUP_TIMEOUT);
     }
 
     #[test]

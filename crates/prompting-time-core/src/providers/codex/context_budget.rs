@@ -50,17 +50,22 @@ impl Client {
     }
 }
 
+/// Whether the app-server whose `initialize` said `user_agent` takes a context budget: only
+/// Codex 0.153.4, the version it was checked on.
+pub(crate) fn budget_supported(user_agent: &str) -> bool {
+    // initialize returns a user-agent, not just a semantic version.
+    user_agent
+        .strip_prefix("codex-cli ")
+        .or_else(|| user_agent.strip_prefix("codex_cli_rs/"))
+        .or_else(|| user_agent.strip_prefix("prompting_time/"))
+        .or_else(|| user_agent.strip_prefix("Codex Desktop/"))
+        .and_then(|s| s.split_whitespace().next())
+        == Some("0.153.4")
+}
+
 impl CodexAdapter {
     pub(super) fn supports_context_budget(&self) -> bool {
-        let version = self.inner.version.lock().expect("version mutex");
-        // initialize returns a user-agent, not just a semantic version.
-        version
-            .strip_prefix("codex-cli ")
-            .or_else(|| version.strip_prefix("codex_cli_rs/"))
-            .or_else(|| version.strip_prefix("prompting_time/"))
-            .or_else(|| version.strip_prefix("Codex Desktop/"))
-            .and_then(|s| s.split_whitespace().next())
-            == Some("0.153.4")
+        budget_supported(&self.inner.version.lock().expect("version mutex"))
     }
 
     pub(super) async fn configure_context_budget(

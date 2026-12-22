@@ -197,7 +197,7 @@ default = "local"
 
 [providers.coreweave]
 command = "~/.local/share/execution-providers/coreweave/bin/coreweave-provider"
-team = "matt-forge-team"        # the Forge team whose secrets and billing it uses
+team = "my-forge-team"        # the Forge team whose secrets and billing it uses
 
 [whooper]
 review = "coreweave"            # Asks and swarms stay on the default

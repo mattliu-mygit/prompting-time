@@ -56,6 +56,7 @@ if 'auth' in sys.argv:
     sys.exit(0)
 session = next(arg.split('=',1)[1] for arg in sys.argv if arg.startswith(('--session-id=', '--resume=')))
 record('args', sys.argv[1:])
+record('env', {key: os.environ.get(key) for key in ['INVENTED_VARIABLE', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT']})
 append('argvs', sys.argv[1:])
 if (root / 'missing-resume').exists() and any(arg.startswith('--resume=') for arg in sys.argv):
     print('No conversation found with session ID: invented', file=sys.stderr, flush=True)

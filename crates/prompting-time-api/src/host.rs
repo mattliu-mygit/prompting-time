@@ -1,5 +1,5 @@
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -12,7 +12,7 @@ use prompting_time_core::providers::claude::ClaudeAdapter;
 use prompting_time_core::providers::codex::CodexAdapter;
 use prompting_time_core::providers::devin::DevinAdapter;
 use prompting_time_core::providers::eevee::{
-    EeveeClaudeAdapter, Sandboxes, TRANSCRIPT_RETENTION, remove_old_transcripts,
+    EeveeAdapter, Sandboxes, TRANSCRIPT_RETENTION, remove_old_transcripts,
 };
 use prompting_time_core::providers::{
     ApprovalResponse, ProviderAdapter, ProviderCapabilities, ProviderError, ProviderErrorCategory,
@@ -31,7 +31,7 @@ use crate::{CommandError, Handler, ProviderDiagnostic, StartupDiagnostic, StateE
 
 const DATABASE_FILE: &str = "prompting-time.sqlite3";
 const PLUGINS_DIR: &str = "plugins";
-/// Where eevee writes the transcripts of Claude's chats when they run on it, a week's worth
+/// Where eevee writes the transcripts of the chats that run on it, a week's worth
 /// (`remove_old_transcripts` as Prompting Time opens).
 const EEVEE_TRANSCRIPTS_DIR: &str = "eevee-transcripts";
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -445,7 +445,7 @@ async fn try_initialize(
     let transcripts = app_data_dir.join(EEVEE_TRANSCRIPTS_DIR);
     if let Some(sandboxes) = &options.sandboxes {
         remove_old_transcripts(&transcripts, TRANSCRIPT_RETENTION);
-        let (claude_adapter, claude) = provider_with(Arc::new(EeveeClaudeAdapter::in_sandboxes(
+        let (claude_adapter, claude) = provider_with(Arc::new(EeveeAdapter::in_sandboxes(
             claude_model,
             transcripts,
             sandboxes.clone(),
@@ -491,20 +491,30 @@ async fn try_initialize(
             ],
         ));
     }
+    if [ProviderId::Claude, ProviderId::Devin, ProviderId::Codex]
+        .into_iter()
+        .any(|provider| config.engine(provider) == Engine::Eevee)
+    {
+        remove_old_transcripts(&transcripts, TRANSCRIPT_RETENTION);
+    }
     let codex_installation = installation(&cli("codex").to_string_lossy(), ProviderId::Codex).await;
     let codex = match &codex_installation {
         Ok(installation) => match options.codex_signed_in {
-            Some(true) => match CodexAdapter::connect_with_model(
-                cli("codex"),
-                Duration::from_secs(10),
-                config.model(ProviderId::Codex),
-            )
-            .await
-            {
+            Some(true) => match codex_adapter(&config, cli("codex"), &transcripts).await {
                 Ok(adapter) => {
                     let capabilities = adapter.capabilities();
-                    adapters.push(Arc::new(adapter));
+                    adapters.push(adapter);
                     available_diagnostic(installation, capabilities)
+                }
+                Err(ProviderError::Protocol { category })
+                    if category
+                        == prompting_time_core::providers::eevee::EEVEE_CODEX_VERSION_CATEGORY =>
+                {
+                    unavailable_installed_diagnostic(
+                        installation,
+                        "Codex is older than the eevee engine runs.",
+                        "Update Codex, or set engine.codex to \"native\" in config.json, then restart Prompting Time.".to_owned(),
+                    )
                 }
                 Err(error) => unavailable_installed_diagnostic(
                     installation,
@@ -528,20 +538,20 @@ async fn try_initialize(
     let (claude_adapter, claude) = match config.engine(ProviderId::Claude) {
         Engine::Native => claude_provider(cli("claude"), claude_model).await,
         Engine::Eevee => {
-            remove_old_transcripts(&transcripts, TRANSCRIPT_RETENTION);
-            provider_with(Arc::new(EeveeClaudeAdapter::new(
+            provider_with(Arc::new(EeveeAdapter::claude(
                 cli("claude"),
                 claude_model,
-                transcripts,
+                transcripts.clone(),
             )))
             .await
         }
     };
     adapters.push(claude_adapter);
-    let (devin_adapter, devin) = devin_provider(
-        cli("devin"),
-        config.model(ProviderId::Devin).map(str::to_owned),
-    )
+    let devin_model = config.model(ProviderId::Devin).map(str::to_owned);
+    let (devin_adapter, devin) = devin_provider(match config.engine(ProviderId::Devin) {
+        Engine::Native => Arc::new(DevinAdapter::new(cli("devin"), devin_model)),
+        Engine::Eevee => Arc::new(EeveeAdapter::devin(cli("devin"), devin_model, transcripts)),
+    })
     .await;
     adapters.push(devin_adapter);
 
@@ -739,6 +749,29 @@ async fn installation(
         })
 }
 
+/// Codex's adapter on the engine config.json picks, its app-server started and initialized
+/// within 10 s.
+async fn codex_adapter(
+    config: &AiConfig,
+    binary: PathBuf,
+    transcripts: &Path,
+) -> Result<Arc<dyn ProviderAdapter>, ProviderError> {
+    let model = config.model(ProviderId::Codex);
+    let limit = Duration::from_secs(10);
+    Ok(match config.engine(ProviderId::Codex) {
+        Engine::Native => Arc::new(CodexAdapter::connect_with_model(binary, limit, model).await?),
+        Engine::Eevee => Arc::new(
+            EeveeAdapter::codex(
+                binary,
+                model.map(str::to_owned),
+                transcripts.to_path_buf(),
+                limit,
+            )
+            .await?,
+        ),
+    })
+}
+
 async fn claude_provider(
     binary: PathBuf,
     model: Option<String>,
@@ -810,11 +843,10 @@ async fn provider_with(
     )
 }
 
+/// Devin's provider on `adapter`, either engine's, by its health.
 async fn devin_provider(
-    binary: PathBuf,
-    model: Option<String>,
+    adapter: Arc<dyn ProviderAdapter>,
 ) -> (Arc<dyn ProviderAdapter>, ProviderDiagnostic) {
-    let adapter = DevinAdapter::new(binary, model);
     let health = adapter.health().await;
     if let Ok(ProviderHealth::Healthy { version }) = &health {
         let diagnostic = available_diagnostic(
@@ -826,7 +858,7 @@ async fn devin_provider(
             },
             adapter.capabilities(),
         );
-        return (Arc::new(adapter), diagnostic);
+        return (adapter, diagnostic);
     }
     let category = match &health {
         Ok(ProviderHealth::Unavailable { category }) => category.as_str(),
@@ -842,6 +874,11 @@ async fn devin_provider(
             true,
             "Devin's sign-in could not be verified.",
             "Run `devin auth status` and `devin auth login`, then restart Prompting Time.",
+        ),
+        prompting_time_core::providers::eevee::EEVEE_DEVIN_VERSION_CATEGORY => (
+            true,
+            "Devin is older than the eevee engine runs.",
+            "Update Devin (`devin update`), or set engine.devin to \"native\" in config.json, then restart Prompting Time.",
         ),
         _ => (
             false,
