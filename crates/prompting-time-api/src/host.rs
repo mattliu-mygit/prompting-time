@@ -500,6 +500,12 @@ async fn try_initialize(
         let app = start_app(store, config, adapters, options)
             .await?
             .in_the_cloud(sandboxes.repos.as_ref().map(|repos| repos.stores.clone()));
+        // A restart ended the holds of the last process: the tasks not archived hold their stores
+        // again.
+        if let Some(repos) = &sandboxes.repos {
+            let open = app.store().open_repo_tasks().await.unwrap_or_default();
+            repos.hold_again(&sandboxes.sessions, &open);
+        }
         // The instance holds no login: each CLI's is the Forge secret a Slack sign-in saved.
         let saved = app.store().saved_logins().await.unwrap_or_default();
         for (provider, cli) in IN_SANDBOXES {

@@ -1,6 +1,7 @@
 //! The cloud instance's dependency stores, which eevee owns (`eevee_env::shared`): their config in
 //! eevee's config file, and `eevee-env store sync`, which builds the stores that are due and
-//! evicts, run every 15 minutes as `prompting-time-server eevee-env store sync --quiet`.
+//! evicts, run every 15 minutes as `prompting-time-server eevee-env store sync --quiet`, each
+//! after the instance reports again the stores its tasks use.
 
 use std::path::Path;
 use std::time::Duration;
@@ -8,7 +9,7 @@ use std::time::Duration;
 use eevee_env::shared;
 use eevee_sandbox::config::{Config, Document};
 use prompting_time_core::forge_key;
-use prompting_time_core::providers::eevee::CREDENTIAL_HELPER;
+use prompting_time_core::providers::eevee::{CREDENTIAL_HELPER, Repos};
 use tokio::process::Command;
 
 /// How often the stores sync: the 15 minutes eevee-env suggests.
@@ -62,6 +63,9 @@ pub struct StoreSync {
     pub forge_key: Option<String>,
     /// GitHub's token, which eevee's clones and fetches read through git's credential helper.
     pub github_token: Option<String>,
+    /// The stores the tasks use, reported before each sync, so the report the sync's eviction
+    /// reads never lapses (`Repos::report`).
+    pub repos: Option<Repos>,
     pub every: Duration,
 }
 
@@ -69,6 +73,9 @@ impl StoreSync {
     /// Syncs now, then each `every` after the last sync ended, until the task is dropped.
     pub async fn run(self) {
         loop {
+            if let Some(repos) = &self.repos {
+                repos.report();
+            }
             if let Err(error) = self.sync().await {
                 eprintln!("prompting-time-server: the dependency stores' sync failed: {error}");
             }

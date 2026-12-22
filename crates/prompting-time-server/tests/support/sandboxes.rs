@@ -210,10 +210,7 @@ exec env -u WANDB_API_KEY -u {INSTANCE_VARIABLE} '{fake}' \"$@\"
             image: Some(IMAGE.to_owned()),
             sessions: self.folder.join("sessions"),
             idle,
-            repos: Some(Repos {
-                stores: self.stores(),
-                clones: self.folder.join("repos"),
-            }),
+            repos: Some(Repos::new(self.stores(), self.folder.join("repos"))),
         }
     }
 

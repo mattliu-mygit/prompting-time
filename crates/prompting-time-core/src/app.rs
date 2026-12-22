@@ -878,10 +878,11 @@ impl PromptingTime {
 
     pub async fn archive(&self, conversation_id: ConversationId) -> Result<(), AppError> {
         self.require_managed_conversation(conversation_id).await?;
-        self.store
-            .archive_conversation(conversation_id)
-            .await
-            .map_err(Into::into)
+        self.store.archive_conversation(conversation_id).await?;
+        for adapter in self.providers.values() {
+            adapter.release_conversation(conversation_id).await;
+        }
+        Ok(())
     }
 
     /// Removes the app-owned worktrees of chats archived longer than the archived-worktree TTL,

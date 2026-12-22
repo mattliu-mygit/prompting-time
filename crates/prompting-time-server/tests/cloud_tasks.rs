@@ -10,12 +10,15 @@ use std::sync::Once;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use eevee_env::shared::Report;
 use prompting_time_api::{
-    CommandError, ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest,
-    Host, LoadConversationRequest, LoadTimelineRequest, MoveDirection, ProviderId, Request,
-    Response, RollupStatus, RoutingProfile, SubmitMessageRequest, ThinkingPreference, TimelinePage,
+    ArchiveConversationRequest, CommandError, ConversationSummary, ConversationWorkspaceRequest,
+    CreateConversationRequest, Host, LoadConversationRequest, LoadTimelineRequest, MoveDirection,
+    ProviderId, Request, Response, RollupStatus, RoutingProfile, SubmitMessageRequest,
+    ThinkingPreference, TimelinePage,
 };
 use prompting_time_server::SECRET_VARIABLES;
+use prompting_time_server::stores::StoreSync;
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
@@ -35,8 +38,9 @@ const INSTANCE_SECRETS: [(&str, &str); 6] = [
 ];
 /// What the instance's variable that is no secret holds.
 const INSTANCE_VALUE: &str = "invented-instance-value";
-/// A repo with an environment file, and one without.
+/// Two repos with an environment file, and one without.
 const REPO: &str = "example-org/widgets";
+const OTHER_REPO: &str = "example-org/gizmos";
 const BARE_REPO: &str = "example-org/gadgets";
 /// A turn in a repo's checkout: given `COMMIT-SOMETHING` it commits a file and leaves another
 /// uncommitted; it notes what the checkout holds, then answers.
@@ -712,15 +716,20 @@ fn widgets(sandboxes: &FakeSandboxes, build: bool) -> String {
         "main",
         &[("go.sum", "invented\n"), ("README", "widgets\n")],
     );
-    sandboxes.environment(
-        REPO,
-        &json!({"image": IMAGE, "setup": "cd head && mkdir -p deps && echo installed > deps/x",
-                "store": {"lockfiles": ["go.sum"]}}),
-    );
+    environment(sandboxes, REPO, "installed");
     if build {
         sandboxes.build(REPO);
     }
     sandboxes.commit(REPO, "feature", &[("feature.txt", "invented feature\n")])
+}
+
+/// Writes `repo`'s environment file, whose store's setup writes `installed` to `deps/x`.
+fn environment(sandboxes: &FakeSandboxes, repo: &str, installed: &str) {
+    let setup = format!("cd head && mkdir -p deps && echo {installed} > deps/x");
+    sandboxes.environment(
+        repo,
+        &json!({"image": IMAGE, "setup": setup, "store": {"lockfiles": ["go.sum"]}}),
+    );
 }
 
 /// What the stand-in noted of each checkout it ran in.
@@ -876,6 +885,193 @@ async fn a_repo_tasks_agent_pushes_its_branch_with_githubs_forge_secret_kept_in_
         "{said:?}"
     );
     assert_no_instance_secret(&sandboxes);
+    host.shutdown().await;
+}
+
+/// The snapshots of `repo`'s stores.
+fn stores_of(sandboxes: &FakeSandboxes, repo: &str) -> Vec<String> {
+    let stores = sandboxes.stores().read().into_iter();
+    stores
+        .filter(|store| store.repo == repo)
+        .map(|store| store.snapshot)
+        .collect()
+}
+
+/// The stores the instance holds, and those its last report says its tasks use, as its usage
+/// file, which eviction reads, says.
+fn usage(sandboxes: &FakeSandboxes) -> (Vec<String>, Vec<String>) {
+    let path = sandboxes
+        .stores()
+        .folder()
+        .join("usage/prompting-time.json");
+    let file: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let snapshots = |values: &Value, read: fn(&Value) -> &Value| {
+        let values = values.as_array().into_iter().flatten();
+        values
+            .map(|value| read(value).as_str().unwrap().to_owned())
+            .collect()
+    };
+    (
+        snapshots(&file["held"], |held| &held["snapshot"]),
+        snapshots(&file["in_use"], |snapshot| snapshot),
+    )
+}
+
+async fn archive(host: &Host, conversation_id: &str) {
+    let request = Request::ArchiveConversation(ArchiveConversationRequest {
+        conversation_id: conversation_id.to_owned(),
+    });
+    host.handler().handle(request, &|_| {}).await.unwrap();
+}
+
+#[tokio::test]
+async fn archiving_the_only_task_on_a_store_releases_it_so_eviction_can_delete_it() {
+    let (_folder, sandboxes, host) = cloud(REPO_TURN, None).await;
+    widgets(&sandboxes, true);
+    let task = create(&host, on(REPO, Some("feature"))).await.unwrap();
+    assert_eq!(
+        turn(&host, &task.id, "Invented question?").await,
+        RollupStatus::Completed
+    );
+    let [store] = stores_of(&sandboxes, REPO).try_into().unwrap();
+    assert_eq!(
+        usage(&sandboxes),
+        (vec![store.clone()], vec![store.clone()])
+    );
+    // A store of a new recipe replaces it, which eviction would delete but for the task.
+    environment(&sandboxes, REPO, "renewed");
+    sandboxes.build(REPO);
+    sandboxes.stores().evict().unwrap();
+    assert!(stores_of(&sandboxes, REPO).contains(&store));
+
+    archive(&host, &task.id).await;
+    assert!(sandboxes.live().is_empty(), "the task's sandbox stopped");
+    assert_eq!(usage(&sandboxes), (vec![], vec![]));
+    sandboxes.stores().evict().unwrap();
+    let left = stores_of(&sandboxes, REPO);
+    assert!(!left.contains(&store), "{left:?}");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_store_two_tasks_use_stays_held_until_both_are_archived() {
+    let (_folder, sandboxes, host) = cloud(REPO_TURN, None).await;
+    widgets(&sandboxes, true);
+    let first = create(&host, on(REPO, Some("feature"))).await.unwrap();
+    let second = create(&host, on(REPO, None)).await.unwrap();
+    for task in [&first, &second] {
+        assert_eq!(
+            turn(&host, &task.id, "Invented question?").await,
+            RollupStatus::Completed
+        );
+    }
+    let [store] = stores_of(&sandboxes, REPO).try_into().unwrap();
+    let in_use = (vec![store.clone()], vec![store.clone()]);
+    assert_eq!(usage(&sandboxes), in_use, "held once for both");
+
+    archive(&host, &first.id).await;
+    assert_eq!(sandboxes.live().len(), 1);
+    assert_eq!(usage(&sandboxes), in_use);
+    archive(&host, &second.id).await;
+    assert_eq!(usage(&sandboxes), (vec![], vec![]));
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_restart_holds_again_the_stores_of_the_tasks_not_archived() {
+    let (folder, sandboxes, host) = cloud(REPO_TURN, None).await;
+    widgets(&sandboxes, true);
+    sandboxes.commit(OTHER_REPO, "main", &[("go.sum", "invented\n")]);
+    environment(&sandboxes, OTHER_REPO, "installed");
+    sandboxes.build(OTHER_REPO);
+    let open = create(&host, on(REPO, Some("feature"))).await.unwrap();
+    let archived = create(&host, on(OTHER_REPO, None)).await.unwrap();
+    for task in [&open, &archived] {
+        assert_eq!(
+            turn(&host, &task.id, "Invented question?").await,
+            RollupStatus::Completed
+        );
+    }
+    archive(&host, &archived.id).await;
+    let [store] = stores_of(&sandboxes, REPO).try_into().unwrap();
+    let in_use = (vec![store.clone()], vec![store.clone()]);
+    assert_eq!(usage(&sandboxes), in_use);
+    // The holds end with the instance; the report stands until it lapses.
+    host.shutdown().await;
+    assert_eq!(usage(&sandboxes), (vec![], vec![store.clone()]));
+
+    let host = support::sandboxes::host(
+        folder.path(),
+        REPO_TURN,
+        Some(sandboxes.sandboxes(None)),
+        SECRET_VARIABLES,
+    )
+    .await;
+    assert_eq!(usage(&sandboxes), in_use, "held again before any turn");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_store_sync_reports_again_the_stores_the_tasks_use_before_it_evicts() {
+    instance_secrets();
+    let folder = tempfile::tempdir().unwrap();
+    let sandboxes = FakeSandboxes::new(folder.path(), REPO_TURN);
+    let placed = sandboxes.sandboxes(None);
+    let host = host(
+        folder.path(),
+        REPO_TURN,
+        Some(placed.clone()),
+        SECRET_VARIABLES,
+    )
+    .await;
+    sign_in(&host, ProviderId::Claude.into()).await;
+    widgets(&sandboxes, true);
+    let task = create(&host, on(REPO, Some("feature"))).await.unwrap();
+    assert_eq!(
+        turn(&host, &task.id, "Invented question?").await,
+        RollupStatus::Completed
+    );
+    let [store] = stores_of(&sandboxes, REPO).try_into().unwrap();
+    // As if the report had lapsed.
+    let stores = sandboxes.stores();
+    stores.report("prompting-time", &Report::default()).unwrap();
+    assert_eq!(usage(&sandboxes).1, Vec::<String>::new());
+
+    // The stand-in sync keeps the usage file its eviction would read.
+    let seen = folder.path().join("seen-by-sync.json");
+    let program = folder.path().join("eevee-env");
+    executable(
+        &program,
+        &format!(
+            "#!/bin/sh\ncp '{}' '{}'\n",
+            stores.folder().join("usage/prompting-time.json").display(),
+            seen.display()
+        ),
+    );
+    let sync = tokio::spawn(
+        StoreSync {
+            command: vec![program.display().to_string()],
+            withheld: SECRET_VARIABLES,
+            forge_key: None,
+            github_token: None,
+            repos: placed.repos,
+            every: Duration::from_secs(3600),
+        }
+        .run(),
+    );
+    timeout(WAIT, async {
+        while !seen.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the sync never ran");
+    sync.abort();
+    let file: Value = serde_json::from_slice(&std::fs::read(&seen).unwrap()).unwrap();
+    assert_eq!(file["in_use"], json!([store]));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let reported = now.unwrap().as_secs() as i64 - file["reported_at"].as_i64().unwrap();
+    assert!(reported < 60, "{file}");
     host.shutdown().await;
 }
 

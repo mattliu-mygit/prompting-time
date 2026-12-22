@@ -490,6 +490,11 @@ pub trait ProviderAdapter: Send + Sync {
     /// anew. On the cloud instance the stop saves the session's archive.
     async fn release_session(&self, _native_id: &str) {}
 
+    /// Lets go of what the sessions of `conversation`, just archived, hold, and waits until it
+    /// has. On the cloud instance a task on a repo's sessions stop, saving them, and its
+    /// dependency store is released.
+    async fn release_conversation(&self, _conversation: ConversationId) {}
+
     /// Gracefully stops and awaits resources owned by this adapter.
     ///
     /// Implementations must retain ownership if this future is cancelled so a subsequent forced

@@ -1516,6 +1516,20 @@ impl Store {
         }
     }
 
+    /// The conversations not archived that work on a repo, as the cloud instance's tasks do.
+    pub async fn open_repo_tasks(&self) -> Result<HashSet<ConversationId>, StoreError> {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT workspaces.conversation_id \
+             FROM workspaces JOIN conversations ON conversations.id = workspaces.conversation_id \
+             WHERE conversations.status = 'active' AND workspaces.remote_repository IS NOT NULL",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        ids.iter()
+            .map(|id| parse_uuid("conversation", id).map(Into::into))
+            .collect()
+    }
+
     /// Whether a conversation that is not archived works in `path` or a folder inside it.
     pub async fn path_used_by_active_conversation(&self, path: &Path) -> Result<bool, StoreError> {
         let path = path.to_string_lossy();
