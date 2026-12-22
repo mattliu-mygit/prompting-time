@@ -6,8 +6,8 @@
 
 mod support;
 
-use std::sync::Once;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Once};
 use std::time::Duration;
 
 use eevee_env::shared::Report;
@@ -18,6 +18,7 @@ use prompting_time_api::{
     ProviderId, Request, Response, RollupStatus, RoutingProfile, SubmitMessageRequest,
     ThinkingPreference, TimelinePage,
 };
+use prompting_time_core::providers::eevee::Repos;
 use prompting_time_server::SECRET_VARIABLES;
 use prompting_time_server::stores::StoreSync;
 use serde_json::{Value, json};
@@ -1067,6 +1068,68 @@ async fn a_proposed_environment_file_survives_a_restart_and_approves_with_its_ha
     let path = sandboxes.stores().environment_path(BARE_REPO).unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), proposal.text);
     assert_eq!(ended(&host, &task.id).await, RollupStatus::Completed);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn approving_two_repos_files_builds_both_at_once_and_each_repos_tasks_share_one_build() {
+    const SPARE_REPO: &str = "example-org/doohickeys";
+    instance_secrets();
+    let folder = tempfile::tempdir().unwrap();
+    let sandboxes = FakeSandboxes::new(folder.path(), REPO_TURN);
+    gadgets(&sandboxes);
+    sandboxes.commit(
+        SPARE_REPO,
+        "main",
+        &[
+            ("go.mod", "module example.org/doohickeys\n"),
+            ("go.sum", ""),
+        ],
+    );
+    // Each first build waits until another repo's has started, and fails if none does.
+    let started = Arc::new((Mutex::new(Vec::<String>::new()), Condvar::new()));
+    let (built, root) = (Arc::clone(&started), sandboxes.folder.clone());
+    let mut placed = sandboxes.sandboxes(None);
+    placed.repos = Some(Repos::new(
+        sandboxes.stores(),
+        root.join("repos"),
+        Some(Arc::new(move |repo: &str| {
+            let (lock, changed) = &*built;
+            let mut repos = lock.lock().unwrap();
+            repos.push(repo.to_owned());
+            changed.notify_all();
+            let others = |repos: &mut Vec<String>| repos.iter().all(|other| other == repo);
+            let (repos, waited) = changed.wait_timeout_while(repos, WAIT, others).unwrap();
+            if waited.timed_out() {
+                return Err(format!("{repo} was built alone"));
+            }
+            drop(repos);
+            support::sandboxes::build(&root, repo)
+        })),
+    ));
+    let host =
+        support::sandboxes::host(folder.path(), REPO_TURN, Some(placed), SECRET_VARIABLES).await;
+    sign_in(&host, ProviderId::Claude.into()).await;
+    let mut tasks = Vec::new();
+    for repo in [BARE_REPO, BARE_REPO, SPARE_REPO] {
+        let task = create(&host, on(repo, None)).await.unwrap();
+        submit(&host, &task.id, ProviderId::Claude, "Invented question?")
+            .await
+            .unwrap();
+        tasks.push(task);
+    }
+    for task in [&tasks[0], &tasks[2]] {
+        let proposal = proposed(&host, &task.id).await;
+        answer(&host, &proposal, &proposal.sha256, true)
+            .await
+            .unwrap();
+    }
+    for task in &tasks {
+        assert_eq!(ended(&host, &task.id).await, RollupStatus::Completed);
+    }
+    let mut builds = started.0.lock().unwrap().clone();
+    builds.sort();
+    assert_eq!(builds, [SPARE_REPO, BARE_REPO]);
     host.shutdown().await;
 }
 

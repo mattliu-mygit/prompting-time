@@ -11,8 +11,8 @@
 //!   he approves it ([`Repos::answer`]), which writes it where eevee reads it. The tasks on the
 //!   repo meanwhile share the one proposal, which the instance's store keeps until he answers it,
 //!   so a restart shows the same file and the answer naming its hash still takes. Then the repo's
-//!   first store is built, as `eevee-env store build` does, and the session starts from it.
-//!   Cancelling writes nothing and fails the waiting turns.
+//!   first store is built, as `eevee-env store build` does, one build per repo at a time, and the
+//!   session starts from it. Cancelling writes nothing and fails the waiting turns.
 //! - A hit (`Stores::find`) starts the sandbox from the store's snapshot. A near miss is topped
 //!   up first (`Stores::prepare`): a setup environment from the store installs what the task's
 //!   branch changed, minutes meanwhile, which the task's status says, and the session starts
@@ -148,6 +148,9 @@ pub struct Repos {
     answering: Arc<tokio::sync::Mutex<()>>,
     /// Builds a repo's first store once Matt approved its file; None leaves it to the next sync.
     build: Option<Builder>,
+    /// One lock per repo, taken by its first build, so the tasks waiting on one repo's proposal
+    /// build its store once while other repos' build meanwhile.
+    first_builds: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
 }
 
 /// The snapshot a task's session starts from.
@@ -272,9 +275,6 @@ pub(super) struct Placed {
 /// One clone, fetch, or lookup at a time, so two tasks on one repo don't make its clone at once.
 /// Each takes seconds; key it by repo if tasks wait on each other.
 static GIT: Mutex<()> = Mutex::new(());
-/// One first build at a time, so the tasks waiting on one repo's proposal build its store once.
-/// Each takes minutes; key it by repo if Matt approves several repos' files at once.
-static FIRST_BUILD: Mutex<()> = Mutex::new(());
 /// How often a session waiting on Matt's answer checks whether its start was given up.
 const ANSWER_POLL: Duration = Duration::from_millis(250);
 
@@ -291,6 +291,7 @@ impl Repos {
             proposals: Arc::default(),
             answering: Arc::default(),
             build,
+            first_builds: Arc::default(),
         }
     }
 
@@ -628,10 +629,15 @@ impl Repos {
             return Ok(());
         };
         self.set_preparing(conversation, true);
-        let built = {
-            let _one = FIRST_BUILD
+        let one = Arc::clone(
+            self.first_builds
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                .unwrap()
+                .entry(repo.into())
+                .or_default(),
+        );
+        let built = {
+            let _one = one.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             match self.stores.read().iter().any(|store| store.repo == repo) {
                 true => Ok(()),
                 false => build(repo),

@@ -240,7 +240,7 @@ exec env -u WANDB_API_KEY -u {INSTANCE_VARIABLE} '{fake}' \"$@\"
 }
 
 /// Builds `repo`'s dependency store on the fake in `folder`, as `eevee-env store build` does.
-fn build(folder: &Path, repo: &str) -> Result<(), String> {
+pub fn build(folder: &Path, repo: &str) -> Result<(), String> {
     let out = Command::new(env!("CARGO_BIN_EXE_prompting-time-server"))
         .args(["eevee-env", "store", "build", repo])
         .env("EEVEE_CONFIG", folder.join("eevee/config.toml"))
