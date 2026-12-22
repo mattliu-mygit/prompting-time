@@ -1,8 +1,8 @@
 //! The repo a top-level DM names in plain words, which its task starts on: `owner/name`, perhaps
-//! as `github.com/owner/name`, and a branch as `owner/name@branch` or "branch <name>" anywhere in
-//! the message. A plain `owner/name` counts only when the instance has an environment file for it,
-//! as `src/app` could be a path; one written with `github.com/` or `@branch` always counts, so a
-//! repo without a file is refused saying where its file goes.
+//! as `github.com/owner/name` or a link to a page in it, and a branch as `owner/name@branch` or
+//! "branch <name>" anywhere in the message. A plain `owner/name` counts only when the instance has
+//! an environment file for it, as `src/app` could be a path; one written with `github.com/` or
+//! `@branch` always counts, so a repo without a file is refused saying where its file goes.
 
 /// What a message names.
 #[derive(Debug, Eq, PartialEq)]
@@ -21,23 +21,41 @@ pub(super) enum Named {
 /// The repo `text` names, of those `known`, the repos with an environment file, or written so
 /// they can only be repos.
 pub(super) fn named(text: &str, known: &[String]) -> Named {
-    let words: Vec<&str> = text.split_whitespace().map(bare).collect();
+    // A Slack link `<target|text>` splits at `|`, so its text's spaces don't hide its target.
+    let words: Vec<&str> = (text.split(|c: char| c.is_whitespace() || c == '|'))
+        .filter(|word| !word.is_empty())
+        .map(bare)
+        .collect();
     let mut found: Vec<(String, Option<String>)> = Vec::new();
     for word in &words {
-        let (written, linked) = match word
-            .strip_prefix("https://")
-            .unwrap_or(word)
-            .strip_prefix("github.com/")
-        {
-            Some(rest) => (rest.trim_end_matches(".git"), true),
+        let address = ["https://", "http://", "www."]
+            .iter()
+            .fold(*word, |address, prefix| {
+                address.strip_prefix(prefix).unwrap_or(address)
+            });
+        let (written, linked) = match address.strip_prefix("github.com/") {
+            Some(rest) => (rest, true),
             None => (*word, false),
         };
         let (repository, branch) = match written.split_once('@') {
-            Some((repository, branch)) if !branch.is_empty() => {
-                (repository, Some(branch.to_owned()))
+            Some((repository, branch)) => {
+                (repository, (!branch.is_empty()).then(|| branch.to_owned()))
             }
-            _ => (written, None),
+            None => (written, None),
         };
+        // A link to a page in a repo, such as `github.com/owner/name/pull/12`, names the repo.
+        let repository = match linked {
+            true => {
+                let path = repository.split(['?', '#']).next().unwrap_or_default();
+                let end = path
+                    .match_indices('/')
+                    .nth(1)
+                    .map_or(path.len(), |(end, _)| end);
+                &path[..end]
+            }
+            false => repository,
+        };
+        let repository = repository.trim_end_matches(".git");
         let known = known
             .iter()
             .find(|name| name.eq_ignore_ascii_case(repository));
@@ -45,7 +63,10 @@ pub(super) fn named(text: &str, known: &[String]) -> Named {
             continue;
         }
         let repository = known.cloned().unwrap_or_else(|| repository.to_owned());
-        match found.iter_mut().find(|(name, _)| *name == repository) {
+        match found
+            .iter_mut()
+            .find(|(name, _)| name.eq_ignore_ascii_case(&repository))
+        {
             Some(seen) => seen.1 = seen.1.take().or(branch),
             None => found.push((repository, branch)),
         }
@@ -67,10 +88,9 @@ pub(super) fn named(text: &str, known: &[String]) -> Named {
     }
 }
 
-/// `word` without the punctuation and Slack's link marks around it: `<https://x|x>` is its text.
+/// `word` without the punctuation and Slack's link marks around it.
 fn bare(word: &str) -> &str {
     let word = word.trim_matches(|c: char| "<>()[]\"'`*_,;:!?".contains(c));
-    let word = word.rsplit('|').next().unwrap_or(word);
     word.trim_end_matches('.').trim_end_matches('/')
 }
 
@@ -130,6 +150,48 @@ mod tests {
             (
                 "compare example-org/widgets and example-org/gadgets",
                 Named::Several(known()),
+            ),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(named(text, &known()), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_pasted_link_names_its_repo() {
+        let cases = [
+            (
+                "fix <https://github.com/example-org/widgets/pull/12>",
+                one("example-org/widgets", None),
+            ),
+            (
+                "fix <https://github.com/example-org/widgets/tree/main/src?plain=1#L3>",
+                one("example-org/widgets", None),
+            ),
+            (
+                "fix <https://github.com/example-org/widgets|the widgets repo>",
+                one("example-org/widgets", None),
+            ),
+            (
+                "fix <http://github.com/example-org/new-thing>",
+                one("example-org/new-thing", None),
+            ),
+            (
+                "fix https://www.github.com/example-org/new-thing",
+                one("example-org/new-thing", None),
+            ),
+            (
+                "fix github.com/example-org/new-thing@release/2.x",
+                one("example-org/new-thing", Some("release/2.x")),
+            ),
+            (
+                "fix example-org/widgets.git",
+                one("example-org/widgets", None),
+            ),
+            ("fix example-org/widgets@", one("example-org/widgets", None)),
+            (
+                "fix github.com/Example-Org/new-thing and github.com/example-org/new-thing",
+                one("Example-Org/new-thing", None),
             ),
         ];
         for (text, expected) in cases {
