@@ -5316,6 +5316,52 @@ result()
             }
         }
     }
+
+    /// A stopped run ends interrupted even when Claude ignores SIGTERM: eevee kills it only after
+    /// its 2 s grace, and the run waits for that rather than calling the stop failed.
+    #[tokio::test]
+    async fn stopping_a_claude_that_ignores_sigterm_ends_its_run_interrupted() {
+        for engine in ENGINES {
+            let claude = Claude::new(
+                engine,
+                r#"
+import signal
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+record('ignoring', True)
+time.sleep(120)
+"#,
+            );
+            let store = Store::open_in_memory().await.unwrap();
+            let app = PromptingTime::new(
+                store,
+                Router::with_default_provider(Some(ProviderId::Claude)),
+                WorkspaceManager::new(claude.path("work")),
+                vec![Arc::clone(&claude.adapter)],
+                MAX_CONCURRENT_ROOT_RUNS,
+            )
+            .unwrap();
+            let conversation = app
+                .create_conversation(ConversationRequest::projectless("Stop"))
+                .await
+                .unwrap();
+            let handle = app
+                .submit(submit(conversation.id, "Go"))
+                .await
+                .unwrap()
+                .handle;
+            wait_for(claude.path("ignoring")).await;
+            app.interrupt_conversation(conversation.id, handle.run_id())
+                .await
+                .unwrap();
+            let outcome = timeout(Duration::from_secs(20), handle.wait())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(outcome.status, RunStatus::Interrupted, "{engine:?}");
+            assert!(gone(claude.read("pid").as_u64().unwrap()), "{engine:?}");
+            app.shutdown().await.unwrap();
+        }
+    }
 }
 
 /// Every Devin contract, run on both of Prompting Time's Devin engines: the native adapter

@@ -42,7 +42,10 @@ const TERMINAL_CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 const RESPONSE_ACK_GRACE_TIMEOUT: Duration = Duration::from_millis(500);
 const MAX_PENDING_CONTROLS: usize = 16;
 const MAX_PENDING_CONTROL_BYTES: usize = 256 * 1024;
-const TURN_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+/// Every adapter bounds its own stop, so this only catches one that hangs. eevee gives a CLI that
+/// ignores SIGTERM 2 s before SIGKILL, then reads the process table with `ps`, up to 0.35 s a call
+/// on a loaded Mac: such stops took up to 6.3 s, and a timeout fails the stopped attempt.
+const TURN_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 const FORCED_OWNER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 #[cfg(not(test))]
 pub(crate) const DISPATCH_LEASE_DURATION: Duration = Duration::from_secs(120);
