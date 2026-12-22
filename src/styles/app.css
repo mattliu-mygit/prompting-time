@@ -1609,6 +1609,17 @@ button.queue-count:hover {
   font-size: var(--s-size-xs);
 }
 
+/* A cloud chat's repo and branch, above the other places. */
+.new-chat-repo {
+  display: grid;
+  gap: var(--s-space-8);
+  padding-block-end: var(--s-space-8);
+}
+
+.new-chat-repo button {
+  justify-self: start;
+}
+
 .new-chat-advanced {
   display: inline-flex;
   align-items: center;

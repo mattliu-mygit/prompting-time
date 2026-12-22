@@ -2255,6 +2255,30 @@ describe("creating and archiving", () => {
     await waitFor(() => expect(createConversation).toHaveBeenCalledWith(expect.objectContaining({ instance: "cloud", workspace: { kind: "projectless" } })));
   });
 
+  it("starts a cloud chat on a repo and branch, or its default branch when none is given", async () => {
+    window.localStorage.setItem("prompting-time.run-in-cloud", "true");
+    const createConversation = vi.fn(async () => createdConversation({ id: "new-1", instance: "cloud" }));
+    renderApp(createApi({ listConversations: vi.fn().mockResolvedValue({ items: [], nextCursor: null, cloud: "connected" as const }), createConversation }));
+    click(await screen.findByRole("button", { name: "New chat" }));
+    let dialog = screen.getByRole("dialog", { name: "New chat" });
+    const start = within(dialog).getByRole("button", { name: "Start on this repo" });
+    expect(start).toBeDisabled();
+    expect(within(dialog).getByRole("textbox", { name: "Repo" })).toHaveFocus();
+    fireEvent.input(within(dialog).getByRole("textbox", { name: "Repo" }), { target: { value: " example-org/widgets " } });
+    fireEvent.input(within(dialog).getByRole("textbox", { name: "Branch" }), { target: { value: "fix-login" } });
+    flush();
+    click(start);
+    await waitFor(() => expect(createConversation).toHaveBeenCalledWith(expect.objectContaining({ instance: "cloud", title: "widgets", workspace: { kind: "remote", repository: "example-org/widgets", gitRef: "fix-login" } })));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+
+    click(screen.getByRole("button", { name: "New chat" }));
+    dialog = screen.getByRole("dialog", { name: "New chat" });
+    fireEvent.input(within(dialog).getByRole("textbox", { name: "Repo" }), { target: { value: "example-org/gadgets" } });
+    flush();
+    fireEvent.submit(within(dialog).getByRole("textbox", { name: "Repo" }).closest("form")!);
+    await waitFor(() => expect(createConversation).toHaveBeenLastCalledWith(expect.objectContaining({ workspace: { kind: "remote", repository: "example-org/gadgets", gitRef: null } })));
+  });
+
   it("asks nowhere about the cloud while none is set up", async () => {
     window.localStorage.setItem("prompting-time.run-in-cloud", "true");
     const { dialog } = await openChooser();

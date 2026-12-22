@@ -1,5 +1,5 @@
 import { createSignal, For, onSettled, Show, untrack } from "solid-js";
-import { Button, ChatIcon, ChevronDownIcon, ChevronRightIcon, FolderIcon, FolderOpenIcon, Select } from "solid-ditto";
+import { Button, ChatIcon, ChevronDownIcon, ChevronRightIcon, FolderIcon, FolderOpenIcon, Select, TextField } from "solid-ditto";
 import type { CloudStatus, CreateConversationRequest, Instance } from "../bridge/types";
 import type { Routed } from "../bridge/api";
 
@@ -17,8 +17,8 @@ type Props = {
   onCreated(): void;
 };
 
-/** Where the agent works: a recent folder, one picked in the native picker, or no folder. */
-type Place = { folder: string } | "another" | "none";
+/** Where the agent works: a recent folder, one picked in the native picker, a repo on GitHub (in the cloud), or no folder. */
+type Place = { folder: string } | { repository: string; branch: string } | "another" | "none";
 
 const folderName = (path: string) => path.replace(/\/+$/, "").split("/").pop() || "New chat";
 
@@ -29,7 +29,7 @@ const folderName = (path: string) => path.replace(/\/+$/, "").split("/").pop() |
  * Git checkout instead of an isolated worktree, or the routing. One pick, check, or create runs at
  * a time, and closing the dialog drops results that arrive later. While a cloud instance is set up,
  * "Where it runs" picks this Mac or the cloud, starting from the left bar's "Run tasks in the cloud"; a
- * cloud chat has no folder yet.
+ * cloud chat works on a repo, `owner/name` at a branch or its default branch, or without one.
  */
 export function NewConversationDialog(props: Props) {
   const [error, setError] = createSignal<string | null>(null);
@@ -38,11 +38,13 @@ export function NewConversationDialog(props: Props) {
   const [advanced, setAdvanced] = createSignal(false);
   const [instance, setInstance] = createSignal<Instance>(untrack(() => props.cloud) !== "off" ? untrack(() => props.instance) : "local");
   const [busy, setBusy] = createSignal(false);
+  const [repository, setRepository] = createSignal("");
+  const [branch, setBranch] = createSignal("");
   let pending = false;
   let active = true;
   let places: HTMLUListElement | undefined;
-  // The first place is the most recent folder, or Another folder… when there is none.
-  const focusFirstPlace = () => places?.querySelector("button")?.focus();
+  // The first place is the most recent folder, or Another folder… when there is none, or the repo in the cloud.
+  const focusFirstPlace = () => places?.querySelector<HTMLElement>("input, button")?.focus();
 
   onSettled(() => {
     focusFirstPlace();
@@ -64,7 +66,11 @@ export function NewConversationDialog(props: Props) {
     try {
       let title = "New chat";
       let workspace: CreateConversationRequest["workspace"] = { kind: "projectless" };
-      if (place !== "none") {
+      if (typeof place === "object" && "repository" in place) {
+        const repository = place.repository.trim();
+        title = repository.split("/").pop() || title;
+        workspace = { kind: "remote", repository, gitRef: place.branch.trim() || null };
+      } else if (place !== "none") {
         const path = place === "another" ? await props.pickProjectDirectory() : place.folder;
         if (!active || path === null) return;
         const { isGit } = await props.inspectProject(path);
@@ -102,7 +108,7 @@ export function NewConversationDialog(props: Props) {
         <Show when={props.cloud !== "off"}>
           <Select
             label="Where it runs"
-            hint={instance() === "cloud" ? "A cloud chat works without a folder for now." : undefined}
+            hint={instance() === "cloud" ? "A cloud chat works on a repo on GitHub, or without one." : undefined}
             value={instance()}
             disabled={busy()}
             options={[{ value: "local", label: "Mac" }, { value: "cloud", label: "Cloud" }]}
@@ -110,6 +116,37 @@ export function NewConversationDialog(props: Props) {
           />
         </Show>
         <ul ref={places} class="new-chat-places">
+          <Show when={instance() === "cloud"}>
+            <li>
+              <form
+                class="new-chat-repo"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void create({ repository: repository(), branch: branch() });
+                }}
+              >
+                <TextField
+                  label="Repo"
+                  placeholder="owner/name"
+                  value={repository()}
+                  spellcheck={false}
+                  autocomplete="off"
+                  disabled={busy()}
+                  onInput={(event) => setRepository(event.currentTarget.value)}
+                />
+                <TextField
+                  label="Branch"
+                  placeholder="The repo's default branch"
+                  value={branch()}
+                  spellcheck={false}
+                  autocomplete="off"
+                  disabled={busy()}
+                  onInput={(event) => setBranch(event.currentTarget.value)}
+                />
+                <Button type="submit" variant="primary" disabled={busy() || !repository().trim()}>Start on this repo</Button>
+              </form>
+            </li>
+          </Show>
           <For each={instance() === "cloud" ? [] : props.recentFolders}>
             {(folder) => (
               <li>
