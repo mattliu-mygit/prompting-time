@@ -1476,9 +1476,25 @@ async fn an_action_past_its_time_limit_is_killed_with_its_process_group_and_lets
         panic!("PT starts the plugin it installs: {:?}", installed.process);
     };
 
-    let hang = tokio::spawn({
+    // The action runs on a paused clock of its own, which a blocking task holds still until `go`:
+    // a process can take seconds to start on a loaded Mac, so on a running clock the 2 s limit
+    // could end the action before its script's first line.
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let hang = tokio::task::spawn_blocking({
         let host = host.clone();
-        async move { host.run_action(action("hang", &[], None)).await }
+        move || {
+            let paused = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .start_paused(true)
+                .build()
+                .unwrap();
+            paused.block_on(async move {
+                let hang =
+                    tokio::spawn(async move { host.run_action(action("hang", &[], None)).await });
+                let _ = tokio::task::spawn_blocking(move || wait.recv()).await;
+                hang.await.unwrap()
+            })
+        }
     });
     eventually("the action runs", || {
         fixture.path("state/hang.pid").exists()
@@ -1498,6 +1514,7 @@ async fn an_action_past_its_time_limit_is_killed_with_its_process_group_and_lets
         async move { host.install(source).await }
     });
 
+    go.send(()).unwrap();
     let error = tokio::time::timeout(Duration::from_secs(10), hang)
         .await
         .expect("the action is stopped at its limit")
