@@ -445,6 +445,7 @@ impl Bot {
                 max_root_runs: 5,
                 codex_signed_in: Some(false),
                 cli_dir: Some(cli),
+                claude_health: None,
                 sandboxes: None,
             })
             .await,

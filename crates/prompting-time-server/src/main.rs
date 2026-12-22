@@ -121,6 +121,7 @@ async fn main() -> ExitCode {
             max_root_runs: MAX_ROOT_RUNS,
             codex_signed_in: codex_login_status().await,
             cli_dir: None,
+            claude_health: None,
             sandboxes: sandboxes(Path::new(&data)),
         })
         .await,

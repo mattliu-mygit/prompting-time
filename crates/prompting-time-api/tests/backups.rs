@@ -20,6 +20,7 @@ use prompting_time_api::{
     RestoreResult, RollupStatus, RoutingProfile, SubmitMessageRequest, TimelinePage,
     sync_with_cloud,
 };
+use prompting_time_core::providers::ProviderHealth;
 use tempfile::TempDir;
 use tokio::sync::Notify;
 use tokio::time::timeout;
@@ -81,6 +82,11 @@ impl Pair {
                 max_root_runs: 4,
                 codex_signed_in: Some(false),
                 cli_dir: Some(cli),
+                // The stand-in's health without starting it, which a loaded machine can take
+                // longer than the check's 5 s to do.
+                claude_health: Some(ProviderHealth::Healthy {
+                    version: "2.1.314".to_owned(),
+                }),
                 sandboxes: None,
             })
         };

@@ -144,6 +144,7 @@ fn only_a_plugin_that_asks_gets_the_forge_key_the_instance_keeps_for_plugins() {
             max_root_runs: 5,
             codex_signed_in: Some(false),
             cli_dir: Some(root.join("no-cli")),
+            claude_health: None,
             sandboxes: None,
         })
         .await;

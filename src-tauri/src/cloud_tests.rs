@@ -107,6 +107,7 @@ fn host_options(folder: &Path, name: &str) -> HostOptions {
         max_root_runs: 4,
         codex_signed_in: Some(false),
         cli_dir: Some(cli),
+        claude_health: None,
         sandboxes: None,
     }
 }

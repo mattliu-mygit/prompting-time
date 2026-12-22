@@ -86,6 +86,10 @@ pub struct HostOptions {
     /// The folder holding the `claude`, `codex` and `devin` the host runs, such as a test's
     /// stand-ins; None finds them on PATH.
     pub cli_dir: Option<PathBuf>,
+    /// What Claude's health check says, at the start and before each turn, taken as said instead
+    /// of starting the `claude` it checks: for a test whose stand-in a loaded machine can't start
+    /// within the check's 5 s. None, as in the app, runs the check.
+    pub claude_health: Option<ProviderHealth>,
     /// Where the cloud instance's agents run: each Claude and Codex chat in a sandbox of its own,
     /// and no agent as a process of the instance. Chats on a repo are refused, and each CLI's
     /// turns until its login is saved. None on the Mac, whose agents run as today.
@@ -453,12 +457,17 @@ async fn try_initialize(
         remove_old_transcripts(&transcripts, TRANSCRIPT_RETENTION);
         let mut diagnostics = Vec::new();
         for (provider, _) in IN_SANDBOXES {
-            let (adapter, diagnostic) = provider_with(Arc::new(EeveeAdapter::in_sandboxes(
-                provider,
-                config.model(provider).map(str::to_owned),
-                transcripts.clone(),
-                sandboxes.clone(),
-            )))
+            let (adapter, diagnostic) = provider_with(
+                Arc::new(EeveeAdapter::in_sandboxes(
+                    provider,
+                    config.model(provider).map(str::to_owned),
+                    transcripts.clone(),
+                    sandboxes.clone(),
+                )),
+                (provider == ProviderId::Claude)
+                    .then(|| options.claude_health.clone())
+                    .flatten(),
+            )
             .await;
             adapters.push(adapter);
             diagnostics.push(diagnostic);
@@ -536,13 +545,18 @@ async fn try_initialize(
         Err(diagnostic) => diagnostic.clone(),
     };
     let (claude_adapter, claude) = match config.engine(ProviderId::Claude) {
-        Engine::Native => claude_provider(cli("claude"), claude_model).await,
+        Engine::Native => {
+            claude_provider(cli("claude"), claude_model, options.claude_health.clone()).await
+        }
         Engine::Eevee => {
-            provider_with(Arc::new(EeveeAdapter::claude(
-                cli("claude"),
-                claude_model,
-                transcripts.clone(),
-            )))
+            provider_with(
+                Arc::new(EeveeAdapter::claude(
+                    cli("claude"),
+                    claude_model,
+                    transcripts.clone(),
+                )),
+                options.claude_health.clone(),
+            )
             .await
         }
     };
@@ -725,6 +739,81 @@ impl ProviderAdapter for UnavailableAdapter {
     }
 }
 
+/// `adapter` with its health check answered by `health` (`HostOptions::claude_health`).
+struct KnownHealth {
+    adapter: Arc<dyn ProviderAdapter>,
+    health: ProviderHealth,
+}
+
+#[async_trait::async_trait]
+impl ProviderAdapter for KnownHealth {
+    fn id(&self) -> ProviderId {
+        self.adapter.id()
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        self.adapter.capabilities()
+    }
+
+    async fn health(&self) -> Result<ProviderHealth, ProviderError> {
+        Ok(self.health.clone())
+    }
+
+    async fn start_session(&self, request: StartSession) -> Result<ProviderSession, ProviderError> {
+        self.adapter.start_session(request).await
+    }
+
+    async fn resume_session(
+        &self,
+        native_id: &str,
+        request: ResumeSession,
+    ) -> Result<ProviderSession, ProviderError> {
+        self.adapter.resume_session(native_id, request).await
+    }
+
+    async fn start_turn(
+        &self,
+        session: &ProviderSession,
+        request: TurnRequest,
+    ) -> Result<ProviderTurn, ProviderError> {
+        self.adapter.start_turn(session, request).await
+    }
+
+    async fn steer(
+        &self,
+        session: &ProviderSession,
+        active_turn: &str,
+        text: &str,
+    ) -> Result<(), ProviderError> {
+        self.adapter.steer(session, active_turn, text).await
+    }
+
+    async fn respond(
+        &self,
+        session: &ProviderSession,
+        request_id: &str,
+        response: ApprovalResponse,
+    ) -> Result<(), ProviderError> {
+        self.adapter.respond(session, request_id, response).await
+    }
+
+    async fn interrupt(
+        &self,
+        session: &ProviderSession,
+        active_turn: &str,
+    ) -> Result<(), ProviderError> {
+        self.adapter.interrupt(session, active_turn).await
+    }
+
+    async fn shutdown(&self) -> Result<(), ProviderError> {
+        self.adapter.shutdown().await
+    }
+
+    fn force_shutdown(&self) {
+        self.adapter.force_shutdown();
+    }
+}
+
 async fn installation(
     binary: &str,
     id: ProviderId,
@@ -775,14 +864,21 @@ async fn codex_adapter(
 async fn claude_provider(
     binary: PathBuf,
     model: Option<String>,
+    health: Option<ProviderHealth>,
 ) -> (Arc<dyn ProviderAdapter>, ProviderDiagnostic) {
-    provider_with(Arc::new(ClaudeAdapter::with_model(binary, model))).await
+    provider_with(Arc::new(ClaudeAdapter::with_model(binary, model)), health).await
 }
 
-/// Claude's provider on `adapter`, either engine's, by its health.
+/// Claude's provider on `adapter`, either engine's, by its health, which `health` gives when
+/// set (`HostOptions::claude_health`).
 async fn provider_with(
     adapter: Arc<dyn ProviderAdapter>,
+    health: Option<ProviderHealth>,
 ) -> (Arc<dyn ProviderAdapter>, ProviderDiagnostic) {
+    let adapter = match health {
+        Some(health) => Arc::new(KnownHealth { adapter, health }),
+        None => adapter,
+    };
     let health = adapter.health().await;
     if let Ok(ProviderHealth::Healthy { version }) = &health {
         let diagnostic = available_diagnostic(
@@ -1053,7 +1149,7 @@ mod tests {
             &binary,
             "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.205 (Claude Code)'; else echo '{\"loggedIn\":true,\"account\":\"PRIVATE\"}'; fi\n",
         );
-        let (adapter, diagnostic) = claude_provider(binary, None).await;
+        let (adapter, diagnostic) = claude_provider(binary, None, None).await;
         assert!(diagnostic.available);
         assert!(diagnostic.installed);
         assert_eq!(diagnostic.version.as_deref(), Some("2.1.205"));
@@ -1128,7 +1224,7 @@ mod tests {
                     ),
                 );
             }
-            let (adapter, diagnostic) = claude_provider(binary.clone(), None).await;
+            let (adapter, diagnostic) = claude_provider(binary.clone(), None, None).await;
             assert!(!diagnostic.available);
             assert_eq!(diagnostic.installed, installed);
             assert!(
@@ -1232,6 +1328,7 @@ mod tests {
             codex_signed_in: Some(false),
             // A folder with no CLIs, so no test runs this Mac's claude, codex or devin.
             cli_dir: Some(data_dir.join("no-clis")),
+            claude_health: None,
             sandboxes: None,
             data_dir,
         }
