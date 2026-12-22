@@ -7,7 +7,7 @@ edition.workspace = true
 axum = { version = "0.8.9", features = ["ws"] }
 # eevee's agent layer, whose Codex login script the daily login check runs. Same rev as
 # prompting-time-core's.
-eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "370873ca3475ec9a35f6652c815502acd51c2f5a" }
+eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "6b5d7644fd0f9ca97952951d5f280dc36435c09a" }
 # Finds eevee's installed CoreWeave provider, which makes each cloud task's sandbox. Feature `fake`
 # builds eevee's fake provider into the prompting-time-fake-provider test binary, as bins can't
 # use dev-dependencies. Same rev as prompting-time-core's.
