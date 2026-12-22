@@ -1,12 +1,12 @@
-// What `deploy`, `find`, `snapshot`, `replace` and `delete` ask CoreWeave, over the few
-// `SandboxClient` calls they use, which tests replace with a stand-in.
+// What `deploy`, `find`, `snapshot`, `replace`, `delete` and `snapshot-delete` ask CoreWeave, over
+// the few `SandboxClient` calls they use, which tests replace with a stand-in.
 
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { HttpsEndpointStatus, Sandbox, SandboxClient, SandboxRunOptions, ServiceUrl } from "@coreweave/cwsandbox";
 
-/** The calls `deploy`, `find`, `snapshot`, `replace` and `delete` make. */
-export type Client = Pick<SandboxClient, "create" | "listAll" | "fromId">;
+/** The calls `deploy`, `find`, `snapshot`, `replace`, `delete` and `snapshot-delete` make. */
+export type Client = Pick<SandboxClient, "create" | "listAll" | "fromId" | "deleteSnapshot">;
 
 /** A sandbox to start: everything about the service comes from the caller. */
 export interface DeployOptions {
@@ -47,8 +47,19 @@ export interface HealthWait {
   everyMs: number;
 }
 export const HEALTH_WAIT: HealthWait = { waitMs: 5 * 60 * 1000, everyMs: 5 * 1000 };
+/** The environment variable naming the snapshot a successor's data folder was restored from. */
+export const RESTORED_FROM_VARIABLE = "RESTORED_FROM_SNAPSHOT";
 
-/** The options `deploy` creates the sandbox with, its data folder restored from a snapshot when given one. */
+/** What `replace` reports as soon as it exists, before it ends. */
+export interface Reports {
+  snapshot?: (snapshotId: string) => void;
+  successor?: (sandboxId: string) => void;
+}
+
+/**
+ * The options `deploy` creates the sandbox with, its data folder restored from a snapshot when
+ * given one, which `RESTORED_FROM_VARIABLE` then names.
+ */
 export function runOptions(options: DeployOptions, restoreFromSnapshotId?: string): SandboxRunOptions {
   return {
     // One container with no command runs the image's own entrypoint; `containerImage` would run
@@ -57,6 +68,9 @@ export function runOptions(options: DeployOptions, restoreFromSnapshotId?: strin
       {
         image: options.image,
         secrets: options.secrets.map((name) => ({ store: SECRET_STORE, name })),
+        ...(restoreFromSnapshotId === undefined
+          ? {}
+          : { environmentVariables: { [RESTORED_FROM_VARIABLE]: restoreFromSnapshotId } }),
       },
     ],
     fileSystemSnapshot: { mountPath: options.data, ...(restoreFromSnapshotId === undefined ? {} : { restoreFromSnapshotId }) },
@@ -96,20 +110,22 @@ export async function snapshot(client: Client, sandboxId: string): Promise<strin
  * The check runs `curl` inside the successor against `http://127.0.0.1:PORT/health`, not its HTTPS
  * endpoint: the caller may be `from` itself, whose egress reaches only the hosts it names, and
  * CoreWeave doesn't promise the endpoints' domain. A successor that never passes is deleted, so
- * `find` never picks it. `created` hears the successor's ID as soon as it exists, so a caller that
- * stops this before it ends can delete the successor itself.
+ * `find` never picks it. `reports` hears the snapshot's and the successor's IDs as soon as each
+ * exists, so a caller that stops this before it ends can delete the successor itself, and one whose
+ * replacement fails can record the snapshot.
  */
 export async function replace(
   client: Client,
   from: string,
   options: DeployOptions,
   health: HealthWait = HEALTH_WAIT,
-  created: (sandboxId: string) => void = () => {},
+  reports: Reports = {},
 ): Promise<Found> {
   const snapshotId = await snapshot(client, from);
+  reports.snapshot?.(snapshotId);
   const successor = await client.create({ ...runOptions(options, snapshotId), timeoutMs: START_WAIT_MS });
   try {
-    created(successor.sandboxId);
+    reports.successor?.(successor.sandboxId);
     const url = await assignedUrl(successor, options.port);
     await healthy(successor, options.port, health);
     return { sandbox_id: successor.sandboxId, url };
@@ -125,6 +141,11 @@ export async function replace(
 /** Deletes the sandbox, which may have stopped already. */
 export async function remove(client: Client, sandboxId: string): Promise<void> {
   await (await client.fromId(sandboxId)).delete({ missingOk: true });
+}
+
+/** Deletes the snapshot, which may be gone already. */
+export async function removeSnapshot(client: Client, snapshotId: string): Promise<void> {
+  await client.deleteSnapshot(snapshotId, { missingOk: true });
 }
 
 /** The HTTPS URL CoreWeave assigned the sandbox on `port`, from its handle or else from `inspect`. */

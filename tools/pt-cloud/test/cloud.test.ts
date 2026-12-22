@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
 
-import { type DeployOptions, MAX_LIFETIME_SECONDS, START_WAIT_MS, deploy, find, remove, replace, snapshot } from "../src/cloud.js";
+import {
+  type DeployOptions,
+  MAX_LIFETIME_SECONDS,
+  RESTORED_FROM_VARIABLE,
+  START_WAIT_MS,
+  deploy,
+  find,
+  remove,
+  removeSnapshot,
+  replace,
+  snapshot,
+} from "../src/cloud.js";
 import { StubClient, endpoint } from "./stub.js";
 
 const OPTIONS: DeployOptions = {
@@ -160,6 +171,9 @@ describe("replace", () => {
     expect(client.created).toHaveLength(1);
     expect(client.created[0]!.fileSystemSnapshot).toEqual({ mountPath: "/data", restoreFromSnapshotId: "snapshot-1" });
     expect(client.created[0]!.containers![0]!.image).toBe("ghcr.io/example/server:1");
+    // The successor learns which snapshot it was restored from, which it keeps until its own replacement.
+    expect(client.created[0]!.containers![0]!.environmentVariables).toEqual({ [RESTORED_FROM_VARIABLE]: "snapshot-1" });
+    expect(RESTORED_FROM_VARIABLE).toBe("RESTORED_FROM_SNAPSHOT");
     expect(client.executed).toHaveLength(3);
     expect(client.executed[0]).toEqual({
       sandboxId: "new",
@@ -177,11 +191,15 @@ describe("replace", () => {
     expect(client.deleted).toEqual(["new"]);
   });
 
-  it("reports the successor as soon as it's created, before its health check", async () => {
+  it("reports the snapshot before creating the successor, and the successor before its health check", async () => {
     const client = replacing([0]);
-    const reported: { id: string; checks: number }[] = [];
-    await replace(client, "old", OPTIONS, FAST, (id) => reported.push({ id, checks: client.executed.length }));
-    expect(reported).toEqual([{ id: "new", checks: 0 }]);
+    const reported: { id: string; created: number; checks: number }[] = [];
+    const report = (id: string) => reported.push({ id, created: client.created.length, checks: client.executed.length });
+    await replace(client, "old", OPTIONS, FAST, { snapshot: report, successor: report });
+    expect(reported).toEqual([
+      { id: "snapshot-1", created: 0, checks: 0 },
+      { id: "new", created: 1, checks: 0 },
+    ]);
   });
 
   it("starts nothing when the snapshot fails", async () => {
@@ -198,5 +216,19 @@ describe("remove", () => {
     client.sandboxes = [{ sandboxId: "orphan" }];
     await remove(client, "orphan");
     expect(client.deleted).toEqual(["orphan"]);
+  });
+});
+
+describe("removeSnapshot", () => {
+  it("deletes the snapshot, one CoreWeave says is gone included", async () => {
+    const client = new StubClient();
+    await removeSnapshot(client, "snapshot-7");
+    expect(client.deletedSnapshots).toEqual([{ snapshotId: "snapshot-7", options: { missingOk: true } }]);
+  });
+
+  it("passes on the SDK's failure", async () => {
+    const client = new StubClient();
+    client.deleteSnapshotError = new Error("snapshot is still creating");
+    await expect(removeSnapshot(client, "snapshot-7")).rejects.toThrow("snapshot is still creating");
   });
 });

@@ -162,6 +162,16 @@ describe("replace", () => {
     expect(readFileSync(file, "utf8")).toBe("new\n");
   });
 
+  it("writes the snapshot's id to --snapshot-file once it's taken, even when the replacement then fails", async () => {
+    const file = join(mkdtempSync(join(tmpdir(), "pt-cloud-")), "snapshot");
+    const client = new StubClient();
+    client.sandboxes = [{ sandboxId: "old", snapshotAnswer: "snapshot-5" }];
+    client.createAnswer = new Error("quota exceeded");
+    const ran = await run([...REPLACE, "--snapshot-file", file], client);
+    expect(ran).toMatchObject({ code: 1, err: "pt-cloud: quota exceeded\n" });
+    expect(readFileSync(file, "utf8")).toBe("snapshot-5\n");
+  });
+
   it("exits 1 when the successor never passes its health check", async () => {
     const client = new StubClient();
     client.sandboxes = [{ sandboxId: "old" }];
@@ -184,6 +194,28 @@ describe("delete", () => {
 
   it("needs a sandbox", async () => {
     expect(await run(["delete"])).toMatchObject({ code: 2, keys: [] });
+  });
+});
+
+describe("snapshot-delete", () => {
+  it("deletes the snapshot and prints its id as JSON", async () => {
+    const client = new StubClient();
+    const ran = await run(["snapshot-delete", "--snapshot", "snapshot-3"], client);
+    expect(ran).toMatchObject({ code: 0, err: "" });
+    expect(JSON.parse(ran.out)).toEqual({ deleted: "snapshot-3" });
+    expect(client.deletedSnapshots).toEqual([{ snapshotId: "snapshot-3", options: { missingOk: true } }]);
+  });
+
+  it("exits 1 with the SDK's message when CoreWeave refuses", async () => {
+    const client = new StubClient();
+    client.deleteSnapshotError = new Error("permission denied");
+    const ran = await run(["snapshot-delete", "--snapshot", "snapshot-3"], client);
+    expect(ran).toMatchObject({ code: 1, out: "", err: "pt-cloud: permission denied\n" });
+  });
+
+  it("needs a snapshot", async () => {
+    expect(await run(["snapshot-delete"])).toMatchObject({ code: 2, keys: [] });
+    expect(await run(["snapshot-delete", "--sandbox", "x"])).toMatchObject({ code: 2, keys: [] });
   });
 });
 

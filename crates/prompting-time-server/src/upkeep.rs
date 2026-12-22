@@ -1,12 +1,15 @@
 //! The cloud instance's upkeep on CoreWeave, through `pt-cloud`: it snapshots its data folder every
-//! hour, and replaces itself with a successor restored from a fresh snapshot on day 28 of CoreWeave's
-//! 30-day limit, or when `prompting-time-server upgrade` asks for another image.
+//! hour and deletes the snapshots it no longer keeps, and replaces itself with a successor restored
+//! from a fresh snapshot on day 28 of CoreWeave's 30-day limit, or when `prompting-time-server
+//! upgrade` asks for another image.
 
+use std::cmp::Reverse;
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs::{DirBuilder, Permissions};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -31,6 +34,13 @@ const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const REPLACE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// How long `pt-cloud delete` may take.
 const DELETE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// How long one prune's `pt-cloud snapshot-delete`s may take together; the snapshots left wait for
+/// the next prune.
+const PRUNE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// How many of the newest snapshots a prune keeps, the newest among them: two days of hourly ones.
+pub const KEEP_NEWEST: usize = 48;
+/// How many days back, today included, a prune keeps each day's newest snapshot (in UTC).
+pub const KEEP_DAYS: u64 = 30;
 /// How long a replacement lets running and queued turns end before it interrupts them: most turns
 /// end well within it, and with `REPLACE_TIMEOUT`, the deletion and the snapshot after a failure,
 /// an attempt takes at most about 80 minutes, so day 28 still leaves some 35 attempts before
@@ -42,6 +52,9 @@ pub const TURNS_WAIT: Duration = Duration::from_secs(30 * 60);
 const MAX_UPGRADE_LINE: usize = 4096;
 /// Where the server records when its sandbox started, under its data folder.
 const STARTED_FILE: &str = "sandbox-started.json";
+/// Where the server records the snapshots it made, under its data folder.
+const SNAPSHOTS_FILE: &str = "snapshots.json";
+const DAY: u64 = 24 * 60 * 60;
 
 /// What the upkeep runs `pt-cloud` with, and the sandbox it keeps.
 pub struct Upkeep {
@@ -66,6 +79,12 @@ pub struct Upkeep {
     pub turns_wait: Duration,
     /// The Slack bot, whose socket a replacement closes before the successor opens its own.
     pub slack: Option<Arc<Slack>>,
+    /// The data folder, which holds the record of the snapshots the instance made.
+    pub data: PathBuf,
+    /// The snapshot this instance's data folder was restored from, which `pt-cloud replace` names
+    /// in `RESTORED_FROM_SNAPSHOT`: kept until this instance's own replacement succeeded, after
+    /// which its successor prunes it as any other.
+    pub restored_from: Option<String>,
 }
 
 /// The successor `pt-cloud replace` started, as it printed it.
@@ -93,12 +112,33 @@ struct Snapshot {
     snapshot_id: String,
 }
 
+/// A snapshot the instance made, as its record in the data folder keeps it. A successor restores
+/// its predecessor's record with the data folder.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Made {
+    pub id: String,
+    /// When it was taken, in seconds since the Unix epoch.
+    pub taken: u64,
+    pub why: Why,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Why {
+    Hourly,
+    Replacement,
+}
+
 impl Upkeep {
-    /// Snapshots every `every` until `replace_at`, then replaces the instance, trying again each
-    /// `every` until it succeeds and snapshotting after each failure; replaces it at once for each
-    /// upgrade. Answers once a replacement succeeded, holding writes; a failed one leaves this
-    /// instance running as before.
+    /// Snapshots and prunes every `every` until `replace_at`, then replaces the instance, trying
+    /// again each `every` until it succeeds and snapshotting after each failure; replaces it at
+    /// once for each upgrade. Answers once a replacement succeeded, holding writes; a failed one
+    /// leaves this instance running as before.
     pub async fn run(&self, host: &Host, mut upgrades: mpsc::Receiver<Upgrade>) -> Replaced {
+        // The predecessor recorded it only after its snapshot, so this copy of the record lacks it.
+        if let Some(id) = &self.restored_from {
+            self.record(id, Why::Replacement);
+        }
         // Counted from the end of each attempt, which can take longer than `every`.
         let mut next = Instant::now() + self.every;
         loop {
@@ -114,9 +154,7 @@ impl Upkeep {
                                     self.every.as_secs() / 60
                                 );
                                 // `pt-cloud replace` may have failed before its own snapshot.
-                                if let Err(error) = self.snapshot(host).await {
-                                    eprintln!("prompting-time-server: the hourly snapshot failed: {error}");
-                                }
+                                self.hourly(host).await;
                             }
                         },
                         _ => {
@@ -125,9 +163,7 @@ impl Upkeep {
                                     "prompting-time-server: this instance is due for replacement, but doesn't know its image; run `prompting-time-server upgrade --image <ref>`"
                                 );
                             }
-                            if let Err(error) = self.snapshot(host).await {
-                                eprintln!("prompting-time-server: the hourly snapshot failed: {error}");
-                            }
+                            self.hourly(host).await;
                         }
                     }
                     next = Instant::now() + self.every;
@@ -145,8 +181,16 @@ impl Upkeep {
         }
     }
 
-    /// Holds writes, checkpoints the database, and snapshots the data folder; answers the
-    /// snapshot's ID. Writes resume however it ends.
+    /// Snapshots the data folder, then prunes the snapshots made before.
+    async fn hourly(&self, host: &Host) {
+        match self.snapshot(host).await {
+            Ok(_) => self.prune().await,
+            Err(error) => eprintln!("prompting-time-server: the hourly snapshot failed: {error}"),
+        }
+    }
+
+    /// Holds writes, checkpoints the database, snapshots the data folder, and records the
+    /// snapshot; answers its ID. Writes resume however it ends.
     pub async fn snapshot(&self, host: &Host) -> Result<String, String> {
         let mut hold = host.hold_writes().await;
         hold.checkpoint().await.map_err(|error| error.message)?;
@@ -156,7 +200,72 @@ impl Upkeep {
                 SNAPSHOT_TIMEOUT,
             )
             .await?;
+        self.record(&taken.snapshot_id, Why::Hourly);
         Ok(taken.snapshot_id)
+    }
+
+    /// Adds the snapshot `id`, taken now, to the record, unless it's there already. A failure is
+    /// only logged, and leaves the snapshot unpruned.
+    fn record(&self, id: &str, why: Why) {
+        let recorded = recorded_snapshots(&self.data).and_then(|mut snapshots| {
+            if snapshots.iter().any(|made| made.id == id) {
+                return Ok(());
+            }
+            snapshots.push(Made {
+                id: id.to_owned(),
+                taken: unix_now(),
+                why,
+            });
+            write_snapshots(&self.data, &snapshots)
+        });
+        if let Err(error) = recorded {
+            eprintln!(
+                "prompting-time-server: can't record the snapshot {id}, so it's never deleted: {error}"
+            );
+        }
+    }
+
+    /// Deletes the recorded snapshots that `KEEP_NEWEST`, `KEEP_DAYS` and `restored_from` no longer
+    /// keep, oldest first, for up to `PRUNE_TIMEOUT`, and drops each that `pt-cloud` deleted or
+    /// found gone from the record. One that fails stays recorded, so the next prune tries again.
+    /// A record it can't read deletes nothing.
+    pub async fn prune(&self) {
+        let mut snapshots = match recorded_snapshots(&self.data) {
+            Ok(snapshots) => snapshots,
+            Err(error) => {
+                eprintln!("prompting-time-server: pruning snapshots failed: {error}");
+                return;
+            }
+        };
+        let doomed = to_prune(&snapshots, unix_now(), self.restored_from.as_deref());
+        if doomed.is_empty() {
+            return;
+        }
+        let deadline = Instant::now() + PRUNE_TIMEOUT;
+        let mut deleted = HashSet::new();
+        for id in doomed {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            match self
+                .pt_cloud::<IgnoredAny>(&["snapshot-delete", "--snapshot", &id], left)
+                .await
+            {
+                Ok(_) => {
+                    deleted.insert(id);
+                }
+                Err(error) => eprintln!(
+                    "prompting-time-server: deleting the snapshot {id} failed, so the next prune tries again: {error}"
+                ),
+            }
+        }
+        snapshots.retain(|made| !deleted.contains(&made.id));
+        if let Err(error) = write_snapshots(&self.data, &snapshots) {
+            eprintln!(
+                "prompting-time-server: can't record the deleted snapshots, so the next prune deletes them again: {error}"
+            );
+        }
     }
 
     /// Lets running and queued turns end within `turns_wait` and interrupts the rest, holds writes,
@@ -199,13 +308,18 @@ impl Upkeep {
             hold.checkpoint().await.map_err(|error| error.message)?;
             let reports = tempfile::tempdir()
                 .map_err(|error| format!("can't make a folder for pt-cloud's report: {error}"))?;
-            let report = reports.path().join("successor");
-            let report_arg = report.to_string_lossy();
+            let (taken, report) = (reports.path().join("snapshot"), reports.path().join("successor"));
+            let (taken_arg, report_arg) = (taken.to_string_lossy(), report.to_string_lossy());
             let mut args = vec!["replace", "--from", &self.sandbox_id, "--image", image];
             args.extend(self.sandbox.iter().map(String::as_str));
-            args.extend(["--successor-file", &report_arg]);
+            args.extend(["--snapshot-file", &taken_arg, "--successor-file", &report_arg]);
             let successor = self.pt_cloud(&args, REPLACE_TIMEOUT).await;
+            // A successful one's snapshot is the successor's to record, as its `restored_from`:
+            // nothing lands here once it's taken.
             if successor.is_err() {
+                if let Some(id) = reported(&taken) {
+                    self.record(&id, Why::Replacement);
+                }
                 self.delete_successor(&report).await;
             }
             Ok(Replaced {
@@ -230,15 +344,11 @@ impl Upkeep {
     /// Deletes the successor that a failed `pt-cloud replace` reported in `report`: one killed or
     /// timed out never deleted it, and `find` would pick it over this instance.
     async fn delete_successor(&self, report: &Path) {
-        let Ok(id) = std::fs::read_to_string(report) else {
+        let Some(id) = reported(report) else {
             return;
         };
-        let id = id.trim();
-        if id.is_empty() {
-            return;
-        }
         let deleted = self
-            .pt_cloud::<IgnoredAny>(&["delete", "--sandbox", id], DELETE_TIMEOUT)
+            .pt_cloud::<IgnoredAny>(&["delete", "--sandbox", &id], DELETE_TIMEOUT)
             .await;
         if let Err(error) = deleted {
             eprintln!(
@@ -294,6 +404,65 @@ impl Upkeep {
         serde_json::from_slice(&output.stdout)
             .map_err(|_| format!("pt-cloud {} answered with something unreadable", args[0]))
     }
+}
+
+/// The ID `pt-cloud replace` reported in the file `report`, if it got that far.
+fn reported(report: &Path) -> Option<String> {
+    let id = std::fs::read_to_string(report).ok()?;
+    Some(id.trim().to_owned()).filter(|id| !id.is_empty())
+}
+
+/// The snapshots recorded in the data folder `data`, in the order they were made: none before the
+/// first.
+pub fn recorded_snapshots(data: &Path) -> Result<Vec<Made>, String> {
+    let file = data.join(SNAPSHOTS_FILE);
+    match std::fs::read(&file) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|error| format!("{} is unreadable: {error}", file.display())),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(format!("can't read {}: {error}", file.display())),
+    }
+}
+
+/// Replaces the record at once, so a crash leaves the old one or the new one.
+fn write_snapshots(data: &Path, snapshots: &[Made]) -> Result<(), String> {
+    let file = data.join(SNAPSHOTS_FILE);
+    let failed = |error: std::io::Error| format!("can't write {}: {error}", file.display());
+    let mut temporary = tempfile::NamedTempFile::new_in(data).map_err(failed)?;
+    temporary
+        .write_all(&serde_json::to_vec(snapshots).unwrap_or_default())
+        .map_err(failed)?;
+    temporary
+        .persist(&file)
+        .map_err(|error| failed(error.error))?;
+    Ok(())
+}
+
+/// The IDs of the recorded snapshots a prune at `now` deletes, oldest first: all but the newest
+/// `KEEP_NEWEST`, each day's newest of the last `KEEP_DAYS`, and `restored_from`.
+fn to_prune(snapshots: &[Made], now: u64, restored_from: Option<&str>) -> Vec<String> {
+    let mut newest_first: Vec<&Made> = snapshots.iter().collect();
+    newest_first.sort_by_key(|made| Reverse(made.taken));
+    let mut days = HashSet::new();
+    let mut doomed: Vec<String> = newest_first
+        .into_iter()
+        .enumerate()
+        .filter(|(rank, made)| {
+            let day = made.taken / DAY;
+            let daily = (now / DAY).saturating_sub(day) < KEEP_DAYS && days.insert(day);
+            *rank >= KEEP_NEWEST && !daily && Some(made.id.as_str()) != restored_from
+        })
+        .map(|(_, made)| made.id.clone())
+        .collect();
+    doomed.reverse();
+    doomed
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 /// When the sandbox `sandbox_id` started, kept in the data folder so a restarted server counts
@@ -448,4 +617,63 @@ fn check_image(image: &str) -> Result<(), String> {
         return Err(format!("{image:?} isn't an image reference"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOUR: u64 = 60 * 60;
+
+    /// Snapshots taken every hour for `hours` hours up to `newest`, oldest first, as the record
+    /// keeps them; `hour-0` is the newest.
+    fn hourly(hours: u64, newest: u64) -> Vec<Made> {
+        (0..hours)
+            .rev()
+            .map(|hour| Made {
+                id: format!("hour-{hour}"),
+                taken: newest - hour * HOUR,
+                why: Why::Hourly,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_month_of_hourly_snapshots_keeps_the_newest_48_and_each_days_newest_for_30_days() {
+        assert_eq!((KEEP_NEWEST, KEEP_DAYS), (48, 30));
+        // Noon, so today holds hours 0 to 12 and each earlier day's newest is hour 13 + 24 * n.
+        let now = 20_000 * DAY + 12 * HOUR;
+        let month = hourly(30 * 24, now);
+        let kept = |hour: u64| hour < 48 || (hour % 24 == 13 && hour / 24 < 29);
+        let doomed: Vec<String> = (0..30 * 24)
+            .rev()
+            .filter(|hour| !kept(*hour))
+            .map(|hour| format!("hour-{hour}"))
+            .collect();
+        // The newest 48, and today's and the 29 days' before it newest, 3 of which are among the 48.
+        assert_eq!(30 * 24 - doomed.len(), 48 + 30 - 3);
+        assert_eq!(to_prune(&month, now, None), doomed, "oldest first");
+
+        // An hour later, after the next snapshot, only what fell out of the 48 goes.
+        let mut next: Vec<Made> = month
+            .into_iter()
+            .filter(|made| !doomed.contains(&made.id))
+            .collect();
+        next.push(Made {
+            id: "next".to_owned(),
+            taken: now + HOUR,
+            why: Why::Hourly,
+        });
+        assert_eq!(to_prune(&next, now + HOUR, None), ["hour-47"]);
+    }
+
+    #[test]
+    fn the_snapshot_the_instance_was_restored_from_is_kept_however_old() {
+        let now = 20_000 * DAY;
+        let snapshots = hourly(50, now - 40 * DAY);
+        assert_eq!(to_prune(&snapshots, now, None), ["hour-49", "hour-48"]);
+        assert_eq!(to_prune(&snapshots, now, Some("hour-49")), ["hour-48"]);
+        // The newest stays when it's all there is, however old.
+        assert!(to_prune(&hourly(1, now - 40 * DAY), now, None).is_empty());
+    }
 }
