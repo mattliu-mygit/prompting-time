@@ -948,3 +948,44 @@ async fn a_failed_replacement_that_runs_past_a_period_tries_again_a_period_after
     instance.host.shutdown().await;
 }
 
+#[tokio::test]
+async fn an_image_that_cant_be_a_reference_is_refused_before_the_replacement_stops_anything() {
+    let instance = Instance::with_turns(Some(TURNS), 5).await;
+    let conversation = submitted(
+        &instance.host,
+        "Hello?",
+        "019b0000-0000-7000-8000-000000000001",
+    )
+    .await;
+    instance.appears("cli/turn-started").await;
+    let mut upkeep = instance.upkeep(UNIX_EPOCH, WAIT);
+    upkeep.turns_wait = Duration::from_millis(100);
+    for image in ["", "  ", "example/server:2 latest"] {
+        assert_eq!(
+            upkeep.replace(&instance.host, image).await.map(drop),
+            Err(format!("{image:?} isn't an image reference"))
+        );
+    }
+    // Asked over the socket, a line break would end the image early, so it's refused before.
+    let socket = instance.path("upgrade/upgrade.sock");
+    let upgrades = listen_for_upgrades(&socket).unwrap();
+    let _running = tokio::spawn({
+        let host = Arc::clone(&instance.host);
+        async move { upkeep.run(&host, upgrades).await }
+    });
+    for image in ["", "example/server:2\nexample/server:3"] {
+        let answer = tokio::time::timeout(WAIT, request_upgrade(&socket, image))
+            .await
+            .expect("the server never answered");
+        assert_eq!(answer, Err(format!("{image:?} isn't an image reference")));
+    }
+
+    assert!(instance.calls().is_empty());
+    assert_eq!(
+        status(&instance.host, &conversation).await,
+        Some(RollupStatus::Active),
+        "the turn was interrupted"
+    );
+    instance.host.shutdown().await;
+}
+

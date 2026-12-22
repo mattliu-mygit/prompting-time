@@ -164,7 +164,7 @@ impl Upkeep {
     /// data folder. Requests that change a conversation are refused meanwhile, but answers to
     /// approvals and interrupts until writes are held, and from then on every request changing
     /// the data folder and every plugin action. A failure resumes writes; the turns it
-    /// interrupted stay interrupted.
+    /// interrupted stay interrupted. An `image` that can't be a reference is refused first.
     ///
     /// Slack's socket closes first, and reopens after a failure: Slack hands each event to one of
     /// an app's open sockets, so an event this instance took after the snapshot would be lost to
@@ -173,6 +173,7 @@ impl Upkeep {
     /// failure: the successor starts its own from the snapshot, and two copies would run the same
     /// rounds at once.
     pub async fn replace(&self, host: &Host, image: &str) -> Result<Replaced, String> {
+        check_image(image)?;
         if let Some(slack) = &self.slack {
             slack.close().await;
         }
@@ -403,8 +404,10 @@ async fn answer_upgrade(stream: UnixStream, upgrades: mpsc::Sender<Upgrade>) {
 }
 
 /// Asks the server listening at `path` to replace itself with a successor running `image`, and
-/// answers the successor.
+/// answers the successor. An `image` with a line break is refused here, as the server reads one
+/// line.
 pub async fn request_upgrade(path: &Path, image: &str) -> Result<Successor, String> {
+    check_image(image)?;
     let stream = UnixStream::connect(path)
         .await
         .map_err(|error| format!("no server answers at {}: {error}", path.display()))?;
@@ -426,4 +429,17 @@ pub async fn request_upgrade(path: &Path, image: &str) -> Result<Successor, Stri
                 .map_err(|_| format!("the server answered with something unreadable: {line}")),
         },
     }
+}
+
+/// Refuses an `image` no image reference can be: empty, or holding a space, a line break or another
+/// control character.
+fn check_image(image: &str) -> Result<(), String> {
+    if image.is_empty()
+        || image
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return Err(format!("{image:?} isn't an image reference"));
+    }
+    Ok(())
 }
