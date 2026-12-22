@@ -269,13 +269,14 @@ impl Store {
         if status != "active" || parent.is_some() {
             return Err(StoreError::MoveRefused(MoveRefusal::NotMovable));
         }
-        let (project_root, execution_path): (Option<String>, String) = sqlx::query_as(
-            "SELECT project_root, execution_path FROM workspaces WHERE conversation_id = ?",
+        let (on_repo, execution_path): (bool, String) = sqlx::query_as(
+            "SELECT project_root IS NOT NULL OR remote_repository IS NOT NULL, execution_path \
+             FROM workspaces WHERE conversation_id = ?",
         )
         .bind(&id)
         .fetch_one(&mut *transaction)
         .await?;
-        if project_root.is_some() {
+        if on_repo {
             return Err(StoreError::MoveRefused(MoveRefusal::HasRepo));
         }
         let running: bool = sqlx::query_scalar(
@@ -595,6 +596,7 @@ mod tests {
             execution_path: PathBuf::from(folder),
             owned_worktree: false,
             worktree_base_commit: None,
+            remote: None,
         }
     }
 
@@ -810,5 +812,24 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(store.conversation_move(third).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_cloud_task_on_a_repo_is_refused_like_a_chat_on_a_folder() {
+        let store = Store::open_in_memory().await.unwrap();
+        let (conversation_id, _) = finished_chat(&store, ProviderId::Claude).await;
+        sqlx::query("UPDATE workspaces SET remote_repository = 'example-org/example' WHERE conversation_id = ?")
+            .bind(conversation_id.to_string())
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        let error = store
+            .begin_move(&Uuid::new_v4().to_string(), conversation_id, Place::Mac)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, StoreError::MoveRefused(MoveRefusal::HasRepo)),
+            "{error:?}"
+        );
     }
 }
