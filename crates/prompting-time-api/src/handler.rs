@@ -364,11 +364,13 @@ impl Handler {
                 Response::Unit(())
             }
             Request::AnswerEnvironmentProposal(request) => {
-                self.core()?.answer_environment_proposal(
-                    &request.repository,
-                    &request.sha256,
-                    request.approve,
-                )?;
+                self.core()?
+                    .answer_environment_proposal(
+                        &request.repository,
+                        &request.sha256,
+                        request.approve,
+                    )
+                    .await?;
                 Response::Unit(())
             }
             Request::ArchiveConversation(request) => {

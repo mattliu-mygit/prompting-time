@@ -5,6 +5,7 @@ mod conversations;
 mod logins;
 mod moves;
 mod operations;
+mod proposals;
 mod slack;
 pub use backups::{BackupRows, RestoredCopy, RestoredOrigin, StoredBackup};
 pub use conversations::{ArchivedConversation, ConversationBinding, ConversationPath};
@@ -13,6 +14,7 @@ pub use moves::{
     ConversationMove, HandoffDrive, HandoffRecord, HandoffRole, HandoffStep, MoveRefusal,
     MoveSource, Place,
 };
+pub use proposals::StoredProposal;
 pub use slack::SlackThread;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
