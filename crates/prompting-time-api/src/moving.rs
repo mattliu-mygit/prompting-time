@@ -325,12 +325,36 @@ impl SessionPlace {
     }
 }
 
-/// The name Claude gives the project folder of a session that ran in `workdir`.
+/// The name Claude gives the project folder of a session that ran in `workdir`: each UTF-16 unit
+/// but a letter or digit as `-`, and past 200 of them, the first 200 and the path's hash in base
+/// 36 (Java's string hash, as Claude's `Che`).
 fn claude_project(workdir: &Path) -> String {
-    let text = workdir.to_string_lossy();
-    text.chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect()
+    let units: Vec<u16> = workdir.to_string_lossy().encode_utf16().collect();
+    let name: String = (units.iter())
+        .map(|&unit| match char::from_u32(unit.into()) {
+            Some(c) if c.is_ascii_alphanumeric() => c,
+            _ => '-',
+        })
+        .collect();
+    if name.len() <= 200 {
+        return name;
+    }
+    let hash = (units.iter()).fold(0i32, |hash, &unit| {
+        hash.wrapping_mul(31).wrapping_add(unit.into())
+    });
+    let (mut left, mut digits) = (hash.unsigned_abs(), Vec::new());
+    loop {
+        digits.push(char::from_digit(left % 36, 36).expect("a digit under 36"));
+        left /= 36;
+        if left == 0 {
+            break;
+        }
+    }
+    format!(
+        "{}-{}",
+        &name[..200],
+        digits.iter().rev().collect::<String>()
+    )
 }
 
 /// Writes to `save` Claude's session `native` from `archive`, its files moved to the project
@@ -1195,5 +1219,19 @@ mod tests {
         }
         let refused = read_manifest(br#"{"formatVersion": 2}"#).unwrap_err();
         assert_eq!(refused.code, "update-required");
+    }
+
+    /// As Claude 2.1 names them: each UTF-16 unit but a letter or digit as `-`, and past 200, the
+    /// first 200 and the base-36 hash of the path.
+    #[test]
+    fn a_claude_project_folder_is_named_as_claude_names_it() {
+        let project = |path: &str| claude_project(Path::new(path));
+        assert_eq!(
+            project("/Users/invented 🦀/scratch/é"),
+            "-Users-invented----scratch--"
+        );
+        let long = format!("/data/{}work", "invented-folder/".repeat(15));
+        let named = format!("-data-{}in-d02aqe", "invented-folder-".repeat(12));
+        assert_eq!(project(&long), named);
     }
 }
