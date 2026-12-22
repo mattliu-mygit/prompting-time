@@ -7,6 +7,8 @@ import { axeViolations, render } from "../../test/render";
 import { EnvironmentSync } from "./EnvironmentSync";
 
 const CHANGED = '{"image": "registry.example.com/invented-other:2"}';
+const GADGETS = '{"image": "registry.example.com/invented:1", "setup_secrets": [{"name": "INVENTED_NPM_TOKEN", "command": ["invented-cli"]}]}';
+const NPM_TOKEN = { name: "INVENTED_NPM_TOKEN", fix: "sign in with invented-cli login" };
 const images = { defaultImage: "registry.example.com/invented-default:1", imagesByOwner: { "example-org": "registry.example.com/invented-org:2" } };
 
 function report(): EnvironmentSyncReport {
@@ -16,7 +18,13 @@ function report(): EnvironmentSyncReport {
       { repository: "example-org/gizmos", outcome: { kind: "unchanged" } },
       {
         repository: "example-org/gadgets",
-        outcome: { kind: "refused", reason: "its setup secrets INVENTED_NPM_TOKEN (command invented-cli) come from this Mac.", forgeSecrets: ["INVENTED_NPM_TOKEN"] },
+        outcome: {
+          kind: "refused",
+          reason: "its setup secrets INVENTED_NPM_TOKEN (command invented-cli) come from this Mac.",
+          forgeSecrets: ["INVENTED_NPM_TOKEN"],
+          without: [NPM_TOKEN],
+          text: GADGETS,
+        },
       },
       {
         repository: "someone/doohickeys",
@@ -69,9 +77,46 @@ describe("EnvironmentSync", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sync environment files" }));
     fireEvent.click(await screen.findByRole("button", { name: "Replace 1 file" }));
     expect(await screen.findByText("Replaced the cloud's")).toBeInTheDocument();
-    expect(actions.replaceEnvironmentFiles).toHaveBeenCalledWith([{ repository: "someone/doohickeys", text: CHANGED, replaces: "invented-cloud-hash" }]);
+    expect(actions.replaceEnvironmentFiles).toHaveBeenCalledWith([{ repository: "someone/doohickeys", text: CHANGED, replaces: "invented-cloud-hash", without: [] }]);
     expect(screen.getByText("Synced 2 files. 1 unchanged. 1 refused.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Replace 1 file" })).toBeNull();
+  });
+
+  it("syncs a refused file without the setup secrets the cloud can't have only once chosen, and says what its setup then skips", async () => {
+    const actions = renderSync();
+    fireEvent.click(screen.getByRole("button", { name: "Sync environment files" }));
+    const gadgets = () => row("example-org/gadgets");
+    const skips = "the cloud's setup runs without INVENTED_NPM_TOKEN, so whatever in it needs it is skipped or fails.";
+    await screen.findByRole("listitem", { name: "example-org/gadgets" });
+    expect(gadgets().getByText(`Or sync it without them: ${skips}`)).toBeInTheDocument();
+    expect(gadgets().getByRole("listitem")).toHaveTextContent("INVENTED_NPM_TOKEN: sign in with invented-cli login");
+    expect(row("example-org/widgets").queryByRole("button", { name: "Sync without these secrets" })).toBeNull();
+    expect(actions.replaceEnvironmentFiles).not.toHaveBeenCalled();
+    actions.replaceEnvironmentFiles.mockResolvedValueOnce({
+      files: [{ repository: "example-org/gadgets", outcome: { kind: "synced", replaced: false, without: [NPM_TOKEN] } }],
+      images,
+    });
+    fireEvent.click(gadgets().getByRole("button", { name: "Sync without these secrets" }));
+    expect(await gadgets().findByText(`The cloud's copy goes without them: ${skips}`)).toBeInTheDocument();
+    expect(actions.replaceEnvironmentFiles).toHaveBeenCalledWith([{ repository: "example-org/gadgets", text: GADGETS, without: ["INVENTED_NPM_TOKEN"] }]);
+    expect(gadgets().getByText("Synced")).toBeInTheDocument();
+    expect(gadgets().getByRole("listitem")).toHaveTextContent("INVENTED_NPM_TOKEN: sign in with invented-cli login");
+    expect(gadgets().queryByRole("button", { name: "Sync without these secrets" })).toBeNull();
+    expect(screen.getByText("Synced 2 files. 1 unchanged. 1 differs from the cloud's.")).toBeInTheDocument();
+    expect(await axeViolations()).toEqual([]);
+  });
+
+  it("says an unchanged file's cloud copy goes without the secrets it dropped", async () => {
+    const actions = renderSync();
+    actions.syncEnvironmentFiles.mockResolvedValueOnce({
+      files: [{ repository: "example-org/gadgets", outcome: { kind: "unchanged", without: [{ name: "INVENTED_NPM_TOKEN", fix: null }] } }],
+      images,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Sync environment files" }));
+    await screen.findByRole("listitem", { name: "example-org/gadgets" });
+    expect(row("example-org/gadgets").getByText("Unchanged")).toBeInTheDocument();
+    expect(row("example-org/gadgets").getByText("The cloud's copy goes without them: the cloud's setup runs without INVENTED_NPM_TOKEN, so whatever in it needs it is skipped or fails.")).toBeInTheDocument();
+    expect(row("example-org/gadgets").queryByRole("listitem")).toBeNull();
   });
 
   it("keeps the cloud's differing file, and says why a sync failed", async () => {

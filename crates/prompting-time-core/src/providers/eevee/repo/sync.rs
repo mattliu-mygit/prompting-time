@@ -1,6 +1,8 @@
 //! The Mac's environment files, synced to the cloud instance ([`Repos::sync`]). Each is written
 //! where eevee reads it once eevee-env reads it, and once its setup secrets are all Forge secrets
-//! named: the setup runs in a sandbox, which gets no other. The Mac's copy wins, but a copy that
+//! named: the setup runs in a sandbox, which gets no other. A file whose other setup secrets only
+//! the Mac makes is written without them once Matt confirms it, and reads the same from then on
+//! when the instance's file is it without them. The Mac's copy wins, but a copy that
 //! differs from the instance's file replaces it only when it names that file's hash, as the report
 //! showed it Matt. A file synced answers the repo's proposal, whose waiting tasks start with it.
 
@@ -21,21 +23,33 @@ pub struct FileCopy {
     pub text: String,
     /// The SHA-256 of the instance's file this copy replaces; None replaces none.
     pub replaces: Option<String>,
+    /// The setup secrets only the Mac makes that Matt confirmed the instance's file goes without.
+    pub without: Vec<String>,
+}
+
+/// A setup secret only the Mac makes, which the instance's file goes without, and how to mend its
+/// source, as the file says.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MacSecret {
+    pub name: String,
+    pub fix: Option<String>,
 }
 
 /// What a sync did with a file.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Synced {
-    /// Written where the instance had none.
-    Added,
+    /// Written where the instance had none, `without` the Mac's secrets.
+    Added { without: Vec<MacSecret> },
     /// Written over the instance's file the copy named.
-    Replaced,
-    /// The instance's file reads the same.
-    Unchanged,
-    /// Not written: why, and the setup secrets that must become Forge secrets first.
+    Replaced { without: Vec<MacSecret> },
+    /// The instance's file reads the same, once `without` the Mac's secrets.
+    Unchanged { without: Vec<MacSecret> },
+    /// Not written: why, and the setup secrets that must become Forge secrets first, or that the
+    /// file may go `without` once Matt confirms it; none when eevee can't read it without them.
     Refused {
         reason: String,
         forge_secrets: Vec<String>,
+        without: Vec<MacSecret>,
     },
     /// Not written: the instance's file differs, and the copy doesn't name its hash, `replaces`,
     /// which a copy names to replace it; and what replacing it changes.
@@ -55,31 +69,45 @@ pub struct KeyChange {
 }
 
 impl Repos {
-    /// Writes `copy` where eevee reads it, unless it's refused, the same, or it would replace a
-    /// file it doesn't name; then a proposal waiting for the repo is answered by it.
+    /// Writes `copy` where eevee reads it, without the Mac's secrets Matt confirmed, unless it's
+    /// refused, the same, or it would replace a file it doesn't name; then a proposal waiting for
+    /// the repo is answered by it.
     pub fn sync(&self, copy: &FileCopy) -> Synced {
         let refused = |reason: String| Synced::Refused {
             reason,
             forge_secrets: Vec::new(),
+            without: Vec::new(),
         };
         let path = match self.stores.environment_path(&copy.repository) {
             Ok(path) => path,
             Err(why) => return refused(why),
         };
-        let after = match checked(&copy.text) {
-            Ok(value) => value,
+        let Checked {
+            after,
+            without,
+            unconfirmed,
+        } = match checked(copy) {
+            Ok(checked) => checked,
             Err(refusal) => return refusal,
         };
         let (lock, answered) = &*self.proposals;
         let mut proposals = lock.lock().unwrap();
-        let synced = match fs::read_to_string(&path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Synced::Added,
+        let text = match fs::read_to_string(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return refused(format!("the cloud's file can't be read: {error}")),
-            Ok(text) => {
-                let before = serde_json::from_str::<Value>(&text).ok();
-                if before.as_ref() == Some(&after) {
-                    return Synced::Unchanged;
-                }
+            Ok(text) => Some(text),
+        };
+        let before = (text.as_deref()).and_then(|text| serde_json::from_str::<Value>(text).ok());
+        if before.as_ref() == Some(&after) {
+            return Synced::Unchanged { without };
+        }
+        if let Some(refusal) = unconfirmed {
+            return refusal;
+        }
+        let stripped = !without.is_empty();
+        let synced = match text {
+            None => Synced::Added { without },
+            Some(text) => {
                 let sha256 = format!("{:x}", Sha256::digest(&text));
                 if copy.replaces.as_ref() != Some(&sha256) {
                     let changes = changes(before.as_ref(), &text, &after);
@@ -88,10 +116,18 @@ impl Repos {
                         changes,
                     };
                 }
-                Synced::Replaced
+                Synced::Replaced { without }
             }
         };
-        if let Err(error) = write(&path, &copy.text) {
+        let written = if stripped {
+            write(
+                &path,
+                serde_json::to_string_pretty(&after).expect("JSON encodes"),
+            )
+        } else {
+            write(&path, &copy.text)
+        };
+        if let Err(error) = written {
             return refused(format!("the cloud couldn't write it: {error}"));
         }
         if let Some(pending) = proposals.pending.remove(&copy.repository) {
@@ -133,39 +169,81 @@ impl Repos {
     }
 }
 
-/// The file's JSON, once eevee-env reads it as eevee would, taking out the `generated` notes a
-/// tool left, and its setup secrets are all the provider's; else why it's refused.
-fn checked(text: &str) -> Result<Value, Synced> {
-    let refused = |reason: String, forge_secrets| Synced::Refused {
+/// A file eevee-env reads.
+struct Checked {
+    /// Its JSON, without the setup secrets only the Mac makes.
+    after: Value,
+    /// Those secrets.
+    without: Vec<MacSecret>,
+    /// Why it's refused, unless the instance's file reads as `after` already: it goes without
+    /// secrets Matt didn't confirm.
+    unconfirmed: Option<Synced>,
+}
+
+/// The file, once eevee-env reads it as eevee would, taking out the `generated` notes a tool left,
+/// both as it is and without the setup secrets only the Mac makes; else why it's refused.
+fn checked(copy: &FileCopy) -> Result<Checked, Synced> {
+    let refused = |reason: String, forge_secrets, without| Synced::Refused {
         reason,
         forge_secrets,
+        without,
     };
-    let value: Value = serde_json::from_str(text).map_err(|error| {
+    let mut after: Value = serde_json::from_str(&copy.text).map_err(|error| {
         refused(
             format!("eevee can't read it: it is not JSON: {error}"),
             vec![],
+            vec![],
         )
     })?;
-    let mut read = value.clone();
-    if let Some(object) = read.as_object_mut() {
-        object.remove("generated");
-    }
-    let file = EnvironmentFile::parse(&read.to_string(), &Format::default())
-        .map_err(|error| refused(format!("eevee can't read it: {error}"), vec![]))?;
+    let read = |value: &Value| {
+        let mut read = value.clone();
+        if let Some(object) = read.as_object_mut() {
+            object.remove("generated");
+        }
+        EnvironmentFile::parse(&read.to_string(), &Format::default())
+    };
+    let file = read(&after)
+        .map_err(|error| refused(format!("eevee can't read it: {error}"), vec![], vec![]))?;
     let local = file.local_secrets();
     if local.is_empty() {
-        return Ok(value);
+        return Ok(Checked {
+            after,
+            without: Vec::new(),
+            unconfirmed: None,
+        });
     }
     let sources = local.iter().map(|secret| {
         let source = secret.source.describe();
         format!("{} ({source})", secret.name)
     });
-    let reason = format!(
+    let mut reason = format!(
         "its setup secrets {} come from this Mac, and a cloud setup gets only Forge secrets, by name. Save each as a Forge secret, and list it by name in setup_secrets.",
         sources.collect::<Vec<_>>().join(", ")
     );
-    let names = local.iter().map(|secret| secret.name.clone()).collect();
-    Err(refused(reason, names))
+    let names: Vec<String> = local.iter().map(|secret| secret.name.clone()).collect();
+    let without: Vec<MacSecret> = (local.iter())
+        .map(|secret| MacSecret {
+            name: secret.name.clone(),
+            fix: secret.fix.clone(),
+        })
+        .collect();
+    if let Some(Value::Array(entries)) = after.get_mut("setup_secrets") {
+        entries.retain(|entry| {
+            let name = entry.get("name").and_then(Value::as_str);
+            name.is_none_or(|name| !names.iter().any(|local| local == name))
+        });
+    }
+    if let Err(error) = read(&after) {
+        reason.push_str(&format!(" eevee can't read it without them: {error}"));
+        return Err(refused(reason, names, vec![]));
+    }
+    let confirmed = names.iter().all(|name| copy.without.contains(name));
+    let unconfirmed = (!confirmed).then(|| refused(reason, names, without.clone()));
+    Ok(Checked {
+        after,
+        without,
+        unconfirmed,
+    })
 }
 
 /// The keys whose JSON differs between `before`, the file `text` holds, and `after`.

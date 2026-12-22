@@ -171,7 +171,7 @@ export type ExecutionActions = Unrouted<Pick<AppApi, "saveExecutionSettings" | "
 /** What Settings' Backups run: "Sync with cloud", and listing, opening and restoring the backups on this Mac, whichever instance the app is in. */
 export type BackupActions = Pick<AppApi, "syncWithCloud" | "listBackups" | "loadBackup" | "restoreBackup">;
 
-/** What Settings' "Sync environment files" runs: sending this Mac's eevee environment files to the cloud, and replacing those that differ there once confirmed. */
+/** What Settings' "Sync environment files" runs: sending this Mac's eevee environment files to the cloud, and replacing those that differ there, or syncing one without the setup secrets the cloud can't have, once confirmed. */
 export type EnvironmentActions = Pick<AppApi, "syncEnvironmentFiles" | "replaceEnvironmentFiles">;
 
 /** What a background agent's controls run besides its actions: stop, start, its log, and reading its status again. */
