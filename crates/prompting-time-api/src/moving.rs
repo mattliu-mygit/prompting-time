@@ -426,11 +426,12 @@ fn pack_workspace(folder: &Path, save: &Path) -> Result<(), CommandError> {
 }
 
 /// Unpacks the tar `archive` of plain files and folders into `folder`, refusing anything else and
-/// any path leaving it.
+/// any path leaving it before unpacking any. Each folder gets its mode once its files are in, so a
+/// read-only one, as Go's module cache keeps, unpacks too.
 fn unpack_workspace(archive: &Path, folder: &Path) -> io::Result<()> {
     let mut tar = tar::Archive::new(fs::File::open(archive)?);
     for entry in tar.entries()? {
-        let mut entry = entry?;
+        let entry = entry?;
         let path = entry.path()?.into_owned();
         let plain = matches!(
             entry.header().entry_type(),
@@ -445,9 +446,8 @@ fn unpack_workspace(archive: &Path, folder: &Path) -> io::Result<()> {
                 path.display()
             )));
         }
-        entry.unpack_in(folder)?;
     }
-    Ok(())
+    tar::Archive::new(fs::File::open(archive)?).unpack(folder)
 }
 
 /// The manifest in `bytes`, refused with "update Prompting Time" when its format is newer, and as

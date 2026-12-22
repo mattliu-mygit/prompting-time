@@ -2218,3 +2218,50 @@ async fn a_move_to_the_mac_refused_then_cut_off_is_called_off_at_the_reconnect()
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_chat_whose_folder_holds_a_read_only_folder_moves_to_the_cloud_and_back() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = tempfile::tempdir().unwrap();
+    let (state, server) = moving_pair(folder.path()).await;
+    let chat = create(&state, Instance::Local, "Invented chat").await;
+    turn_in(&state, Instance::Local, &chat.id, "Hello?").await;
+    // As Go's module cache keeps its folders.
+    let vendor = |place: &str| {
+        folder
+            .path()
+            .join(place)
+            .join("scratch")
+            .join(&chat.id)
+            .join("vendor")
+    };
+    std::fs::create_dir(vendor("mac")).unwrap();
+    std::fs::write(vendor("mac").join("lib.go"), "package lib").unwrap();
+    let mode = |mode| std::fs::Permissions::from_mode(mode);
+    std::fs::set_permissions(vendor("mac"), mode(0o555)).unwrap();
+    for (direction, to) in [
+        (MoveDirection::ToCloud, "cloud"),
+        (MoveDirection::ToMac, "mac"),
+    ] {
+        let wire = Wire::default();
+        prompting_time_api::move_conversation(
+            state.handler(),
+            |request| wire.call(&state, request, None),
+            &chat.id,
+            direction,
+        )
+        .await
+        .unwrap();
+        let moved = std::fs::metadata(vendor(to)).unwrap().permissions().mode();
+        assert_eq!(moved & 0o777, 0o555);
+        assert_eq!(
+            std::fs::read_to_string(vendor(to).join("lib.go")).unwrap(),
+            "package lib"
+        );
+    }
+    for place in ["mac", "cloud"] {
+        std::fs::set_permissions(vendor(place), mode(0o755)).unwrap();
+    }
+    state.shutdown().await;
+    server.stop().await;
+}

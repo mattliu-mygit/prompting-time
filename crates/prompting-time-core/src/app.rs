@@ -512,7 +512,7 @@ impl PromptingTime {
                 for entry in entries {
                     let entry = entry?;
                     match entry.file_type()?.is_dir() {
-                        true => std::fs::remove_dir_all(entry.path())?,
+                        true => remove_folder(&entry.path())?,
                         false => std::fs::remove_file(entry.path())?,
                     }
                 }
@@ -1700,6 +1700,21 @@ fn overview(conversation: Conversation, details: SidebarDetails) -> Conversation
         restored_from: details.restored_from,
         handoff: details.handoff,
     }
+}
+
+/// Removes the folder `path` and all it holds, letting its owner write each folder in it first, so
+/// read-only ones, as Go's module cache keeps, go too.
+fn remove_folder(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::symlink_metadata(path)?.permissions().mode();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode | 0o700))?;
+    for entry in std::fs::read_dir(path)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            remove_folder(&entry.path())?;
+        }
+    }
+    std::fs::remove_dir_all(path)
 }
 
 /// What a chat that is moving, or moved, says in place of its composer.
