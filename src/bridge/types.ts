@@ -215,6 +215,7 @@ export type ArchivedConversation = {
 	id: string,
 	title: string,
 	projectRoot: string | null,
+	remote: RemoteRepo | null,
 	/**  Whether Prompting Time removed its worktree after it sat archived past the TTL. */
 	worktreeRemoved: boolean,
 	/**  Why the archived-worktree sweep kept its worktree, such as "untracked files", or null. */
@@ -340,6 +341,7 @@ export type ConversationSummary = {
 	workspaceId: string | null,
 	archived: boolean,
 	projectRoot: string | null,
+	remote: RemoteRepo | null,
 	currentRunId: string | null,
 	provider: ProviderId | null,
 	runStatus: RunStatus | null,
@@ -848,6 +850,15 @@ export type ProviderUnavailability = "notInstalled" | "unsupportedVersion" | "un
 
 export type RebuildWorktreeRequest = {
 	conversationId: string,
+};
+
+/**
+ *  The repo a cloud task works on, `owner/name`, and the branch it starts from: null is the
+ *  repo's default branch.
+ */
+export type RemoteRepo = {
+	repository: string,
+	gitRef: string | null,
 };
 
 export type RespondToApprovalRequest = {

@@ -63,7 +63,7 @@ export function Inspector(props: InspectorProps) {
   /** A chat with no repo moves between turns, while both instances answer. */
   const movable = () => {
     const chat = props.conversation;
-    return props.cloud === "connected" && chat.parentId === null && chat.projectRoot === null && chat.handoff === null
+    return props.cloud === "connected" && chat.parentId === null && chat.projectRoot === null && chat.remote === null && chat.handoff === null
       && chat.capabilities.canSend && !["queued", "running", "waiting"].includes(chat.runStatus ?? "");
   };
   async function move() {
@@ -249,7 +249,14 @@ export function Inspector(props: InspectorProps) {
               <>
                 <dl class="inspector-list">
                   <div><dt>Mode</dt><dd>{humanize(current().workspace.mode)}</dd></div>
-                  <div><dt>Project</dt><dd>{props.conversation.projectRoot ?? "No project"}</dd></div>
+                  <Show when={props.conversation.remote} fallback={<div><dt>Project</dt><dd>{props.conversation.projectRoot ?? "No project"}</dd></div>}>
+                    {(remote) => (
+                      <>
+                        <div><dt>Repo</dt><dd>{remote().repository}</dd></div>
+                        <div><dt>Branch</dt><dd>{remote().gitRef ?? "default branch"}</dd></div>
+                      </>
+                    )}
+                  </Show>
                   <Show when={props.conversation.restoredFrom}>{(from) => <div><dt>Origin</dt><dd>{restoredLabel(from())}</dd></div>}</Show>
                   <Show when={props.conversation.handoff}>{(handoff) => <div><dt>Move</dt><dd>{movedLabel(handoff())}</dd></div>}</Show>
                   <div><dt>Execution path</dt><dd>{current().executionPath}</dd></div>

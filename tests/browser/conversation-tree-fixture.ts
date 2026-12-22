@@ -66,7 +66,7 @@ function summary(id: string, title: string, parentId: string | null, hasChildren
       canSend: managed, canInterrupt: managed, canArchive: managed, canRoute: managed,
       canRebuildWorktree: false, unavailableReason: managed ? null : "This provider exposes recorded child activity, not an independently controllable chat.",
     },
-    routingProfile: "bestFit" as const, workspaceId: null, projectRoot: null,
+    routingProfile: "bestFit" as const, workspaceId: null, projectRoot: null, remote: null,
     thinkingPreference: { kind: "auto" as const }, thinkingDecision: null, thinkingConfiguration: null,
     contextBudget: { kind: "tokens" as const, tokens: 300000 }, runContextBudget: null,
     archived: id === treeIds.root && rootArchived,

@@ -7,6 +7,7 @@ import { readPreference, savePreference } from "../../app/preferences";
 import { blockerKey, itemKey, type PluginBlocker, type PluginGroup, type StatusV2Blocker, type StatusV2Item, type StatusV2Work } from "../agents/statusV2";
 import { blockerVersion, chatVersion, inFilter, isHidden, itemVersion, narrowWork, needsYouEntries, type HiddenEntry, type NeedsYouFilter } from "./needsYou";
 import { providerNames } from "../../bridge/providerNames";
+import { placeName, repoName } from "../../bridge/placeNames";
 
 type Props = {
   /** Active roots in list order, already filtered by status. */
@@ -131,8 +132,8 @@ const matches = (text: string, tokens: readonly string[]) => {
 /**
  * What the sidebar's search finds: the blockers whose title holds every word of `query`, the items
  * of the Needs you groups whose title, detail, or project folder holds every word, in Needs you's
- * order, then the roots whose title or folder holds every word ("no folder" for one without). Each
- * word may start with "#" or "@", which it ignores.
+ * order, then the roots whose title, folder, or repo holds every word ("no folder" for one
+ * without). Each word may start with "#" or "@", which it ignores.
  */
 export function searchWork(work: StatusV2Work, conversations: readonly ConversationSummary[], query: string) {
   const tokens = searchTokens(query);
@@ -142,7 +143,7 @@ export function searchWork(work: StatusV2Work, conversations: readonly Conversat
       .map((group) => ({ ...group, items: group.items.filter((item) => matches(`${item.title} ${item.detail ?? ""} ${item.project ? folderName(item.project) : ""}`, tokens)) }))
       .filter((group) => group.items.length > 0),
     chats: conversations.filter((conversation) => !conversation.archived
-      && matches(`${conversation.title} ${conversation.projectRoot ? folderName(conversation.projectRoot) : "no folder"}`, tokens)),
+      && matches(`${conversation.title} ${placeName(conversation) ?? "no folder"}`, tokens)),
   };
 }
 
@@ -150,10 +151,10 @@ const blockerEntries = (blockers: readonly PluginBlocker[]): Entry[] => blockers
 const groupEntries = ({ plugin, pluginTitle, group, items }: PluginGroup): Entry[] => items.map((item) => [{ kind: "entry", key: itemKey(plugin, item.id), plugin, pluginTitle, reason: group.title, entry: { item }, depth: 0 }]);
 const entryTitle = (row: EntryRow) => ("item" in row.entry ? row.entry.item.title : row.entry.blocker.title);
 /**
- * A chat row's gray line: its provider and status, after its folder in a search result (`found`),
+ * A chat row's gray line: its provider and status, after its folder or repo in a search result (`found`),
  * such as "Codex · waiting for you", and first where it runs when the list has both instances' chats (`marked`).
  */
-const chatMeta = (chat: ConversationSummary, found: boolean, marked: boolean) => `${marked ? `${chat.instance === "cloud" ? "Cloud" : "Mac"} · ` : ""}${found ? `${chat.projectRoot ? folderName(chat.projectRoot) : "no folder"} · ` : ""}${chat.provider ? providerNames[chat.provider] : "No provider"} · ${conversationState(chat).words}`;
+const chatMeta = (chat: ConversationSummary, found: boolean, marked: boolean) => `${marked ? `${chat.instance === "cloud" ? "Cloud" : "Mac"} · ` : ""}${found ? `${placeName(chat) ?? "no folder"} · ` : ""}${chat.provider ? providerNames[chat.provider] : "No provider"} · ${conversationState(chat).words}`;
 
 /** What a filter chip says: "All", "Chats", or the plugin's title. */
 function filterLabel(filter: NeedsYouFilter, pluginTitle: (plugin: string) => string): string {
@@ -285,8 +286,7 @@ export function AllWork(props: Props) {
         needsYou: { chips: filterChips(unhidden, filter, props.pluginTitle), empty: needsYou.length > 0 ? null : emptyText(filter, props.pluginTitle), hidden: hiddenRows },
       }] : []),
       ...groups.filter((group) => group.key !== "needs-you").map((group): Section => {
-        const key = `chats:${group.path ?? "no-folder"}`;
-        return { key, label: `Chats · ${group.label}`, title: group.path ?? undefined, count: group.conversations.length, parts: single(key, chatEntries(group.conversations)) };
+        return { key: group.key, label: `Chats · ${group.label}`, title: group.path ?? undefined, count: group.conversations.length, parts: single(group.key, chatEntries(group.conversations)) };
       }),
     ];
   });
@@ -726,8 +726,8 @@ export function waitingRoots(conversations: readonly ConversationSummary[]): Con
 
 /**
  * "Needs you" first, holding every root waiting on you (a root also waits when a descendant does)
- * that `inNeedsYou` keeps there, then one group per project, sorted by name, then conversations
- * without a folder. A root shows in one group only; a waiting root left out of Needs you, as one the
+ * that `inNeedsYou` keeps there, then one group per project and per cloud task's repo and branch,
+ * sorted by name, then conversations without either. A root shows in one group only; a waiting root left out of Needs you, as one the
  * user hid, shows in its project's.
  */
 export function groupWork(conversations: readonly ConversationSummary[], inNeedsYou: (conversation: ConversationSummary) => boolean = () => true): WorkGroup[] {
@@ -735,17 +735,19 @@ export function groupWork(conversations: readonly ConversationSummary[], inNeeds
   const needsYou: WorkGroup = { key: "needs-you", label: "Needs you", path: null, conversations: waitingRoots(active).filter(inNeedsYou) };
   const waiting = new Set(needsYou.conversations);
   const projects = new Map<string, WorkGroup>();
-  const projectless: WorkGroup = { key: "projectless", label: "no folder", path: null, conversations: [] };
+  const projectless: WorkGroup = { key: "chats:no-folder", label: "no folder", path: null, conversations: [] };
   for (const conversation of active) {
     if (waiting.has(conversation)) continue;
-    if (!conversation.projectRoot) {
+    const { projectRoot, remote } = conversation;
+    const place = projectRoot ?? (remote && repoName(remote));
+    if (!place) {
       projectless.conversations.push(conversation);
       continue;
     }
-    let group = projects.get(conversation.projectRoot);
+    let group = projects.get(place);
     if (!group) {
-      group = { key: `project:${conversation.projectRoot}`, label: projectName(conversation.projectRoot), path: conversation.projectRoot, conversations: [] };
-      projects.set(conversation.projectRoot, group);
+      group = { key: `chats:${place}`, label: projectRoot ? projectName(projectRoot) : place, path: projectRoot, conversations: [] };
+      projects.set(place, group);
     }
     group.conversations.push(conversation);
   }

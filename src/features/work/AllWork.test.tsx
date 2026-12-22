@@ -13,7 +13,7 @@ function node(id: string, title: string, parentId: string | null = null, overrid
   return { id, title, parentId, hasChildren: false, summary: null,
     instance: "local", updatedAt: "0", contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null, thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
     capabilities: { canSend: parentId === null, canInterrupt: parentId === null, canArchive: parentId === null, canRoute: parentId === null, canRebuildWorktree: false, unavailableReason: parentId ? "Recorded activity only." : null },
-    routingProfile: "balanced", workspaceId: null, archived: false, projectRoot: "/work/alpha",
+    routingProfile: "balanced", workspaceId: null, archived: false, projectRoot: "/work/alpha", remote: null,
     currentRunId: "run-1", provider: "codex", runStatus: "running", rollupStatus: "active", newestPendingApprovalId: null, restoredFrom: null, handoff: null, ...overrides };
 }
 const root = node("root", "Auth refactor", null, { hasChildren: true });
@@ -527,6 +527,20 @@ describe("AllWork", () => {
     renderWork({ conversations: [node("a", "First", null, { projectRoot: "/one/compiler" }), node("b", "Second", null, { projectRoot: "/two/compiler" })], open: { "chats:/one/compiler": true, "chats:/two/compiler": true } });
     expect(screen.getByRole("tree", { name: "Chats · compiler — /one/compiler" })).toBeVisible();
     expect(screen.getByRole("tree", { name: "Chats · compiler — /two/compiler" })).toBeVisible();
+  });
+
+  it("groups cloud tasks by repo and branch, and a search finds them by either", () => {
+    const onRepo = (id: string, title: string, gitRef: string | null) => node(id, title, null, { projectRoot: null, remote: { repository: "example-org/widgets", gitRef }, instance: "cloud" });
+    const view = renderWork({ conversations: [onRepo("a", "Fix the build", null), onRepo("b", "Cut the release", "release"), node("c", "Alpha work"), sibling],
+      open: { "chats:/work/alpha": true, "chats:example-org/widgets": true, "chats:example-org/widgets on release": true, "chats:no-folder": true } });
+    expect(screen.getAllByRole("tree").map((tree) => `${document.getElementById(tree.getAttribute("aria-labelledby")!)?.textContent}: ${names(tree).join(" | ")}`)).toEqual([
+      "Chats · alpha: Alpha work, Codex, working",
+      "Chats · example-org/widgets: Fix the build, Codex, working",
+      "Chats · example-org/widgets on release: Cut the release, Codex, working",
+      "Chats · no folder: Release notes, Claude, queued",
+    ]);
+    view.search("widgets release");
+    expect(names(screen.getByRole("tree"))).toEqual(["Cut the release, example-org/widgets on release, Codex, working"]);
   });
 
   it("selects each conversation by its own ID without the disclosure button selecting", () => {

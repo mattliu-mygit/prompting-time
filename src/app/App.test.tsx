@@ -343,8 +343,8 @@ describe("Whooper's reviews as status format 2 items", () => {
 
 describe("archived chats", () => {
   const archived = [
-    { instance: "local" as const, id: "old-1", title: "Old refactor", projectRoot: "/projects/compiler", worktreeRemoved: false, worktreeKeptReason: "untracked files" },
-    { instance: "local" as const, id: "old-2", title: "Gone worktree", projectRoot: "/projects/renderer", worktreeRemoved: true, worktreeKeptReason: null },
+    { instance: "local" as const, id: "old-1", title: "Old refactor", projectRoot: "/projects/compiler", remote: null, worktreeRemoved: false, worktreeKeptReason: "untracked files" },
+    { instance: "local" as const, id: "old-2", title: "Gone worktree", projectRoot: "/projects/renderer", remote: null, worktreeRemoved: true, worktreeKeptReason: null },
   ];
   /** An API whose archived list is `items`, whose loadConversation also finds the restored chats. */
   function archivedApi(overrides: Partial<AppApi> = {}) {
@@ -380,6 +380,19 @@ describe("archived chats", () => {
     expect(within(screen.getByRole("list", { name: "Archived" })).queryByText("Gone worktree")).not.toBeInTheDocument();
   });
 
+  it("names a cloud task's repo and branch in place of a folder, in the header and the archived list", async () => {
+    const remote = { repository: "example-org/widgets", gitRef: "release" };
+    const onRepo = { instance: "cloud" as const, id: "old-3", title: "Cut the release", projectRoot: null, remote, worktreeRemoved: false, worktreeKeptReason: null };
+    const open = createdConversation({ id: "open", title: "Fix the build", projectRoot: null, remote: { ...remote, gitRef: null } });
+    renderApp(createApi({
+      listConversations: vi.fn().mockResolvedValue({ items: [open], nextCursor: null, cloud: "off" as const }),
+      listArchivedConversations: vi.fn().mockResolvedValue({ items: [onRepo], nextCursor: null }),
+    }));
+    await waitFor(() => expect(document.querySelector(".shell-meta")).toHaveTextContent(/ · example-org\/widgets$/));
+    click(await screen.findByRole("button", { name: "Archived · 1" }));
+    expect(within(screen.getByRole("list", { name: "Archived" })).getByText("example-org/widgets on release")).toBeVisible();
+  });
+
   it("says only Restored when the worktree is still there", async () => {
     renderApp(archivedApi({ restoreConversation: vi.fn().mockResolvedValue({ worktree: { kind: "kept" } }) }));
     click(await screen.findByRole("button", { name: "Archived · 2" }));
@@ -410,7 +423,7 @@ describe("archived chats", () => {
     await waitFor(() => expect(listArchivedConversations).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole("button", { name: /^Archived/ })).not.toBeInTheDocument();
 
-    listArchivedConversations.mockResolvedValue({ items: [{ id: "c1", title: "Auth refactor", projectRoot: null, worktreeRemoved: false, worktreeKeptReason: null }], nextCursor: null });
+    listArchivedConversations.mockResolvedValue({ items: [{ id: "c1", title: "Auth refactor", projectRoot: null, remote: null, worktreeRemoved: false, worktreeKeptReason: null }], nextCursor: null });
     click(await screen.findByRole("button", { name: "More" }));
     click(await screen.findByRole("menuitem", { name: "Archive conversation" }));
     click(within(await screen.findByRole("alertdialog", { name: "Archive Auth refactor" })).getByRole("button", { name: "Confirm archive" }));
@@ -2567,7 +2580,7 @@ function createdConversation(overrides: Partial<ConversationSummary> = {}): Conv
     id: "new-1", title: "synthetic-project", routingProfile: "bestFit", workspaceId: "w-1",
     parentId: null, hasChildren: false, summary: null,
     capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, canRebuildWorktree: false, unavailableReason: null },
-    archived: false, projectRoot: "/tmp/synthetic-project", currentRunId: null, provider: null,
+    archived: false, projectRoot: "/tmp/synthetic-project", remote: null, currentRunId: null, provider: null,
     runStatus: null, rollupStatus: null, newestPendingApprovalId: null, restoredFrom: null, handoff: null,
     ...overrides,
   };

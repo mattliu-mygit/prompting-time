@@ -27,6 +27,7 @@ pub struct ArchivedConversation {
     pub id: ConversationId,
     pub title: String,
     pub project_root: Option<PathBuf>,
+    pub remote: Option<RemoteRepo>,
     /// Whether Prompting Time removed its worktree after it sat archived past the TTL.
     pub worktree_removed: bool,
     /// Why the archived-worktree sweep kept its worktree, such as "untracked files", or None.
@@ -39,6 +40,8 @@ struct ArchivedConversationRow {
     title: String,
     updated_at: i64,
     project_root: Option<String>,
+    remote_repository: Option<String>,
+    remote_git_ref: Option<String>,
     worktree_removed: bool,
     worktree_kept_reason: Option<String>,
 }
@@ -224,6 +227,7 @@ impl Store {
         let mut query = QueryBuilder::<Sqlite>::new(
             "SELECT conversations.id, substr(conversations.title, 1, 256) AS title, \
              conversations.updated_at, workspaces.project_root, \
+             workspaces.remote_repository, workspaces.remote_git_ref, \
              workspaces.worktree_removed_at IS NOT NULL AS worktree_removed, \
              workspaces.worktree_kept_reason \
              FROM conversations LEFT JOIN workspaces ON workspaces.conversation_id = conversations.id \
@@ -263,6 +267,10 @@ impl Store {
                     id: parse_uuid("conversation", &row.id)?.into(),
                     title: row.title,
                     project_root: row.project_root.map(PathBuf::from),
+                    remote: row.remote_repository.map(|repository| RemoteRepo {
+                        repository,
+                        git_ref: row.remote_git_ref,
+                    }),
                     worktree_removed: row.worktree_removed,
                     worktree_kept_reason: row.worktree_kept_reason,
                 })

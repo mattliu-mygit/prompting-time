@@ -33,6 +33,7 @@ const conversations: ConversationSummary[] = Array.from({ length: 60 }, (_, inde
   workspaceId: null,
   archived: false,
   projectRoot: null,
+  remote: null,
   currentRunId: `run-${index}`,
   provider: syntheticProvider,
   runStatus: syntheticStatus,
@@ -66,8 +67,8 @@ async function unsupported(): Promise<never> {
 const folderScenario = new URLSearchParams(location.search).get("folder");
 // With ?archived=1, two invented archived chats, one whose worktree was removed; Restore moves one back.
 const archivedChats = new URLSearchParams(location.search).has("archived") ? [
-  { instance: "local" as const, id: "archived-0", title: "Synthetic archived chat", projectRoot: "/synthetic/project", worktreeRemoved: false, worktreeKeptReason: null },
-  { instance: "local" as const, id: "archived-1", title: "Synthetic chat whose worktree was removed", projectRoot: "/synthetic/project", worktreeRemoved: true, worktreeKeptReason: null },
+  { instance: "local" as const, id: "archived-0", title: "Synthetic archived chat", projectRoot: "/synthetic/project", remote: null, worktreeRemoved: false, worktreeKeptReason: null },
+  { instance: "local" as const, id: "archived-1", title: "Synthetic chat whose worktree was removed", projectRoot: "/synthetic/project", remote: null, worktreeRemoved: true, worktreeKeptReason: null },
 ] : [];
 
 const api: AppApi = {
@@ -150,6 +151,7 @@ const api: AppApi = {
       thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
       contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null,
       projectRoot: "path" in request.workspace ? request.workspace.path : null,
+      remote: request.workspace.kind === "remote" ? { repository: request.workspace.repository, gitRef: request.workspace.gitRef } : null,
       archived: false, currentRunId: null, provider: null, runStatus: null,
       rollupStatus: null,
       newestPendingApprovalId: null,

@@ -133,6 +133,7 @@ pub struct ConversationOverview {
     pub capabilities: ConversationCapabilities,
     pub routing_profile: RoutingProfile,
     pub project_root: Option<PathBuf>,
+    pub remote: Option<RemoteRepo>,
     pub run: Option<RunOverview>,
     pub rollup_status: Option<RollupStatus>,
     /// The newest pending approval or question here or in a descendant, which changes when another
@@ -407,6 +408,7 @@ impl PromptingTime {
             capabilities: ConversationBinding::Managed.into(),
             routing_profile,
             project_root: workspace.project_root,
+            remote: workspace.remote,
             run: None,
             rollup_status: None,
             newest_pending_approval_id: None,
@@ -1691,6 +1693,7 @@ fn overview(conversation: Conversation, details: SidebarDetails) -> Conversation
         },
         routing_profile: details.routing_profile,
         project_root: details.project_root,
+        remote: details.remote,
         run: details.run.map(Into::into),
         rollup_status: details.rollup_status,
         newest_pending_approval_id: details.newest_pending_approval_id,

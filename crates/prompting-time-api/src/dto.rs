@@ -146,6 +146,7 @@ pub struct ConversationSummary {
     pub workspace_id: Option<String>,
     pub archived: bool,
     pub project_root: Option<String>,
+    pub remote: Option<RemoteRepo>,
     pub current_run_id: Option<String>,
     pub provider: Option<ProviderId>,
     pub run_status: Option<RunStatus>,
@@ -158,6 +159,15 @@ pub struct ConversationSummary {
     pub restored_from: Option<String>,
     /// Whether the chat is moving to the other instance, read-only meanwhile, or moved there.
     pub handoff: Option<ConversationHandoff>,
+}
+
+/// The repo a cloud task works on, `owner/name`, and the branch it starts from: null is the
+/// repo's default branch.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteRepo {
+    pub repository: String,
+    pub git_ref: Option<String>,
 }
 
 /// A chat moving to the other instance, or one that moved there and stays here as a marker.
@@ -733,6 +743,7 @@ pub struct ArchivedConversation {
     pub id: String,
     pub title: String,
     pub project_root: Option<String>,
+    pub remote: Option<RemoteRepo>,
     /// Whether Prompting Time removed its worktree after it sat archived past the TTL.
     pub worktree_removed: bool,
     /// Why the archived-worktree sweep kept its worktree, such as "untracked files", or null.

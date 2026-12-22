@@ -324,6 +324,7 @@ function conversation(
     workspaceId: null,
     archived: false,
     projectRoot: null,
+    remote: null,
     currentRunId: `run-${id}`,
     provider: "codex",
     runStatus: "running",
@@ -1239,7 +1240,7 @@ describe("two instances", () => {
 
   it("lists the Mac's archived chats, then the cloud's while it is connected", async () => {
     const { api } = twoInstanceApi();
-    const archived = (id: string, instance: "local" | "cloud") => ({ instance, id, title: id, projectRoot: null, worktreeRemoved: false, worktreeKeptReason: null });
+    const archived = (id: string, instance: "local" | "cloud") => ({ instance, id, title: id, projectRoot: null, remote: null, worktreeRemoved: false, worktreeKeptReason: null });
     api.listArchivedConversations = vi.fn(async ({ instance, cursor }) => (instance === "local"
       ? cursor === null ? { items: [archived("mac-1", "local")], nextCursor: "mac-2" } : { items: [archived("mac-2", "local")], nextCursor: null }
       : { items: [archived("cloud-1", "cloud")], nextCursor: null }));

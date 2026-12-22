@@ -53,7 +53,7 @@ const conversation: ConversationSummary = {
   parentId: null, hasChildren: false, summary: null,
   capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, canRebuildWorktree: false, unavailableReason: null },
   id: "conversation-1", title: "Work", workspaceId: "workspace-1", archived: false,
-  projectRoot: "/repo", routingProfile: "balanced", currentRunId: "run-1", provider: "codex", runStatus: "running",
+  projectRoot: "/repo", remote: null, routingProfile: "balanced", currentRunId: "run-1", provider: "codex", runStatus: "running",
   rollupStatus: "active", newestPendingApprovalId: null, restoredFrom: null, handoff: null,
 };
 
@@ -129,7 +129,8 @@ describe("ApprovalCard", () => {
   });
   it("offers no move for a chat on a repo, a running one, or while the cloud doesn't answer, and says where a chat moves", async () => {
     const idle = { ...conversation, projectRoot: null, runStatus: "completed" as const };
-    for (const [chat, cloud] of [[conversation, "connected"], [{ ...idle, runStatus: "running" as const }, "connected"], [idle, "unreachable"]] as const) {
+    const onRepo = { ...idle, remote: { repository: "example-org/widgets", gitRef: null } };
+    for (const [chat, cloud] of [[conversation, "connected"], [onRepo, "connected"], [{ ...idle, runStatus: "running" as const }, "connected"], [idle, "unreachable"]] as const) {
       const view = render(() => <Inspector conversation={chat} providers={providers} refreshVersion={0} actions={actions()} cloud={cloud} />);
       expect(await screen.findByText("Execution path")).toBeVisible();
       expect(screen.queryByRole("button", { name: /^Move to/ })).not.toBeInTheDocument();
@@ -138,6 +139,16 @@ describe("ApprovalCard", () => {
     render(() => <Inspector conversation={{ ...idle, handoff: { moved: false, to: "cloud" } }} providers={providers} refreshVersion={0} actions={actions()} cloud="connected" />);
     expect(await screen.findByText("Moving to the cloud")).toBeVisible();
     expect(screen.queryByRole("button", { name: /^Move to/ })).not.toBeInTheDocument();
+  });
+  it("names a cloud task's repo and its branch, or the default branch, in place of a project", async () => {
+    const onRepo = { ...conversation, projectRoot: null, remote: { repository: "example-org/widgets", gitRef: "release" } };
+    const view = render(() => <Inspector conversation={onRepo} providers={providers} refreshVersion={0} actions={actions()} />);
+    expect((await screen.findByText("Repo")).parentElement).toHaveTextContent(/^Repoexample-org\/widgets$/);
+    expect(screen.getByText("Branch").parentElement).toHaveTextContent(/^Branchrelease$/);
+    expect(screen.queryByText("Project")).not.toBeInTheDocument();
+    view.unmount();
+    render(() => <Inspector conversation={{ ...onRepo, remote: { ...onRepo.remote, gitRef: null } }} providers={providers} refreshVersion={0} actions={actions()} />);
+    expect((await screen.findByText("Branch")).parentElement).toHaveTextContent(/^Branchdefault branch$/);
   });
   it("names the backup a restored chat came from", async () => {
     renderInspector({ conversation: { ...conversation, restoredFrom: String(Date.UTC(2026, 11, 20, 12)) }, refreshVersion: 0, actions: actions() });

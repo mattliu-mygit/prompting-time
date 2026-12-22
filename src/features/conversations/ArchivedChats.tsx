@@ -2,6 +2,7 @@ import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js"
 import { ChevronDownIcon, ChevronRightIcon } from "solid-ditto";
 import type { ArchivedConversation } from "../../bridge/types";
 import type { AppStore } from "../../app/store";
+import { placeName } from "../../bridge/placeNames";
 
 type Props = {
   /** Changes when a chat is archived, so the list reads again. */
@@ -11,12 +12,10 @@ type Props = {
   onRestore(chat: ArchivedConversation): Promise<void>;
 };
 
-const folderName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
-
 /**
  * "Archived · N" at the bottom of All work, folded until clicked, shown while any chat is archived.
- * It opens the archived chats, most recently archived first, each with its folder, whether its
- * worktree was removed, and Restore, which puts it back in the list.
+ * It opens the archived chats, most recently archived first, each with its folder or repo,
+ * whether its worktree was removed, and Restore, which puts it back in the list.
  */
 export function ArchivedChats(props: Props) {
   const listId = createUniqueId();
@@ -66,7 +65,7 @@ export function ArchivedChats(props: Props) {
   }
 
   const meta = (chat: ArchivedConversation) => {
-    const folder = chat.projectRoot ? folderName(chat.projectRoot) : "no folder";
+    const folder = placeName(chat) ?? "no folder";
     if (chat.worktreeRemoved) return `${folder} · worktree removed`;
     return chat.worktreeKeptReason ? `${folder} · worktree kept: ${chat.worktreeKeptReason}` : folder;
   };

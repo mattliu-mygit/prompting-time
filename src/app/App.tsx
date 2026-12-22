@@ -28,6 +28,7 @@ import { readSidebarWidth, SidebarResizer } from "./SidebarResizer";
 import { createSnapshot, selectQueuedConversations, selectVisibleConversations, type AppSnapshot, type AppStore, type StatusFilter } from "./store";
 import { readThemeChoice, saveThemeChoice, SYSTEM_DARK, type ThemeChoice } from "./theme";
 import { providerNames } from "../bridge/providerNames";
+import { placeName } from "../bridge/placeNames";
 
 const statusOptions: Array<{ value: StatusFilter; label: string }> = [
   { value: "all", label: "All statuses" },
@@ -685,7 +686,7 @@ export function App(props: { store: AppStore }) {
                   {(conversation) => (
                     <span class="shell-meta">
                       {conversation().provider ? providerNames[conversation().provider!] : "No provider"} · <StatusWords words={conversationState(conversation()).words} status={conversationState(conversation()).status} />
-                      {conversation().projectRoot ? ` · ${conversation().projectRoot!.split(/[\\/]/).filter(Boolean).at(-1)}` : ""}
+                      {placeName(conversation()) ? ` · ${placeName(conversation())}` : ""}
                     </span>
                   )}
                 </Show>
@@ -1089,8 +1090,8 @@ export function App(props: { store: AppStore }) {
                 return {
                   id: `conversation:${conversation.id}`,
                   label: conversation.title,
-                  detail: conversation.parentId ? parentTitle ?? "Earlier ancestry" : conversation.projectRoot ?? undefined,
-                  keywords: [conversation.projectRoot ?? "", parentTitle ?? ""],
+                  detail: conversation.parentId ? parentTitle ?? "Earlier ancestry" : conversation.projectRoot ?? placeName(conversation) ?? undefined,
+                  keywords: [conversation.projectRoot ?? placeName(conversation) ?? "", parentTitle ?? ""],
                   current: conversation.id === selectedId(),
                 };
               }),

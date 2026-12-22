@@ -748,6 +748,7 @@ pub struct SidebarDetails {
     pub has_children: bool,
     pub routing_profile: RoutingProfile,
     pub project_root: Option<PathBuf>,
+    pub remote: Option<RemoteRepo>,
     pub run: Option<ProviderRun>,
     pub rollup_status: Option<crate::domain::RollupStatus>,
     /// The newest pending approval or question of this conversation's execution or a descendant,
@@ -4541,7 +4542,7 @@ impl Store {
                     CASE WHEN conversations.observed_agent_id IS NULL THEN latest_runs.context_budget_json END AS run_context_budget_json, \
                     CASE WHEN conversations.observed_agent_id IS NULL THEN latest_runs.thinking_decision_json END AS thinking_decision_json, \
                     CASE WHEN conversations.observed_agent_id IS NULL THEN latest_runs.thinking_configuration_json END AS thinking_configuration_json, \
-                    workspaces.project_root, \
+                    workspaces.project_root, workspaces.remote_repository, workspaces.remote_git_ref, \
                     workspaces.worktree_removed_at IS NOT NULL AS worktree_removed, \
                     (SELECT backups.created_at FROM restored_conversations \
                      JOIN backups ON backups.id = restored_conversations.backup_id \
@@ -4622,6 +4623,7 @@ impl Store {
                     has_children: false,
                     routing_profile: RoutingProfile::Balanced,
                     project_root: None,
+                    remote: None,
                     run: None,
                     rollup_status: None,
                     newest_pending_approval_id: None,
@@ -4644,6 +4646,10 @@ impl Store {
                         detail: "query returned an unrequested conversation".to_owned(),
                     })?;
             details.project_root = row.project_root.clone().map(PathBuf::from);
+            details.remote = row.remote_repository.clone().map(|repository| RemoteRepo {
+                repository,
+                git_ref: row.remote_git_ref.clone(),
+            });
             details.worktree_removed = row.worktree_removed;
             details.restored_from = row.restored_from;
             details.handoff = row.handoff()?;
@@ -8163,6 +8169,8 @@ struct SidebarDetailRow {
     has_children: bool,
     routing_profile: String,
     project_root: Option<String>,
+    remote_repository: Option<String>,
+    remote_git_ref: Option<String>,
     worktree_removed: bool,
     restored_from: Option<i64>,
     handoff_state: Option<String>,
@@ -10397,6 +10405,19 @@ mod tests {
                 store.load_workspace(conversation_id).await.unwrap(),
                 workspace
             );
+            let details = store
+                .load_sidebar_details(&[conversation_id])
+                .await
+                .unwrap();
+            assert_eq!(details[0].remote, workspace.remote);
+            assert_eq!(details[0].project_root, None);
+            store.archive_conversation(conversation_id).await.unwrap();
+            let archived = store.list_archived_conversations(None, 10).await.unwrap();
+            let archived = archived
+                .items
+                .iter()
+                .find(|chat| chat.id == conversation_id);
+            assert_eq!(archived.unwrap().remote, workspace.remote);
         }
         // A repo's task has no folder of this machine's.
         let refused = sqlx::query(

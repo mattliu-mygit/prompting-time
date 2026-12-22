@@ -10,7 +10,8 @@ use prompting_time_core::app::{
 use prompting_time_core::domain::{
     ApprovalId, ApprovalRequestDetails as CoreApprovalRequestDetails,
     ApprovalStatus as CoreApprovalStatus, ConversationId, FileChangeKind as CoreFileChangeKind,
-    MessageRole as CoreMessageRole, RemoteRepo, RequestedFileSystemAccess as CoreFileSystemAccess,
+    MessageRole as CoreMessageRole, RemoteRepo as CoreRemoteRepo,
+    RequestedFileSystemAccess as CoreFileSystemAccess,
     RequestedFileSystemPath as CoreFileSystemPath, RequestedSpecialPath as CoreSpecialPath,
     RollupStatus as CoreRollupStatus, RunId, RunStatus as CoreRunStatus, TimelineEventId,
     TimelineEventKind as CoreTimelineEventKind,

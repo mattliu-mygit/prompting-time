@@ -85,7 +85,7 @@ impl From<CreateConversationRequest> for CoreConversationRequest {
                 ConversationWorkspaceRequest::Remote {
                     repository,
                     git_ref,
-                } => ConversationWorkspace::Remote(RemoteRepo {
+                } => ConversationWorkspace::Remote(CoreRemoteRepo {
                     repository: repository.trim().to_owned(),
                     git_ref: git_ref
                         .map(|name| name.trim().to_owned())
@@ -93,6 +93,15 @@ impl From<CreateConversationRequest> for CoreConversationRequest {
                 }),
             },
             routing_profile: value.routing_profile.into(),
+        }
+    }
+}
+
+impl From<CoreRemoteRepo> for RemoteRepo {
+    fn from(value: CoreRemoteRepo) -> Self {
+        Self {
+            repository: value.repository,
+            git_ref: value.git_ref,
         }
     }
 }
@@ -130,6 +139,7 @@ impl From<ConversationOverview> for ConversationSummary {
             project_root: value
                 .project_root
                 .map(|path| path.to_string_lossy().into_owned()),
+            remote: value.remote.map(Into::into),
             current_run_id: value.run.as_ref().map(|run| run.id.to_string()),
             provider: value.run.as_ref().map(|run| run.provider.into()),
             run_status: value.run.as_ref().map(|run| run.status.into()),
@@ -180,6 +190,7 @@ impl From<Page<CoreArchivedConversation>> for ArchivedConversationPage {
                     project_root: conversation
                         .project_root
                         .map(|path| path.to_string_lossy().into_owned()),
+                    remote: conversation.remote.map(Into::into),
                     worktree_removed: conversation.worktree_removed,
                     worktree_kept_reason: conversation.worktree_kept_reason,
                 })
