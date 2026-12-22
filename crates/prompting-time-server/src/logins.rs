@@ -7,12 +7,16 @@
 //! What it prints before Matt answers is safe to show him: nothing secret exists yet. Nothing it
 //! prints after is shown or logged, since Claude prints its token there.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use eevee_sandbox::types::{CreateRequest, EnvironmentDefinition, ExecRequest, Network, Resources};
 use prompting_time_core::app::PromptingTime;
 use prompting_time_core::providers::ProviderId;
+use prompting_time_core::providers::eevee::Sandboxes;
+use prompting_time_core::store::SavedLogin;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -28,6 +32,12 @@ const UPSERT_USER_SECRET: &str = "mutation UpsertUserSecret($input: UpsertUserSe
 pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// How often the instance checks the logins it saved.
 pub const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// Where the daily check's status commands start, in its sandbox.
+const CHECK_FOLDER: &str = "/workspace";
+/// How long the daily check's sandbox may live, should deleting it fail.
+const CHECK_LIFETIME: Duration = Duration::from_secs(10 * 60);
+/// How long each status command may run.
+const STATUS_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long before a login's known end Matt hears about it.
 const WARN_BEFORE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// How long a Claude setup token lasts: a year, as `claude setup-token` says when it prints one.
@@ -41,6 +51,15 @@ const DEVIN_LOGIN: &str = ".local/share/devin/credentials.toml";
 const CODEX_LOGIN: &str = ".codex/auth.json";
 /// How long a device flow's link waits for the code printed after it.
 const CODE_WAIT: Duration = Duration::from_secs(3);
+/// What starts a sign-in request, before the CLI's name.
+const SIGN_IN: [&str; 6] = [
+    "sign in to",
+    "sign into",
+    "log in to",
+    "login to",
+    "log into",
+    "signin to",
+];
 /// What a login gets from the instance's environment; everything else, such as the instance's
 /// Forge key and Slack tokens, stays out of the CLI's reach.
 const PASSED_ON: [&str; 3] = ["PATH", "LANG", "USER"];
@@ -55,26 +74,40 @@ pub enum Cli {
 }
 
 impl Cli {
-    /// What "sign in to <cli>" asks for: None for any other message, such as a task that starts
-    /// "sign in to" followed by more than one word, and the name Matt gave when it isn't a CLI this
-    /// signs in.
+    const ALL: [Cli; 4] = [Cli::Claude, Cli::Codex, Cli::Devin, Cli::GitHub];
+
+    /// What a sign-in request asks for: a phrase of `SIGN_IN`, then a CLI's name, perhaps with its
+    /// product word, such as "Sign into Claude Code!", in any case. None for any other message,
+    /// such as a task that merely mentions signing in, and the name Matt gave when it's one word
+    /// that isn't a CLI this signs in.
     pub fn requested(text: &str) -> Option<Result<Cli, String>> {
-        let text = text.trim().trim_end_matches(['.', '!']);
-        let name = text
-            .get(..11)
-            .filter(|start| start.eq_ignore_ascii_case("sign in to "))
-            .map(|_| text[11..].trim().to_lowercase())
-            .filter(|name| !name.contains(char::is_whitespace))?;
-        Some(Self::named(&name).ok_or(name))
+        let text = text.trim_end_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace());
+        let words = text
+            .to_lowercase()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let name = SIGN_IN
+            .iter()
+            .find_map(|phrase| words.strip_prefix(phrase)?.strip_prefix(' '))?;
+        match Cli::ALL.into_iter().find(|cli| cli.names().contains(&name)) {
+            Some(cli) => Some(Ok(cli)),
+            None => (!name.contains(' ')).then(|| Err(name.to_owned())),
+        }
     }
 
+    /// The CLI a saved login's name is.
     fn named(name: &str) -> Option<Cli> {
-        match name {
-            "claude" => Some(Cli::Claude),
-            "codex" => Some(Cli::Codex),
-            "devin" => Some(Cli::Devin),
-            "github" => Some(Cli::GitHub),
-            _ => None,
+        Cli::ALL.into_iter().find(|cli| cli.name() == name)
+    }
+
+    /// What Matt may call it after a sign-in phrase.
+    fn names(self) -> &'static [&'static str] {
+        match self {
+            Cli::Claude => &["claude", "claude code"],
+            Cli::Codex => &["codex", "codex cli"],
+            Cli::Devin => &["devin", "devin cli"],
+            Cli::GitHub => &["github", "gh"],
         }
     }
 
@@ -131,6 +164,30 @@ impl Cli {
     /// `auth.json` holds a refresh token with no fixed end.
     fn lifetime(self) -> Option<Duration> {
         (self == Cli::Claude).then_some(CLAUDE_TOKEN_LIFETIME)
+    }
+
+    /// The `sh` script the daily check runs in a sandbox given the login by name, which exits 0
+    /// while the login works, in a home of its own under the folder it starts in, and the hosts
+    /// it reaches. Codex's writes `auth.json` from the secret as eevee does, its refresh token
+    /// emptied, and `codex login status` reads it without reaching OpenAI. None for Claude, whose
+    /// known end is checked instead, and Devin: `devin auth status` exits 0 whether or not its
+    /// login works, and reaches the servers the login names, which only Forge holds.
+    fn status(self) -> Option<(String, &'static [&'static str])> {
+        match self {
+            Cli::Codex => Some((
+                format!(
+                    "export HOME=\"$PWD/codex\" CODEX_HOME=\"$PWD/codex/.codex\"; {}; codex login status",
+                    eevee::registry::Cli::Codex.login_script()?
+                ),
+                &[],
+            )),
+            Cli::GitHub => Some((
+                "export HOME=\"$PWD/github\"; mkdir -p \"$HOME\"; gh auth status --hostname github.com"
+                    .to_owned(),
+                &["api.github.com"],
+            )),
+            Cli::Claude | Cli::Devin => None,
+        }
     }
 
     /// The login's command line. `gh` gets GitHub's device flow without a terminal, where it
@@ -217,12 +274,11 @@ impl Logins {
             .map_err(|error| format!("W&B's API got no answer: {}", error.without_url()))?;
         let status = response.status();
         let answer: Value = response.json().await.unwrap_or_default();
-        // An error that quoted the value back would otherwise reach Slack.
-        let reason = |text: &str| text.replace(credential, "[the login]");
-        if let Some(error) = answer["errors"][0]["message"].as_str() {
-            return Err(format!("W&B didn't save it: {}", reason(error)));
-        }
-        if !status.is_success() || answer["data"]["upsertUserSecret"].is_null() {
+        // W&B's own words go nowhere, neither Slack nor a log: they can quote part of the login.
+        if !status.is_success()
+            || !answer["errors"].is_null()
+            || answer["data"]["upsertUserSecret"].is_null()
+        {
             return Err(format!("W&B didn't save it ({status})"));
         }
         // Forge has the new login, so its agent works whether or not the record below lands.
@@ -558,16 +614,19 @@ pub enum Notice {
     Ending { cli: Cli, days: u64 },
     /// The login ended, so its agent's new turns are refused.
     Ended { cli: Cli },
+    /// The login's status command failed, so its agent's new turns are refused.
+    Failed { cli: Cli },
 }
 
 /// Checks each saved login against what's known of its life without the login itself, which only
-/// Forge holds: a login past its known end fails, and its agent's new turns are refused until Matt
-/// signs in again. Answers what Matt hasn't been told yet; `told` records it once he has.
-///
-/// It can't tell that a login was revoked, or GitHub's left unused for a year: that needs the
-/// value, in a sandbox Forge gives it to. Check there, by running the CLI's status command, once
-/// cloud tasks run in sandboxes (phase 7) or a revoked login goes unnoticed.
-pub async fn check(core: &PromptingTime, now: SystemTime) -> Result<Vec<Notice>, String> {
+/// Forge holds, and against `failing`, the logins whose status command failed (`status_failures`):
+/// a login past its known end, or failing, fails, and its agent's new turns are refused until
+/// Matt signs in again. Answers what Matt hasn't been told yet; `told` records it once he has.
+pub async fn check(
+    core: &PromptingTime,
+    now: SystemTime,
+    failing: &[SavedLogin],
+) -> Result<Vec<Notice>, String> {
     let saved = core
         .store()
         .saved_logins()
@@ -578,23 +637,29 @@ pub async fn check(core: &PromptingTime, now: SystemTime) -> Result<Vec<Notice>,
         let Some(cli) = Cli::named(&login.cli) else {
             continue;
         };
-        let Some(lifetime) = cli.lifetime() else {
-            continue;
-        };
-        // A saved date past what `SystemTime` holds counts as ended, which asks Matt to sign in
-        // again and so records a sane one.
-        let ends = UNIX_EPOCH
-            .checked_add(Duration::from_secs(login.saved_at.max(0) as u64))
-            .and_then(|saved| saved.checked_add(lifetime));
-        let left = ends
-            .and_then(|ends| ends.duration_since(now).ok())
-            .filter(|left| !left.is_zero());
-        if let Some(provider) = cli.provider() {
-            core.set_login_failed(provider, left.is_none());
+        // A check of an earlier login says nothing of one saved since.
+        let stopped = (failing.iter())
+            .any(|failed| failed.cli == login.cli && failed.saved_at == login.saved_at);
+        let left = cli.lifetime().map(|lifetime| {
+            // A saved date past what `SystemTime` holds counts as ended, which asks Matt to sign
+            // in again and so records a sane one.
+            let ends = UNIX_EPOCH
+                .checked_add(Duration::from_secs(login.saved_at.max(0) as u64))
+                .and_then(|saved| saved.checked_add(lifetime));
+            ends.and_then(|ends| ends.duration_since(now).ok())
+                .filter(|left| !left.is_zero())
+        });
+        // A failure Matt was told of lasts until he signs in again, which forgets it.
+        if (stopped || login.failure_told || left == Some(None))
+            && let Some(provider) = cli.provider()
+        {
+            core.set_login_failed(provider, true);
         }
         match left {
-            None if !login.failure_told => notices.push(Notice::Ended { cli }),
-            Some(left) if left <= WARN_BEFORE && !login.expiry_warned => {
+            _ if login.failure_told => {}
+            _ if stopped => notices.push(Notice::Failed { cli }),
+            Some(None) => notices.push(Notice::Ended { cli }),
+            Some(Some(left)) if left <= WARN_BEFORE && !login.expiry_warned => {
                 let days = left.as_secs().div_ceil(24 * 60 * 60);
                 notices.push(Notice::Ending { cli, days });
             }
@@ -604,11 +669,99 @@ pub async fn check(core: &PromptingTime, now: SystemTime) -> Result<Vec<Notice>,
     Ok(notices)
 }
 
+/// Runs the status command of each login in `saved` that has one (`Cli::status`) and Matt wasn't
+/// told failed, each in turn in one sandbox on `sandboxes` that gets their Forge secrets by name
+/// and reaches only their hosts, and deletes it; answers those whose command failed. What the
+/// commands print goes nowhere, as it can hold part of a login. A command that couldn't run
+/// counts as neither. Blocks while the sandbox starts and the commands run.
+pub fn status_failures(
+    sandboxes: &Sandboxes,
+    saved: Vec<SavedLogin>,
+) -> Result<Vec<SavedLogin>, String> {
+    let checks: Vec<(SavedLogin, Cli, String, &[&str])> = (saved.into_iter())
+        .filter(|login| !login.failure_told)
+        .filter_map(|login| {
+            let cli = Cli::named(&login.cli)?;
+            let (script, hosts) = cli.status()?;
+            Some((login, cli, script, hosts))
+        })
+        .collect();
+    if checks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let image = (sandboxes.image.clone()).ok_or("the sandboxes' image isn't known")?;
+    let provider = (sandboxes.start_provider())
+        .map_err(|code| format!("can't start the sandboxes' provider: {code}"))?;
+    let hosts: Vec<String> = (checks.iter())
+        .flat_map(|(_, _, _, hosts)| hosts.iter().map(|host| (*host).to_owned()))
+        .collect();
+    let network = match hosts.is_empty() {
+        true => Network::Off,
+        false => Network::Allow { hosts },
+    };
+    let env: BTreeMap<String, String> = network.dead_proxy().into_iter().collect();
+    let request = CreateRequest {
+        definition: EnvironmentDefinition {
+            image,
+            install: None,
+            workdir: CHECK_FOLDER.to_owned(),
+            // The least the provider conformance suite makes.
+            resources: Resources {
+                cpu: "1".to_owned(),
+                memory: "1Gi".to_owned(),
+            },
+            lifetime_seconds: CHECK_LIFETIME.as_secs(),
+            network,
+            secrets: (checks.iter())
+                .map(|(_, cli, _, _)| cli.secret().to_owned())
+                .collect(),
+            services: None,
+        },
+        labels: BTreeMap::from([("product".to_owned(), "prompting-time".to_owned())]),
+        idempotency_key: format!(
+            "prompting-time-login-check-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ),
+        from_snapshot: None,
+    };
+    let id = (provider.create(&request))
+        .map_err(|error| format!("can't make the login check's sandbox: {error}"))?;
+    let failing = (checks.into_iter())
+        .filter(|(_, cli, script, _)| {
+            let run = ExecRequest {
+                argv: vec!["sh".to_owned(), "-c".to_owned(), script.clone()],
+                cwd: None,
+                env: env.clone(),
+                timeout_seconds: STATUS_TIMEOUT.as_secs(),
+                stdin: false,
+            };
+            match provider.exec(&id, &run, &mut |_, _| {}, &|| false) {
+                Ok(code) => code != 0,
+                Err(error) => {
+                    eprintln!(
+                        "prompting-time-server: can't check {}'s login: {error}",
+                        cli.title()
+                    );
+                    false
+                }
+            }
+        })
+        .map(|(login, ..)| login)
+        .collect();
+    if let Err(error) = provider.delete(&id) {
+        eprintln!("prompting-time-server: can't delete the login check's sandbox: {error}");
+    }
+    Ok(failing)
+}
+
 /// Records that Matt was told `notice`, so the check doesn't tell him again.
 pub async fn told(core: &PromptingTime, notice: &Notice) -> Result<(), String> {
     let (cli, ended) = match notice {
         Notice::Ending { cli, .. } => (cli, false),
-        Notice::Ended { cli } => (cli, true),
+        Notice::Ended { cli } | Notice::Failed { cli } => (cli, true),
     };
     core.store()
         .set_login_told(cli.name(), true, ended)
@@ -626,21 +779,58 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sign_in_requests_name_a_cli_and_output_reads_as_plain_text() {
-        assert_eq!(Cli::requested("Sign in to Claude."), Some(Ok(Cli::Claude)));
-        assert_eq!(Cli::requested(" sign in to github "), Some(Ok(Cli::GitHub)));
-        assert_eq!(Cli::requested("sign in to codex"), Some(Ok(Cli::Codex)));
-        assert_eq!(
-            Cli::requested("sign in to cursor"),
-            Some(Err("cursor".to_owned()))
-        );
-        assert_eq!(Cli::requested("fix CI"), None);
-        assert_eq!(
-            Cli::requested("Sign in to staging and check the dashboard"),
-            None
-        );
-        assert_eq!(Cli::requested("sign in é"), None);
+    fn a_sign_in_phrase_and_a_cli_name_alone_ask_for_a_sign_in() {
+        let asked = [
+            ("sign in to claude", Cli::Claude),
+            ("Sign in to Claude.", Cli::Claude),
+            ("sign into claude", Cli::Claude),
+            ("Sign in to Claude Code", Cli::Claude),
+            ("LOG IN TO claude code!", Cli::Claude),
+            ("  login   to\tcodex ", Cli::Codex),
+            ("log into Codex CLI?", Cli::Codex),
+            ("signin to codex", Cli::Codex),
+            ("sign in to devin", Cli::Devin),
+            ("Log in to Devin CLI...", Cli::Devin),
+            (" sign in to github ", Cli::GitHub),
+            ("sign into GitHub!", Cli::GitHub),
+            ("log in to gh", Cli::GitHub),
+        ];
+        for (text, cli) in asked {
+            assert_eq!(Cli::requested(text), Some(Ok(cli)), "{text}");
+        }
+        let unknown = [
+            ("sign in to cursor", "cursor"),
+            ("Log into Cursor!", "cursor"),
+            ("signin to staging", "staging"),
+        ];
+        for (text, name) in unknown {
+            assert_eq!(Cli::requested(text), Some(Err(name.to_owned())), "{text}");
+        }
+    }
 
+    #[test]
+    fn a_message_that_only_mentions_signing_in_is_a_task() {
+        let tasks = [
+            "fix CI",
+            "fix the sign in to claude page",
+            "sign in to claude page",
+            "Sign in to staging and check the dashboard",
+            "sign in to codex cli and fix the build",
+            "please sign in to github",
+            "sign in to",
+            "sign in toclaude",
+            "sign up to claude",
+            "log out of codex",
+            "sign in é",
+            "claude code",
+        ];
+        for text in tasks {
+            assert_eq!(Cli::requested(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn output_reads_as_plain_text() {
         let printed =
             b"\x1b[1mOpen\x1b[22m \x1b]8;;https://a.example\x1b\\https://a.example\x1b]8;;\x07\r\n\
             code: ABCD-1234\r\npartial https://b.exa";

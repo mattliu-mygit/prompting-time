@@ -144,7 +144,15 @@ async fn main() -> ExitCode {
         );
     }
     let slack = match SlackConfig::from_environment() {
-        Some(config) => match Slack::start(Arc::clone(&host), config).await {
+        Some(config) => match Slack::start(
+            Arc::clone(&host),
+            SlackConfig {
+                sandboxes: sandboxes.clone(),
+                ..config
+            },
+        )
+        .await
+        {
             Ok(slack) => Some(Arc::new(slack)),
             Err(error) => {
                 eprintln!("prompting-time-server: the Slack bot is off: {error}");

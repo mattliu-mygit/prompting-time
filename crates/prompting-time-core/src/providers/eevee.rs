@@ -169,6 +169,27 @@ pub struct Sandboxes {
     pub repos: Option<Repos>,
 }
 
+impl Sandboxes {
+    /// Starts the provider making the sandboxes, or answers why it can't, as an error code such as
+    /// `sandbox-no-provider`. `Provider::spawn` passes on this process's environment, so `env`
+    /// takes out the variables withheld from providers, and the Forge key goes in alone.
+    pub fn start_provider(&self) -> Result<Provider, &'static str> {
+        let program = self.provider.as_ref().ok_or("sandbox-no-provider")?;
+        let key = self.forge_key.clone().ok_or("sandbox-no-forge-key")?;
+        let mut command = vec!["/usr/bin/env".to_owned()];
+        for name in withheld() {
+            command.extend(["-u".to_owned(), name.to_owned()]);
+        }
+        command.extend(program.iter().cloned());
+        Provider::spawn(
+            &command,
+            &json!({}),
+            &[(crate::forge_key::VARIABLE.to_owned(), key)],
+        )
+        .map_err(|_| "sandbox-provider-failed")
+    }
+}
+
 /// How long eevee's transcripts are kept: long enough to look into a turn that went wrong.
 pub const TRANSCRIPT_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
@@ -1078,29 +1099,15 @@ impl EeveeAdapter {
         Ok(())
     }
 
-    /// The provider making the sandboxes, started when none runs. `Provider::spawn` passes on
-    /// this process's environment, so `env` takes out the variables withheld from providers, and
-    /// the Forge key goes in alone.
+    /// The provider making the sandboxes, started when none runs.
     fn provider(&self, sandboxes: &Sandboxes) -> Result<Arc<Provider>, ProviderError> {
         let mut provider = self.inner.provider.lock().unwrap();
         if let Some(running) = provider.as_ref().filter(|running| !running.is_closed()) {
             return Ok(Arc::clone(running));
         }
-        let cli = self.cli();
-        let program =
-            (sandboxes.provider.as_ref()).ok_or_else(|| cli.error("sandbox-no-provider"))?;
-        let key = (sandboxes.forge_key.clone()).ok_or_else(|| cli.error("sandbox-no-forge-key"))?;
-        let mut command = vec!["/usr/bin/env".to_owned()];
-        for name in withheld() {
-            command.extend(["-u".to_owned(), name.to_owned()]);
-        }
-        command.extend(program.iter().cloned());
-        let started = Provider::spawn(
-            &command,
-            &json!({}),
-            &[(crate::forge_key::VARIABLE.to_owned(), key)],
-        )
-        .map_err(|_| cli.error("sandbox-provider-failed"))?;
+        let started = sandboxes
+            .start_provider()
+            .map_err(|code| self.cli().error(code))?;
         Ok(Arc::clone(provider.insert(Arc::new(started))))
     }
 

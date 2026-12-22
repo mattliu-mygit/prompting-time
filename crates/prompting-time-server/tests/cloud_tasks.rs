@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use tokio::time::timeout;
 
 use support::sandboxes::*;
-use support::{WAIT, executable};
+use support::{WAIT, executable, until};
 
 /// What the instance's own secrets hold in this test process, as `deploy/sandbox.args` gives them:
 /// no sandbox may get a value of theirs. `GH_TOKEN` is Matt's GitHub login as the instance holds
@@ -1164,17 +1164,6 @@ fn kept(sandboxes: &FakeSandboxes) -> Vec<(String, bool)> {
         (snapshot, kept["in_use"].as_bool().unwrap())
     })
     .collect()
-}
-
-/// Waits until `done` holds.
-async fn until(what: &str, done: impl Fn() -> bool) {
-    timeout(WAIT, async {
-        while !done() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("{what} never happened"));
 }
 
 #[tokio::test]

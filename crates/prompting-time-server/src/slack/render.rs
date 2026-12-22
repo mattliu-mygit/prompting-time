@@ -341,6 +341,11 @@ pub(super) fn login_notice(notice: &Notice) -> String {
             cli.title(),
             cli.name()
         ),
+        Notice::Failed { cli } => format!(
+            "Your {} login stopped working; send \"sign in to {}\".",
+            cli.title(),
+            cli.name()
+        ),
     }
 }
 

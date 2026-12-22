@@ -7,7 +7,8 @@
 //!
 //! "sign in to <cli>" signs an agent in instead (`crate::logins`), in a thread of its own under the
 //! message: the bot posts the login's link there and passes Matt's reply in it to the login. Once
-//! a day, and each time it connects, it DMs Matt about a login that's ending or has ended.
+//! a day, and each time it connects, it DMs Matt about a login that's ending or has ended; on the
+//! cloud instance, once a day, also about one whose status command failed in a sandbox.
 
 mod api;
 mod render;
@@ -17,7 +18,7 @@ mod threads;
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use prompting_time_api::{
     AppInvalidation, ApprovalDetailSnapshot, ApprovalQuestionPage, ApprovalStatus,
@@ -31,7 +32,8 @@ use prompting_time_api::{
 };
 use prompting_time_core::app::PromptingTime;
 use prompting_time_core::domain::ConversationId;
-use prompting_time_core::store::{SlackThread, Store};
+use prompting_time_core::providers::eevee::Sandboxes;
+use prompting_time_core::store::{SavedLogin, SlackThread, Store};
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -67,6 +69,11 @@ pub struct SlackConfig {
     pub user_token: String,
     /// Where "sign in to <cli>" saves logins; None refuses it.
     pub logins: Option<Logins>,
+    /// The cloud instance's sandboxes, where the daily check runs each saved login's status
+    /// command (`logins::status_failures`); None checks only what's known of each login's life.
+    pub sandboxes: Option<Sandboxes>,
+    /// How often the logins are checked: `logins::CHECK_EVERY`, or a test's.
+    pub check_every: Duration,
 }
 
 impl SlackConfig {
@@ -80,6 +87,8 @@ impl SlackConfig {
             bot_token: set("SLACK_BOT_TOKEN")?,
             user_token: set("SLACK_USER_TOKEN")?,
             logins: Logins::from_environment(),
+            sandboxes: None,
+            check_every: logins::CHECK_EVERY,
         })
     }
 }
@@ -107,10 +116,10 @@ impl Slack {
             Ok(None) => threads::now_ts(),
             Err(error) => return Err(format!("can't read the Slack threads: {error}")),
         };
-        // A login past its end refuses its agent's turns from the start; Matt hears once the
-        // socket is open.
+        // A login past its end, or one Matt was told failed, refuses its agent's turns from the
+        // start; Matt hears once the socket is open.
         if let Ok(core) = host.handler().core()
-            && let Err(error) = logins::check(&core, SystemTime::now()).await
+            && let Err(error) = logins::check(&core, SystemTime::now(), &[]).await
         {
             eprintln!("prompting-time-server: {error}");
         }
@@ -127,12 +136,14 @@ impl Slack {
             logins: config.logins.map(Arc::new),
             sign_ins: HashMap::new(),
             signing_in: JoinSet::new(),
+            sandboxes: config.sandboxes,
+            checking: JoinSet::new(),
         };
         bot.remember_shown().await;
         let (connected_now, connected) = watch::channel(false);
         let (incoming, received) = mpsc::unbounded_channel();
         tokio::spawn(socket::run(api, open_now, connected_now, incoming.clone()));
-        tokio::spawn(bot.run(received));
+        tokio::spawn(bot.run(received, config.check_every));
         Ok(Slack {
             open,
             connected,
@@ -190,23 +201,33 @@ struct Bot {
     sign_ins: HashMap<String, (Cli, mpsc::UnboundedSender<String>)>,
     /// The sign-ins running, which end once the bot closes.
     signing_in: JoinSet<()>,
+    /// Where the daily check runs the status commands, as `SlackConfig::sandboxes`.
+    sandboxes: Option<Sandboxes>,
+    /// The status commands running in a sandbox, at most one check at a time, which answers the
+    /// logins that failed.
+    checking: JoinSet<Vec<SavedLogin>>,
 }
 
 impl Bot {
-    async fn run(mut self, mut incoming: mpsc::UnboundedReceiver<Incoming>) {
-        let mut checks =
-            tokio::time::interval_at(Instant::now() + logins::CHECK_EVERY, logins::CHECK_EVERY);
+    async fn run(mut self, mut incoming: mpsc::UnboundedReceiver<Incoming>, every: Duration) {
+        let mut checks = tokio::time::interval_at(Instant::now() + every, every);
         loop {
             tokio::select! {
                 _ = checks.tick() => {
                     if *self.open.borrow() {
-                        self.check_logins().await;
+                        self.daily_check().await;
+                    }
+                }
+                Some(checked) = self.checking.join_next(), if !self.checking.is_empty() => {
+                    // A bot closed for a replacement writes nothing; its successor checks again.
+                    if *self.open.borrow() {
+                        self.check_logins(&checked.unwrap_or_default()).await;
                     }
                 }
                 received = incoming.recv() => match received {
                     Some(Incoming::Connected(session)) => {
                         self.session = Some(session);
-                        self.check_logins().await;
+                        self.check_logins(&[]).await;
                         self.catch_up().await;
                         self.refresh_all().await;
                     }
@@ -572,13 +593,43 @@ impl Bot {
         Ok(())
     }
 
-    /// Checks the saved logins, and DMs Matt what he hasn't heard about one ending or ended. A DM
-    /// that fails to post is tried again at the next check.
-    async fn check_logins(&self) {
+    /// The daily check: on the cloud instance, runs the saved logins' status commands in a
+    /// sandbox, and checks the logins once they're done; elsewhere, checks them now. One still
+    /// running is left to finish.
+    async fn daily_check(&mut self) {
+        let Some(sandboxes) = self.sandboxes.clone() else {
+            return self.check_logins(&[]).await;
+        };
+        if !self.checking.is_empty() {
+            return;
+        }
+        let Ok(core) = self.host.handler().core() else {
+            return;
+        };
+        self.checking.spawn(async move {
+            let checked = match core.store().saved_logins().await {
+                Ok(saved) => {
+                    tokio::task::spawn_blocking(move || logins::status_failures(&sandboxes, saved))
+                        .await
+                        .unwrap_or_else(|error| Err(error.to_string()))
+                }
+                Err(error) => Err(format!("can't read the saved logins: {error}")),
+            };
+            checked.unwrap_or_else(|error| {
+                eprintln!("prompting-time-server: the daily login check: {error}");
+                Vec::new()
+            })
+        });
+    }
+
+    /// Checks the saved logins, with `failing` those whose status command failed, and DMs Matt
+    /// what he hasn't heard about one ending, ended or failing. A DM that fails to post is tried
+    /// again at the next check.
+    async fn check_logins(&self, failing: &[SavedLogin]) {
         let (Some(session), Ok(core)) = (&self.session, self.host.handler().core()) else {
             return;
         };
-        let notices = match logins::check(&core, SystemTime::now()).await {
+        let notices = match logins::check(&core, SystemTime::now(), failing).await {
             Ok(notices) => notices,
             Err(error) => {
                 eprintln!("prompting-time-server: {error}");
