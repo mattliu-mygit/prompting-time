@@ -114,6 +114,7 @@ mod tests {
             execution_path: std::path::PathBuf::from("/worktree"),
             owned_worktree: true,
             worktree_base_commit: Some("0123456789abcdef".to_owned()),
+            remote: None,
         };
 
         let value = serde_json::to_value(workspace).unwrap();
@@ -732,6 +733,19 @@ pub struct Workspace {
     pub execution_path: PathBuf,
     pub owned_worktree: bool,
     pub worktree_base_commit: Option<String>,
+    /// The repo a cloud task works on, in a sandbox of its own; its `execution_path` is then only
+    /// the instance's scratch folder.
+    #[serde(default)]
+    pub remote: Option<RemoteRepo>,
+}
+
+/// A repo on GitHub, `owner/name`, and the branch a cloud task starts from: None is the repo's
+/// default branch.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteRepo {
+    pub repository: String,
+    pub git_ref: Option<String>,
 }
 
 pub fn roll_up_status(root: AgentId, agents: &[AgentNode]) -> Result<RollupStatus, DomainError> {

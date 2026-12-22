@@ -32,8 +32,8 @@ use crate::domain::{
     AgentId, AgentNode, AgentStatus, Approval, ApprovalId, ApprovalRequestDetails,
     ApprovalResolution, ApprovalResponseIntent, ApprovalResponseIntentStatus, ApprovalStatus,
     Conversation, ConversationId, DomainError, Message, MessageId, MessageRole, MutationState,
-    ProviderRun, RunId, RunStatus, TimelineEvent, TimelineEventId, TimelineEventKind, Workspace,
-    WorkspaceId,
+    ProviderRun, RemoteRepo, RunId, RunStatus, TimelineEvent, TimelineEventId, TimelineEventKind,
+    Workspace, WorkspaceId,
 };
 use crate::providers::{
     DispatchCertainty, NativeAgentStatus, NativeChildStatus, NativeChildTurn,
@@ -1444,9 +1444,18 @@ impl Store {
         &self,
         conversation_id: ConversationId,
     ) -> Result<Workspace, StoreError> {
-        let row: (String, Option<String>, String, bool, Option<String>) = sqlx::query_as(
-            "SELECT id, project_root, execution_path, owned_worktree, worktree_base_commit \
-             FROM workspaces WHERE conversation_id = ?",
+        #[allow(clippy::type_complexity)]
+        let row: (
+            String,
+            Option<String>,
+            String,
+            bool,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ) = sqlx::query_as(
+            "SELECT id, project_root, execution_path, owned_worktree, worktree_base_commit, \
+             remote_repository, remote_git_ref FROM workspaces WHERE conversation_id = ?",
         )
         .bind(conversation_id.to_string())
         .fetch_optional(&self.pool)
@@ -1462,6 +1471,10 @@ impl Store {
             execution_path: PathBuf::from(row.2),
             owned_worktree: row.3,
             worktree_base_commit: row.4,
+            remote: row.5.map(|repository| RemoteRepo {
+                repository,
+                git_ref: row.6,
+            }),
         })
     }
 
@@ -6990,7 +7003,8 @@ async fn insert_workspace(
     sqlx::query(
         "INSERT INTO workspaces \
          (id, conversation_id, project_root, execution_path, owned_worktree, \
-          worktree_base_commit, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          worktree_base_commit, remote_repository, remote_git_ref, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(workspace.id.to_string())
     .bind(workspace.conversation_id.to_string())
@@ -7003,6 +7017,13 @@ async fn insert_workspace(
     .bind(workspace.execution_path.to_string_lossy().into_owned())
     .bind(workspace.owned_worktree)
     .bind(&workspace.worktree_base_commit)
+    .bind(workspace.remote.as_ref().map(|remote| &remote.repository))
+    .bind(
+        workspace
+            .remote
+            .as_ref()
+            .and_then(|remote| remote.git_ref.as_ref()),
+    )
     .bind(now)
     .bind(now)
     .execute(&mut **transaction)
@@ -10309,6 +10330,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_cloud_tasks_repo_and_branch_are_kept_with_its_workspace() {
+        let store = Store::open_in_memory().await.unwrap();
+        for git_ref in [Some("invented-branch".to_owned()), None] {
+            let conversation_id = ConversationId::new();
+            let workspace = Workspace {
+                id: WorkspaceId::new(),
+                conversation_id,
+                project_root: None,
+                execution_path: PathBuf::from("/tmp/prompting-time-remote-fixture"),
+                owned_worktree: false,
+                worktree_base_commit: None,
+                remote: Some(crate::domain::RemoteRepo {
+                    repository: "example-org/widgets".to_owned(),
+                    git_ref,
+                }),
+            };
+            let settings = ConversationSettings {
+                objective: String::new(),
+                constraints: Vec::new(),
+                routing_profile: crate::router::RoutingProfile::Balanced,
+            };
+            store
+                .create_configured_conversation(
+                    conversation_id,
+                    "remote".to_owned(),
+                    &workspace,
+                    &settings,
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                store.load_workspace(conversation_id).await.unwrap(),
+                workspace
+            );
+        }
+        // A repo's task has no folder of this machine's.
+        let refused = sqlx::query(
+            "UPDATE workspaces SET project_root = '/tmp/invented' WHERE remote_repository IS NOT NULL",
+        )
+        .execute(&store.pool)
+        .await;
+        assert!(refused.is_err());
+    }
+
+    #[tokio::test]
     async fn conversation_settings_are_bounded_on_write_and_legacy_read() {
         let store = Store::open_in_memory().await.unwrap();
         let conversation_id = ConversationId::new();
@@ -10319,6 +10385,7 @@ mod tests {
             execution_path: PathBuf::from("/tmp/prompting-time-settings-fixture"),
             owned_worktree: false,
             worktree_base_commit: None,
+            remote: None,
         };
         let settings = ConversationSettings {
             objective: "x".repeat(MAX_OBJECTIVE_BYTES + 1),

@@ -244,6 +244,7 @@ impl WorkspaceLease {
                 .ownership
                 .as_ref()
                 .map(|ownership| ownership.base_commit.clone()),
+            remote: None,
         }
     }
 }
@@ -3403,6 +3404,7 @@ mod tests {
             execution_path: std::fs::canonicalize(repo.path()).unwrap(),
             owned_worktree: false,
             worktree_base_commit: None,
+            remote: None,
         };
 
         let snapshot = WorkspaceManager::new(repo.app_data_dir())
