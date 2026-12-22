@@ -153,6 +153,7 @@ impl From<ConversationOverview> for ConversationSummary {
                     Place::Mac => MovePlace::Mac,
                 },
             }),
+            preparing_dependencies: value.preparing_dependencies,
         }
     }
 }

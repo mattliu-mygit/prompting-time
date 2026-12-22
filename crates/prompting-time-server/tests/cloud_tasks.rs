@@ -1022,6 +1022,96 @@ async fn a_restart_holds_again_the_stores_of_the_tasks_not_archived() {
     host.shutdown().await;
 }
 
+/// The snapshots of its own the instance's last report says it keeps, and whether each is in use.
+fn kept(sandboxes: &FakeSandboxes) -> Vec<(String, bool)> {
+    let path = sandboxes
+        .stores()
+        .folder()
+        .join("usage/prompting-time.json");
+    let file: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let kept = file["kept"].as_array().into_iter().flatten();
+    kept.map(|kept| {
+        let snapshot = kept["snapshot"].as_str().unwrap().to_owned();
+        (snapshot, kept["in_use"].as_bool().unwrap())
+    })
+    .collect()
+}
+
+/// Waits until `done` holds.
+async fn until(what: &str, done: impl Fn() -> bool) {
+    timeout(WAIT, async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what} never happened"));
+}
+
+#[tokio::test]
+async fn a_near_miss_is_topped_up_for_its_task_kept_while_it_is_open_and_deleted_once_archived() {
+    let (folder, sandboxes, host) = cloud(REPO_TURN, None).await;
+    // The setup notes how it ran: a top-up, which sets EEVEE_STORE_COMMIT, waits for the test.
+    let topping = folder.path().join("topping");
+    let go_on = folder.path().join("go-on");
+    let setup = format!(
+        "cd head && mkdir -p deps && cat go.sum > deps/x && if [ -n \"$EEVEE_STORE_COMMIT\" ]; then \
+         touch '{}'; while [ ! -e '{}' ]; do sleep 0.05; done; fi",
+        topping.display(),
+        go_on.display()
+    );
+    sandboxes.commit(REPO, "main", &[("go.sum", "invented\n")]);
+    sandboxes.environment(
+        REPO,
+        &json!({"image": IMAGE, "setup": setup, "store": {"lockfiles": ["go.sum"]}}),
+    );
+    sandboxes.build(REPO);
+    // A branch that changes the lockfile: a near miss.
+    let locked = sandboxes.commit(REPO, "locked", &[("go.sum", "changed\n")]);
+    let task = create(&host, on(REPO, Some("locked"))).await.unwrap();
+    submit(&host, &task.id, ProviderId::Claude, "Invented question?")
+        .await
+        .unwrap();
+    until("the top-up", || topping.exists()).await;
+    let load = || {
+        let request = LoadConversationRequest {
+            conversation_id: task.id.clone(),
+        };
+        call::<ConversationSummary>(&host, Request::LoadConversation(request))
+    };
+    assert!(load().await.unwrap().preparing_dependencies);
+    std::fs::write(&go_on, "").unwrap();
+    assert_eq!(ended(&host, &task.id).await, RollupStatus::Completed);
+    assert!(!load().await.unwrap().preparing_dependencies);
+    // The task's branch with the dependencies its lockfile names, from the topped-up snapshot.
+    let checkout = &checkouts(&sandboxes)[0];
+    assert_eq!(checkout["head"], locked.as_str());
+    let installed = folder.path().join("state/envs");
+    let deps = std::fs::read_dir(&installed).unwrap().flatten();
+    let deps: Vec<String> = deps
+        .filter_map(|env| {
+            std::fs::read_to_string(env.path().join("root/workspace/head/deps/x")).ok()
+        })
+        .collect();
+    assert_eq!(deps, ["changed\n"]);
+    // The store stays as it was, unheld, and the snapshot topped up from it is the instance's.
+    let [store] = stores_of(&sandboxes, REPO).try_into().unwrap();
+    let topped = kept(&sandboxes);
+    let [(snapshot, true)] = topped.as_slice() else {
+        panic!("{topped:?}");
+    };
+    assert_ne!(snapshot, &store);
+    assert_eq!(usage(&sandboxes), (vec![], vec![]));
+    let snapshots = folder.path().join("state/snapshots");
+    assert!(snapshots.join(snapshot).exists());
+
+    archive(&host, &task.id).await;
+    assert_eq!(kept(&sandboxes), []);
+    assert!(!snapshots.join(snapshot).exists());
+    assert!(snapshots.join(&store).exists());
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn the_store_sync_reports_again_the_stores_the_tasks_use_before_it_evicts() {
     instance_secrets();

@@ -5,14 +5,18 @@
 //! - The instance keeps a blob-less clone of each repo under `Repos::clones`, fetched from eevee's
 //!   `[stores] remote` with `GH_TOKEN`, which git's credential helper reads from the instance's
 //!   environment; the token never goes on a command line or into a file.
-//! - A hit or a near miss (`Stores::find`) starts the sandbox from that store's snapshot. A near
-//!   miss isn't topped up: the agent installs what its branch changed itself. A miss fails the
-//!   turn; the next `eevee-env store sync` builds the store.
-//! - A store stays held (`Stores::hold`) and reported in use (`Stores::report`) while a task not
-//!   archived uses it, an idle-paused one included: eevee resumes a paused session from the same
-//!   snapshot. Archiving a task lets go of its store ([`Repos::release`]); the store sync reports
-//!   again before each run, so the report doesn't lapse; and a restart, which ends the holds,
-//!   holds again the stores the tasks not archived used, as their carry folders record
+//! - A hit (`Stores::find`) starts the sandbox from the store's snapshot. A near miss is topped
+//!   up first (`Stores::prepare`): a setup environment from the store installs what the task's
+//!   branch changed, minutes meanwhile, which the task's status says, and the session starts
+//!   from its snapshot, which Prompting Time keeps for the task. A miss fails the turn; the next
+//!   `eevee-env store sync` builds the store.
+//! - A store stays held (`Stores::hold`) and reported in use (`Stores::report`), and a topped-up
+//!   snapshot reported as kept and in use, while a task not archived uses it, an idle-paused one
+//!   included: eevee resumes a paused session from the same snapshot. Archiving a task lets go
+//!   of its store and deletes its topped-up snapshot ([`Repos::release`]), and with them those
+//!   eviction asked for that no task uses; the store sync reports again before each run, so the
+//!   report doesn't lapse; and a restart, which ends the holds, holds again the stores the tasks
+//!   not archived used, and reports their snapshots again, as their carry folders record
 //!   ([`Repos::hold_again`]).
 //! - eevee places the session on the store (`eevee_env::shared::session_from`): the store
 //!   checkout's pack, kept in `<sessions>/<session>.store-pack/`, is put in each sandbox the
@@ -36,22 +40,33 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eevee::spec::Mount;
-use eevee_env::Format;
-use eevee_env::runner::PUT_PART;
-use eevee_env::shared::{self, FromStore, Report, Stores};
-use eevee_env::stores::{Git, Lookup, Target};
+use eevee_env::runner::{Hooks, Labels, PUT_PART, Role, Runner};
+use eevee_env::shared::{self, FromStore, Report, SessionPlacement, Stores, TopUp, Topped};
+use eevee_env::stores::{Git, Kept, Lookup, ROOT, Target};
+use eevee_env::{Format, Minted};
+use eevee_sandbox::client::Provider;
+use eevee_sandbox::error::Error as SandboxError;
+use eevee_sandbox::types::{EnvironmentId, SnapshotId};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::domain::{ConversationId, RemoteRepo};
+use crate::store::Store;
 
 /// The product name eevee's stores know Prompting Time's use by.
 const PRODUCT: &str = "prompting-time";
 /// The most a store checkout's pack may take: eevee puts it into the sandbox with the task's
 /// bundle in one put of at most 64 MiB, so the rest is the bundle's.
 const PACK_MOST: usize = 32 * 1024 * 1024;
+/// How long a near miss's top-up may take, as long as a store's build, and how much longer its
+/// setup environment may live, to be torn down.
+const TOP_UP_LIMIT: Duration = shared::BUILD_LIMIT;
+const TOP_UP_MARGIN: Duration = Duration::from_secs(10 * 60);
 /// Where the store's checkout, the task's folder, is in the sandbox.
 pub(super) const TASK_FOLDER: &str = "/workspace/head";
 /// Where the carry folder is put in the sandbox.
@@ -107,14 +122,36 @@ pub struct Repos {
     pub stores: Stores,
     /// Where the instance keeps its clone of each repo.
     pub clones: PathBuf,
-    /// The store each session uses, by its carry folder; clones share it.
+    /// The snapshot each session starts from, by its carry folder; clones share it.
     uses: Arc<Mutex<HashMap<PathBuf, Use>>>,
+    /// The tasks whose session waits while a near miss's dependencies are topped up.
+    preparing: Arc<Mutex<HashSet<ConversationId>>>,
+    /// The store a task's status is read from, told when it changes (`Repos::tell`).
+    told: Arc<OnceLock<Store>>,
 }
 
-/// The store a task's session uses.
+/// The snapshot a task's session starts from.
 struct Use {
     conversation: ConversationId,
+    start: Start,
+}
+
+/// A store, which Prompting Time holds while a task uses it, or a snapshot topped up from one
+/// for the task, which Prompting Time keeps until the task is archived.
+#[derive(Clone)]
+enum Start {
+    Store(String),
+    Topped(Kept),
+}
+
+/// A topped-up snapshot as the carry folder records it (`topped.json`): what eevee is told
+/// Prompting Time keeps, and the before commands of a session placed on it again.
+#[derive(Deserialize, Serialize)]
+struct ToppedRecord {
+    provider: String,
     snapshot: String,
+    bytes: Option<u64>,
+    before: Vec<String>,
 }
 
 /// Why a task's sandbox can't start on its repo.
@@ -127,6 +164,8 @@ pub(super) enum Refusal {
     Unreadable(String),
     /// No store fits the task, and why.
     NoStore(String),
+    /// Topping up a near miss's dependencies failed, and why.
+    TopUpFailed(String),
 }
 
 impl std::fmt::Display for Refusal {
@@ -136,6 +175,7 @@ impl std::fmt::Display for Refusal {
             Refusal::NoEnvironment => f.write_str("it has no environment file"),
             Refusal::Unreadable(why) => f.write_str(why),
             Refusal::NoStore(why) => write!(f, "no store fits: {why}"),
+            Refusal::TopUpFailed(why) => write!(f, "topping up its store failed: {why}"),
         }
     }
 }
@@ -148,6 +188,7 @@ impl Refusal {
             Refusal::NoEnvironment => "sandbox-no-environment",
             Refusal::Unreadable(_) => "sandbox-repo-unreadable",
             Refusal::NoStore(_) => "sandbox-no-store",
+            Refusal::TopUpFailed(_) => "sandbox-top-up-failed",
         }
     }
 }
@@ -171,30 +212,46 @@ impl Repos {
             stores,
             clones,
             uses: Arc::default(),
+            preparing: Arc::default(),
+            told: Arc::default(),
         }
     }
 
-    /// Places a session of `remote`'s task, `conversation`, whose carry folder is `carry`: the
-    /// store it starts from, and what puts the task's branch, and its work since, over the
-    /// store's checkout. The commit the task started from and the store are kept in the carry
-    /// folder, so a session opened again, as after the instance restarted, goes on from the same
-    /// commit. Blocks on git.
+    /// Tells `store` of each change to a task's status here, so the app and Slack read it again.
+    pub(crate) fn tell(&self, store: Store) {
+        let _ = self.told.set(store);
+    }
+
+    /// Whether `conversation`'s session waits while its dependencies are topped up.
+    pub fn preparing(&self, conversation: ConversationId) -> bool {
+        self.preparing.lock().unwrap().contains(&conversation)
+    }
+
+    /// Places a session of `remote`'s task, `conversation`, whose carry folder is `carry`, on
+    /// `provider`: the snapshot it starts from, and what puts the task's branch, and its work
+    /// since, over the store's checkout. A hit starts from the store; a near miss from a snapshot
+    /// of it topped up for the task, which takes minutes and stops when `stopped` says. The
+    /// commit the task started from, and the store or the topped-up snapshot, are kept in the
+    /// carry folder, so a session opened again, as after the instance restarted, goes on from the
+    /// same commit, and from the same topped-up snapshot. Blocks on git and the top-up.
     pub(super) fn place(
         &self,
         remote: &RemoteRepo,
         carry: &Path,
         conversation: ConversationId,
+        provider: &Arc<Provider>,
+        stopped: &Arc<AtomicBool>,
     ) -> Result<Placed, Refusal> {
-        let _git = GIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let repo = &remote.repository;
         let environment = (self.stores.environment(repo, &Format::default()))
             .ok()
             .flatten()
             .ok_or(Refusal::NoEnvironment)?;
-        let provider = (self.stores.provider().ok().flatten()).ok_or(Refusal::NoStores)?;
+        let named = (self.stores.provider().ok().flatten()).ok_or(Refusal::NoStores)?;
         let url = self.url(repo)?;
-        let git = self.clone(repo, &url).map_err(Refusal::Unreadable)?;
         let recorded = |name: &str| fs::read_to_string(carry.join(name)).ok();
+        let git_lock = GIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let git = self.clone(repo, &url).map_err(Refusal::Unreadable)?;
         let (head, branch) = match (recorded("head"), recorded("branch")) {
             (Some(head), Some(branch)) => {
                 (git.run(&["cat-file", "-e", &format!("{head}^{{commit}}")], None))
@@ -203,63 +260,112 @@ impl Repos {
             }
             _ => resolve(&git, remote.git_ref.as_deref()).map_err(Refusal::Unreadable)?,
         };
-        let default = git.default_head().map_err(Refusal::Unreadable)?;
-        let base = git
-            .run(&["merge-base", &head, &default], None)
-            .map(|base| String::from_utf8_lossy(&base).trim().to_owned())
-            .unwrap_or_else(|_| head.clone());
-        let target = Target {
-            provider: &provider.name,
-            repo,
-            file: &environment.file,
-        };
-        let (store, pack) = match self
-            .stores
-            .find(PRODUCT, target, &git, &head, &base, PACK_MOST)
-        {
-            Some(Lookup::Hit(store, pack)) => (store, pack),
-            Some(Lookup::Near(store, pack, why)) if pack.len() <= PACK_MOST => {
-                eprintln!(
-                    "prompting-time: {repo}: store near miss ({why}), so the task starts from the newest store as it is"
-                );
-                (store, pack)
+        let topped = recorded("topped.json").and_then(|text| serde_json::from_str(&text).ok());
+        let (start, placement) = match topped {
+            Some(ToppedRecord {
+                provider,
+                snapshot,
+                bytes,
+                before,
+            }) => {
+                let kept = Kept {
+                    provider,
+                    snapshot: snapshot.clone(),
+                    bytes,
+                    used: now(),
+                    in_use: true,
+                    counts: true,
+                };
+                let placement = SessionPlacement {
+                    snapshot,
+                    mounts: Vec::new(),
+                    before,
+                };
+                (Start::Topped(kept), placement)
             }
-            Some(Lookup::Near(_, pack, why)) => {
-                return Err(Refusal::NoStore(format!(
-                    "{why}, and its checkout takes {} bytes",
-                    pack.len()
-                )));
-            }
-            Some(Lookup::Miss(why)) => return Err(Refusal::NoStore(why)),
             None => {
-                return Err(Refusal::NoStore(
-                    "its environment file names no store".into(),
-                ));
+                let default = git.default_head().map_err(Refusal::Unreadable)?;
+                let base = git
+                    .run(&["merge-base", &head, &default], None)
+                    .map(|base| String::from_utf8_lossy(&base).trim().to_owned())
+                    .unwrap_or_else(|_| head.clone());
+                let target = Target {
+                    provider: &named.name,
+                    repo,
+                    file: &environment.file,
+                };
+                let found = self
+                    .stores
+                    .find(PRODUCT, target, &git, &head, &base, PACK_MOST);
+                drop(git_lock);
+                let (store, pack, near) = match found {
+                    Some(Lookup::Hit(store, pack)) => (store, pack, false),
+                    Some(Lookup::Near(store, pack, why)) => {
+                        eprintln!(
+                            "prompting-time: {repo}: store near miss ({why}), so it's topped up"
+                        );
+                        (store, pack, true)
+                    }
+                    Some(Lookup::Miss(why)) => return Err(Refusal::NoStore(why)),
+                    None => {
+                        return Err(Refusal::NoStore(
+                            "its environment file names no store".into(),
+                        ));
+                    }
+                };
+                let from = FromStore {
+                    store: &store,
+                    pack,
+                    head: &head,
+                    second: None,
+                };
+                if near {
+                    let runner = Runner::new(
+                        Arc::clone(provider),
+                        named.name.clone(),
+                        environment.file.clone(),
+                        ROOT,
+                        Arc::new(TopUpHooks {
+                            repo: repo.clone(),
+                            stopped: Arc::clone(stopped),
+                        }),
+                    );
+                    let topped = self.top_up(&runner, conversation, from, &base, &git)?;
+                    let kept = topped.kept(now(), true);
+                    (Start::Topped(kept), topped.session())
+                } else {
+                    let file_name = carry.file_name().unwrap_or_default().to_string_lossy();
+                    let folder = carry.with_file_name(format!("{file_name}.store-pack"));
+                    let placement =
+                        shared::session_from(from, &folder, PUT_PART).map_err(Refusal::NoStore)?;
+                    (Start::Store(store.snapshot.clone()), placement)
+                }
             }
         };
-        let file_name = carry.file_name().unwrap_or_default().to_string_lossy();
-        let placement = shared::session_from(
-            FromStore {
-                store: &store,
-                pack,
-                head: &head,
-                second: None,
-            },
-            &carry.with_file_name(format!("{file_name}.store-pack")),
-            PUT_PART,
-        )
-        .map_err(Refusal::NoStore)?;
         let written = (|| {
             fs::create_dir_all(carry)?;
             fs::write(carry.join("head"), &head)?;
             fs::write(carry.join("branch"), &branch)?;
-            fs::write(carry.join("store"), &store.snapshot)?;
+            match &start {
+                Start::Store(snapshot) => fs::write(carry.join("store"), snapshot)?,
+                Start::Topped(kept) => {
+                    let record = ToppedRecord {
+                        provider: kept.provider.clone(),
+                        snapshot: kept.snapshot.clone(),
+                        bytes: kept.bytes,
+                        before: placement.before.clone(),
+                    };
+                    let _ = fs::remove_file(carry.join("store"));
+                    let record = serde_json::to_vec(&record).expect("a record encodes");
+                    fs::write(carry.join("topped.json"), record)?;
+                }
+            }
             fs::write(carry.join("conversation"), conversation.to_string())
         })();
         written.map_err(|error| {
             Refusal::Unreadable(format!("can't keep the task's start: {error}"))
         })?;
-        self.hold(carry.to_owned(), conversation, store.snapshot.clone());
+        self.hold(carry.to_owned(), conversation, start);
         let restore = shell_words(&[
             "sh".into(),
             "-c".into(),
@@ -292,14 +398,60 @@ impl Repos {
             after: vec![AFTER.to_owned()],
         })
     }
+    /// Tops up `from`, a near miss of `conversation`'s task branched from `base` in `git`, with
+    /// `runner`, the session's own provider: the task's status says its dependencies are being
+    /// prepared meanwhile. The setup's secrets are the provider's, which the environment file
+    /// names and the setup environment resolves; the instance makes none (`mint`), as it holds
+    /// no secret of a repo's.
+    fn top_up(
+        &self,
+        runner: &Runner,
+        conversation: ConversationId,
+        from: FromStore,
+        base: &str,
+        git: &Git,
+    ) -> Result<Topped, Refusal> {
+        self.set_preparing(conversation, true);
+        let topped = self.stores.prepare(
+            PRODUCT,
+            runner,
+            TopUp {
+                from,
+                base,
+                git,
+                key: format!("{PRODUCT}-{}", Uuid::new_v4()),
+                lifetime: TOP_UP_LIMIT + TOP_UP_MARGIN,
+                deadline: Instant::now() + TOP_UP_LIMIT,
+                mint: &|| Minted(Vec::new()),
+                noted: &|_| {},
+                logged: &|_| {},
+            },
+        );
+        self.set_preparing(conversation, false);
+        topped.map_err(|failed| Refusal::TopUpFailed(failed.to_string()))
+    }
 
-    /// Records that the session whose carry folder is `carry`, `conversation`'s, uses the store
-    /// `snapshot`: holds it unless another session's use already does, lets go of the one the
+    /// Records whether `conversation`'s session waits on its dependencies, and says so.
+    fn set_preparing(&self, conversation: ConversationId, preparing: bool) {
+        let mut waiting = self.preparing.lock().unwrap();
+        match preparing {
+            true => waiting.insert(conversation),
+            false => waiting.remove(&conversation),
+        };
+        drop(waiting);
+        if let Some(store) = self.told.get() {
+            store.notify_conversation_change(conversation);
+        }
+    }
+
+    /// Records that the session whose carry folder is `carry`, `conversation`'s, starts from
+    /// `start`: holds a store unless another session's use already does, lets go of the store the
     /// session used before when no other uses it, and reports.
-    fn hold(&self, carry: PathBuf, conversation: ConversationId, snapshot: String) {
+    fn hold(&self, carry: PathBuf, conversation: ConversationId, start: Start) {
         let mut uses = self.uses.lock().unwrap();
-        if !used(&uses, &snapshot)
-            && let Err(error) = self.stores.hold(PRODUCT, &snapshot)
+        if let Start::Store(snapshot) = &start
+            && !used(&uses, snapshot)
+            && let Err(error) = self.stores.hold(PRODUCT, snapshot)
         {
             eprintln!("prompting-time: couldn't hold the store {snapshot}: {error}");
         }
@@ -307,7 +459,7 @@ impl Repos {
             carry,
             Use {
                 conversation,
-                snapshot,
+                start,
             },
         );
         if let Some(before) = before {
@@ -316,21 +468,50 @@ impl Repos {
         self.report_uses(&uses);
     }
 
-    /// Lets go of the stores `conversation`'s sessions use, as its task was archived: each is
-    /// released once no other task's session uses it, and the report says so.
-    pub fn release(&self, conversation: ConversationId) {
+    /// Lets go of what `conversation`'s sessions start from, as its task was archived: each store
+    /// is released once no other task's session uses it, each snapshot topped up for the task is
+    /// deleted on the provider `provider` gives, started only then, and the report says so. Then
+    /// deletes the snapshots eevee's eviction asked for that no task uses (`Stores::requests`).
+    pub fn release(
+        &self,
+        conversation: ConversationId,
+        provider_of: impl Fn() -> Option<Arc<Provider>>,
+    ) {
+        let provider = std::cell::OnceCell::new();
+        let delete = |snapshot: &str| match provider.get_or_init(&provider_of) {
+            Some(provider) => delete_snapshot(provider, snapshot),
+            None => eprintln!(
+                "prompting-time: couldn't delete the topped-up snapshot {snapshot}: no provider runs"
+            ),
+        };
         let mut uses = self.uses.lock().unwrap();
-        let gone: Vec<Use> = (uses.extract_if(|_, session| session.conversation == conversation))
-            .map(|(_, gone)| gone)
-            .collect();
+        let gone: Vec<(PathBuf, Use)> =
+            (uses.extract_if(|_, session| session.conversation == conversation)).collect();
+        for (carry, gone) in &gone {
+            if let Start::Topped(kept) = &gone.start {
+                delete(&kept.snapshot);
+                let _ = fs::remove_file(carry.join("topped.json"));
+            }
+        }
         if !gone.is_empty() {
-            self.release_unused(&uses, gone);
+            self.release_unused(&uses, gone.into_iter().map(|(_, gone)| gone));
             self.report_uses(&uses);
+        }
+        let ours = |snapshot: &str| {
+            (uses.values()).any(
+                |session| matches!(&session.start, Start::Topped(kept) if kept.snapshot == snapshot),
+            )
+        };
+        for asked in self.stores.requests(PRODUCT) {
+            if !ours(&asked.snapshot) {
+                delete(&asked.snapshot);
+            }
         }
     }
 
     /// Lets go of every store, as the instance stops, which would end the holds anyway; the last
-    /// report stands until it lapses or the next start reports.
+    /// report stands until it lapses or the next start reports. Topped-up snapshots stay, for the
+    /// tasks not archived.
     pub fn release_all(&self) {
         let mut uses = self.uses.lock().unwrap();
         let gone = std::mem::take(&mut *uses).into_values();
@@ -338,18 +519,31 @@ impl Repos {
     }
 
     /// After a restart, which ended this process's holds: holds again the stores that the
-    /// sessions of `open`, the tasks not archived, used, as their carry folders under `sessions`
-    /// record them, and reports.
+    /// sessions of `open`, the tasks not archived, used, and keeps the snapshots topped up for
+    /// them, as their carry folders under `sessions` record them, and reports.
     pub fn hold_again(&self, sessions: &Path, open: &HashSet<ConversationId>) {
         for carry in fs::read_dir(sessions).into_iter().flatten().flatten() {
             let carry = carry.path();
             let recorded = |name: &str| fs::read_to_string(carry.join(name)).ok();
-            if let (Some(conversation), Some(snapshot)) =
-                (recorded("conversation"), recorded("store"))
-                && let Ok(conversation) = Uuid::parse_str(&conversation).map(ConversationId::from)
+            let topped = recorded("topped.json")
+                .and_then(|text| serde_json::from_str::<ToppedRecord>(&text).ok())
+                .map(|topped| {
+                    Start::Topped(Kept {
+                        provider: topped.provider,
+                        snapshot: topped.snapshot,
+                        bytes: topped.bytes,
+                        used: now(),
+                        in_use: true,
+                        counts: true,
+                    })
+                });
+            if let (Some(conversation), Some(start)) = (
+                recorded("conversation"),
+                topped.or_else(|| recorded("store").map(Start::Store)),
+            ) && let Ok(conversation) = Uuid::parse_str(&conversation).map(ConversationId::from)
                 && open.contains(&conversation)
             {
-                self.hold(carry, conversation, snapshot);
+                self.hold(carry, conversation, start);
             }
         }
     }
@@ -361,7 +555,12 @@ impl Repos {
 
     /// Releases each store of `gone` that none of `uses` uses.
     fn release_unused(&self, uses: &HashMap<PathBuf, Use>, gone: impl IntoIterator<Item = Use>) {
-        let gone: BTreeSet<String> = gone.into_iter().map(|gone| gone.snapshot).collect();
+        let gone: BTreeSet<String> = (gone.into_iter())
+            .filter_map(|gone| match gone.start {
+                Start::Store(snapshot) => Some(snapshot),
+                Start::Topped(_) => None,
+            })
+            .collect();
         for snapshot in gone.iter().filter(|snapshot| !used(uses, snapshot)) {
             if let Err(error) = self.stores.release(PRODUCT, snapshot) {
                 eprintln!("prompting-time: couldn't release the store {snapshot}: {error}");
@@ -369,16 +568,22 @@ impl Repos {
         }
     }
 
-    /// Tells eevee the stores `uses` use, and that Prompting Time keeps no snapshot of its own
-    /// there: its sessions' archives are on the instance.
+    /// Tells eevee the stores `uses` use, and the snapshots topped up for them, which Prompting
+    /// Time keeps; its sessions' archives are on the instance.
     fn report_uses(&self, uses: &HashMap<PathBuf, Use>) {
-        let in_use: BTreeSet<&str> = uses
-            .values()
-            .map(|session| session.snapshot.as_str())
-            .collect();
+        let mut in_use = BTreeSet::new();
+        let mut kept = Vec::new();
+        for session in uses.values() {
+            match &session.start {
+                Start::Store(snapshot) => {
+                    in_use.insert(snapshot.clone());
+                }
+                Start::Topped(topped) => kept.push(topped.clone()),
+            }
+        }
         let report = Report {
-            in_use: in_use.into_iter().map(str::to_owned).collect(),
-            kept: Vec::new(),
+            in_use: in_use.into_iter().collect(),
+            kept,
         };
         if let Err(error) = self.stores.report(PRODUCT, &report) {
             eprintln!("prompting-time: couldn't report the stores its tasks use: {error}");
@@ -418,9 +623,57 @@ impl Repos {
     }
 }
 
-/// Whether a session of `uses` uses the store `snapshot`.
+/// Whether a session of `uses` starts from the store `snapshot`.
 fn used(uses: &HashMap<PathBuf, Use>, snapshot: &str) -> bool {
-    uses.values().any(|session| session.snapshot == snapshot)
+    (uses.values())
+        .any(|session| matches!(&session.start, Start::Store(store) if store == snapshot))
+}
+
+/// Deletes the snapshot `snapshot`, one topped up for a task, on `provider`.
+fn delete_snapshot(provider: &Provider, snapshot: &str) {
+    if let Err(error) = provider.delete_snapshot(&SnapshotId(snapshot.to_owned())) {
+        eprintln!("prompting-time: couldn't delete the topped-up snapshot {snapshot}: {error}");
+    }
+}
+
+/// Now, in Unix seconds.
+fn now() -> i64 {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    since.as_secs() as i64
+}
+
+/// What a top-up's setup environment tells Prompting Time, and hears from it: its labels, and
+/// whether the task's start was given up, which stops it.
+struct TopUpHooks {
+    repo: String,
+    stopped: Arc<AtomicBool>,
+}
+
+impl Hooks for TopUpHooks {
+    fn labels(&self, _role: Role) -> Labels {
+        Labels::from([("product".to_owned(), PRODUCT.to_owned())])
+    }
+
+    fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+
+    fn created(&self, _id: &EnvironmentId, _role: Role) {}
+
+    fn deleted(&self, id: &EnvironmentId, result: Result<(), &SandboxError>) {
+        if let Err(error) = result {
+            eprintln!(
+                "prompting-time: couldn't delete the setup environment {}: {error}",
+                id.0
+            );
+        }
+    }
+
+    fn say(&self, line: &str) {
+        eprintln!("prompting-time: {}: {line}", self.repo);
+    }
 }
 
 /// The commit `branch`, or the default branch when None, is at on origin, fetched into `git`, and

@@ -865,6 +865,8 @@ impl EeveeAdapter {
         let mut spec = self.codex_spec(workspace, budget);
         if let Some(sandboxes) = self.inner.sandboxes.clone() {
             let adapter = self.clone();
+            let giving_up = GivenUp::default();
+            let given_up = Arc::clone(&giving_up.0);
             return tokio::task::spawn_blocking(move || {
                 // Codex names the thread only once it runs, so the archive is named after the
                 // chat.
@@ -875,6 +877,7 @@ impl EeveeAdapter {
                     &archive,
                     resume.is_some(),
                     remote.as_ref().map(|remote| (remote, conversation)),
+                    &given_up,
                 )?;
                 match resume {
                     Some(id) => Session::resume(&spec, &id),
@@ -968,10 +971,12 @@ impl EeveeAdapter {
             options.session_id = id.clone();
         }
         let adapter = self.clone();
+        let giving_up = GivenUp::default();
+        let given_up = Arc::clone(&giving_up.0);
         tokio::task::spawn_blocking(move || {
             if let (Some(sandboxes), Some(id)) = (&adapter.inner.sandboxes, &id) {
                 let remote = remote.as_ref().map(|remote| (remote, conversation));
-                adapter.place(&mut spec, sandboxes, id, dispatched, remote)?;
+                adapter.place(&mut spec, sandboxes, id, dispatched, remote, &given_up)?;
             }
             match id {
                 Some(id) if dispatched => Session::resume(&spec, &id),
@@ -987,7 +992,8 @@ impl EeveeAdapter {
     /// between sandboxes in an archive in `sandboxes.sessions`, restored from it when `resuming`.
     /// A task on `remote`, with its conversation, starts from the repo's dependency store, in its
     /// checkout, its work carried with the session in the folder `<sessions>/<id>` (`repo.rs`).
-    /// Blocks while the provider starts, and on git.
+    /// Blocks while the provider starts, on git, and while a near miss is topped up, until
+    /// `given_up` says the start was given up.
     fn place(
         &self,
         spec: &mut RunSpec,
@@ -995,6 +1001,7 @@ impl EeveeAdapter {
         id: &str,
         resuming: bool,
         remote: Option<(&RemoteRepo, ConversationId)>,
+        given_up: &Arc<AtomicBool>,
     ) -> Result<(), ProviderError> {
         let cli = self.cli();
         let image = (sandboxes.image.clone()).ok_or_else(|| cli.error("sandbox-no-image"))?;
@@ -1008,7 +1015,7 @@ impl EeveeAdapter {
                 let repos = (sandboxes.repos.as_ref())
                     .ok_or_else(|| cli.error(repo::Refusal::NoStores.code()))?;
                 let placed = repos
-                    .place(remote, &carry, conversation)
+                    .place(remote, &carry, conversation, &provider, given_up)
                     .map_err(|refusal| {
                         eprintln!(
                             "prompting-time: {}'s sandbox can't start on {}: {refusal}",
@@ -1766,7 +1773,10 @@ impl ProviderAdapter for EeveeAdapter {
     /// Stops the sessions of an archived task on a repo, saving them, and forgets their
     /// bindings, so a restored task's next turn places them again; then lets go of its store.
     async fn release_conversation(&self, conversation: ConversationId) {
-        let Some(repos) = (self.inner.sandboxes.as_ref()).and_then(|s| s.repos.as_ref()) else {
+        let Some(sandboxes) = self.inner.sandboxes.clone() else {
+            return;
+        };
+        let Some(repos) = sandboxes.repos.clone() else {
             return;
         };
         let bindings: Vec<Arc<Binding>> = (self.inner.sessions.lock().unwrap())
@@ -1781,7 +1791,11 @@ impl ProviderAdapter for EeveeAdapter {
                 let _ = tokio::task::spawn_blocking(move || session.stop()).await;
             }
         }
-        repos.release(conversation);
+        let adapter = self.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            repos.release(conversation, || adapter.provider(&sandboxes).ok());
+        })
+        .await;
     }
 
     /// Stops every session, a turn still starting included, and waits for each turn's thread.
@@ -2060,6 +2074,17 @@ fn start_error(cli: Bridged, error: &EeveeError) -> ProviderError {
         },
         Kind::Sandbox(_) => cli.error("sandbox-refused"),
         _ => rejected(),
+    }
+}
+
+/// Set once dropped: a session's start, whose future was dropped as its turn was given up, stops
+/// waiting on its repo (`repo::Repos::place`).
+#[derive(Default)]
+struct GivenUp(Arc<AtomicBool>);
+
+impl Drop for GivenUp {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
     }
 }
 

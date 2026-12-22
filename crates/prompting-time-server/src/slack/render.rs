@@ -42,6 +42,9 @@ pub(super) fn title(text: &str) -> String {
 
 /// The task's state, as the app's list reads it from the rollup and the current turn.
 pub(super) fn status_line(task: &ConversationSummary) -> &'static str {
+    if task.preparing_dependencies {
+        return "Preparing the repo's dependencies…";
+    }
     match (task.rollup_status, task.run_status) {
         (Some(RollupStatus::NeedsAttention), _) => "Waiting for you",
         (_, Some(RunStatus::Queued)) => "Queued until another task finishes",

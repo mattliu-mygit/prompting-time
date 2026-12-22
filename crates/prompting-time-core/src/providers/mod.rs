@@ -593,6 +593,10 @@ macro_rules! sandbox_codes {
             concat!($title, "'s sandbox can't start: the cloud instance couldn't read the repo or its branch from GitHub. Check its GitHub sign-in and the branch's name."),
         ),
         (
+            concat!($cli, "-sandbox-top-up-failed"),
+            concat!($title, "'s sandbox can't start: installing the dependencies the task's branch changes on top of the repo's store failed. Check the setup in the repo's environment file."),
+        ),
+        (
             concat!($cli, "-sandbox-no-store"),
             concat!($title, "'s sandbox can't start: no dependency store of the repo fits this task yet. The cloud instance builds stores every 15 minutes; try again after the next one."),
         ),
@@ -601,7 +605,7 @@ macro_rules! sandbox_codes {
 
 /// Why a cloud instance's Claude or Codex chat couldn't get its sandbox (`eevee::Sandboxes`), as
 /// the chat shows it.
-const SANDBOX_CODES: [(&str, &str); 18] = sandbox_codes!("claude" "Claude", "codex" "Codex");
+const SANDBOX_CODES: [(&str, &str); 20] = sandbox_codes!("claude" "Claude", "codex" "Codex");
 
 impl ProviderError {
     pub fn diagnostic_code(&self) -> Option<ProviderErrorCode> {

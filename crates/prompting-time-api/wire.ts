@@ -218,6 +218,7 @@ export type ConversationSummary = {
 	newestPendingApprovalId: string | null,
 	restoredFrom: string | null,
 	handoff: ConversationHandoff | null,
+	preparingDependencies?: boolean,
 };
 
 export type ConversationWorkspaceRequest = { kind: "projectless" } | { kind: "isolated"; path: string } | { kind: "direct"; path: string } | 

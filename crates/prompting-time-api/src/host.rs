@@ -499,7 +499,7 @@ async fn try_initialize(
         });
         let app = start_app(store, config, adapters, options)
             .await?
-            .in_the_cloud(sandboxes.repos.as_ref().map(|repos| repos.stores.clone()));
+            .in_the_cloud(sandboxes.repos.clone());
         // A restart ended the holds of the last process: the tasks not archived hold their stores
         // again.
         if let Some(repos) = &sandboxes.repos {

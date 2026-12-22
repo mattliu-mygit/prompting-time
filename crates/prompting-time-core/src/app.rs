@@ -4,6 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eevee_env::shared::Stores;
+
+use crate::providers::eevee::Repos;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
@@ -144,6 +146,8 @@ pub struct ConversationOverview {
     pub restored_from: Option<i64>,
     /// Whether the chat is moving to the other instance, or moved there.
     pub handoff: Option<ConversationMove>,
+    /// Whether the cloud task's session waits while its repo's dependencies are prepared.
+    pub preparing_dependencies: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -264,9 +268,9 @@ pub struct PromptingTime {
     /// Whether this is the cloud instance (`in_the_cloud`), which takes chats on a repo and
     /// refuses chats on a folder.
     in_the_cloud: bool,
-    /// The cloud instance's dependency stores, whose environment files say which repos its
-    /// tasks can start on; None when eevee's config can't be read.
-    cloud_stores: Option<Stores>,
+    /// The cloud instance's repos and their dependency stores, whose environment files say which
+    /// repos its tasks can start on; None when eevee's config can't be read.
+    cloud_repos: Option<Repos>,
 }
 
 impl PromptingTime {
@@ -293,7 +297,7 @@ impl PromptingTime {
             worktree_cleanup: Mutex::new(()),
             failed_logins: std::sync::Mutex::default(),
             in_the_cloud: false,
-            cloud_stores: None,
+            cloud_repos: None,
         })
     }
 
@@ -301,17 +305,19 @@ impl PromptingTime {
     /// does, whose agents run in sandboxes started from the repo's dependency store, and refuses
     /// chats on a folder, which no sandbox holds. Without it, as on the Mac, a chat on a repo is
     /// refused.
-    pub fn in_the_cloud(mut self, stores: Option<Stores>) -> Self {
+    pub fn in_the_cloud(mut self, repos: Option<Repos>) -> Self {
         self.in_the_cloud = true;
-        self.cloud_stores = stores;
+        if let Some(repos) = &repos {
+            repos.tell(self.store.clone());
+        }
+        self.cloud_repos = repos;
         self
     }
 
     /// The repos the cloud instance's tasks can start on: those with an environment file.
     pub fn cloud_repos(&self) -> Vec<String> {
-        self.cloud_stores
-            .as_ref()
-            .map(Stores::repos)
+        (self.cloud_repos.as_ref())
+            .map(|repos| repos.stores.repos())
             .unwrap_or_default()
     }
 
@@ -347,10 +353,10 @@ impl PromptingTime {
             }
             (false, ConversationWorkspace::Remote(_)) => return Err(AppError::RepoTasksOnCloud),
             (true, ConversationWorkspace::Remote(remote)) => {
-                let stores = self.cloud_stores.as_ref().ok_or_else(|| {
+                let repos = self.cloud_repos.as_ref().ok_or_else(|| {
                     AppError::InvalidRemote("The cloud instance can't read eevee's config.".into())
                 })?;
-                check_remote(stores, &remote)?;
+                check_remote(&repos.stores, &remote)?;
                 (WorkspaceRequest::projectless(conversation_id), Some(remote))
             }
             (_, ConversationWorkspace::Projectless) => {
@@ -414,6 +420,7 @@ impl PromptingTime {
             newest_pending_approval_id: None,
             restored_from: None,
             handoff: None,
+            preparing_dependencies: false,
         })
     }
 
@@ -1081,8 +1088,23 @@ impl PromptingTime {
         Ok(conversations
             .into_iter()
             .zip(details)
-            .map(|(conversation, details)| overview(conversation, details))
+            .map(|(conversation, details)| self.overview(conversation, details))
             .collect())
+    }
+
+    /// `conversation`'s overview from `details`, with what its cloud task waits on.
+    fn overview(
+        &self,
+        conversation: Conversation,
+        details: SidebarDetails,
+    ) -> ConversationOverview {
+        let overview = overview(conversation, details);
+        let repos = self.cloud_repos.as_ref();
+        ConversationOverview {
+            preparing_dependencies: repos
+                .is_some_and(|repos| repos.preparing(overview.conversation.id)),
+            ..overview
+        }
     }
 
     pub async fn load_conversation_overview(
@@ -1100,7 +1122,7 @@ impl PromptingTime {
                 entity: "conversation overview",
                 detail: "requested conversation details were omitted".to_owned(),
             })?;
-        Ok(overview(conversation, details))
+        Ok(self.overview(conversation, details))
     }
 
     pub async fn load_timeline_snapshot(
@@ -1700,6 +1722,7 @@ fn overview(conversation: Conversation, details: SidebarDetails) -> Conversation
         newest_pending_approval_id: details.newest_pending_approval_id,
         restored_from: details.restored_from,
         handoff: details.handoff,
+        preparing_dependencies: false,
     }
 }
 

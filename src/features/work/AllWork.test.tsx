@@ -543,6 +543,12 @@ describe("AllWork", () => {
     expect(names(screen.getByRole("tree"))).toEqual(["Cut the release, example-org/widgets on release, Codex, working"]);
   });
 
+  it("says a cloud task is preparing its repo's dependencies while its agent waits on them", () => {
+    const onRepo = node("a", "Fix the build", null, { projectRoot: null, remote: { repository: "example-org/widgets", gitRef: null }, instance: "cloud", preparingDependencies: true });
+    renderWork({ conversations: [onRepo], open: { "chats:example-org/widgets": true } });
+    expect(names(screen.getByRole("tree"))).toEqual(["Fix the build, Codex, preparing the repo's dependencies"]);
+  });
+
   it("selects each conversation by its own ID without the disclosure button selecting", () => {
     const view = renderWork();
     fireEvent.click(screen.getByRole("treeitem", { name: /Schema researcher/ }));

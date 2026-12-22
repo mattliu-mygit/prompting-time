@@ -1123,7 +1123,7 @@ impl Store {
         });
     }
 
-    fn notify_conversation_change(&self, conversation_id: ConversationId) {
+    pub(crate) fn notify_conversation_change(&self, conversation_id: ConversationId) {
         let _ = self.changes.send(StoreChange {
             conversation_id,
             run_id: None,

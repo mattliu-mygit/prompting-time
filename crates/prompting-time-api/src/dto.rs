@@ -159,6 +159,10 @@ pub struct ConversationSummary {
     pub restored_from: Option<String>,
     /// Whether the chat is moving to the other instance, read-only meanwhile, or moved there.
     pub handoff: Option<ConversationHandoff>,
+    /// Whether the cloud task's agent waits while its repo's dependencies are prepared, which
+    /// takes minutes.
+    #[serde(default)]
+    pub preparing_dependencies: bool,
 }
 
 /// The repo a cloud task works on, `owner/name`, and the branch it starts from: null is the

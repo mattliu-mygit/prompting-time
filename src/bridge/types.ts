@@ -358,6 +358,11 @@ export type ConversationSummary = {
 	restoredFrom: string | null,
 	/**  Whether the chat is moving to the other instance, read-only meanwhile, or moved there. */
 	handoff: ConversationHandoff | null,
+	/**
+	 *  Whether the cloud task's agent waits while its repo's dependencies are prepared, which
+	 *  takes minutes.
+	 */
+	preparingDependencies?: boolean,
 };
 
 export type ConversationWorkspaceRequest = { kind: "projectless" } | { kind: "isolated"; path: string } | { kind: "direct"; path: string } | 
