@@ -130,16 +130,20 @@ Devin's chats switched second (the same bridge, `providers/eevee.rs`, with
 runs every Devin contract against one stand-in (`tests/fixtures/devin_stand_in.py`), and `app.rs`
 the restart (Review Focus 5). What matches:
 
-- **The command line and settings:** `devin acp [--model <name>]` with the user's own Devin
+- **The command line and settings:** `devin acp [--model=<name>]` with the user's own Devin
   config, rules, and MCP servers (`settings: user`), Prompting Time's environment less
   `ACP_BACKEND` and `DEVIN_MODEL`, `session/new` asking Devin to keep the session, and an empty
-  `mcpServers`. eevee put its own `--model` before `acp`, where Devin ignores it (seen
-  2026-12-20 with Devin 3000.11.234: the session ran Devin's default model), so the bridge
-  passes the model after `acp` as the native adapter does. eevee `4f37823` (2026-12-21) puts it
-  after `acp` too, as `--model=<name>`, but when it loads a session with a model named it first
-  opens another session and then switches the loaded one to that model, where the native
-  adapter leaves a loaded session on its own model; so the bridge still gives the model as the
-  native adapter does and names none to eevee.
+  `mcpServers`. The bridge names the configured model to eevee, which puts it after `acp`
+  (eevee `4f37823`; before it Devin ignored the model, seen 2026-12-20 with Devin 3000.11.234),
+  as `--model=<name>` where the native adapter passed `--model <name>`, which Devin reads alike.
+- **A loaded session's model:** Devin's `--model` sets only a new session's model, and the native
+  adapter left a loaded session on its own. eevee loads the session and opens no other; when the
+  loaded session offers the configured model by that exact name (a value of its `model` config
+  option, such as `claude-opus-5-5-medium`) and runs another, it switches that session to it
+  with `session/set_config_option`, which Devin keeps. So a chat started before the configured
+  model changed moves to the new model where the native adapter kept the old one. Under a name
+  only `--model` resolves (an alias such as `opus`, or `claude-opus-5-5-high-fast`), the
+  session keeps its own model, as before.
 - **One `devin acp` per turn:** each turn's end stops it and the next turn loads the session
   (`session/load`), so no Devin runs between turns and each turn reads the user's config anew.
 - **Waits:** a turn's start (opening the session and sending the message) waits 60 s, the
