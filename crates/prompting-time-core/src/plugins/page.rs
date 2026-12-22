@@ -9,8 +9,9 @@ use std::path::{Component, Path, PathBuf};
 
 use super::{PluginError, PluginHost, user};
 
-/// The largest page file PT serves, read whole into memory for each request. A page's scripts and
-/// fonts are a few MiB at most; raise this for a page that ships something larger, such as WASM.
+/// The largest page file PT serves, read whole into memory for each request, and the largest file
+/// to open that a cloud instance sends the Mac. A page's scripts and fonts are a few MiB at most;
+/// raise this for a page that ships something larger, such as WASM.
 pub const PAGE_FILE_LIMIT: u64 = 64 * 1024 * 1024;
 
 /// Why PT does not serve a page file.
@@ -66,7 +67,8 @@ impl PluginHost {
 
     /// The file `file_to_open` resolves `path` to, and its bytes, for a copy sent to the Mac: read
     /// only when it's the plugin's own regular file (`user::open_own`), so a link or pipe it swaps
-    /// in after the check reads nothing of the server's and holds nothing up.
+    /// in after the check reads nothing of the server's and holds nothing up, and of at most
+    /// PAGE_FILE_LIMIT bytes, which the Mac's connection takes in one reply.
     pub fn read_file_to_open(
         &self,
         plugin: &str,
@@ -78,15 +80,20 @@ impl PluginHost {
             context: format!("could not read {}", file.display()),
             source,
         };
-        let mut opened = user::open_own(&file, uid).map_err(|error| match error.kind() {
+        let opened = user::open_own(&file, uid).map_err(|error| match error.kind() {
             io::ErrorKind::PermissionDenied => PluginError::InvalidRequest(format!(
                 "{} isn't the plugin's own file, so Prompting Time did not read it.",
                 file.display()
             )),
             _ => io_error(error),
         })?;
-        let mut bytes = Vec::new();
-        opened.read_to_end(&mut bytes).map_err(io_error)?;
+        let bytes = read_limited(opened).map_err(io_error)?.ok_or_else(|| {
+            PluginError::InvalidRequest(format!(
+                "{} is larger than the {} MiB Prompting Time sends to the Mac.",
+                file.display(),
+                PAGE_FILE_LIMIT / 1024 / 1024
+            ))
+        })?;
         Ok((file, bytes))
     }
 
@@ -127,21 +134,22 @@ impl PluginHost {
             io::ErrorKind::PermissionDenied => PageFileError::Outside(path.to_owned()),
             _ => PageFileError::NotFound(path.to_owned()),
         })?;
-        let length = opened.metadata().map_err(not_found)?.len();
-        if length > PAGE_FILE_LIMIT {
-            return Err(PageFileError::TooLarge(path.to_owned()));
-        }
-        // The file may grow after the size check, so the read stops just past the limit.
-        let mut bytes = Vec::with_capacity(length as usize);
-        opened
-            .take(PAGE_FILE_LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map_err(not_found)?;
-        if bytes.len() as u64 > PAGE_FILE_LIMIT {
-            return Err(PageFileError::TooLarge(path.to_owned()));
-        }
-        Ok(bytes)
+        read_limited(opened)
+            .map_err(not_found)?
+            .ok_or_else(|| PageFileError::TooLarge(path.to_owned()))
     }
+}
+
+/// The bytes of `file`, or None when it holds more than PAGE_FILE_LIMIT.
+fn read_limited(file: fs::File) -> io::Result<Option<Vec<u8>>> {
+    let length = file.metadata()?.len();
+    if length > PAGE_FILE_LIMIT {
+        return Ok(None);
+    }
+    // The file may grow after the size check, so the read stops just past the limit.
+    let mut bytes = Vec::with_capacity(length as usize);
+    file.take(PAGE_FILE_LIMIT + 1).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= PAGE_FILE_LIMIT).then_some(bytes))
 }
 
 /// `path` resolved, with every symlink followed, when it is an absolute path to a regular file
@@ -293,6 +301,28 @@ mod tests {
         let error = other.read_file_to_open("fixture", &image).unwrap_err();
         assert!(
             matches!(&error, PluginError::InvalidRequest(message) if message.contains("isn't the plugin's own file")),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_file_to_open_past_the_page_file_limit_is_refused_unread() {
+        let root = tempfile::tempdir().unwrap();
+        let runs = root.path().join("state/fixture/runs");
+        fs::create_dir_all(&runs).unwrap();
+        let big = runs.join("big.png");
+        fs::File::create(&big)
+            .unwrap()
+            .set_len(PAGE_FILE_LIMIT + 1)
+            .unwrap();
+        let uid = fs::metadata(root.path()).unwrap().uid();
+
+        let error = host(root.path(), Some(uid))
+            .read_file_to_open("fixture", &big.display().to_string())
+            .map(drop)
+            .unwrap_err();
+        assert!(
+            matches!(&error, PluginError::InvalidRequest(message) if message.contains("larger than the 64 MiB")),
             "{error}"
         );
     }
