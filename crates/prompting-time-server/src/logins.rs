@@ -169,9 +169,13 @@ impl Cli {
     /// The `sh` script the daily check runs in a sandbox given the login by name, which exits 0
     /// while the login works, in a home of its own under the folder it starts in, and the hosts
     /// it reaches. Codex's writes `auth.json` from the secret as eevee does, its refresh token
-    /// emptied, and `codex login status` reads it without reaching OpenAI. None for Claude, whose
-    /// known end is checked instead, and Devin: `devin auth status` exits 0 whether or not its
-    /// login works, and reaches the servers the login names, which only Forge holds.
+    /// emptied, and `codex login status` reads it without reaching OpenAI, so it fails on a
+    /// missing or unreadable login but not on one OpenAI revoked: no Codex command asks OpenAI
+    /// short of a model turn, and refreshing the login would spend the refresh token Forge holds.
+    /// None for Claude, whose known end is checked instead: `claude auth status` only says whether
+    /// `CLAUDE_CODE_OAUTH_TOKEN` is set, and exits 0 for any token. None for Devin: `devin auth
+    /// status` exits 0 whether or not its login works, and reaches the servers the login names,
+    /// which only Forge holds.
     fn status(self) -> Option<(String, &'static [&'static str])> {
         match self {
             Cli::Codex => Some((
