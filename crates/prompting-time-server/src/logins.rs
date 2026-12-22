@@ -542,7 +542,10 @@ fn plain(printed: &[u8]) -> String {
 
 /// A device code as GitHub shows it, such as `ABCD-1234`.
 fn is_device_code(word: &str) -> bool {
-    let code = |part: &str| part.len() == 4 && part.chars().all(|c| c.is_ascii_alphanumeric());
+    // GitHub's is XXXX-XXXX and Codex's XXXX-XXXXX.
+    let code = |part: &str| {
+        (4..=8).contains(&part.len()) && part.chars().all(|c| c.is_ascii_alphanumeric())
+    };
     word.split_once('-')
         .is_some_and(|(first, second)| code(first) && code(second))
         && word == word.to_ascii_uppercase()
@@ -646,6 +649,8 @@ mod tests {
             "Open https://a.example\n\ncode: ABCD-1234\n\n"
         );
         assert!(is_device_code("ABCD-1234"));
+        assert!(is_device_code("FPPX-0I3DD"));
+        assert!(!is_device_code("ABC-1234"));
         assert!(!is_device_code("abcd-1234"));
         assert!(!is_device_code("sk-ant-oat01"));
     }

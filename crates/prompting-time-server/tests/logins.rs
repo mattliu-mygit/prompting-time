@@ -97,8 +97,12 @@ printf '\nYour OAuth token (valid for 1 year):\n\nsk-ant-oat01-INVENTED\n\nStore
 echo "$HOME" > '{folder}/codex-home'
 [ "$*" = 'login --device-auth -c cli_auth_credentials_store="file"' ] || exit 2
 [ "$CODEX_HOME" = "$HOME/.codex" ] && [ -d "$CODEX_HOME" ] || exit 3
-echo 'Open this link to sign in: https://auth.codex.example/codex/device'
-echo 'Then enter this one-time code: WXYZ-5678'
+echo 'Follow these steps to sign in with ChatGPT using device code authorization:'
+echo '1. Open this link in your browser and sign in to your account'
+echo '   https://auth.codex.example/codex/device'
+echo '2. Enter this one-time code (expires in 15 minutes)'
+echo '   WXYZ-56A8B'
+echo 'Continue only if you started this login in Codex.'
 [ -e '{folder}/codex-fails' ] && {{ echo 'Error: the invented code expired' >&2; exit 1; }}
 printf '{{"auth_mode":"chatgpt","tokens":{{"refresh_token":"INVENTED-CODEX-REFRESH"}}}}\n' > "$CODEX_HOME/auth.json"
 echo 'Successfully logged in'
@@ -355,7 +359,7 @@ async fn signing_in_to_codex_relays_the_device_code_printed_after_its_link_and_s
     signs_in(
         "codex",
         None,
-        "Sign in to Codex at <https://auth.codex.example/codex/device> with the code WXYZ-5678. \
+        "Sign in to Codex at <https://auth.codex.example/codex/device> with the code WXYZ-56A8B. \
          I'll save the login once it's done.",
         "CODEX_AUTH_JSON",
         "{\"auth_mode\":\"chatgpt\",\"tokens\":{\"refresh_token\":\"INVENTED-CODEX-REFRESH\"}}\n",
@@ -382,7 +386,7 @@ async fn a_failed_codex_sign_in_says_so_saves_nothing_and_removes_its_home() {
         texts(&slack.posts_in(&thread)),
         [
             "Sign in to Codex at <https://auth.codex.example/codex/device> with the code \
-             WXYZ-5678. I'll save the login once it's done.",
+             WXYZ-56A8B. I'll save the login once it's done.",
             "Couldn't sign in to Codex: it failed (exit status: 1)",
         ]
     );
