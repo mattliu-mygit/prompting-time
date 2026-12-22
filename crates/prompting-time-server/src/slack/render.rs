@@ -10,12 +10,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;
 
+use super::form;
 use crate::logins::{Cli, Notice, Prompt};
 
 /// The status line a new thread starts with.
 pub(super) const STARTING: &str = "Starting…";
 /// The longest title a task gets from Matt's first message.
 const TITLE_CHARS: usize = 80;
+/// The longest step the status line shows.
+const STEP_CHARS: usize = 100;
+/// The longest answers a question shows once answered.
+const ANSWERED_CHARS: usize = 1000;
 /// The longest text Slack shows on a button.
 const BUTTON_CHARS: usize = 75;
 /// The longest text Slack takes in a section block.
@@ -47,25 +52,30 @@ pub(super) fn title(text: &str) -> String {
     shorten(line.trim(), TITLE_CHARS)
 }
 
-/// The task's state, as the app's list reads it from the rollup and the current turn.
-pub(super) fn status_line(task: &ConversationSummary) -> &'static str {
+/// The task's state, as the app's list reads it from the rollup and the current turn; while it
+/// works, `step`, the newest step of its turn, as the app's timeline titles it.
+pub(super) fn status_line(task: &ConversationSummary, step: Option<&str>) -> String {
     if task.environment_proposal.is_some() {
-        return "Waiting for you to approve the repo's environment file";
+        return "Waiting for you to approve the repo's environment file".to_owned();
     }
     if task.preparing_dependencies {
-        return "Preparing the repo's dependencies…";
+        return "Preparing the repo's dependencies…".to_owned();
     }
-    match (task.rollup_status, task.run_status) {
+    let state = match (task.rollup_status, task.run_status) {
         (Some(RollupStatus::NeedsAttention), _) => "Waiting for you",
         (_, Some(RunStatus::Queued)) => "Queued until another task finishes",
         (Some(RollupStatus::Active), _) | (_, Some(RunStatus::Running | RunStatus::Waiting)) => {
-            "Working…"
+            match step.and_then(|step| step.lines().next()) {
+                Some(step) => return escape_within(&format!("Working: {step}"), STEP_CHARS, "…"),
+                None => "Working…",
+            }
         }
         (Some(RollupStatus::Completed), _) => "Finished",
         (Some(RollupStatus::Failed), _) => "Failed",
         (Some(RollupStatus::Interrupted), _) => "Stopped",
         (None, _) => STARTING,
-    }
+    };
+    state.to_owned()
 }
 
 /// The "status" list: each task with its state, linked to its thread when it has one.
@@ -81,7 +91,7 @@ pub(super) fn status_list(tasks: &[(ConversationSummary, Option<String>)]) -> St
                 Some(link) => format!("<{link}|{title}>"),
                 None => format!("{title} (started in the app)"),
             };
-            format!("• {name}: {}", status_line(task))
+            format!("• {name}: {}", status_line(task, None))
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -89,37 +99,60 @@ pub(super) fn status_list(tasks: &[(ConversationSummary, Option<String>)]) -> St
 
 /// A question or approval as a thread reply: its text, for the notification, and its blocks.
 /// An approval gets Allow and Deny; a question with choices, a button per choice, unless Slack
-/// wouldn't take them. Text past what Slack takes is cut short.
+/// wouldn't take them. Questions answered in words, several questions, and choices that don't fit
+/// as buttons get a button opening a form that asks them all (`form`), and are answered in the
+/// app when Slack can't ask them. Text past what Slack takes is cut short.
 pub(super) fn approval(
     detail: &ApprovalDetailSnapshot,
     questions: &[ApprovalQuestionPreview],
 ) -> (String, Value) {
-    let button = |label: &str, response: ApprovalResponse| {
+    let button = |label: &str, value: String| {
+        json!({
+            "type": "button",
+            "text": { "type": "plain_text", "text": shorten(label, BUTTON_CHARS) },
+            "value": value,
+        })
+    };
+    let answer = |label: &str, response: ApprovalResponse| {
         let answer = Answer {
             approval: detail.id.clone(),
             response,
         };
-        json!({
-            "type": "button",
-            "text": { "type": "plain_text", "text": shorten(label, BUTTON_CHARS) },
-            "value": serde_json::to_string(&answer).expect("an answer encodes as JSON"),
-        })
+        button(
+            label,
+            serde_json::to_string(&answer).expect("an answer encodes as JSON"),
+        )
     };
-    let in_app = |questions: &[ApprovalQuestionPreview]| {
-        let mut text = questions
+    let in_form = form::view(questions).is_some();
+    let open = |label: &str| {
+        let open = form::Open {
+            form: detail.id.clone(),
+        };
+        button(
+            label,
+            serde_json::to_string(&open).expect("a form's request encodes as JSON"),
+        )
+    };
+    let listed = |questions: &[ApprovalQuestionPreview]| {
+        let text = questions
             .iter()
             .map(question_text)
             .collect::<Vec<_>>()
             .join("\n");
-        text.push_str("\nAnswer these in Prompting Time on the Mac.");
-        (text, Vec::new())
+        match in_form {
+            true => (text, vec![open("Answer")]),
+            false => (
+                format!("{text}\nAnswer these in Prompting Time on the Mac."),
+                Vec::new(),
+            ),
+        }
     };
     let (text, buttons) = match questions {
         [] => (
             format!("Allow {}?\n{}", detail.operation, detail.scope),
             vec![
-                button("Allow", ApprovalResponse::Approved),
-                button("Deny", ApprovalResponse::Denied),
+                answer("Allow", ApprovalResponse::Approved),
+                answer("Deny", ApprovalResponse::Denied),
             ],
         ),
         [question]
@@ -129,26 +162,26 @@ pub(super) fn approval(
                 .is_some_and(|options| !options.is_empty()) =>
         {
             let options = question.options.as_deref().unwrap_or_default();
-            let buttons = options
+            let mut buttons: Vec<Value> = options
                 .iter()
                 .map(|option| {
                     let answers = [(question.id.clone(), vec![option.label.clone()])];
-                    button(&option.label, ApprovalResponse::Answers(answers.into()))
+                    answer(&option.label, ApprovalResponse::Answers(answers.into()))
                 })
                 .collect();
+            if question.is_other && in_form {
+                buttons.push(open("Other answer…"));
+            }
             (question_text(question), buttons)
         }
-        // Slack answers one question with choices for now; answering several, or in Matt's own
-        // words, needs the answers gathered across taps or parsed from a reply. Add that once Matt
-        // meets such a question away from the Mac.
-        questions => in_app(questions),
+        questions => listed(questions),
     };
     let fits = |button: &Value| {
         (button["value"].as_str()).is_some_and(|value| value.chars().count() <= VALUE_CHARS)
     };
     let (text, buttons) = match buttons.len() <= BUTTONS && buttons.iter().all(fits) {
         true => (text, buttons),
-        false => in_app(questions),
+        false => listed(questions),
     };
     let cut = "…\n(cut short; the whole request is in Prompting Time)";
     let text = escape_within(&text, SECTION_CHARS, cut);
@@ -200,17 +233,20 @@ pub(super) fn proposal(proposal: &EnvironmentProposal) -> (String, Value) {
     (text, blocks)
 }
 
-fn question_text(question: &ApprovalQuestionPreview) -> String {
+pub(super) fn question_text(question: &ApprovalQuestionPreview) -> String {
     match question.header.trim() {
         "" => question.question.clone(),
         header => format!("{header}: {}", question.question),
     }
 }
 
-/// What a question or approval reads once a button answered it: `posted`, the text the bot posted
-/// it with, and the choice.
+/// What a question or approval reads once a button or its form answered it: `posted`, the text
+/// the bot posted it with, and the choice or answers.
 pub(super) fn answered(posted: &str, choice: &str) -> String {
-    format!("{posted}\nAnswered: {}", escape(choice))
+    format!(
+        "{posted}\nAnswered: {}",
+        escape_within(choice, ANSWERED_CHARS, "…")
+    )
 }
 
 /// A finished task's reply: the agent's last message in the turn.
@@ -350,7 +386,7 @@ pub(super) fn login_notice(notice: &Notice) -> String {
 }
 
 /// `text` cut to `chars` characters, the last an ellipsis.
-fn shorten(text: &str, chars: usize) -> String {
+pub(super) fn shorten(text: &str, chars: usize) -> String {
     if text.chars().count() <= chars {
         return text.to_owned();
     }
@@ -457,7 +493,7 @@ mod tests {
         let long = || question("q", "q".repeat(2048), &[]);
         let (_, blocks) = approval(&detail(String::new(), 2), &[long(), long()]);
         assert!(fits_slack(&blocks), "{blocks}");
-        // Choices whose buttons Slack wouldn't take are answered in the app.
+        // Choices whose buttons Slack wouldn't take are answered in a form.
         let label = vec!["a".repeat(2500)];
         let many: Vec<String> = (0..30).map(|choice| choice.to_string()).collect();
         for labels in [label, many] {
@@ -466,7 +502,12 @@ mod tests {
                 &[question("q", "Which?".into(), &labels)],
             );
             assert!(fits_slack(&blocks), "{blocks}");
-            assert_eq!(text, "Which?\nAnswer these in Prompting Time on the Mac.");
+            assert_eq!(text, "Which?");
+            assert_eq!(blocks[1]["elements"][0]["text"]["text"], "Answer");
         }
+        // Answers past what a question shows once answered are cut short.
+        let shown = answered("Which?", &"&".repeat(ANSWERED_CHARS));
+        assert!(shown.chars().count() <= "Which?\nAnswered: ".len() + ANSWERED_CHARS);
+        assert!(shown.ends_with("&amp;…"), "{shown}");
     }
 }

@@ -1,6 +1,7 @@
-//! Socket Mode: the bot's WebSocket to Slack, from apps.connections.open, on which Matt's messages
-//! and button taps arrive as envelopes. Each envelope is acknowledged by its envelope_id as it
-//! arrives, before the bot handles it; Slack sends again one it hears nothing back about.
+//! Socket Mode: the bot's WebSocket to Slack, from apps.connections.open, on which Matt's messages,
+//! button taps and submitted forms arrive as envelopes. Each envelope is acknowledged by its
+//! envelope_id as it arrives, before the bot handles it; Slack sends again one it hears nothing
+//! back about. A form's acknowledgement carries what's missing from it (`form::errors`).
 
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use super::api::Api;
+use super::form;
 
 const PING_INTERVAL: Duration = Duration::from_secs(30);
 /// How long the socket may stay silent, pings unanswered, before the bot opens another.
@@ -138,11 +140,22 @@ async fn serve(
                 let Ok(envelope) = serde_json::from_str::<Value>(&text) else {
                     continue;
                 };
-                if let Some(id) = envelope["envelope_id"].as_str() {
-                    let ack = json!({ "envelope_id": id }).to_string();
-                    socket.send(Message::text(ack)).await.map_err(failed)?;
-                }
                 let payload = envelope["payload"].clone();
+                // A form with a question unanswered stays open, showing what's missing, and goes
+                // no further.
+                let errors = (envelope["type"] == "interactive")
+                    .then(|| form::errors(&payload))
+                    .flatten();
+                if let Some(id) = envelope["envelope_id"].as_str() {
+                    let mut ack = json!({ "envelope_id": id });
+                    if let Some(errors) = &errors {
+                        ack["payload"] = errors.clone();
+                    }
+                    socket.send(Message::text(ack.to_string())).await.map_err(failed)?;
+                }
+                if errors.is_some() {
+                    continue;
+                }
                 let handed = match envelope["type"].as_str() {
                     Some("events_api") => incoming.send(Incoming::Event(payload)),
                     Some("interactive") => incoming.send(Incoming::Interaction(payload)),
