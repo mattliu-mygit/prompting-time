@@ -858,6 +858,45 @@ async fn a_repo_tasks_commits_and_edits_survive_a_pause_and_resume_in_a_new_sand
 }
 
 #[tokio::test]
+async fn a_repo_task_resumes_after_a_restore_that_lost_the_instances_clones() {
+    let (folder, sandboxes, host) = cloud(REPO_TURN, None).await;
+    let feature = widgets(&sandboxes, true);
+    let task = create(&host, on(REPO, Some("feature"))).await.unwrap();
+    assert_eq!(
+        turn(&host, &task.id, "Invented question?").await,
+        RollupStatus::Completed
+    );
+    host.shutdown().await;
+
+    // A successor's snapshot holds no clones; and the task's branch, which held the commit it
+    // started from, was deleted from origin meanwhile: the new blob-less clone fetches that commit
+    // when it's asked for it, as it does a blob.
+    let clones = folder.path().join("repos");
+    std::fs::remove_dir_all(&clones).unwrap();
+    let origin = folder.path().join("origin").join(REPO);
+    git(&origin, &["branch", "-qD", "feature"]);
+    let host = support::sandboxes::host(
+        folder.path(),
+        REPO_TURN,
+        Some(sandboxes.sandboxes(None)),
+        SECRET_VARIABLES,
+    )
+    .await;
+    sign_in(&host, ProviderId::Claude.into()).await;
+    assert_eq!(
+        turn(&host, &task.id, "Invented follow-up?").await,
+        RollupStatus::Completed
+    );
+
+    let checkouts = checkouts(&sandboxes);
+    assert_eq!(checkouts.len(), 2);
+    assert_eq!(checkouts[1]["head"], feature.as_str());
+    assert_eq!(checkouts[1]["branch"], "feature");
+    assert!(clones.join("example-org-widgets.git/HEAD").is_file());
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_repo_tasks_agent_pushes_its_branch_with_githubs_forge_secret_kept_in_no_file() {
     let (_folder, sandboxes, host) = cloud(PUSH_TURN, None).await;
     widgets(&sandboxes, true);
@@ -1096,6 +1135,7 @@ async fn approving_two_repos_files_builds_both_at_once_and_each_repos_tasks_shar
     placed.repos = Some(Repos::new(
         sandboxes.stores(),
         &sandboxes.folder,
+        sandboxes.folder.join("repos"),
         Some(Arc::new(move |repo: &str| {
             let (lock, changed) = &*built;
             let mut repos = lock.lock().unwrap();

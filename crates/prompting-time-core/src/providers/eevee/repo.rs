@@ -311,10 +311,10 @@ static GIT: Mutex<()> = Mutex::new(());
 const ANSWER_POLL: Duration = Duration::from_millis(250);
 
 impl Repos {
-    /// The repos of `stores`, cloned under `<data>/repos`, with the images proposed files name
+    /// The repos of `stores`, cloned under `clones`, with the images proposed files name
     /// kept in `<data>/proposal-images.json`; `build` builds a repo's first store once Matt
     /// approves its proposed environment file.
-    pub fn new(stores: Stores, data: &Path, build: Option<Builder>) -> Repos {
+    pub fn new(stores: Stores, data: &Path, clones: PathBuf, build: Option<Builder>) -> Repos {
         let images_file = data.join("proposal-images.json");
         let images = match fs::read(&images_file) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
@@ -325,7 +325,7 @@ impl Repos {
         };
         Repos {
             stores,
-            clones: data.join("repos"),
+            clones,
             uses: Arc::default(),
             preparing: Arc::default(),
             told: Arc::default(),

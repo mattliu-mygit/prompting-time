@@ -1,13 +1,15 @@
 //! The cloud instance's upkeep on CoreWeave, through `pt-cloud`: it snapshots its data folder every
-//! hour and deletes the snapshots it no longer keeps, and replaces itself with a successor restored
-//! from a fresh snapshot on day 28 of CoreWeave's 30-day limit, or when `prompting-time-server
-//! upgrade` asks for another image.
+//! hour that something it keeps changed and deletes the snapshots it no longer keeps, and replaces
+//! itself with a successor restored from a fresh snapshot on day 28 of CoreWeave's 30-day limit, or
+//! when `prompting-time-server upgrade` asks for another image.
 
 use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs::{DirBuilder, Permissions};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{ErrorKind, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -37,10 +39,10 @@ const DELETE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// How long one prune's `pt-cloud snapshot-delete`s may take together; the snapshots left wait for
 /// the next prune.
 const PRUNE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
-/// How many of the newest snapshots a prune keeps, the newest among them: two days of hourly ones.
-pub const KEEP_NEWEST: usize = 48;
+/// How many of the newest snapshots a prune keeps, the newest among them: a day of hourly ones.
+pub const KEEP_NEWEST: usize = 24;
 /// How many days back, today included, a prune keeps each day's newest snapshot (in UTC).
-pub const KEEP_DAYS: u64 = 30;
+pub const KEEP_DAYS: u64 = 7;
 /// How long a replacement lets running and queued turns end before it interrupts them: most turns
 /// end well within it, and with `REPLACE_TIMEOUT`, the deletion and the snapshot after a failure,
 /// an attempt takes at most about 80 minutes, so day 28 still leaves some 35 attempts before
@@ -54,6 +56,22 @@ const MAX_UPGRADE_LINE: usize = 4096;
 const STARTED_FILE: &str = "sandbox-started.json";
 /// Where the server records the snapshots it made, under its data folder.
 const SNAPSHOTS_FILE: &str = "snapshots.json";
+/// What under the data folder changes with nothing a snapshot needs, which its fingerprint leaves
+/// out, a leading `*` standing for the start of a name: the record of the snapshots; the
+/// database's log and its index, which the checkpoint before each fingerprint empties into the
+/// database's file; plugins' logs; and in eevee's stores (`XDG_STATE_HOME` is `/data/state`) the
+/// clones each sync fetches into, which eevee makes again when missing, and the report of the
+/// stores in use and eviction's requests, which each sync writes again. A path that stops matching
+/// only costs snapshots.
+const UNTRACKED: &[&str] = &[
+    SNAPSHOTS_FILE,
+    "prompting-time.sqlite3-wal",
+    "prompting-time.sqlite3-shm",
+    "plugins/*.log",
+    "state/eevee/stores/usage",
+    "state/eevee/stores/requests",
+    "state/eevee/stores/repos/*/clone",
+];
 const DAY: u64 = 24 * 60 * 60;
 
 /// What the upkeep runs `pt-cloud` with, and the sandbox it keeps.
@@ -112,6 +130,18 @@ struct Snapshot {
     snapshot_id: String,
 }
 
+/// What the data folder held as a walk read it, but `UNTRACKED`: two equal ones mean nothing a
+/// snapshot needs changed between them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Fingerprint(u64);
+
+/// A snapshot `Upkeep::snapshot` took: its ID, and the data folder's fingerprint just before,
+/// None when the walk failed.
+pub struct Taken {
+    pub id: String,
+    pub fingerprint: Option<Fingerprint>,
+}
+
 /// A snapshot the instance made, as its record in the data folder keeps it. A successor restores
 /// its predecessor's record with the data folder.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -130,9 +160,10 @@ pub enum Why {
 }
 
 impl Upkeep {
-    /// Snapshots and prunes every `every` until `replace_at`, then replaces the instance, trying
-    /// again each `every` until it succeeds and snapshotting after each failure; replaces it at
-    /// once for each upgrade. Answers once a replacement succeeded, holding writes; a failed one
+    /// Snapshots, when the data folder changed since the last snapshot, and prunes every `every`
+    /// until `replace_at`, then replaces the instance, whose snapshot it always takes, trying again
+    /// each `every` until it succeeds and snapshotting after each failure; replaces it at once for
+    /// each upgrade. Answers once a replacement succeeded, holding writes; a failed one
     /// leaves this instance running as before.
     pub async fn run(&self, host: &Host, mut upgrades: mpsc::Receiver<Upgrade>) -> Replaced {
         // The predecessor recorded it only after its snapshot, so this copy of the record lacks it.
@@ -141,6 +172,8 @@ impl Upkeep {
         }
         // Counted from the end of each attempt, which can take longer than `every`.
         let mut next = Instant::now() + self.every;
+        // None until this process took a snapshot, so its first hour always takes one.
+        let mut last = None;
         loop {
             tokio::select! {
                 () = tokio::time::sleep_until(next) => {
@@ -154,7 +187,7 @@ impl Upkeep {
                                     self.every.as_secs() / 60
                                 );
                                 // `pt-cloud replace` may have failed before its own snapshot.
-                                self.hourly(host).await;
+                                self.hourly(host, &mut last).await;
                             }
                         },
                         _ => {
@@ -163,7 +196,7 @@ impl Upkeep {
                                     "prompting-time-server: this instance is due for replacement, but doesn't know its image; run `prompting-time-server upgrade --image <ref>`"
                                 );
                             }
-                            self.hourly(host).await;
+                            self.hourly(host, &mut last).await;
                         }
                     }
                     next = Instant::now() + self.every;
@@ -181,19 +214,38 @@ impl Upkeep {
         }
     }
 
-    /// Snapshots the data folder, then prunes the snapshots made before.
-    async fn hourly(&self, host: &Host) {
-        match self.snapshot(host).await {
-            Ok(_) => self.prune().await,
+    /// Snapshots the data folder unless it holds what it did at `last`, the fingerprint of the
+    /// last snapshot, which it updates; then prunes the snapshots made before.
+    async fn hourly(&self, host: &Host, last: &mut Option<Fingerprint>) {
+        match self.snapshot(host, *last).await {
+            Ok(taken) => {
+                if let Some(taken) = taken {
+                    *last = taken.fingerprint;
+                }
+                self.prune().await;
+            }
             Err(error) => eprintln!("prompting-time-server: the hourly snapshot failed: {error}"),
         }
     }
 
-    /// Holds writes, checkpoints the database, snapshots the data folder, and records the
-    /// snapshot; answers its ID. Writes resume however it ends.
-    pub async fn snapshot(&self, host: &Host) -> Result<String, String> {
+    /// Holds writes, checkpoints the database, and unless the data folder's fingerprint is `last`,
+    /// snapshots it and records the snapshot; answers it, or None when it took none. Writes resume
+    /// however it ends.
+    pub async fn snapshot(
+        &self,
+        host: &Host,
+        last: Option<Fingerprint>,
+    ) -> Result<Option<Taken>, String> {
         let mut hold = host.hold_writes().await;
         hold.checkpoint().await.map_err(|error| error.message)?;
+        let data = self.data.clone();
+        let fingerprint = tokio::task::spawn_blocking(move || fingerprint(&data))
+            .await
+            .ok()
+            .flatten();
+        if fingerprint.is_some() && fingerprint == last {
+            return Ok(None);
+        }
         let taken: Snapshot = self
             .pt_cloud(
                 &["snapshot", "--sandbox", &self.sandbox_id],
@@ -201,7 +253,10 @@ impl Upkeep {
             )
             .await?;
         self.record(&taken.snapshot_id, Why::Hourly);
-        Ok(taken.snapshot_id)
+        Ok(Some(Taken {
+            id: taken.snapshot_id,
+            fingerprint,
+        }))
     }
 
     /// Adds the snapshot `id`, taken now, to the record, unless it's there already. A failure is
@@ -458,6 +513,56 @@ fn to_prune(snapshots: &[Made], now: u64, restored_from: Option<&str>) -> Vec<St
     doomed
 }
 
+/// The fingerprint of the data folder `data`: each entry's path, type, mode and owner, and each
+/// file's or link's size, inode and change time, but what `UNTRACKED` names. None when the walk
+/// fails, such as on a file removed while it runs.
+///
+/// Every change to a file, its modification time's included, sets its change time, which nothing
+/// sets back. A change in the clock tick the walk read the file in may not show, but it lands
+/// before the snapshot that follows the walk. A walk that matches the last snapshot's is followed
+/// by none, but then each change time is as that snapshot's walk read it, so whatever that walk
+/// may have missed landed before that snapshot.
+fn fingerprint(data: &Path) -> Option<Fingerprint> {
+    let mut hasher = DefaultHasher::new();
+    let mut folders = vec![PathBuf::new()];
+    while let Some(folder) = folders.pop() {
+        let mut names = std::fs::read_dir(data.join(&folder))
+            .ok()?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        names.sort();
+        for path in names.into_iter().map(|name| folder.join(name)) {
+            if untracked(&path) {
+                continue;
+            }
+            let meta = std::fs::symlink_metadata(data.join(&path)).ok()?;
+            (&path, meta.mode(), meta.uid(), meta.gid()).hash(&mut hasher);
+            if meta.is_dir() {
+                folders.push(path);
+            } else {
+                (meta.len(), meta.ino(), meta.ctime(), meta.ctime_nsec()).hash(&mut hasher);
+            }
+        }
+    }
+    Some(Fingerprint(hasher.finish()))
+}
+
+/// Whether `path`, relative to the data folder, is one `UNTRACKED` names or under one.
+fn untracked(path: &Path) -> bool {
+    UNTRACKED.iter().any(|pattern| {
+        let mut names = path.components().map(|name| name.as_os_str().as_bytes());
+        pattern.split('/').all(|part| {
+            names
+                .next()
+                .is_some_and(|name| match part.strip_prefix('*') {
+                    Some(end) => name.ends_with(end.as_bytes()),
+                    None => name == part.as_bytes(),
+                })
+        })
+    })
+}
+
 fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -639,40 +744,89 @@ mod tests {
     }
 
     #[test]
-    fn a_month_of_hourly_snapshots_keeps_the_newest_48_and_each_days_newest_for_30_days() {
-        assert_eq!((KEEP_NEWEST, KEEP_DAYS), (48, 30));
+    fn a_month_of_hourly_snapshots_keeps_the_newest_24_and_each_days_newest_for_7_days() {
+        assert_eq!((KEEP_NEWEST, KEEP_DAYS), (24, 7));
         // Noon, so today holds hours 0 to 12 and each earlier day's newest is hour 13 + 24 * n.
         let now = 20_000 * DAY + 12 * HOUR;
         let month = hourly(30 * 24, now);
-        let kept = |hour: u64| hour < 48 || (hour % 24 == 13 && hour / 24 < 29);
+        let kept = |hour: u64| hour < 24 || (hour % 24 == 13 && hour / 24 < 6);
         let doomed: Vec<String> = (0..30 * 24)
             .rev()
             .filter(|hour| !kept(*hour))
             .map(|hour| format!("hour-{hour}"))
             .collect();
-        // The newest 48, and today's and the 29 days' before it newest, 3 of which are among the 48.
-        assert_eq!(30 * 24 - doomed.len(), 48 + 30 - 3);
+        // The newest 24, and today's and the 6 days' before it newest, 2 of which are among the 24.
+        assert_eq!(30 * 24 - doomed.len(), 24 + 7 - 2);
         assert_eq!(to_prune(&month, now, None), doomed, "oldest first");
 
-        // An hour later, after the next snapshot, only what fell out of the 48 goes.
-        let mut next: Vec<Made> = month
+        // Each hour of the month after, a snapshot and a prune: 24 hourly and 7 daily stay.
+        let mut snapshots: Vec<Made> = month
             .into_iter()
             .filter(|made| !doomed.contains(&made.id))
             .collect();
-        next.push(Made {
-            id: "next".to_owned(),
-            taken: now + HOUR,
-            why: Why::Hourly,
-        });
-        assert_eq!(to_prune(&next, now + HOUR, None), ["hour-47"]);
+        for hour in 1..=30 * 24 {
+            let now = now + hour * HOUR;
+            snapshots.push(Made {
+                id: format!("next-{hour}"),
+                taken: now,
+                why: Why::Hourly,
+            });
+            let doomed = to_prune(&snapshots, now, None);
+            snapshots.retain(|made| !doomed.contains(&made.id));
+            let days: HashSet<u64> = snapshots.iter().map(|made| made.taken / DAY).collect();
+            assert_eq!(days.len(), 7, "hour {hour}");
+            assert!(
+                snapshots.len() <= 24 + 6,
+                "hour {hour}: {}",
+                snapshots.len()
+            );
+        }
+        // At noon again: the newest 24, which hold today's and yesterday's newest, and the newest of
+        // each of the 5 days before.
+        assert_eq!(snapshots.len(), 24 + 5);
+        assert_eq!(snapshots.last().unwrap().id, "next-720");
+    }
+
+    #[test]
+    fn the_fingerprint_changes_with_what_a_snapshot_needs_and_only_with_that() {
+        let data = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = data.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("prompting-time.sqlite3", "invented");
+        write("state/eevee/stores/repos/example-widgets/build.json", "{}");
+        std::fs::create_dir(data.path().join("plugins")).unwrap();
+        let first = fingerprint(data.path()).unwrap();
+        assert_eq!(fingerprint(data.path()), Some(first));
+
+        for untracked in [
+            "snapshots.json",
+            "prompting-time.sqlite3-wal",
+            "plugins/whooper.log",
+            "state/eevee/stores/usage/prompting-time.json",
+            "state/eevee/stores/repos/example-widgets/clone/HEAD",
+        ] {
+            write(untracked, "invented change");
+            assert_eq!(fingerprint(data.path()), Some(first), "{untracked}");
+        }
+        write("plugins/whooper.json", "{}");
+        let plugin = fingerprint(data.path()).unwrap();
+        assert_ne!(plugin, first, "a new file");
+        write("prompting-time.sqlite3", "invented, changed");
+        let changed = fingerprint(data.path()).unwrap();
+        assert_ne!(changed, plugin, "a changed file");
+        std::fs::remove_file(data.path().join("plugins/whooper.json")).unwrap();
+        assert_ne!(fingerprint(data.path()), Some(changed), "a removed file");
     }
 
     #[test]
     fn the_snapshot_the_instance_was_restored_from_is_kept_however_old() {
         let now = 20_000 * DAY;
-        let snapshots = hourly(50, now - 40 * DAY);
-        assert_eq!(to_prune(&snapshots, now, None), ["hour-49", "hour-48"]);
-        assert_eq!(to_prune(&snapshots, now, Some("hour-49")), ["hour-48"]);
+        let snapshots = hourly(26, now - 40 * DAY);
+        assert_eq!(to_prune(&snapshots, now, None), ["hour-25", "hour-24"]);
+        assert_eq!(to_prune(&snapshots, now, Some("hour-25")), ["hour-24"]);
         // The newest stays when it's all there is, however old.
         assert!(to_prune(&hourly(1, now - 40 * DAY), now, None).is_empty());
     }

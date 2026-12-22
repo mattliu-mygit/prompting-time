@@ -352,7 +352,7 @@ async fn a_snapshot_checkpoints_first_and_holds_writes_until_it_finishes() {
     fs::write(instance.path("gate"), "").unwrap();
     let upkeep = instance.upkeep(SystemTime::now() + Duration::from_secs(3600), WAIT);
 
-    let snapshot = upkeep.snapshot(&instance.host);
+    let snapshot = upkeep.snapshot(&instance.host, None);
     let during = async {
         instance.appears("running").await;
         let held = instance.create("during");
@@ -364,13 +364,65 @@ async fn a_snapshot_checkpoints_first_and_holds_writes_until_it_finishes() {
     };
     let (snapshot, ()) = tokio::join!(snapshot, during);
 
-    assert_eq!(snapshot.unwrap(), "snapshot-1");
+    assert_eq!(snapshot.unwrap().unwrap().id, "snapshot-1");
     let seen: Value = serde_json::from_slice(&fs::read(instance.path("seen")).unwrap()).unwrap();
     assert_eq!(seen, json!({"log": 0, "conversations": 1}));
     assert_eq!(
         instance.calls(),
         [json!({"args": ["snapshot", "--sandbox", "sandbox-old"], "key": "invented-forge-key"})]
     );
+    instance.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_hourly_snapshot_is_skipped_when_nothing_changed_and_taken_after_a_write() {
+    let instance = Instance::start().await;
+    instance.create("before").await.unwrap();
+    let upkeep = instance.upkeep(SystemTime::now() + Duration::from_secs(3600), WAIT);
+
+    let first = upkeep
+        .snapshot(&instance.host, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let fingerprint = first.fingerprint.expect("the walk read the data folder");
+    // The record of the snapshot just taken and the checkpoint change nothing a snapshot needs.
+    let idle = upkeep.snapshot(&instance.host, Some(fingerprint)).await;
+    assert!(idle.unwrap().is_none());
+    instance.create("after").await.unwrap();
+    let after = upkeep.snapshot(&instance.host, Some(fingerprint)).await;
+
+    assert_eq!(after.unwrap().unwrap().id, "snapshot-2");
+    assert_eq!(instance.calls().len(), 2, "{:?}", instance.calls());
+    instance.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn idle_hours_take_no_snapshot_and_the_replacement_still_takes_its_own() {
+    let instance = Instance::start().await;
+    instance.create("before").await.unwrap();
+    let every = Duration::from_millis(200);
+    // Due 3 seconds in, after the first snapshot and the idle periods that follow it.
+    let upkeep = instance.upkeep(SystemTime::now() + 15 * every, every);
+    let (_upgrades, received) = mpsc::channel(1);
+
+    let replaced = tokio::time::timeout(WAIT, upkeep.run(&instance.host, received))
+        .await
+        .unwrap();
+
+    let calls: Vec<Value> = instance
+        .calls()
+        .into_iter()
+        .map(|call| call["args"].clone())
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            json!(["snapshot", "--sandbox", "sandbox-old"]),
+            replace_args("example/server:1")
+        ]
+    );
+    drop(replaced);
     instance.host.shutdown().await;
 }
 
@@ -1098,17 +1150,17 @@ fn deletes(folder: &Path) -> Vec<String> {
 #[tokio::test]
 async fn a_prune_never_deletes_the_newest_or_the_snapshot_the_instance_was_restored_from() {
     let folder = tempfile::tempdir().unwrap();
-    // Older than any day kept, so only the newest 48 keep any of them.
-    let old = hourly(50, unix_now() - 40 * DAY);
-    let upkeep = pruner(folder.path(), &old, Some("old-49"));
+    // Older than any day kept, so only the newest 24 keep any of them.
+    let old = hourly(26, unix_now() - 40 * DAY);
+    let upkeep = pruner(folder.path(), &old, Some("old-25"));
 
     upkeep.prune().await;
 
-    assert_eq!(deletes(folder.path()), ["old-48"]);
+    assert_eq!(deletes(folder.path()), ["old-24"]);
     let left = recorded_snapshots(&upkeep.data).unwrap();
-    assert_eq!(left.len(), 49);
-    assert_eq!(left[0].id, "old-49", "the snapshot it was restored from");
-    assert_eq!(left[48].id, "old-0", "the newest");
+    assert_eq!(left.len(), 25);
+    assert_eq!(left[0].id, "old-25", "the snapshot it was restored from");
+    assert_eq!(left[24].id, "old-0", "the newest");
 
     // With one snapshot left, even one past every day kept stays.
     let folder = tempfile::tempdir().unwrap();
@@ -1121,36 +1173,36 @@ async fn a_prune_never_deletes_the_newest_or_the_snapshot_the_instance_was_resto
 #[tokio::test]
 async fn a_failed_delete_stays_recorded_and_the_next_prune_tries_it_again() {
     let folder = tempfile::tempdir().unwrap();
-    let upkeep = pruner(folder.path(), &hourly(51, unix_now() - 40 * DAY), None);
-    fs::write(folder.path().join("refuse"), "old-50\n").unwrap();
+    let upkeep = pruner(folder.path(), &hourly(27, unix_now() - 40 * DAY), None);
+    fs::write(folder.path().join("refuse"), "old-26\n").unwrap();
 
     upkeep.prune().await;
 
     // A failure doesn't stop the deletes after it.
-    assert_eq!(deletes(folder.path()), ["old-50", "old-49", "old-48"]);
+    assert_eq!(deletes(folder.path()), ["old-26", "old-25", "old-24"]);
     let left = recorded_snapshots(&upkeep.data).unwrap();
-    assert_eq!(ids(&left[..2]), ["old-50", "old-47"]);
-    assert_eq!(left.len(), 49);
+    assert_eq!(ids(&left[..2]), ["old-26", "old-23"]);
+    assert_eq!(left.len(), 25);
 
     fs::remove_file(folder.path().join("refuse")).unwrap();
     upkeep.prune().await;
     assert_eq!(
         deletes(folder.path()),
-        ["old-50", "old-49", "old-48", "old-50"]
+        ["old-26", "old-25", "old-24", "old-26"]
     );
-    assert_eq!(recorded_snapshots(&upkeep.data).unwrap().len(), 48);
+    assert_eq!(recorded_snapshots(&upkeep.data).unwrap().len(), 24);
 }
 
 #[tokio::test]
 async fn a_snapshot_coreweave_says_is_gone_is_dropped_from_the_record() {
     let folder = tempfile::tempdir().unwrap();
-    let upkeep = pruner(folder.path(), &hourly(49, unix_now() - 40 * DAY), None);
+    let upkeep = pruner(folder.path(), &hourly(25, unix_now() - 40 * DAY), None);
     // Deleted by hand meanwhile: `pt-cloud snapshot-delete` succeeds for it, as the SDK's
     // `missingOk` does.
     upkeep.prune().await;
-    assert_eq!(deletes(folder.path()), ["old-48"]);
+    assert_eq!(deletes(folder.path()), ["old-24"]);
     assert!(
-        !ids(&recorded_snapshots(&upkeep.data).unwrap()).contains(&"old-48"),
+        !ids(&recorded_snapshots(&upkeep.data).unwrap()).contains(&"old-24"),
         "the gone snapshot stays recorded"
     );
 }
@@ -1162,7 +1214,8 @@ async fn a_record_it_cant_read_deletes_nothing_and_fails_no_snapshot() {
     fs::write(&file, "not a record").unwrap();
     let upkeep = instance.upkeep(SystemTime::now() + Duration::from_secs(3600), WAIT);
 
-    assert_eq!(upkeep.snapshot(&instance.host).await.unwrap(), "snapshot-1");
+    let taken = upkeep.snapshot(&instance.host, None).await.unwrap();
+    assert_eq!(taken.unwrap().id, "snapshot-1");
     upkeep.prune().await;
 
     assert_eq!(fs::read_to_string(&file).unwrap(), "not a record");
@@ -1174,7 +1227,7 @@ async fn a_record_it_cant_read_deletes_nothing_and_fails_no_snapshot() {
 async fn a_failed_replacement_records_its_snapshot_and_the_snapshot_after_it_prunes() {
     let instance = Instance::start().await;
     fs::write(instance.path("failures"), "1").unwrap();
-    record(&instance.path("data"), &hourly(50, unix_now() - 40 * DAY));
+    record(&instance.path("data"), &hourly(26, unix_now() - 40 * DAY));
     let upkeep = instance.upkeep(UNIX_EPOCH, Duration::from_secs(2));
     let (_upgrades, received) = mpsc::channel(1);
 
@@ -1194,17 +1247,17 @@ async fn a_failed_replacement_records_its_snapshot_and_the_snapshot_after_it_pru
         [
             replace_args("example/server:1"),
             json!(["snapshot", "--sandbox", "sandbox-old"]),
-            delete("old-49"),
-            delete("old-48"),
-            delete("old-47"),
-            delete("old-46"),
+            delete("old-25"),
+            delete("old-24"),
+            delete("old-23"),
+            delete("old-22"),
             replace_args("example/server:1")
         ]
     );
     // The failed replacement's snapshot is recorded, and kept as one of the newest; the successful
     // one's is the successor's to record.
     let left = recorded_snapshots(&instance.path("data")).unwrap();
-    assert_eq!(left.len(), 48);
+    assert_eq!(left.len(), 24);
     let made = |id: &str| left.iter().find(|made| made.id == id).map(|made| made.why);
     assert_eq!(made("replacement-1"), Some(Why::Replacement));
     assert_eq!(made("snapshot-1"), Some(Why::Hourly));

@@ -29,8 +29,9 @@ const USAGE: &str = "usage: prompting-time-server serve --data <dir> --listen <a
 serve: serves Prompting Time's commands over a WebSocket at /ws, and /health.
 PT_BEARER_TOKEN, from the environment, is the token clients must send, at least 32 characters.
 In a CoreWeave sandbox started as deploy/Dockerfile sets it up (CW_SANDBOX_ID, PT_CLOUD and
-PT_SANDBOX_ARGS set), it also snapshots <dir> every hour and replaces itself on day 28. It keeps
-the newest 48 snapshots it made and each day's newest for 30 days, and deletes the rest.
+PT_SANDBOX_ARGS set), it also snapshots <dir> every hour that something it keeps there changed,
+and replaces itself on day 28. It keeps the newest 24 snapshots it made and each day's newest for
+7 days, and deletes the rest.
 With SLACK_APP_TOKEN, SLACK_BOT_TOKEN and SLACK_USER_TOKEN set, it runs the Slack bot that
 deploy/slack-manifest.yaml describes; SLACK_API_URL replaces Slack's Web API address. Its
 `sign in to <claude|codex|devin|github>` saves the login as a personal Forge secret with
@@ -53,6 +54,9 @@ eevee-env: runs eevee-env's command on this machine's dependency stores (EEVEE_S
 const MAX_ROOT_RUNS: usize = 5;
 /// Where a server with upkeep listens for `upgrade`: outside the data folder snapshots capture.
 const UPGRADE_SOCKET: &str = "/tmp/prompting-time-server/upgrade.sock";
+/// Where the cloud instance clones repos: outside the data folder snapshots capture, as a clone is
+/// made again when missing (`Repos`).
+const CLONES: &str = "/var/cache/prompting-time/repos";
 /// How often the upkeep snapshots the data folder.
 const UPKEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 /// Whether each plugin runs as a Linux user of its own, kept from the server's secrets, data and
@@ -288,11 +292,13 @@ fn upkeep(data: &Path) -> Result<Option<Upkeep>, String> {
 /// from this sandbox's own image (`PT_IMAGE`, which holds both), or from its repo's dependency
 /// store, by eevee's CoreWeave provider installed in the image, with the instance's Forge key
 /// (`PT_FORGE_KEY`). eevee's config gets the stores' settings it lacks, repos are cloned under
-/// `<data>/repos`, the images proposed environment files name, which the Mac syncs, are kept in
+/// `CLONES`, the images proposed environment files name, which the Mac syncs, are kept in
 /// `<data>/proposal-images.json`, and a repo's first store is built as the sync builds stores.
 /// None elsewhere, such as a server run on a Mac, whose agents run as processes, as the app's do.
 fn sandboxes(data: &Path) -> Option<Sandboxes> {
     set("CW_SANDBOX_ID")?;
+    // Where earlier instances cloned, which their snapshots hold.
+    let _ = std::fs::remove_dir_all(data.join("repos"));
     let provider = installed::list(&installed::providers_dir())
         .into_iter()
         .find(|provider| provider.name == forge_key::PROVIDER)
@@ -308,7 +314,7 @@ fn sandboxes(data: &Path) -> Option<Sandboxes> {
                 set("PT_FORGE_KEY"),
                 set("GH_TOKEN"),
             );
-            Repos::new(stores, data, Some(build))
+            Repos::new(stores, data, CLONES.into(), Some(build))
         });
     if let Err(error) = &repos {
         eprintln!("prompting-time-server: tasks on a repo can't start: {error}");

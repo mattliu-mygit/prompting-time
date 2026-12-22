@@ -218,6 +218,7 @@ exec env -u WANDB_API_KEY -u {INSTANCE_VARIABLE} '{fake}' \"$@\"
             repos: Some(Repos::new(
                 self.stores(),
                 &self.folder,
+                self.folder.join("repos"),
                 Some(Arc::new(move |repo: &str| build(&folder, repo))),
             )),
         }
