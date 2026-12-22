@@ -131,6 +131,22 @@ async fn stdout_eof_terminates_a_still_running_child_and_closes_the_stream() {
         .unwrap();
 }
 
+/// A leader's stdout closes before waitid reports its exit, by up to 19 ms seen on a loaded Mac:
+/// an exit that follows stdout's end soon after is a clean exit, not a closed stream.
+#[tokio::test]
+async fn a_leader_that_exits_just_after_closing_stdout_ends_cleanly() {
+    let mut process = JsonLineProcess::spawn(shell("printf '{}\\n'; exec sleep 0.05 >&-")).unwrap();
+
+    assert_eq!(process.recv().await.unwrap().unwrap(), json!({}));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(10), process.recv())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    process.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn shutdown_kills_and_awaits_a_running_child() {
     let process = JsonLineProcess::spawn(shell("sleep 30")).unwrap();
@@ -295,7 +311,7 @@ async fn descendant_cleanup(mode: &str) {
         "stdout-eof" => (">/dev/null 2>&1", "exec 1>&-; wait"),
         // The sleep holds stdout, so the stream ends when cleanup ends the sleep, not when the
         // leader exits: an exiting leader's stdout closes before waitid reports the exit, and the
-        // owner takes stdout's end before the exit for a running leader's.
+        // owner takes stdout's end for a running leader's when the exit comes late.
         "leader-exit" => ("", "exit 0"),
         _ => (">/dev/null 2>&1", "wait"),
     };

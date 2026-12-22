@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -16,6 +17,9 @@ pub const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 pub const EVENT_CHANNEL_CAPACITY: usize = 256;
 const STDERR_LIMIT_BYTES: usize = 64 * 1024;
 const OUTBOUND_CHANNEL_CAPACITY: usize = 1;
+/// How long a leader whose stdout ended gets to exit before it counts as still running: an
+/// exiting leader's stdout closes before waitid reports the exit, by up to 19 ms on a loaded Mac.
+const EXIT_AFTER_EOF: Duration = Duration::from_millis(250);
 
 enum OwnerCommand {
     Send {
@@ -280,18 +284,12 @@ async fn own_process(
                     }
                 }
                 Some(reason) = fatal_receiver.recv() => {
-                    if reason == StdoutFailure::UnexpectedEof {
-                        let status = match child.try_wait().await {
-                            Ok(status) => status,
-                            Err(error) => {
-                                return Err(transport_error(error));
-                            }
-                        };
-                        if let Some(status) = status {
-                            child_status = Some(status);
-                            write_sender.take();
-                            continue;
-                        }
+                    if reason == StdoutFailure::UnexpectedEof
+                        && let Ok(status) = tokio::time::timeout(EXIT_AFTER_EOF, child.wait()).await
+                    {
+                        child_status = Some(status.map_err(transport_error)?);
+                        write_sender.take();
+                        continue;
                     }
                     let reap_result = if child_status.is_none() {
                         kill_and_wait(&mut child).await
