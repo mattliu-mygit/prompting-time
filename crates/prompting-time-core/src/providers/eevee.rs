@@ -1041,6 +1041,7 @@ impl EeveeAdapter {
             }),
             outputs,
             idle: sandboxes.idle,
+            secrets: Vec::new(),
         });
         spec.login = Login::Secret;
         // Nothing of the user's is there, and eevee refuses `settings: user` on a provider.

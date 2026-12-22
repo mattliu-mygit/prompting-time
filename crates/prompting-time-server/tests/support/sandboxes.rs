@@ -29,7 +29,11 @@ pub const INSTANCE_KEY: &str = "invented-instance-forge-key-0123";
 /// Matt's Claude login, as the fake holds the Forge secret.
 pub const CLAUDE_LOGIN: &str = "invented-claude-login-4567";
 /// Matt's Codex login, the text of its `auth.json`, as the fake holds the Forge secret.
-pub const CODEX_LOGIN: &str = "{\"invented\": \"codex-login-8901\"}";
+pub const CODEX_LOGIN: &str = r#"{"tokens": {"access_token": "invented-codex-access-8901", "refresh_token": "invented-codex-refresh-2345"}}"#;
+/// [`CODEX_LOGIN`] as eevee writes it in a sandbox: its refresh token emptied, so a refresh there
+/// can't spend the saved login.
+pub const CODEX_LOGIN_WRITTEN: &str =
+    r#"{"tokens": {"access_token": "invented-codex-access-8901", "refresh_token": ""}}"#;
 /// A variable of the instance's own that is no secret, which no sandbox gets either.
 pub const INSTANCE_VARIABLE: &str = "INVENTED_INSTANCE_VARIABLE";
 /// What each stand-in notes of its environment.

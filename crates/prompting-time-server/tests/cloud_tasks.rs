@@ -348,7 +348,8 @@ async fn a_codex_task_answers_from_a_sandbox_of_its_own_and_resumes_there_after_
     let said = timeline(&host, &task.id).await;
     assert_eq!(said.iter().filter(|text| *text == "Hello.").count(), 2);
     // Both turns ran on one app-server in one sandbox, made from the image, given only Codex's
-    // login, which eevee wrote as its auth.json for Codex there, run as eevee's agent user.
+    // login, which eevee wrote as its auth.json for Codex there with its refresh token emptied,
+    // run as eevee's agent user.
     let live = sandboxes.live();
     assert_eq!(live.len(), 1, "{live:?}");
     assert_eq!(live[0]["image"], IMAGE);
@@ -358,7 +359,7 @@ async fn a_codex_task_answers_from_a_sandbox_of_its_own_and_resumes_there_after_
         json!(["api.openai.com", "chatgpt.com"])
     );
     assert_eq!(lines(&sandboxes, "sandboxes").len(), 1);
-    assert_eq!(sandboxes.read("login"), CODEX_LOGIN);
+    assert_eq!(sandboxes.read("login"), CODEX_LOGIN_WRITTEN);
     let env: Value = serde_json::from_str(&sandboxes.read("env")).unwrap();
     assert_eq!(env["STANDIN_UID"], "10001");
 
