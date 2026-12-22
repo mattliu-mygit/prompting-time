@@ -13,11 +13,12 @@ use prompting_time_api::transfer::{self, FileManifest};
 use prompting_time_api::{
     ApprovalListKind, ApprovalPage, ApprovalResponse, BackupChunk, BackupContents, BackupManifest,
     BackupSummary, BackupTask, CommandError, ConversationPage, ConversationSummary,
-    ConversationWorkspaceRequest, CopyState, CreateConversationRequest, Host, HostOptions,
-    ListConversationsRequest, LoadApprovalsRequest, LoadBackupRequest, LoadConversationRequest,
-    LoadTimelineRequest, OnChanged, ProviderId, Request, RespondToApprovalRequest, Response,
-    RestoreBackupRequest, RestoreOutcome, RestoreResult, RollupStatus, RoutingProfile,
-    SubmitMessageRequest, TimelinePage, sync_with_cloud,
+    ConversationWorkspaceRequest, CopyState, CreateConversationRequest, ExportBackupRequest, Host,
+    HostOptions, ListConversationsRequest, LoadApprovalsRequest, LoadBackupRequest,
+    LoadConversationRequest, LoadTimelineRequest, OnChanged, ProviderId, ReadBackupChunkRequest,
+    Request, RespondToApprovalRequest, Response, RestoreBackupRequest, RestoreOutcome,
+    RestoreResult, RollupStatus, RoutingProfile, SubmitMessageRequest, TimelinePage,
+    sync_with_cloud,
 };
 use tempfile::TempDir;
 use tokio::sync::Notify;
@@ -1106,5 +1107,78 @@ async fn a_restored_value_the_mac_cant_read_or_must_not_take_is_refused_as_damag
     restore(&pair.mac, &unaltered.id, &task.id, OnChanged::KeepBoth)
         .await
         .unwrap();
+    pair.shutdown().await;
+}
+
+#[tokio::test]
+async fn restores_of_one_task_at_once_make_one_copy() {
+    let pair = Pair::start().await;
+    let task = finished_task(&pair.cloud, "Invented task, restored at once").await;
+    let backup = pair.sync().await;
+    let restored = || restore(&pair.mac, &backup.id, &task.id, OnChanged::KeepBoth);
+    let outcomes = tokio::join!(restored(), restored(), restored(), restored());
+
+    let mut results: Vec<RestoreResult> = [outcomes.0, outcomes.1, outcomes.2, outcomes.3]
+        .into_iter()
+        .map(|outcome| outcome.unwrap().tasks[0].result)
+        .collect();
+    results.sort_by_key(|result| *result != RestoreResult::Restored);
+    assert_eq!(
+        results,
+        [
+            RestoreResult::Restored,
+            RestoreResult::Skipped,
+            RestoreResult::Skipped,
+            RestoreResult::Skipped
+        ]
+    );
+    let copies = pair
+        .mac
+        .handler()
+        .core()
+        .unwrap()
+        .store()
+        .restored_copies(&task.id)
+        .await
+        .unwrap();
+    assert_eq!(copies.len(), 1);
+    pair.shutdown().await;
+}
+
+#[tokio::test]
+async fn exports_at_once_each_finish_and_the_last_one_is_kept() {
+    let pair = Pair::start().await;
+    let task = finished_task(&pair.cloud, "Invented task, exported at once").await;
+    let export = || async {
+        let request = Request::ExportBackup(ExportBackupRequest { since: None });
+        pair.cloud.handler().handle(request, &|_| {}).await
+    };
+    let outcomes = tokio::join!(export(), export(), export());
+
+    let manifests: Vec<BackupManifest> = [outcomes.0, outcomes.1, outcomes.2]
+        .into_iter()
+        .map(|outcome| outcome.unwrap().try_into().unwrap())
+        .collect();
+    let exports = pair.folder.path().join("cloud/data/backup-exports");
+    let kept: Vec<_> = fs::read_dir(&exports)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let newest = manifests
+        .iter()
+        .find(|manifest| manifest.id == kept[0])
+        .expect("the export kept is one of those answered");
+    let chunk = Request::ReadBackupChunk(ReadBackupChunkRequest {
+        backup_id: newest.id.clone(),
+        file: newest.tasks[0].file.name.clone(),
+        index: 0,
+    });
+    let chunk: BackupChunk = call(&pair.cloud, chunk).await;
+    assert_eq!(
+        transfer::sha256(&chunk.bytes),
+        newest.tasks[0].file.parts[0]
+    );
+    assert_eq!(newest.tasks[0].conversation_id, task.id);
     pair.shutdown().await;
 }

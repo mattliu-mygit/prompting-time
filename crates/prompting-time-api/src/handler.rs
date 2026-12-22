@@ -93,6 +93,9 @@ pub struct Handler {
     replacing: watch::Sender<Replacing>,
     /// Held by the "Sync with cloud" running, which has the backups folder's `.incoming` to itself.
     pub(crate) syncing: tokio::sync::Mutex<()>,
+    /// Held by an export or a restore while it runs: two exports at once would delete each other's
+    /// files, and two restores of one task would each find no copy and make one.
+    backup_writes: tokio::sync::Mutex<()>,
 }
 
 impl Handler {
@@ -112,6 +115,7 @@ impl Handler {
             changes: Arc::default(),
             replacing: watch::Sender::new(Replacing::No),
             syncing: tokio::sync::Mutex::default(),
+            backup_writes: tokio::sync::Mutex::default(),
         }
     }
 
@@ -481,6 +485,7 @@ impl Handler {
                 Response::Unit(())
             }
             Request::ExportBackup(request) => {
+                let _writing = self.backup_writes.lock().await;
                 Response::BackupManifest(backups::export(&*self.core()?, request.since).await?)
             }
             Request::ReadBackupChunk(request) => {
@@ -491,6 +496,7 @@ impl Handler {
                 Response::Backup(backups::load(&*self.core()?, &request.backup_id).await?)
             }
             Request::RestoreBackup(request) => {
+                let _writing = self.backup_writes.lock().await;
                 Response::RestoreOutcome(backups::restore(&*self.core()?, request).await?)
             }
             Request::SetExecutionProviderKey(request) => {
