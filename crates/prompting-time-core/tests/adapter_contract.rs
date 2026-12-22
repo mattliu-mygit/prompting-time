@@ -6004,6 +6004,30 @@ stop('cancelled')
         }
     }
 
+    /// A chat's first turn refused before its message leaves no Devin running, on both engines:
+    /// eevee stops the `devin acp` that created the session, which the native adapter already has.
+    #[tokio::test]
+    async fn a_refused_first_turn_leaves_no_devin_running() {
+        for engine in ENGINES {
+            let devin = Devin::new(engine, "stop()");
+            let session = devin.session().await;
+            let manual = TurnRequest::new("x").with_thinking(
+                ThinkingDecision::resolve(
+                    ThinkingPreference::Manual {
+                        level: "high".into(),
+                    },
+                    "x",
+                )
+                .unwrap(),
+            );
+            assert!(devin.adapter.start_turn(&session, manual).await.is_err());
+            wait_gone(devin.read("pid").as_u64().unwrap(), engine).await;
+            let mut turn = devin.turn(&session, "Go").await;
+            collect(&mut turn).await;
+            assert_eq!(devin.lines("prompts"), [json!("Go")], "{engine:?}");
+        }
+    }
+
     /// How a turn ends reads alike on both engines: Devin's stop reasons, a turn that completes
     /// with a request unanswered, and a Devin that exits during the turn.
     #[tokio::test]

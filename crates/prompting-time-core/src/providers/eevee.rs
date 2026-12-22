@@ -611,102 +611,8 @@ impl EeveeAdapter {
         Ok(active)
     }
 
-    fn bindings(&self) -> Vec<Arc<Binding>> {
-        self.inner
-            .sessions
-            .lock()
-            .unwrap()
-            .values()
-            .cloned()
-            .collect()
-    }
-}
-
-/// Clears a binding's `starting` mark however the start ends. A start whose future is dropped
-/// before eevee answered stops the session, so the CLI, still starting, gets no message; a
-/// Devin session the start is still opening is stopped as it opens (`cancelled`).
-struct Starting {
-    binding: Arc<Binding>,
-    answered: bool,
-    cancelled: Arc<AtomicBool>,
-}
-
-impl Drop for Starting {
-    fn drop(&mut self) {
-        if !self.answered {
-            // Set before the session is taken, which the opening start checks under the same
-            // lock, so a session opened late is stopped either way.
-            self.cancelled.store(true, Ordering::Release);
-            self.binding.halt_soon();
-        }
-        self.binding.starting.store(false, Ordering::Release);
-    }
-}
-
-#[async_trait]
-impl ProviderAdapter for EeveeAdapter {
-    fn id(&self) -> ProviderId {
-        self.cli().provider()
-    }
-
-    /// The native adapter's: Devin's has no child agents.
-    fn capabilities(&self) -> ProviderCapabilities {
-        let mut capabilities = vec![
-            ProviderCapability::Streaming,
-            ProviderCapability::DeferredApproval,
-            ProviderCapability::Interruption,
-            ProviderCapability::Resume,
-        ];
-        if self.cli() == Bridged::Claude {
-            capabilities.push(ProviderCapability::ChildAgents);
-        }
-        capabilities.into_iter().collect()
-    }
-
-    /// The native adapter's check (version and login), with eevee's own version floor.
-    async fn health(&self) -> Result<ProviderHealth, ProviderError> {
-        let binary = self.inner.binary.clone();
-        let (health, minimum, category) = match self.cli() {
-            Bridged::Claude => (
-                ClaudeAdapter::new(binary).health().await?,
-                Cli::Claude.minimum_version(),
-                EEVEE_VERSION_CATEGORY,
-            ),
-            Bridged::Devin => (
-                DevinAdapter::new(binary, None).health().await?,
-                Cli::Devin.minimum_version(),
-                EEVEE_DEVIN_VERSION_CATEGORY,
-            ),
-        };
-        Ok(match health {
-            ProviderHealth::Healthy { version } if !at_least(&version, minimum) => {
-                ProviderHealth::Unavailable {
-                    category: category.into(),
-                }
-            }
-            health => health,
-        })
-    }
-
-    async fn start_session(&self, request: StartSession) -> Result<ProviderSession, ProviderError> {
-        self.bind(None, request.conversation_id, request.working_directory)
-            .await
-    }
-
-    async fn resume_session(
-        &self,
-        native_id: &str,
-        request: ResumeSession,
-    ) -> Result<ProviderSession, ProviderError> {
-        self.bind(
-            Some(native_id.to_owned()),
-            request.conversation_id,
-            request.working_directory,
-        )
-        .await
-    }
-
-    async fn start_turn(
+    /// [`ProviderAdapter::start_turn`]'s work.
+    async fn start(
         &self,
         session: &ProviderSession,
         request: TurnRequest,
@@ -881,6 +787,127 @@ impl ProviderAdapter for EeveeAdapter {
             Some(thinking) => turn.with_thinking(thinking),
             None => turn,
         })
+    }
+
+    fn bindings(&self) -> Vec<Arc<Binding>> {
+        self.inner
+            .sessions
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect()
+    }
+}
+
+/// Clears a binding's `starting` mark however the start ends. A start whose future is dropped
+/// before eevee answered stops the session, so the CLI, still starting, gets no message; a
+/// Devin session the start is still opening is stopped as it opens (`cancelled`).
+struct Starting {
+    binding: Arc<Binding>,
+    answered: bool,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        if !self.answered {
+            // Set before the session is taken, which the opening start checks under the same
+            // lock, so a session opened late is stopped either way.
+            self.cancelled.store(true, Ordering::Release);
+            self.binding.halt_soon();
+        }
+        self.binding.starting.store(false, Ordering::Release);
+    }
+}
+
+#[async_trait]
+impl ProviderAdapter for EeveeAdapter {
+    fn id(&self) -> ProviderId {
+        self.cli().provider()
+    }
+
+    /// The native adapter's: Devin's has no child agents.
+    fn capabilities(&self) -> ProviderCapabilities {
+        let mut capabilities = vec![
+            ProviderCapability::Streaming,
+            ProviderCapability::DeferredApproval,
+            ProviderCapability::Interruption,
+            ProviderCapability::Resume,
+        ];
+        if self.cli() == Bridged::Claude {
+            capabilities.push(ProviderCapability::ChildAgents);
+        }
+        capabilities.into_iter().collect()
+    }
+
+    /// The native adapter's check (version and login), with eevee's own version floor.
+    async fn health(&self) -> Result<ProviderHealth, ProviderError> {
+        let binary = self.inner.binary.clone();
+        let (health, minimum, category) = match self.cli() {
+            Bridged::Claude => (
+                ClaudeAdapter::new(binary).health().await?,
+                Cli::Claude.minimum_version(),
+                EEVEE_VERSION_CATEGORY,
+            ),
+            Bridged::Devin => (
+                DevinAdapter::new(binary, None).health().await?,
+                Cli::Devin.minimum_version(),
+                EEVEE_DEVIN_VERSION_CATEGORY,
+            ),
+        };
+        Ok(match health {
+            ProviderHealth::Healthy { version } if !at_least(&version, minimum) => {
+                ProviderHealth::Unavailable {
+                    category: category.into(),
+                }
+            }
+            health => health,
+        })
+    }
+
+    async fn start_session(&self, request: StartSession) -> Result<ProviderSession, ProviderError> {
+        self.bind(None, request.conversation_id, request.working_directory)
+            .await
+    }
+
+    async fn resume_session(
+        &self,
+        native_id: &str,
+        request: ResumeSession,
+    ) -> Result<ProviderSession, ProviderError> {
+        self.bind(
+            Some(native_id.to_owned()),
+            request.conversation_id,
+            request.working_directory,
+        )
+        .await
+    }
+
+    /// A Devin turn that doesn't start leaves no `devin acp` running between turns, as with the
+    /// native adapter: the session opened for it, or created for the chat's first turn, stops.
+    async fn start_turn(
+        &self,
+        session: &ProviderSession,
+        request: TurnRequest,
+    ) -> Result<ProviderTurn, ProviderError> {
+        let started = self.start(session, request).await;
+        if started.is_err()
+            && self.cli() == Bridged::Devin
+            && let Ok(binding) = self.binding(session)
+        {
+            let idle = !binding.starting.load(Ordering::Acquire)
+                && !binding
+                    .active
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|active| active.running());
+            if idle {
+                binding.halt().await;
+            }
+        }
+        started
     }
 
     /// Steering stays refused, as with the native adapters (Prompting Time's rule for Claude

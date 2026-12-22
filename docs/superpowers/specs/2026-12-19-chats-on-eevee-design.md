@@ -151,7 +151,8 @@ with `providers/eevee/acp.rs` reading eevee's ACP events). `adapter_contract.rs`
 These differences are decided:
 
 - **A new chat's first turn** runs on the `devin acp` that created its session rather than a
-  second one, saving a start. Devin then titles the session from that first message, as it
+  second one, saving a start; a first turn that doesn't start stops it, so no Devin runs
+  between turns either way. Devin then titles the session from that first message, as it
   doesn't when the session is loaded first (seen in `devin list`).
 - **Thinking read from the transcript.** eevee keeps a session's configuration to itself, so the
   bridge reads the model and thought level from the latest `configOptions` result in the
