@@ -175,7 +175,7 @@ mod tests {
             withheld_variables: &[],
             plugin_users: false,
             forge_key_file: None,
-            readable_files: Vec::new(),
+            readable: Vec::new(),
         })
         .unwrap();
         let folder = root.join("source/page-agent");

@@ -6,6 +6,7 @@ use std::time::Duration;
 use eevee_env::shared::Stores;
 use eevee_sandbox::installed;
 use prompting_time_api::{Host, HostOptions};
+use prompting_time_core::execution::copy_builtin_providers;
 use prompting_time_core::forge_key;
 use prompting_time_core::plugins::PluginHostConfig;
 use prompting_time_core::providers::eevee::{Repos, Sandboxes};
@@ -39,6 +40,9 @@ PT_FORGE_KEY: from the image PT_IMAGE, or, for a task on a repo, from the repo's
 which eevee builds from the repo's environment file in eevee's config folder. It syncs the stores
 every 15 minutes, fetching repos with GH_TOKEN; a task on a repo pushes with the Forge secret
 GH_TOKEN, which its sandbox gets by name. Tasks on a folder, and Devin, are refused.
+With PT_BUILTIN_PROVIDERS naming the folder of the providers the image ships, each start copies
+them into eevee's providers folder (EEVEE_PROVIDERS_HOME), unless one installed from Settings has
+its name.
 
 upgrade: asks the server in this sandbox to replace itself with a successor running <ref>, and
 prints the successor's sandbox_id and url.
@@ -94,6 +98,13 @@ async fn main() -> ExitCode {
     if let Err(error) = std::fs::create_dir_all(&data) {
         eprintln!("prompting-time-server: can't create {data}: {error}");
         return ExitCode::FAILURE;
+    }
+    // Before anything looks for a provider, such as the sandboxes' CoreWeave provider below.
+    if let Some(builtins) = set("PT_BUILTIN_PROVIDERS")
+        && let Err(error) =
+            copy_builtin_providers(Path::new(&builtins), &installed::providers_dir())
+    {
+        eprintln!("prompting-time-server: can't copy the image's providers: {error}");
     }
     let upkeep = match upkeep(Path::new(&data)) {
         Ok(upkeep) => upkeep,

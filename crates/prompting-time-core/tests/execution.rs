@@ -1060,6 +1060,50 @@ async fn each_save_lets_plugin_users_read_the_config_and_otherwise_keeps_its_mod
 }
 
 #[tokio::test]
+async fn an_install_lets_plugin_users_read_the_provider_and_otherwise_keeps_its_modes() {
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    for plugin_users in [true, false] {
+        let fixture = Fixture::new();
+        let build = fixture.path("build");
+        let folder = fixture.provider_folder(&build, "fake-0.1.0", "fake", "0.1.0", &[1], QUIET);
+        // As an archive made under a private umask names them, which tar, run as root, keeps.
+        fs::set_permissions(
+            folder.join("provider.json"),
+            fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        fs::set_permissions(folder.join("bin"), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(fixture.providers(), fs::Permissions::from_mode(0o700)).unwrap();
+        let (archive, sha256) = fixture.archive(&folder, "fake-0.1.0.tar.gz");
+        let execution = fixture.execution().with_plugin_users(plugin_users);
+        execution
+            .install_provider(PluginSource::Archive {
+                path: archive,
+                sha256,
+            })
+            .await
+            .unwrap();
+        let installed = fixture.providers().join("fake");
+        let expected = if plugin_users {
+            [0o755, 0o755, 0o644, 0o755]
+        } else {
+            [0o700, 0o700, 0o600, 0o755]
+        };
+        assert_eq!(
+            [
+                fixture.providers(),
+                installed.join("bin"),
+                installed.join("provider.json"),
+                installed.join("bin/fake"),
+            ]
+            .map(|path| mode(&path)),
+            expected,
+            "plugin users: {plugin_users}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn saving_a_job_on_an_installed_provider_without_a_table_writes_its_command() {
     let fixture = Fixture::new();
     let folder = fixture.installed(QUIET);

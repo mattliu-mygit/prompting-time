@@ -6,14 +6,18 @@
 //! runs none of them while it hasn't. The plugin owns its folder, its state folder, and its home;
 //! the folders on the way to them are traverse-only (0711), and the server's other files are its
 //! own alone (0700 and 0600). PT reads a file in a plugin's folders only through `open_own`, and
-//! stopping a plugin stops every process of its user (`stop_all`). The Mac runs plugins as its own
-//! user, as before.
+//! stopping a plugin stops every process of its user (`stop_all`), as does the end of the last
+//! command PT runs as that user (`Commands`). The Mac runs plugins as its own user, as before.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, Permissions};
+use std::future::Future;
 use std::io;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, lchown};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Stdio;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use rustix::fs::OFlags;
@@ -65,9 +69,10 @@ pub(crate) async fn kept_apart(uid: u32) -> Result<(), String> {
 }
 
 /// Makes `folder` traverse-only (0711) and keeps its entries from plugin users: each of `readable`,
-/// files plugins may read, becomes 0644, each entry on the way to one of `passages` or `readable`
-/// traverse-only, and every other one the server's alone (0700, or 0600 for a file). Links keep
-/// their modes, which nothing reads, and whatever they point to is sealed where it is.
+/// files and folders plugins may read, becomes 0644, or 0755 for a folder, whose entries keep
+/// their modes, each entry on the way to one of `passages` or `readable` traverse-only, and every
+/// other one the server's alone (0700, or 0600 for a file). Links keep their modes, which nothing
+/// reads, and whatever they point to is sealed where it is.
 pub(crate) fn seal(folder: &Path, passages: &[&Path], readable: &[&Path]) -> io::Result<()> {
     fs::set_permissions(folder, Permissions::from_mode(0o711))?;
     let ways = || {
@@ -78,8 +83,11 @@ pub(crate) fn seal(folder: &Path, passages: &[&Path], readable: &[&Path]) -> io:
         let entry = entry?;
         let path = entry.path();
         let kind = entry.file_type()?;
-        let mode = if kind.is_file() && readable.contains(&path.as_path()) {
+        let shared = readable.contains(&path.as_path());
+        let mode = if shared && kind.is_file() {
             0o644
+        } else if shared && kind.is_dir() {
+            0o755
         } else if ways().any(|way| way.starts_with(&path)) {
             0o711
         } else if kind.is_dir() {
@@ -94,14 +102,44 @@ pub(crate) fn seal(folder: &Path, passages: &[&Path], readable: &[&Path]) -> io:
     Ok(())
 }
 
-/// Lets plugin users read `file`, which the server has just written, such as eevee's config, which
+/// Lets plugin users read `path`, which the server has just written, such as eevee's config, which
 /// a save that creates it makes 0600 in a 0700 folder under the server's umask: the file becomes
-/// 0644 and its folder traverse-only. Its folder's other entries were sealed as the host started.
-pub(crate) fn let_read(file: &Path) -> io::Result<()> {
-    if let Some(folder) = file.parent() {
+/// 0644, or 0755 for a folder, such as eevee's providers folder, and its folder traverse-only. Its
+/// folder's other entries were sealed as the host started.
+pub(crate) fn let_read(path: &Path) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
         fs::set_permissions(folder, Permissions::from_mode(0o711))?;
     }
-    fs::set_permissions(file, Permissions::from_mode(0o644))
+    let mode = if fs::symlink_metadata(path)?.is_dir() {
+        0o755
+    } else {
+        0o644
+    };
+    fs::set_permissions(path, Permissions::from_mode(mode))
+}
+
+/// Makes `path` and everything in it the server's, which plugin users may read but not change,
+/// never following a link: each folder 0755, and each file 0755 when it had an execute bit, else
+/// 0644. For an installed provider, which the server runs as root and plugins' jobs run too, but
+/// whose archive `tar`, run as root, unpacks with the owners and modes it names.
+pub(crate) fn share(path: &Path) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.is_dir() {
+        for entry in fs::read_dir(path)? {
+            share(&entry?.path())?;
+        }
+    }
+    let (uid, gid) = (rustix::process::geteuid(), rustix::process::getegid());
+    lchown(path, Some(uid.as_raw()), Some(gid.as_raw()))?;
+    if metadata.is_symlink() {
+        return Ok(());
+    }
+    let mode = if metadata.is_dir() || metadata.mode() & 0o111 != 0 {
+        0o755
+    } else {
+        0o644
+    };
+    fs::set_permissions(path, Permissions::from_mode(mode))
 }
 
 /// Gives `path` and everything in it to `uid`, never following a link, deepest first: the plugin
@@ -205,6 +243,91 @@ pub(crate) async fn stop_all(uid: u32) -> io::Result<()> {
     Ok(())
 }
 
+/// How `Commands` kills every process of a user: `stop_all`, or a test's stand-in.
+type Kill = Box<dyn Fn(u32) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+/// The commands PT runs now as each plugin's user, its start command and its actions, so that the
+/// end of the last one kills every process of the user: what a start command that exited on its
+/// own, or an action, left running in a process group or session of its own. While the start
+/// command runs, an action's leftovers run on until it ends or the plugin stops. A kill and the
+/// start of a command take turns, so a kill never meets a command that has just started.
+pub(crate) struct Commands {
+    running: Mutex<BTreeMap<u32, usize>>,
+    turns: tokio::sync::Mutex<()>,
+    kill: Kill,
+}
+
+impl Commands {
+    /// Kills with `stop_all`.
+    pub(crate) fn new() -> Arc<Self> {
+        Self::killing_with(Box::new(|uid| {
+            Box::pin(async move {
+                // Nothing waits on the kill, so its failure has no one to tell; the plugin's stop
+                // and PT's quitting kill again.
+                let _ = stop_all(uid).await;
+            })
+        }))
+    }
+
+    fn killing_with(kill: Kill) -> Arc<Self> {
+        Arc::new(Self {
+            running: Mutex::new(BTreeMap::new()),
+            turns: tokio::sync::Mutex::new(()),
+            kill,
+        })
+    }
+
+    /// Counts a command of user `uid` that starts now, until the returned guard is dropped; waits
+    /// while a kill of the user's processes runs.
+    pub(crate) async fn begin(self: &Arc<Self>, uid: u32) -> Running {
+        let _turn = self.turns.lock().await;
+        *self.running().entry(uid).or_default() += 1;
+        Running {
+            commands: Arc::clone(self),
+            uid,
+        }
+    }
+
+    fn running(&self) -> MutexGuard<'_, BTreeMap<u32, usize>> {
+        self.running
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// A command `Commands` counts while it runs.
+pub(crate) struct Running {
+    commands: Arc<Commands>,
+    uid: u32,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        {
+            let mut running = self.commands.running();
+            let Some(count) = running.get_mut(&self.uid) else {
+                return;
+            };
+            *count -= 1;
+            if *count > 0 {
+                return;
+            }
+            running.remove(&self.uid);
+        }
+        // Without a runtime, PT is gone, and its quitting killed the user's processes.
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let (commands, uid) = (Arc::clone(&self.commands), self.uid);
+        runtime.spawn(async move {
+            let _turn = commands.turns.lock().await;
+            if !commands.running().contains_key(&uid) {
+                (commands.kill)(uid).await;
+            }
+        });
+    }
+}
+
 /// Whether `/proc` lists a process of user `uid` that isn't a zombie, by the real, effective, or
 /// saved uid in its `status`, which a process can't hide, as eevee's stop reads it. False without
 /// `/proc`.
@@ -276,27 +399,70 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn sealing_lets_plugins_read_only_the_readable_file_in_its_folder() {
+    fn sealing_lets_plugins_read_only_the_readable_file_and_folder_in_their_folder() {
         let root = tempfile::tempdir().unwrap();
         let data = root.path().join("data");
         let eevee = data.join("eevee");
-        fs::create_dir_all(&eevee).unwrap();
+        let providers = eevee.join("providers");
+        let manifest = providers.join("provider.json");
+        fs::create_dir_all(&providers).unwrap();
         let config = eevee.join("config.toml");
         let sibling = eevee.join("other.toml");
-        for (file, mode) in [(&config, 0o600), (&sibling, 0o644)] {
+        for (file, mode) in [(&config, 0o600), (&sibling, 0o644), (&manifest, 0o640)] {
             fs::write(file, "invented").unwrap();
             fs::set_permissions(file, Permissions::from_mode(mode)).unwrap();
         }
-        fs::set_permissions(&eevee, Permissions::from_mode(0o700)).unwrap();
+        for folder in [&eevee, &providers] {
+            fs::set_permissions(folder, Permissions::from_mode(0o700)).unwrap();
+        }
 
-        seal(&data, &[], &[&config]).unwrap();
-        seal(&eevee, &[], &[&config]).unwrap();
+        let readable = [config.as_path(), providers.as_path()];
+        seal(&data, &[], &readable).unwrap();
+        seal(&eevee, &[], &readable).unwrap();
 
         let mode = |path: &Path| fs::symlink_metadata(path).unwrap().mode() & 0o7777;
         assert_eq!(mode(&data), 0o711);
         assert_eq!(mode(&eevee), 0o711);
         assert_eq!(mode(&config), 0o644);
+        assert_eq!(mode(&providers), 0o755);
+        assert_eq!(
+            mode(&manifest),
+            0o640,
+            "a readable folder's entries keep their modes"
+        );
         assert_eq!(mode(&sibling), 0o600);
+    }
+
+    #[test]
+    fn a_shared_tree_is_readable_by_all_and_writable_by_its_owner_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("provider");
+        fs::create_dir_all(folder.join("bin")).unwrap();
+        let (program, manifest) = (folder.join("bin/provider"), folder.join("provider.json"));
+        for (file, mode) in [(&program, 0o4770), (&manifest, 0o662)] {
+            fs::write(file, "invented").unwrap();
+            fs::set_permissions(file, Permissions::from_mode(mode)).unwrap();
+        }
+        fs::set_permissions(folder.join("bin"), Permissions::from_mode(0o777)).unwrap();
+        fs::set_permissions(&folder, Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink("provider.json", folder.join("link")).unwrap();
+
+        share(&folder).unwrap();
+
+        let mode = |path: &Path| fs::symlink_metadata(path).unwrap().mode() & 0o7777;
+        for (path, expected) in [
+            (&folder, 0o755),
+            (&folder.join("bin"), 0o755),
+            (&program, 0o755),
+            (&manifest, 0o644),
+        ] {
+            assert_eq!(mode(path), expected, "{}", path.display());
+        }
+        assert!(
+            fs::symlink_metadata(folder.join("link"))
+                .unwrap()
+                .is_symlink()
+        );
     }
 
     /// Making it the user's needs root, which the integration test `plugin_users` has.
@@ -356,6 +522,66 @@ pub(crate) mod tests {
     fn a_user_runs_a_process_while_proc_lists_one_of_its_own() {
         assert!(runs_any(rustix::process::getuid().as_raw()));
         assert!(!runs_any(FIRST_UID - 2), "a uid no process has");
+    }
+
+    /// `Commands` whose kill sends the user's uid to the returned receiver, after `hold` lets it
+    /// go when given.
+    fn recorded(
+        hold: Option<Arc<tokio::sync::Notify>>,
+    ) -> (Arc<Commands>, tokio::sync::mpsc::UnboundedReceiver<u32>) {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let commands = Commands::killing_with(Box::new(move |uid| {
+            let (sender, hold) = (sender.clone(), hold.clone());
+            Box::pin(async move {
+                if let Some(hold) = hold {
+                    hold.notified().await;
+                }
+                sender.send(uid).unwrap();
+            })
+        }));
+        (commands, receiver)
+    }
+
+    #[tokio::test]
+    async fn the_end_of_a_users_last_command_kills_its_processes() {
+        let (commands, mut kills) = recorded(None);
+        let start = commands.begin(FIRST_UID).await;
+        let action = commands.begin(FIRST_UID).await;
+        let other = commands.begin(FIRST_UID + 1).await;
+        drop(start);
+        tokio::task::yield_now().await;
+        assert!(kills.try_recv().is_err(), "an action still runs");
+        drop(action);
+        assert_eq!(kills.recv().await, Some(FIRST_UID));
+        assert!(
+            kills.try_recv().is_err(),
+            "the other user's command runs on"
+        );
+
+        // A command that begins before the kill takes its turn keeps the user's processes.
+        drop(other);
+        let next = commands.begin(FIRST_UID + 1).await;
+        tokio::task::yield_now().await;
+        assert!(kills.try_recv().is_err());
+        drop(next);
+        assert_eq!(kills.recv().await, Some(FIRST_UID + 1));
+    }
+
+    #[tokio::test]
+    async fn a_command_starts_only_once_a_running_kill_ends() {
+        let hold = Arc::new(tokio::sync::Notify::new());
+        let (commands, mut kills) = recorded(Some(Arc::clone(&hold)));
+        drop(commands.begin(FIRST_UID).await);
+        tokio::task::yield_now().await;
+        let begun = tokio::spawn({
+            let commands = Arc::clone(&commands);
+            async move { commands.begin(FIRST_UID).await }
+        });
+        tokio::task::yield_now().await;
+        assert!(!begun.is_finished(), "it began during the kill");
+        hold.notify_one();
+        assert_eq!(kills.recv().await, Some(FIRST_UID));
+        let _running = begun.await.unwrap();
     }
 
     #[test]

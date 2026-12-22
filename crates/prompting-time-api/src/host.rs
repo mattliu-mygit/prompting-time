@@ -154,18 +154,18 @@ pub struct Host {
 impl Host {
     pub async fn start(options: HostOptions) -> Host {
         withhold_from_providers(options.withheld_variables);
-        // Plugins read eevee's config, which says where their jobs run.
-        let eevee_config = ExecutionPaths::from_environment()
+        // Plugins read eevee's config, which says where their jobs run, and the providers it names.
+        let eevee_paths = ExecutionPaths::from_environment()
             .ok()
             .filter(|_| options.plugin_users)
-            .map(|paths| paths.config);
+            .map(|paths| [paths.config, paths.providers_dir]);
         // Plugins stay unavailable when their folder cannot be set up; conversations work.
         let plugins = options.plugin_state_dir.clone().and_then(|state_home| {
             PluginHost::new(PluginHostConfig {
                 withheld_variables: options.withheld_variables,
                 plugin_users: options.plugin_users,
                 forge_key_file: options.forge_key_file.clone(),
-                readable_files: eevee_config.into_iter().collect(),
+                readable: eevee_paths.into_iter().flatten().collect(),
                 ..PluginHostConfig::new(options.data_dir.join(PLUGINS_DIR), state_home)
             })
             .ok()
@@ -1412,7 +1412,7 @@ mod tests {
             withheld_variables: &[],
             plugin_users: false,
             forge_key_file: None,
-            readable_files: Vec::new(),
+            readable: Vec::new(),
         };
         // Installing starts the plugin; stopping this host leaves it installed and not running.
         let installer = PluginHost::new(config()).unwrap();

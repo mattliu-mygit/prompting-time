@@ -325,7 +325,8 @@ pub struct Execution {
     /// The file the cloud instance keeps the CoreWeave provider's key in (`forge_key`); None on
     /// the Mac, where the provider's `set-key` keeps it.
     forge_key_file: Option<PathBuf>,
-    /// Whether plugins run as users of their own, who read the config, as on the cloud instance.
+    /// Whether plugins run as users of their own, who read the config and the installed providers,
+    /// as on the cloud instance.
     plugin_users: bool,
 }
 
@@ -348,8 +349,9 @@ impl Execution {
         self
     }
 
-    /// Lets plugin users read the config again after each save, as the cloud instance does, where
-    /// each plugin runs as a user of its own (`PluginHostConfig::readable_files`).
+    /// Lets plugin users read the config again after each save, and each provider installed, as
+    /// the cloud instance does, where each plugin runs as a user of its own
+    /// (`PluginHostConfig::readable`).
     pub fn with_plugin_users(mut self, plugin_users: bool) -> Self {
         self.plugin_users = plugin_users;
         self
@@ -681,6 +683,16 @@ impl Execution {
                     .unwrap_or(Path::new(&provider.command[0]))
                     .display()
             )));
+        }
+        // The server runs it as root, and plugin users' jobs run it too, so it's the server's,
+        // which they read but can't change.
+        if self.plugin_users {
+            user::share(&unpacked.folder)
+                .and_then(|()| user::let_read(&self.paths.providers_dir))
+                .map_err(|source| ExecutionError::Io {
+                    context: format!("could not let plugins read {}", provider.name),
+                    source,
+                })?;
         }
         let target = self.paths.providers_dir.join(&provider.name);
         // The config is read, and the command checked, before the swap, so a config that can't
@@ -1081,6 +1093,61 @@ fn moved(provider: &InstalledProvider, target: &Path) -> Result<Vec<String>, Exe
     let mut command = provider.command.clone();
     command[0] = target.join(program).to_string_lossy().into_owned();
     Ok(command)
+}
+
+/// The file in a provider's folder that says `copy_builtin_providers` copied it there.
+const BUILTIN_MARK: &str = ".prompting-time-builtin";
+
+/// Copies each provider in `builtins`, the ones an image ships, such as the cloud instance's
+/// `/opt/eevee/providers`, into `providers_dir`, the one folder eevee reads providers from, which
+/// on the cloud instance is under the data folder that a replacement restores, so the providers
+/// installed from Settings stay. A provider installed there under a built-in's name stays too,
+/// but an earlier copy of a built-in is replaced, so a new image's built-in takes its place.
+pub fn copy_builtin_providers(builtins: &Path, providers_dir: &Path) -> Result<(), ExecutionError> {
+    let staging = providers_dir.join(STAGING_DIR);
+    clear_folder(&staging)?;
+    for provider in installed::list(builtins) {
+        let target = providers_dir.join(&provider.name);
+        if target.symlink_metadata().is_ok() && !target.join(BUILTIN_MARK).exists() {
+            continue;
+        }
+        let copy = staging.join(&provider.name);
+        let io_error = |source| ExecutionError::Io {
+            context: format!(
+                "could not copy {} into {}",
+                provider.name,
+                providers_dir.display()
+            ),
+            source,
+        };
+        std::fs::create_dir_all(&staging)
+            .and_then(|()| copy_folder(&provider.folder, &copy))
+            .and_then(|()| std::fs::write(copy.join(BUILTIN_MARK), ""))
+            .map_err(io_error)?;
+        swap_into_place(&copy, &target)?;
+        // It holds the copy replaced, if any.
+        clear_folder(&staging)?;
+    }
+    Ok(())
+}
+
+/// Copies the folder `from` to `to`, which doesn't exist, with its files' and folders' modes, and
+/// its links as links.
+fn copy_folder(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::create_dir(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let (from, to) = (entry.path(), to.join(entry.file_name()));
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_folder(&from, &to)?;
+        } else if kind.is_symlink() {
+            std::os::unix::fs::symlink(std::fs::read_link(&from)?, &to)?;
+        } else {
+            std::fs::copy(&from, &to)?;
+        }
+    }
+    std::fs::set_permissions(to, std::fs::metadata(from)?.permissions())
 }
 
 /// Deletes everything in `folder`, which may not exist.

@@ -89,9 +89,12 @@ COPY --from=server /usr/local/bin/prompting-time-server /usr/local/bin/prompting
 # passes, is what a day-28 successor runs.
 ARG PT_IMAGE=
 # Everything the instance keeps is under /data, the folder CoreWeave's snapshots capture: its
-# database, config and transcripts, plugins' state, and eevee's execution settings. The server
-# runs as root, which each plugin's user needs (prompting-time-core's plugins/user.rs).
-ENV EEVEE_PROVIDERS_HOME=/opt/eevee/providers \
+# database, config and transcripts, plugins' state, and eevee's execution settings and providers.
+# eevee reads providers from one folder, so each start copies the image's own, in
+# PT_BUILTIN_PROVIDERS, beside those installed from Settings, unless one there has the name. The
+# server runs as root, which each plugin's user needs (prompting-time-core's plugins/user.rs).
+ENV EEVEE_PROVIDERS_HOME=/data/eevee/providers \
+    PT_BUILTIN_PROVIDERS=/opt/eevee/providers \
     EEVEE_CONFIG=/data/eevee/config.toml \
     XDG_STATE_HOME=/data/state \
     PT_CLOUD=/opt/pt-cloud/pt-cloud.mjs \

@@ -85,10 +85,12 @@ pub struct PluginHostConfig {
     /// plugin whose manifest sets `needs_forge_key` gets that key as `WANDB_API_KEY`, and no other
     /// plugin gets the variable at all. None on the Mac, where plugins get nothing new.
     pub forge_key_file: Option<PathBuf>,
-    /// Files under the plugins folder's parent that plugin users may read, such as eevee's config,
-    /// which says where each plugin's jobs run: with users, each becomes 0644, the folders on the
-    /// way to it traverse-only, and their other entries the server's alone. Empty on the Mac.
-    pub readable_files: Vec<PathBuf>,
+    /// Files and folders under the plugins folder's parent that plugin users may read, such as
+    /// eevee's config, which says where each plugin's jobs run, and its providers folder, whose
+    /// providers those jobs run: with users, each becomes 0644, or 0755 for a folder, the folders
+    /// on the way to it traverse-only, and their other entries the server's alone. Empty on the
+    /// Mac.
+    pub readable: Vec<PathBuf>,
 }
 
 impl PluginHostConfig {
@@ -101,7 +103,7 @@ impl PluginHostConfig {
             withheld_variables: &[],
             plugin_users: false,
             forge_key_file: None,
-            readable_files: Vec::new(),
+            readable: Vec::new(),
         }
     }
 
@@ -296,6 +298,8 @@ struct Inner {
     unlimited_runs: Mutex<Vec<(String, String)>>,
     /// The plugin users shown kept apart, with their folders ready, since PT opened.
     ready_users: Mutex<BTreeSet<u32>>,
+    /// The commands PT runs as plugin users, whose last one's end kills what they left.
+    commands: Arc<user::Commands>,
 }
 
 struct Plugin {
@@ -331,14 +335,14 @@ impl PluginHost {
             rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
             fs::create_dir_all(&config.state_home)?;
             let passages = [config.plugins_dir.as_path(), config.state_home.as_path()];
-            let readable: Vec<&Path> = config.readable_files.iter().map(PathBuf::as_path).collect();
+            let readable: Vec<&Path> = config.readable.iter().map(PathBuf::as_path).collect();
             if let Some(data) = config.plugins_dir.parent() {
                 user::seal(data, &passages, &readable)?;
-                for file in &readable {
+                for path in &readable {
                     let below = |folder: &&Path| folder.starts_with(data) && *folder != data;
-                    for folder in file.ancestors().skip(1).take_while(below) {
+                    for folder in path.ancestors().skip(1).take_while(below) {
                         if folder.is_dir() {
-                            user::seal(folder, &[], &[file])?;
+                            user::seal(folder, &[], &readable)?;
                         }
                     }
                 }
@@ -372,6 +376,7 @@ impl PluginHost {
             generations: AtomicU64::new(1),
             unlimited_runs: Mutex::new(Vec::new()),
             ready_users: Mutex::new(BTreeSet::new()),
+            commands: user::Commands::new(),
         });
         for installed in installed {
             inner.insert(installed);
@@ -967,12 +972,23 @@ impl Inner {
             .await
             .is_none()
         {
-            self.start(name, &installed, user.as_ref());
+            let running = match &user {
+                Some(user) => Some(self.commands.begin(user.uid).await),
+                None => None,
+            };
+            self.start(name, &installed, user.as_ref(), running);
         }
         self.notify(name);
     }
 
-    fn start(self: &Arc<Self>, name: &str, installed: &Installed, user: Option<&PluginUser>) {
+    /// Starts the start command, which `running` counts as its user's until it ends.
+    fn start(
+        self: &Arc<Self>,
+        name: &str,
+        installed: &Installed,
+        user: Option<&PluginUser>,
+        running: Option<user::Running>,
+    ) {
         let start = &installed.manifest.start;
         let mut command = run::plugin_command(
             &installed.folder.join(&start[0]),
@@ -1006,6 +1022,7 @@ impl Inner {
                         process,
                         stopped,
                         log,
+                        running,
                     )),
                 });
                 plugin.last_exit = None;
@@ -1109,6 +1126,11 @@ impl Inner {
         let _run = self.begin_run()?;
         let user = self.user(installed).await?;
         let owner = user.as_ref().map(|user| user.uid);
+        // Declared before the run, so it ends after the run's process group is killed.
+        let _running = match owner {
+            Some(uid) => Some(self.commands.begin(uid).await),
+            None => None,
+        };
         let folder = &installed.folder;
         let mut args = action.command[1..].to_vec();
         args.extend(extra);
@@ -1191,6 +1213,7 @@ impl Inner {
 }
 
 /// Owns the start command PT started until it exits or PT stops it, then records how it ended.
+/// `_running` counts it as its user's command until then.
 async fn supervise(
     host: Weak<Inner>,
     name: String,
@@ -1198,6 +1221,7 @@ async fn supervise(
     mut process: OwnedProcess,
     mut stop: oneshot::Receiver<()>,
     log: PathBuf,
+    _running: Option<user::Running>,
 ) {
     let (status, stopped) = tokio::select! {
         status = process.wait() => (status, false),

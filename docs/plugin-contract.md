@@ -48,7 +48,9 @@ request, and the progress file) must be regular files of its own: Prompting Time
 user's file, a link where it reads the manifest, settings schema, run lock, or progress, and, on
 the Mac too, a pipe or device. Stopping the plugin, replacing it, or quitting kills every process of its user after the
 start command's 5 seconds, its running actions and whatever it started in a process group or
-session of its own included. When the instance can't keep a plugin's user apart, such as when it
+session of its own included. So does the end of the last command Prompting Time runs as that user:
+a start command that exits on its own, unless an action runs, or the last running action, once
+the start command doesn't run. When the instance can't keep a plugin's user apart, such as when it
 doesn't run as root, it runs none of that plugin's commands and says why.
 
 ## State folder
@@ -88,7 +90,8 @@ after a burst of more than 100 files, it says instead that anything may have cha
   6 hours, a guard against a hang rather than a bound on real work. Prompting Time kills the
   action's process group with SIGKILL once its time is up, and the caller gets "<action> took
   longer than N s and was stopped". A child the action starts in a process group or session of its
-  own keeps running, in the cloud instance until the plugin stops. Declare `timeout_seconds` for an action whose bound you know, such as 120 for a
+  own keeps running, in the cloud instance until the plugin stops or neither its start command nor
+  any of its actions runs. Declare `timeout_seconds` for an action whose bound you know, such as 120 for a
   read of the state folder, so a hang releases the plugin sooner: an install waits for the actions
   that run.
 - A refusal is a nonzero exit with the reason on stderr, which the user sees.

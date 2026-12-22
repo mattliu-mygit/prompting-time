@@ -1,7 +1,9 @@
 //! On Linux, as root, as the cloud instance runs: each plugin's commands run as a user of its own,
 //! which can't reach the server's process, files, the Forge key file, or upgrade socket, or another
-//! plugin's state, but reads eevee's config, and gets the Forge key only when its manifest asks;
-//! and a server that can't keep that user apart starts no plugin and says why. Needs root and
+//! plugin's state, but reads eevee's config and the providers installed for it without changing
+//! them, and gets the Forge key only when its manifest asks; no process of a plugin outlives the
+//! last command the server runs as its user; and a server that can't keep that user apart starts
+//! no plugin and says why. Needs root and
 //! Linux, so it's ignored elsewhere; CI's `linux` job runs it with sudo. Every name and value is
 //! invented.
 
@@ -14,9 +16,10 @@ use std::process::Command;
 use std::time::Duration;
 
 use prompting_time_api::{
-    ExecutionSettingChange, Host, HostOptions, InstallPluginRequest, PluginActionRequest,
-    PluginActionResult, PluginNameRequest, PluginProcess, PluginSnapshot, PluginSource, Request,
-    Response, SaveExecutionSettingsRequest,
+    ExecutionSettingChange, Host, HostOptions, InstallExecutionProviderRequest,
+    InstallPluginRequest, PluginActionRequest, PluginActionResult, PluginNameRequest,
+    PluginProcess, PluginSnapshot, PluginSource, ProviderSource, Request, Response,
+    SaveExecutionSettingsRequest,
 };
 use prompting_time_server::SECRET_VARIABLES;
 use prompting_time_server::upkeep::listen_for_upgrades;
@@ -77,6 +80,9 @@ state="$XDG_STATE_HOME/{name}"
   if ls "$(dirname "$XDG_STATE_HOME")/../socket" >/dev/null 2>&1; then echo "listed the socket's folder"; fi
   if head -c 1 "$(dirname "$XDG_STATE_HOME")/eevee/config.toml" >/dev/null 2>&1; then echo "read eevee's config"; fi
   if ls "$(dirname "$XDG_STATE_HOME")/eevee" >/dev/null 2>&1; then echo "listed eevee's folder"; fi
+  provider="$(dirname "$XDG_STATE_HOME")/eevee/providers/stand-in"
+  if ls "$provider/.." >/dev/null 2>&1 && head -c 1 "$provider/provider.json" >/dev/null 2>&1; then echo "read the provider"; fi
+  if touch "$provider/planted" 2>/dev/null || touch "$provider/bin/provider" 2>/dev/null; then echo "changed the provider"; fi
   if touch "$(dirname "$XDG_STATE_HOME")/planted" 2>/dev/null; then echo "planted in the data folder"; fi
   touch "$HOME/written" && echo "wrote its home"
   if [ -n "$PROMPTING_TIME_PROGRESS" ]; then printf 'Probing\n' > "$PROMPTING_TIME_PROGRESS" && echo "wrote its progress"; fi
@@ -91,8 +97,48 @@ fi
     executable(&folder.join("bin/probe"), &body);
 }
 
-/// Packs `folder` as a release archive and installs it, returning the snapshot.
-async fn install(host: &Host, root: &Path, folder: &Path) -> PluginSnapshot {
+/// A plugin `name` whose start command and `hold` action each start a process in a session of its
+/// own, which writes its pid to `<state folder>/<start or hold>-escaped`, then end once
+/// `<state folder>/<start or hold>-ends` appears; its `noop` action ends at once.
+fn write_exiting_plugin(folder: &Path, name: &str) {
+    let action = |action: &str| {
+        serde_json::json!({ "name": action, "title": action, "description": "Holds or not.",
+                            "command": ["bin/run", action], "confirm": false })
+    };
+    fs::create_dir_all(folder.join("page")).unwrap();
+    fs::write(
+        folder.join("prompting-time-plugin.json"),
+        serde_json::json!({
+            "manifest_version": 1,
+            "name": name,
+            "title": name,
+            "version": "0.1.0",
+            "description": "An invented plugin whose start command exits on its own.",
+            "start": ["bin/run", "start"],
+            "prerequisites": [],
+            "page": { "entry": "page/index.html", "protocol": 2 },
+            "settings": "settings.json",
+            "actions": [action("hold"), action("noop")]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(folder.join("settings.json"), "{}").unwrap();
+    fs::write(folder.join("page/index.html"), "<title>Exiting</title>").unwrap();
+    let body = format!(
+        r#"#!/bin/sh
+[ "$1" = noop ] && exit 0
+state="$XDG_STATE_HOME/{name}"
+setsid sh -c 'echo $$ > "$1.tmp" && mv "$1.tmp" "$1"; exec sleep 600' escaped "$state/$1-escaped" </dev/null >/dev/null 2>&1 &
+until [ -e "$state/$1-ends" ]; do sleep 0.05; done
+rm -f "$state/$1-ends"
+"#
+    );
+    executable(&folder.join("bin/run"), &body);
+}
+
+/// Packs `folder` as a release archive, returning it and its SHA-256.
+fn pack(root: &Path, folder: &Path) -> (String, String) {
     let archive = root.join(format!(
         "{}.tar.gz",
         folder.file_name().unwrap().to_string_lossy()
@@ -108,11 +154,47 @@ async fn install(host: &Host, root: &Path, folder: &Path) -> PluginSnapshot {
     assert!(packed.success());
     let sum = Command::new("sha256sum").arg(&archive).output().unwrap();
     let sha256 = String::from_utf8(sum.stdout).unwrap()[..64].to_owned();
+    (archive.display().to_string(), sha256)
+}
+
+/// Installs a stand-in execution provider whose files belong to `owner` in its archive, as tar,
+/// run as root, would keep them.
+async fn install_provider(host: &Host, root: &Path, owner: u32) {
+    let folder = root.join("source/stand-in");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("provider.json"),
+        serde_json::json!({
+            "manifest_version": 1, "name": "stand-in", "title": "Invented Sandboxes",
+            "version": "0.1.0", "contract_versions": [1], "command": ["bin/provider"],
+            "options": { "type": "object" }, "needs_key": false
+        })
+        .to_string(),
+    )
+    .unwrap();
+    executable(&folder.join("bin/provider"), "#!/bin/sh\nexit 1\n");
+    let chown = Command::new("chown")
+        .args(["-R", &format!("{owner}:{owner}")])
+        .arg(&folder)
+        .status()
+        .unwrap();
+    assert!(chown.success());
+    let (path, sha256) = pack(root, &folder);
+    let request = Request::InstallExecutionProvider(InstallExecutionProviderRequest {
+        source: ProviderSource::Archive { path, sha256 },
+    });
+    let installed = host.handler().handle(request, &|_| {}).await;
+    assert!(
+        matches!(installed, Ok(Response::ExecutionProvider(_))),
+        "{installed:?}"
+    );
+}
+
+/// Packs `folder` as a release archive and installs it, returning the snapshot.
+async fn install(host: &Host, root: &Path, folder: &Path) -> PluginSnapshot {
+    let (path, sha256) = pack(root, folder);
     let request = Request::InstallPlugin(InstallPluginRequest {
-        source: PluginSource::Archive {
-            path: archive.display().to_string(),
-            sha256,
-        },
+        source: PluginSource::Archive { path, sha256 },
     });
     match host.handler().handle(request, &|_| {}).await.unwrap() {
         Response::Plugin(snapshot) => snapshot,
@@ -174,6 +256,17 @@ async fn escaped(file: &Path) -> u32 {
     pid
 }
 
+/// Waits until process `pid` no longer runs.
+async fn ended(pid: u32) {
+    for _ in 0..200 {
+        if !alive(pid) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("process {pid} still runs");
+}
+
 /// Whether process `pid` runs, not counting a zombie.
 fn alive(pid: u32) -> bool {
     fs::read_to_string(format!("/proc/{pid}/status"))
@@ -208,11 +301,12 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
     // locks it.
     unsafe {
         std::env::set_var("EEVEE_CONFIG", eevee.join("config.toml"));
-        std::env::set_var("EEVEE_PROVIDERS_HOME", root.join("providers"));
+        std::env::set_var("EEVEE_PROVIDERS_HOME", eevee.join("providers"));
     }
     let server = std::process::id();
     let a_folder = root.join("source/probe-a-0.1.0");
     let b_folder = root.join("source/probe-b-0.1.0");
+    let c_folder = root.join("source/probe-c-0.1.0");
     let socket = root.join("socket/upgrade.sock");
     let targets = [
         data.join("prompting-time.sqlite3"),
@@ -224,6 +318,7 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
     ];
     write_plugin(&a_folder, "probe-a", server, &targets, true);
     write_plugin(&b_folder, "probe-b", server, &[], false);
+    write_exiting_plugin(&c_folder, "probe-c");
     prompting_time_core::forge_key::write(&data.join("secrets/forge-key"), FORGE_KEY).unwrap();
 
     tokio::runtime::Runtime::new().unwrap().block_on(async {
@@ -246,6 +341,8 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
             matches!(saved, Ok(Response::ExecutionSettings(_))),
             "{saved:?}"
         );
+        // A provider whose archive gives its files to the first plugin's uid.
+        install_provider(&host, root, 20001).await;
 
         // Each install gets the next uid; the start command runs as it.
         let a = install(&host, root, &a_folder).await;
@@ -300,6 +397,8 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
             assert!(!text.contains("listed the socket's folder"), "{text}");
             assert!(text.contains("read eevee's config\n"), "{text}");
             assert!(!text.contains("listed eevee's folder"), "{text}");
+            assert!(text.contains("read the provider\n"), "{text}");
+            assert!(!text.contains("changed the provider"), "{text}");
             assert!(!text.contains("planted"), "{text}");
             assert!(
                 text.contains(&format!("refused /proc/{server}/environ\n")),
@@ -324,6 +423,9 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
             (eevee.clone(), (0, 0o711)),
             (eevee.join("config.toml"), (0, 0o644)),
             (eevee.join("other"), (0, 0o600)),
+            (eevee.join("providers"), (0, 0o755)),
+            (eevee.join("providers/stand-in/provider.json"), (0, 0o644)),
+            (eevee.join("providers/stand-in/bin/provider"), (0, 0o755)),
             (data.join("plugins/probe-a.json"), (0, 0o600)),
             (data.join("plugins/probe-a"), (20001, 0o700)),
             (data.join("plugins/probe-a.home"), (20001, 0o700)),
@@ -363,6 +465,55 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
         let record = fs::read_to_string(data.join("plugins/probe-a.json")).unwrap();
         assert!(record.contains("\"uid\": 20001"), "{record}");
         assert_eq!(owner_and_mode(&data.join("plugins/probe-a")).0, 20001);
+
+        // A start command that exits on its own while no action runs takes what it left with it.
+        let c_state = data.join("state/probe-c");
+        install(&host, root, &c_folder).await;
+        let left = escaped(&c_state.join("start-escaped")).await;
+        fs::write(c_state.join("start-ends"), "").unwrap();
+        ended(left).await;
+        assert!(alive(b_escaped), "another plugin's process runs on");
+
+        // While an action runs, what the start command and the action left runs on, until the
+        // last action ends.
+        fs::remove_file(c_state.join("start-escaped")).unwrap();
+        let run = async |action: &str| {
+            let request = Request::PluginRequest(PluginActionRequest {
+                plugin: "probe-c".to_owned(),
+                action: action.to_owned(),
+                args: Vec::new(),
+                confirmed_fingerprint: None,
+            });
+            host.handler().handle(request, &|_| {}).await
+        };
+        let started = host
+            .handler()
+            .handle(
+                Request::StartPlugin(PluginNameRequest {
+                    plugin: "probe-c".to_owned(),
+                }),
+                &|_| {},
+            )
+            .await;
+        assert!(matches!(started, Ok(Response::Plugin(_))), "{started:?}");
+        let left = escaped(&c_state.join("start-escaped")).await;
+        let (held, ()) = tokio::join!(run("hold"), async {
+            let held_left = escaped(&c_state.join("hold-escaped")).await;
+            fs::write(c_state.join("start-ends"), "").unwrap();
+            while list(&host).await.iter().any(|plugin| {
+                plugin.name == "probe-c" && matches!(plugin.process, PluginProcess::Started { .. })
+            }) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            // Another action's end, after the start command's, kills nothing while one runs.
+            assert!(run("noop").await.is_ok());
+            assert!(alive(left) && alive(held_left));
+            fs::write(c_state.join("hold-ends"), "").unwrap();
+            ended(left).await;
+            ended(held_left).await;
+        });
+        assert!(held.is_ok(), "{held:?}");
+
         host.shutdown().await;
         assert!(!alive(b_escaped));
     });
@@ -377,7 +528,7 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
     assert!(chown.success());
     // The records name nobody, who now owns the plugins' files, as their user: PT reads a plugin's
     // manifest only when it's its user's own.
-    for name in ["probe-a", "probe-b"] {
+    for name in ["probe-a", "probe-b", "probe-c"] {
         let record = data.join(format!("plugins/{name}.json"));
         let mut value: serde_json::Value =
             serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
@@ -435,12 +586,12 @@ fn the_child_host_that_isnt_root_starts_no_plugin() {
                 matches!(&plugin.process, PluginProcess::NotRunning { exit: Some(exit) }
                     if exit.output.contains("isn't kept apart") && exit.output.contains("root"))
             });
-            if refused.count() == 2 {
+            if refused.count() == 3 {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert_eq!(plugins.len(), 2, "{plugins:?}");
+        assert_eq!(plugins.len(), 3, "{plugins:?}");
         for plugin in &plugins {
             let PluginProcess::NotRunning { exit: Some(exit) } = &plugin.process else {
                 panic!("{} started: {:?}", plugin.name, plugin.process);
