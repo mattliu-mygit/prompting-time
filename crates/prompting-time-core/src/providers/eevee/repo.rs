@@ -17,9 +17,12 @@
 //!   commits and the uncommitted files since that commit (`refs/prompting-time/wip`, whose
 //!   message names the branch) into the output eevee brings back into the carry folder. So a
 //!   pause, which deletes the sandbox, keeps the task's commits and edits.
-//! - Pushing waits on eevee giving a session's sandbox `GH_TOKEN` by name: the checkout already
-//!   points `origin` at GitHub with the same credential helper; add the secret and `github.com`
-//!   to the sandbox's hosts then.
+//! - The sandbox gets `GH_TOKEN` by name ([`PUSH_SECRET`]), the Forge secret "sign in to github"
+//!   saved, which the provider resolves, so the instance's own value never reaches it; its hosts
+//!   add `github.com`. The checkout's `origin` is the repo on GitHub with the same credential
+//!   helper, which reads the variable of the git that asks, so the agent's `git push origin
+//!   <branch>` signs in with the token in no file or command line. The bundle stays: a pause
+//!   still keeps the commits the agent didn't push.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -44,8 +47,13 @@ pub(super) const TASK_FOLDER: &str = "/workspace/head";
 const CARRY_AT: &str = "/workspace/.prompting-time";
 /// The output the after command writes, which eevee brings back into the carry folder.
 const BUNDLE_OUTPUT: &str = "/workspace/.prompting-time-out/task.bundle";
+/// The Forge secret a task's sandbox gets by name, which the credential helper reads to push.
+pub(super) const PUSH_SECRET: &str = "GH_TOKEN";
+/// The host git reaches over HTTPS to fetch and push.
+pub(super) const PUSH_HOST: &str = "github.com";
 /// git's credential helper that answers with `GH_TOKEN` from the environment of the git that
-/// asks, when set; the instance's clones and eevee's stores' sync fetch with it.
+/// asks, when set; the instance's clones and eevee's stores' sync fetch with it, and a task's
+/// sandbox pushes with it.
 pub const CREDENTIAL_HELPER: &str = "!f() { test \"$1\" = get && test -n \"$GH_TOKEN\" && echo username=x-access-token && echo \"password=$GH_TOKEN\"; }; f";
 
 /// Bundles the task's commits since it started and its uncommitted files, as the agent's user in

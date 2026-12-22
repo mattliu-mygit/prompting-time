@@ -37,7 +37,8 @@ In a CoreWeave sandbox (CW_SANDBOX_ID set), no agent runs as a process of the se
 or Codex task runs in a sandbox of its own, which eevee's installed CoreWeave provider makes with
 PT_FORGE_KEY: from the image PT_IMAGE, or, for a task on a repo, from the repo's dependency store,
 which eevee builds from the repo's environment file in eevee's config folder. It syncs the stores
-every 15 minutes, fetching repos with GH_TOKEN. Tasks on a folder, and Devin, are refused.
+every 15 minutes, fetching repos with GH_TOKEN; a task on a repo pushes with the Forge secret
+GH_TOKEN, which its sandbox gets by name. Tasks on a folder, and Devin, are refused.
 
 upgrade: asks the server in this sandbox to replace itself with a successor running <ref>, and
 prints the successor's sandbox_id and url.

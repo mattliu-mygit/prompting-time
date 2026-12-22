@@ -34,12 +34,15 @@ pub const CODEX_LOGIN: &str = r#"{"tokens": {"access_token": "invented-codex-acc
 /// can't spend the saved login.
 pub const CODEX_LOGIN_WRITTEN: &str =
     r#"{"tokens": {"access_token": "invented-codex-access-8901", "refresh_token": ""}}"#;
+/// Matt's GitHub login as the fake holds the Forge secret `GH_TOKEN`, which a task on a repo's
+/// sandbox gets by name; not the instance's own `GH_TOKEN`.
+pub const GITHUB_LOGIN: &str = "invented-forge-github-token-6789";
 /// A variable of the instance's own that is no secret, which no sandbox gets either.
 pub const INSTANCE_VARIABLE: &str = "INVENTED_INSTANCE_VARIABLE";
 /// What each stand-in notes of its environment.
 const NOTED: &str = "['CLAUDE_CODE_OAUTH_TOKEN', 'CODEX_AUTH_JSON', 'WANDB_API_KEY', 'PT_FORGE_KEY', \
-    'PT_BEARER_TOKEN', 'GH_TOKEN', 'INVENTED_INSTANCE_VARIABLE', 'CLAUDE_CODE_ENTRYPOINT', \
-    'STANDIN_UID']";
+    'PT_BEARER_TOKEN', 'GH_TOKEN', 'SLACK_APP_TOKEN', 'SLACK_BOT_TOKEN', 'SLACK_USER_TOKEN', \
+    'INVENTED_INSTANCE_VARIABLE', 'CLAUDE_CODE_ENTRYPOINT', 'STANDIN_UID']";
 /// The stand-in's turn: it answers INVENTED-ANSWER, in a message of its own each turn, as Claude's
 /// ids are, since eevee's bridge records a turn's message by Claude's id.
 pub const ANSWERS: &str = "assistant([{'type':'text','text':'INVENTED-ANSWER'}], mid='message-' + str(os.getpid()))\nresult()";
@@ -118,6 +121,7 @@ env | grep -E '^(WANDB_API_KEY|GH_TOKEN|PT_[A-Z_]*|SLACK_[A-Z_]*)=' > '{folder}/
 export PATH='{bin}:/usr/local/bin:/usr/bin:/bin' FAKE_PROVIDER_STATE='{folder}/state'
 export FAKE_PROVIDER_SECRET_CLAUDE_CODE_OAUTH_TOKEN='{CLAUDE_LOGIN}'
 export FAKE_PROVIDER_SECRET_CODEX_AUTH_JSON='{CODEX_LOGIN}'
+export FAKE_PROVIDER_SECRET_GH_TOKEN='{GITHUB_LOGIN}'
 exec env -u WANDB_API_KEY -u {INSTANCE_VARIABLE} '{fake}' \"$@\"
 ",
                 folder = folder.display(),

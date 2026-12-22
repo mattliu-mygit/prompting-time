@@ -39,8 +39,9 @@
 //!   `CLAUDE_CODE_ENTRYPOINT`, and the session's archive is kept here while its sandbox is gone.
 //!   eevee keeps the sandbox across turns and deletes it after `Sandboxes::idle` between turns,
 //!   saving the session; the next turn resumes it in a new sandbox. A stop saves and deletes it
-//!   too. A chat on a repo starts from the repo's dependency store, in its checkout, and carries
-//!   its commits and edits across a pause with the session (`repo.rs`). Devin's chats don't run there: eevee runs Devin's sessions on a provider only at
+//!   too. A chat on a repo starts from the repo's dependency store, in its checkout, carries
+//!   its commits and edits across a pause with the session, and pushes with the Forge secret
+//!   `GH_TOKEN`, which its sandbox gets by name (`repo.rs`). Devin's chats don't run there: eevee runs Devin's sessions on a provider only at
 //!   `auto` and `full`, not at `ask`.
 //!
 //! Devin (`acp.rs` reads its events):
@@ -153,7 +154,8 @@ pub struct Sandboxes {
     pub provider: Option<Vec<String>>,
     /// The instance's own Forge key, which the provider gets as `WANDB_API_KEY`: the variables
     /// withheld from providers (`withhold_from_providers`) stay out of the provider, and the
-    /// sandboxes get only the login secret it names. None when the instance has none.
+    /// sandboxes get only the Forge secrets eevee names: the CLI's login, and `GH_TOKEN` on a
+    /// repo. None when the instance has none.
     pub forge_key: Option<String>,
     /// The image each sandbox is made from, holding `claude` and `codex`; None when it isn't
     /// known.
@@ -1008,18 +1010,20 @@ impl EeveeAdapter {
                 Some(placed)
             }
         };
-        let (mounts, outputs, from_snapshot, start_in) = match &placed {
+        let (mounts, outputs, from_snapshot, start_in, secrets) = match &placed {
             Some(placed) => (
                 placed.mounts.clone(),
                 placed.outputs.clone(),
                 Some(placed.snapshot.clone()),
                 Some(PathBuf::from(repo::TASK_FOLDER)),
+                vec![repo::PUSH_SECRET.to_owned()],
             ),
-            None => (Vec::new(), Vec::new(), None, None),
+            None => (Vec::new(), Vec::new(), None, None, Vec::new()),
         };
         if let Some(placed) = placed {
             spec.before = placed.before;
             spec.after = placed.after;
+            spec.additions.hosts.push(repo::PUSH_HOST.to_owned());
         }
         spec.placement = Placement::Provider(ProviderPlacement {
             provider,
@@ -1041,7 +1045,7 @@ impl EeveeAdapter {
             }),
             outputs,
             idle: sandboxes.idle,
-            secrets: Vec::new(),
+            secrets,
         });
         spec.login = Login::Secret;
         // Nothing of the user's is there, and eevee refuses `settings: user` on a provider.

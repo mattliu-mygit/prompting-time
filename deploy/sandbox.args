@@ -11,6 +11,7 @@
 --secret SLACK_BOT_TOKEN
 --secret SLACK_USER_TOKEN
 # Matt's GitHub login, which "sign in to github" saves: the instance clones and fetches repos with it.
+# A repo task's sandbox gets the same login as the Forge secret GH_TOKEN, by name, to push.
 --secret GH_TOKEN
 --egress api.cwsandbox.com
 --egress api.wandb.ai

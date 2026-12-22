@@ -17,7 +17,8 @@ pub use web::serve;
 /// fetches repos with, and what eevee's stores' sync gets alone of them. This keeps them out of what a plugin or an agent logs or hands its own
 /// children. On Linux each plugin runs as a user of its own, which can't read them from /proc
 /// either. In a CoreWeave sandbox no agent CLI runs as the server's user: each runs in a sandbox of
-/// its own, which holds none of them (`main.rs`'s `sandboxes`); `PT_FORGE_KEY` reaches only the
+/// its own, which holds none of them (`main.rs`'s `sandboxes`) but, on a repo, the Forge secret
+/// `GH_TOKEN` "sign in to github" saved, which the provider resolves by name, to push; `PT_FORGE_KEY` reaches only the
 /// provider making those sandboxes, as `WANDB_API_KEY`. A server run elsewhere runs its agent CLIs
 /// as its own user, who can still read them, so there it isn't a boundary against a
 /// prompt-injected agent.

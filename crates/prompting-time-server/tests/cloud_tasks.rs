@@ -22,12 +22,19 @@ use tokio::time::timeout;
 use support::sandboxes::*;
 use support::{WAIT, executable};
 
-/// What the instance's own secrets hold in this test process, as `deploy/sandbox.args` gives them.
-const BEARER: &str = "invented-bearer-token-0123456789-abcdef";
+/// What the instance's own secrets hold in this test process, as `deploy/sandbox.args` gives them:
+/// no sandbox may get a value of theirs. `GH_TOKEN` is Matt's GitHub login as the instance holds
+/// it; a sandbox gets Forge's by name instead ([`GITHUB_LOGIN`]).
+const INSTANCE_SECRETS: [(&str, &str); 6] = [
+    ("PT_FORGE_KEY", INSTANCE_KEY),
+    ("PT_BEARER_TOKEN", "invented-bearer-token-0123456789-abcdef"),
+    ("GH_TOKEN", "invented-github-token-0123456789"),
+    ("SLACK_APP_TOKEN", "xapp-invented-instance-0123"),
+    ("SLACK_BOT_TOKEN", "xoxb-invented-instance-4567"),
+    ("SLACK_USER_TOKEN", "xoxp-invented-instance-8901"),
+];
 /// What the instance's variable that is no secret holds.
 const INSTANCE_VALUE: &str = "invented-instance-value";
-/// Matt's GitHub login, which the instance alone holds.
-const GITHUB_TOKEN: &str = "invented-github-token-0123456789";
 /// A repo with an environment file, and one without.
 const REPO: &str = "example-org/widgets";
 const BARE_REPO: &str = "example-org/gadgets";
@@ -45,6 +52,24 @@ if 'COMMIT-SOMETHING' in json.dumps(prompt):
 append('checkouts', {'cwd': os.getcwd(), 'head': git('rev-parse', 'HEAD'), 'branch': git('branch', '--show-current'), 'log': git('log', '--format=%s', '-2').splitlines(), 'files': sorted(os.listdir('.'))})
 assistant([{'type':'text','text':'INVENTED-ANSWER'}], mid='message-' + str(os.getpid()))
 result()"#;
+/// A turn in a repo's checkout that commits a file and pushes its branch to origin; it notes how
+/// the push went, whether git's credential helper answers with `GH_TOKEN`, and the files under
+/// the checkout's `.git` and the home that hold the token, then answers with the token.
+const PUSH_TURN: &str = r#"
+import subprocess
+def git(*args):
+    return subprocess.run(['git', '-c', 'user.name=Invented', '-c', 'user.email=invented@example.com', *args], capture_output=True, text=True).stdout.strip()
+pathlib.Path('invented-pushed.txt').write_text('pushed')
+git('add', 'invented-pushed.txt')
+git('commit', '-qm', 'invented pushed commit')
+token = os.environ['GH_TOKEN']
+pushed = subprocess.run(['git', 'push', '-q', 'origin', git('branch', '--show-current')], capture_output=True, text=True)
+asked = subprocess.run(['git', 'credential', 'fill'], input='protocol=https\nhost=github.com\n\n', capture_output=True, text=True, env=dict(os.environ, GIT_TERMINAL_PROMPT='0'))
+home = os.environ['FAKE_PROVIDER_ROOT'] + os.environ['HOME']
+stored = subprocess.run(['grep', '-rlF', '--', token, '.git', home], capture_output=True, text=True).stdout.split()
+append('pushes', {'status': pushed.returncode, 'said': pushed.stderr, 'head': git('rev-parse', 'HEAD'), 'helper': 'password=' + token in asked.stdout.splitlines(), 'stored': stored})
+assistant([{'type':'text','text':'pushed with ' + token}], mid='message-' + str(os.getpid()))
+result()"#;
 
 /// Sets the instance's secrets, and a variable of its own, in this process's environment once,
 /// before any host starts.
@@ -53,11 +78,27 @@ fn instance_secrets() {
     // SAFETY: every test calls this before it starts a thread or a process that reads the
     // environment, and `Once` makes the others wait for it.
     SET.call_once(|| unsafe {
-        std::env::set_var("PT_FORGE_KEY", INSTANCE_KEY);
-        std::env::set_var("PT_BEARER_TOKEN", BEARER);
-        std::env::set_var("GH_TOKEN", GITHUB_TOKEN);
+        for (name, value) in INSTANCE_SECRETS {
+            std::env::set_var(name, value);
+        }
         std::env::set_var(INSTANCE_VARIABLE, INSTANCE_VALUE);
     });
+}
+
+/// Asserts that no value of the instance's secrets reached a sandbox: neither a sandbox's
+/// definition nor the environment the last CLI there had holds one.
+fn assert_no_instance_secret(sandboxes: &FakeSandboxes) {
+    let live = sandboxes
+        .live()
+        .into_iter()
+        .map(|definition| definition.to_string());
+    let seen: Vec<String> = live.chain([sandboxes.read("env")]).collect();
+    for (name, value) in INSTANCE_SECRETS {
+        assert!(
+            seen.iter().all(|text| !text.contains(value)),
+            "{name}: {seen:?}"
+        );
+    }
 }
 
 /// A new command's ID.
@@ -465,28 +506,29 @@ async fn only_the_provider_gets_the_instances_forge_key_and_no_sandbox_its_envir
         let ended = turn_on(&host, &task.id, provider, "Invented question?").await;
         assert_eq!(ended, RollupStatus::Completed, "{provider:?}");
         // The CLI there had none of the instance's environment, secret or not, nor Codex its
-        // login's variable; Claude has only the entrypoint name it has on the Mac.
+        // login's variable, nor GitHub's with no repo; Claude has only the entrypoint name it
+        // has on the Mac.
         let env: Value = serde_json::from_str(&sandboxes.read("env")).unwrap();
         for name in [
             "WANDB_API_KEY",
             "PT_FORGE_KEY",
             "PT_BEARER_TOKEN",
+            "GH_TOKEN",
             INSTANCE_VARIABLE,
             "CODEX_AUTH_JSON",
         ] {
             assert_eq!(env[name], Value::Null, "{provider:?}: {name}");
         }
         assert_eq!(env["CLAUDE_CODE_ENTRYPOINT"], entrypoint, "{provider:?}");
+        assert_no_instance_secret(&sandboxes);
     }
     let provider = std::fs::read_to_string(folder.path().join("provider-env")).unwrap();
     assert_eq!(provider.trim(), format!("WANDB_API_KEY={INSTANCE_KEY}"));
-    // The sandboxes' definitions name no key nor anything of the instance's.
+    // The sandboxes' definitions name nothing of the instance's.
     let live = sandboxes.live();
     assert_eq!(live.len(), 2);
     for definition in live.iter().map(Value::to_string) {
-        for value in [INSTANCE_KEY, BEARER, INSTANCE_VALUE] {
-            assert!(!definition.contains(value), "{definition}");
-        }
+        assert!(!definition.contains(INSTANCE_VALUE), "{definition}");
     }
     host.shutdown().await;
 }
@@ -716,21 +758,22 @@ async fn a_task_on_a_repo_starts_from_its_store_with_its_branch_checked_out() {
     }
     let live = sandboxes.live();
     assert_eq!(live.len(), 1, "{live:?}");
-    // Nothing of the instance's own, GitHub's token included, reaches the sandbox.
-    assert_eq!(live[0]["secrets"], json!(["CLAUDE_CODE_OAUTH_TOKEN"]));
+    // The sandbox gets GitHub's Forge secret by name, and may reach GitHub, to push; nothing of
+    // the instance's own reaches it, its GitHub token included.
+    assert_eq!(
+        live[0]["secrets"],
+        json!(["CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN"])
+    );
+    assert_eq!(
+        live[0]["network"]["hosts"],
+        json!(["api.anthropic.com", "github.com"])
+    );
     let env: Value = serde_json::from_str(&sandboxes.read("env")).unwrap();
-    for name in [
-        "GH_TOKEN",
-        "PT_FORGE_KEY",
-        "PT_BEARER_TOKEN",
-        "WANDB_API_KEY",
-    ] {
+    assert_eq!(env["GH_TOKEN"], GITHUB_LOGIN);
+    for name in ["PT_FORGE_KEY", "PT_BEARER_TOKEN", "WANDB_API_KEY"] {
         assert_eq!(env[name], Value::Null, "{name}");
     }
-    let definition = live[0].to_string();
-    for value in [GITHUB_TOKEN, INSTANCE_KEY, BEARER] {
-        assert!(!definition.contains(value), "{definition}");
-    }
+    assert_no_instance_secret(&sandboxes);
     let provider = std::fs::read_to_string(folder.path().join("provider-env")).unwrap();
     assert_eq!(provider.trim(), format!("WANDB_API_KEY={INSTANCE_KEY}"));
     host.shutdown().await;
@@ -794,6 +837,45 @@ async fn a_repo_tasks_commits_and_edits_survive_a_pause_and_resume_in_a_new_sand
     for file in ["invented-new.txt", "invented-edit.txt", "deps"] {
         assert!(files.contains(&json!(file)), "{file}: {resumed}");
     }
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_repo_tasks_agent_pushes_its_branch_with_githubs_forge_secret_kept_in_no_file() {
+    let (_folder, sandboxes, host) = cloud(PUSH_TURN, None).await;
+    widgets(&sandboxes, true);
+    let task = create(&host, on(REPO, Some("feature"))).await.unwrap();
+    assert_eq!(
+        turn(&host, &task.id, "Invented change, pushed?").await,
+        RollupStatus::Completed
+    );
+    let pushes = lines(&sandboxes, "pushes");
+    let push: Value = serde_json::from_str(&pushes[0]).unwrap();
+    assert_eq!(push["status"], 0, "{push}");
+    // origin's branch is the task's commit.
+    let origin = sandboxes.folder.join("origin").join(REPO);
+    assert_eq!(
+        git(&origin, &["rev-parse", "feature"]),
+        push["head"].as_str().unwrap()
+    );
+    assert_eq!(
+        git(&origin, &["log", "--format=%s", "-1", "feature"]),
+        "invented pushed commit"
+    );
+    // The checkout's credential helper answers with the variable, and no file holds the token.
+    assert_eq!(push["helper"], true, "{push}");
+    assert_eq!(push["stored"], json!([]), "{push}");
+    // What the agent said with the token comes back with it replaced.
+    let said = timeline(&host, &task.id).await;
+    assert!(
+        said.contains(&"pushed with [redacted]".to_owned()),
+        "{said:?}"
+    );
+    assert!(
+        said.iter().all(|text| !text.contains(GITHUB_LOGIN)),
+        "{said:?}"
+    );
+    assert_no_instance_secret(&sandboxes);
     host.shutdown().await;
 }
 
