@@ -1714,18 +1714,17 @@ describe("the cloud switch", () => {
     expect(listArchivedConversations.mock.calls.map(([request]) => request.instance)).toEqual(["cloud"]);
   });
 
-  it("in the cloud, installs a plugin from a release URL there, and offers no archive or folder on this Mac", async () => {
+  it("in the cloud, installs a plugin from a release URL there, and offers no folder on this Mac", async () => {
     window.localStorage.setItem("prompting-time.run-in-cloud", "true");
     const installed = fixturePlugin({ title: "Cloud Whooper", source: { kind: "release", url: "https://releases.example.test/whooper-0.1.0.tar.gz", sha256: "d".repeat(64) } });
     const api = cloudApi({ installPlugin: vi.fn().mockResolvedValue(installed) });
     renderApp(api);
     const plugins = await screen.findByRole("region", { name: "Plugins" });
     click(within(plugins).getByRole("button", { name: "Add plugin…" }));
-    for (const name of ["Install from a release archive…", "Run a plugin folder in place…"]) {
-      const item = await screen.findByRole("menuitem", { name: new RegExp(name) });
-      expect(item).toHaveAttribute("aria-disabled", "true");
-      expect(item).toHaveTextContent("The cloud instance can't read files on this Mac.");
-    }
+    const folder = await screen.findByRole("menuitem", { name: /Run a plugin folder in place…/ });
+    expect(folder).toHaveAttribute("aria-disabled", "true");
+    expect(folder).toHaveTextContent("The cloud instance can't read files on this Mac.");
+    expect(screen.queryByRole("menuitem", { name: /Install from a release archive…/ })).toBeNull();
     click(screen.getByRole("menuitem", { name: /^Install from a release URL…/ }));
 
     const dialog = await screen.findByRole("alertdialog", { name: "Install from a release URL" });
@@ -1746,6 +1745,49 @@ describe("the cloud switch", () => {
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
     expect(api.pickPluginArchive).not.toHaveBeenCalled();
     expect(api.pickPluginFolder).not.toHaveBeenCalled();
+  });
+
+  it("in the cloud, uploads an archive on this Mac with its SHA-256, counting the parts, then opens the plugin", async () => {
+    window.localStorage.setItem("prompting-time.run-in-cloud", "true");
+    const path = "/synthetic/release/whooper-0.1.0.tar.gz";
+    const installed = fixturePlugin({ title: "Cloud Whooper", source: { kind: "archive", path: "/data/plugins/.staging/upload-e/whooper-0.1.0.tar.gz", sha256: "e".repeat(64) } });
+    let finish: (plugin: typeof installed) => void = () => {};
+    let report: (step: string) => void = () => {};
+    const api = cloudApi({
+      pickPluginArchive: vi.fn().mockResolvedValue(path),
+      uploadPlugin: vi.fn((_request: unknown, onProgress?: (step: string) => void) => {
+        report = onProgress!;
+        return new Promise<typeof installed>((resolve) => { finish = resolve; });
+      }),
+    });
+    renderApp(api);
+    const plugins = await screen.findByRole("region", { name: "Plugins" });
+    click(within(plugins).getByRole("button", { name: "Add plugin…" }));
+    click(await screen.findByRole("menuitem", { name: "Upload an archive…" }));
+
+    const dialog = await screen.findByRole("alertdialog", { name: "Upload an archive" });
+    expect(dialog).toHaveTextContent(path);
+    expect(dialog).toHaveTextContent("sends the archive to the cloud instance in checked parts");
+    const upload = within(dialog).getByRole("button", { name: "Upload and install" });
+    expect(upload).toBeDisabled();
+    fireEvent.input(within(dialog).getByRole("textbox", { name: "SHA-256" }), { target: { value: "E".repeat(64) } });
+    flush();
+    click(upload);
+
+    await waitFor(() => expect(api.uploadPlugin).toHaveBeenCalledExactlyOnceWith({ path, sha256: "e".repeat(64) }, expect.any(Function)));
+    expect(within(dialog).getByRole("button", { name: "Uploading…" })).toBeDisabled();
+    report("Sent 1 of 2 parts");
+    flush();
+    expect(dialog).toHaveTextContent("Sent 1 of 2 parts");
+    report("Installing the plugin");
+    flush();
+    expect(dialog).toHaveTextContent("Installing the plugin");
+    expect(dialog).not.toHaveTextContent("Sent 1 of 2 parts");
+    finish(installed);
+
+    expect(await screen.findByRole("heading", { name: "Cloud Whooper", level: 1 })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(api.installPlugin).not.toHaveBeenCalled();
   });
 
   it("shows no switch while no cloud instance is set up", async () => {

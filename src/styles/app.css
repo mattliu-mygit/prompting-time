@@ -1477,6 +1477,10 @@ button.queue-count:hover {
   overflow-wrap: anywhere;
 }
 
+.install-progress {
+  color: var(--s-text-muted);
+}
+
 /* Small windows: All work covers the conversation while it is open. */
 @media (max-width: 46rem) {
   .sidebar-pane {

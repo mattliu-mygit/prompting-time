@@ -40,6 +40,7 @@ import type {
   ThinkingPreference,
   ContextBudget,
   InstallPluginRequest,
+  UploadPluginRequest,
   PluginActionRequest,
   PluginActionResult,
   PluginLog,
@@ -107,6 +108,8 @@ export type AppApi = {
   loadRunAudit(request: Routed<{ conversationId: string; runId: string }>): Promise<RunAuditDetailSnapshot>;
   listPlugins(request: { instance: Instance }): Promise<PluginSnapshot[]>;
   installPlugin(request: Routed<InstallPluginRequest>): Promise<PluginSnapshot>;
+  /** Uploads an archive on this Mac to the cloud instance and installs it there; `onProgress` gets each step, such as "Sent 2 of 5 parts". */
+  uploadPlugin(request: UploadPluginRequest, onProgress?: (step: string) => void): Promise<PluginSnapshot>;
   /** Runs a plugin's action; `onProgress` gets each step the action reports while it runs, such as "Committing fix 2 of 4". */
   pluginRequest(request: Routed<PluginActionRequest>, onProgress?: (step: string) => void): Promise<PluginActionResult>;
   savePluginSettings(request: Routed<SavePluginSettingsRequest>): Promise<PluginActionResult>;
@@ -279,6 +282,8 @@ export type AppStore = {
   submitDraft(conversationId: string, providerOverride: ProviderId | null, runId: string | null): Promise<boolean>;
   /** Installs a plugin and adds it to the list; the error of a refused install is thrown. */
   installPlugin(source: PluginSource): Promise<PluginSnapshot>;
+  /** Uploads an archive on this Mac to the cloud instance, installs it there, and adds it to the list; the error of a refused upload is thrown. */
+  uploadPlugin(request: UploadPluginRequest, onProgress: (step: string) => void): Promise<PluginSnapshot>;
   pickPluginFolder(): Promise<string | null>;
   pickPluginArchive(): Promise<string | null>;
   /** Calls the listener with each change to a plugin's state folder, until the returned function is called. */
@@ -647,6 +652,12 @@ export function createAppStore(api: AppApi): AppStore {
 
   async function installPlugin(source: PluginSource): Promise<PluginSnapshot> {
     const installed = await api.installPlugin({ instance: snapshot.instance, source });
+    replacePlugin(installed);
+    return installed;
+  }
+
+  async function uploadPlugin(request: UploadPluginRequest, onProgress: (step: string) => void): Promise<PluginSnapshot> {
+    const installed = await api.uploadPlugin(request, onProgress);
     replacePlugin(installed);
     return installed;
   }
@@ -1245,6 +1256,7 @@ export function createAppStore(api: AppApi): AppStore {
     inspectProject: (path) => api.inspectProject({ path }),
     pickProjectDirectory: () => api.pickProjectDirectory(),
     installPlugin,
+    uploadPlugin,
     pickPluginFolder: () => api.pickPluginFolder(),
     pickPluginArchive: () => api.pickPluginArchive(),
     onPluginFilesChange(listener) {

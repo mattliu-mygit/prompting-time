@@ -366,8 +366,11 @@ checks, starts, and stops them, and the window shows them.
   history, is on its page. Stop asks first and names the items whose dot says they run now.
   **Add plugin…**, always at the end of the Plugins section, and the palette install a plugin:
   from a release URL or a release archive on this Mac, checked by its SHA-256, or by running a
-  plugin folder in place, for development. In the cloud, only a release URL works, which the cloud
-  instance downloads; the choices on this Mac are off, since the cloud can't read its files.
+  plugin folder in place, for development. In the cloud, a release URL is downloaded by the cloud
+  instance, and **Upload an archive…** sends a release archive on this Mac there in parts, each
+  checked by its SHA-256, showing the parts sent; the cloud installs it once it's whole, with the
+  same checks, up to the 256 MiB a release download may be. An upload cut off sends only the parts
+  the cloud lacks when tried again. A plugin folder can't run in place there.
 - **Menu bar.** While there is a chat or a plugin to list, Prompting Time puts a clock in the
   macOS menu bar, a template image that macOS draws in the menu bar's own color, with a dot at its
   top right while a chat waits on you, or a plugin's row is red, its status lists a blocker, or it

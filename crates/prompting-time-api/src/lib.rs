@@ -60,6 +60,7 @@ mod handler;
 mod host;
 mod moving;
 pub mod plugin_pages;
+mod plugin_upload;
 pub mod transfer;
 
 pub use backups::{
@@ -84,6 +85,9 @@ pub use moving::{
     ExportHandoffRequest, HANDOFF_FORMAT_VERSION, HandoffManifest, HandoffPart, HandoffRequest,
     HandoffStatus, MissingParts, MoveConversationRequest, MoveDirection, WriteHandoffPartRequest,
     cancel_move, move_conversation, reconcile_moves,
+};
+pub use plugin_upload::{
+    PluginUploadParts, UploadPluginRequest, WritePluginUploadPartRequest, upload_plugin,
 };
 
 /// The version of what the Mac app and the cloud instance send each other. A server refuses a
@@ -165,16 +169,24 @@ pub enum Request {
     AnswerEnvironmentProposal(AnswerEnvironmentProposalRequest),
     /// The cloud instance: the Mac's environment files, each written where eevee reads it.
     SyncEnvironments(SyncEnvironmentsRequest),
+    /// The cloud instance: records an archive the Mac uploads and lists the parts it lacks.
+    ReceivePluginUpload(transfer::FileManifest),
+    WritePluginUploadPart(Box<WritePluginUploadPartRequest>),
+    /// The cloud instance: joins an uploaded archive and installs it as an archive install.
+    InstallPluginUpload(transfer::FileManifest),
 }
 
 impl Request {
     /// Whether the request changes the data folder, which `Host::hold_writes` holds: a
-    /// conversation, a plugin's install or start, execution settings, or the backup export.
+    /// conversation, a plugin's install, upload or start, execution settings, or the backup export.
     fn changes_data(&self) -> bool {
         self.changes_conversations()
             || matches!(
                 self,
                 Request::InstallPlugin(_)
+                    | Request::ReceivePluginUpload(_)
+                    | Request::WritePluginUploadPart(_)
+                    | Request::InstallPluginUpload(_)
                     | Request::StartPlugin(_)
                     | Request::SaveExecutionSettings(_)
                     | Request::SetExecutionProviderKey(_)
@@ -289,6 +301,7 @@ responses! {
     MissingParts(MissingParts),
     HandoffStatus(HandoffStatus),
     EnvironmentSync(EnvironmentSyncReport),
+    PluginUploadParts(PluginUploadParts),
 }
 
 #[cfg(test)]

@@ -47,6 +47,7 @@ import type {
   RunAuditPage,
   RunAuditDetailSnapshot,
   InstallPluginRequest,
+  UploadPluginRequest,
   MenuBarCommand,
   OpenPluginFileRequest,
   PluginActionRequest,
@@ -291,6 +292,11 @@ export function listPlugins({ instance }: { instance: Instance }): Promise<Plugi
 
 export function installPlugin(request: Routed<InstallPluginRequest>): Promise<PluginSnapshot> {
   return routedCall("install_plugin", request);
+}
+
+/** Uploads a release archive on this Mac to the cloud instance and installs it there; `onProgress` gets each step, such as "Sent 2 of 5 parts". */
+export function uploadPlugin(request: UploadPluginRequest, onProgress?: (step: string) => void): Promise<PluginSnapshot> {
+  return call("upload_plugin", { request, progress: new Channel<string>(onProgress) });
 }
 
 /** Runs a plugin's action; `onProgress` gets each step the action writes to its progress file while it runs. */

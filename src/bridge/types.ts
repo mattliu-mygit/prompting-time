@@ -51,6 +51,13 @@ export const commands = {
 	 *  when it opens. Nothing changes when the download, checksum, archive, or manifest fails.
 	 */
 	installPlugin: (instance: Instance, request: InstallPluginRequest) => typedError<PluginSnapshot, CommandError>(__TAURI_INVOKE("install_plugin", { instance, request })),
+	/**
+	 *  "Upload an archive…": sends the release archive at `path` on this Mac to the cloud instance in
+	 *  parts checked by their SHA-256, and installs it there as an archive install once its SHA-256 is
+	 *  the one given. `progress` gets "Sent 2 of 5 parts" as they go, then the cloud's install steps. An
+	 *  upload the connection cut off sends only the parts the cloud lacks when tried again.
+	 */
+	uploadPlugin: (request: UploadPluginRequest, progress: Channel<string>) => typedError<PluginSnapshot, CommandError>(__TAURI_INVOKE("upload_plugin", { request, progress })),
 	listPlugins: (instance: Instance) => typedError<PluginSnapshot[], CommandError>(__TAURI_INVOKE("list_plugins", { instance })),
 	/**
 	 *  Runs one of a plugin's actions to its end. A failure the plugin reports, such as a refused
@@ -1232,6 +1239,15 @@ export type UpdateMenuBarRequest = {
 	agents: MenuBarAgent[],
 	/**  The items of status format 2 under Needs you. */
 	needsYou: number,
+};
+
+/**
+ *  "Upload an archive…" as the window asks the Mac's shell: the archive on this Mac and the SHA-256
+ *  Matt gave for it.
+ */
+export type UploadPluginRequest = {
+	path: string,
+	sha256: string,
 };
 
 export type UserInputOption = {

@@ -175,6 +175,7 @@ const api: AppApi = {
   loadRunAudit: unsupported,
   listPlugins: async () => [],
   installPlugin: unsupported,
+  uploadPlugin: unsupported,
   pluginRequest: unsupported,
   savePluginSettings: unsupported,
   openUrl: unsupported,

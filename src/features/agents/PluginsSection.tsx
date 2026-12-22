@@ -7,22 +7,28 @@ import { runsOnProvider } from "../settings/executionFields";
 import { agentMenuItems, type AgentAction } from "./agentMenu";
 import { describeAgent } from "./status";
 
-export type InstallKind = "release" | "archive" | "folder";
+export type InstallKind = "release" | "archive" | "upload" | "folder";
 
-/** Why the cloud instance can't install from an archive or folder the Mac's picker chooses. */
+/** Why the cloud instance can't run a folder the Mac's picker chooses. */
 const MAC_FILES_ONLY = "The cloud instance can't read files on this Mac.";
 
 /**
  * The ways to add a plugin to `instance`, for the Plugins section's Add plugin menu and the
- * palette's commands: a release URL anywhere, and an archive or folder on this Mac only for the
- * Mac's instance.
+ * palette's commands: a release URL anywhere; an archive on this Mac, which the cloud instance
+ * gets uploaded; and a folder on this Mac only for the Mac's instance.
  */
 export function installItems(instance: Instance): readonly (MenuItem & { value: InstallKind })[] {
-  const macFiles = instance === "local" ? {} : { disabled: true, description: MAC_FILES_ONLY };
+  if (instance === "local") {
+    return [
+      { value: "release", label: "Install from a release URL…" },
+      { value: "archive", label: "Install from a release archive…" },
+      { value: "folder", label: "Run a plugin folder in place…" },
+    ];
+  }
   return [
     { value: "release", label: "Install from a release URL…" },
-    { value: "archive", label: "Install from a release archive…", ...macFiles },
-    { value: "folder", label: "Run a plugin folder in place…", ...macFiles },
+    { value: "upload", label: "Upload an archive…" },
+    { value: "folder", label: "Run a plugin folder in place…", disabled: true, description: MAC_FILES_ONLY },
   ];
 }
 

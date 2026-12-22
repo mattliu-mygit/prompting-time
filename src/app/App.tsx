@@ -462,17 +462,20 @@ export function App(props: { store: AppStore }) {
       setInstallTarget({ kind, path: null });
       return;
     }
-    if (snapshot().instance !== "local") return;
+    if (!installItems(snapshot().instance).some((item) => item.value === kind && !item.disabled)) return;
     try {
-      const path = kind === "archive" ? await store.pickPluginArchive() : await store.pickPluginFolder();
+      const path = kind === "folder" ? await store.pickPluginFolder() : await store.pickPluginArchive();
       if (path) setInstallTarget({ kind, path });
     } catch (reason) {
       setLifecycleError(reason instanceof Error ? reason.message : "Prompting Time could not open the picker.");
     }
   }
 
-  async function install(source: PluginSource) {
-    const installed = await store.installPlugin(source);
+  /** Installs `source`, or uploads it to the cloud instance first for "Upload an archive…". */
+  async function install(kind: InstallKind, source: PluginSource, onProgress: (step: string) => void) {
+    const installed = kind === "upload" && source.kind === "archive"
+      ? await store.uploadPlugin({ path: source.path, sha256: source.sha256 }, onProgress)
+      : await store.installPlugin(source);
     setInstallTarget(null);
     openPlugin(installed.name);
   }
@@ -1021,7 +1024,7 @@ export function App(props: { store: AppStore }) {
           )}
         </Show>
         <Show when={installTarget()} keyed>
-          {(target) => <InstallPluginDialog kind={target.kind} path={target.path} instance={snapshot().instance} onInstall={install} onCancel={() => setInstallTarget(null)} />}
+          {(target) => <InstallPluginDialog kind={target.kind} path={target.path} instance={snapshot().instance} onInstall={(source, onProgress) => install(target.kind, source, onProgress)} onCancel={() => setInstallTarget(null)} />}
         </Show>
         <Show when={entryConfirmation()} keyed>
           {(confirmation: EntryConfirmation) => (

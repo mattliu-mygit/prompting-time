@@ -178,7 +178,8 @@ impl Handler {
         RefusingChanges(self.replacing.clone())
     }
 
-    /// `progress` gets each line a plugin action reports; other requests never call it.
+    /// `progress` gets each line a plugin action reports, and the steps of an uploaded archive's
+    /// install; other requests never call it.
     pub async fn handle(
         &self,
         request: Request,
@@ -437,6 +438,16 @@ impl Handler {
             ),
             Request::InstallPlugin(request) => {
                 Response::Plugin(self.plugins()?.install(request.source.into()).await?.into())
+            }
+            Request::ReceivePluginUpload(file) => {
+                Response::PluginUploadParts(plugin_upload::receive(self.plugins()?, &file)?)
+            }
+            Request::WritePluginUploadPart(request) => {
+                plugin_upload::write_part(self.plugins()?, &request)?;
+                Response::Unit(())
+            }
+            Request::InstallPluginUpload(file) => {
+                Response::Plugin(plugin_upload::install(self.plugins()?, &file, progress).await?)
             }
             Request::ListPlugins => Response::Plugins(
                 self.plugins()?

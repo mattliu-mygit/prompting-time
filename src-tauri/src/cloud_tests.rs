@@ -1269,6 +1269,146 @@ async fn a_release_url_install_in_the_cloud_downloads_there_and_installs_nothing
     server.stop().await;
 }
 
+#[tokio::test]
+async fn an_archive_uploaded_in_parts_resumes_after_a_disconnect_and_runs_in_the_cloud() {
+    use sha2::{Digest, Sha256};
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let plugin = write_plugin(&root.join("source"), "upload-agent");
+    executable(&plugin.join("bin/run"), "#!/bin/sh\nexec sleep 60\n");
+    // Bytes gzip can't shrink, so the archive takes two parts.
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let filler: Vec<u8> = (0..9 * 1024 * 1024)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect();
+    std::fs::write(plugin.join("filler.bin"), filler).unwrap();
+    let archive = root.join("upload-agent-0.1.0.tar.gz");
+    let packed = std::process::Command::new("tar")
+        .env("COPYFILE_DISABLE", "1")
+        .arg("-czf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(root.join("source"))
+        .arg("upload-agent")
+        .status()
+        .unwrap();
+    assert!(packed.success());
+    let sha256 = format!("{:x}", Sha256::digest(std::fs::read(&archive).unwrap()));
+
+    let cloud_root = root.join("cloud");
+    let server = CloudServer::serve(async move { plugin_host(cloud_root, &[]).await }).await;
+    let url = Arc::new(Mutex::new(server.url()));
+    let host = plugin_host(root.join("mac"), &[]).await;
+    let state = AppState::with_host(host, Some(connection(&url)), Arc::new(NoopNotifier));
+    // Connecting may take a moment.
+    timeout(WAIT, async {
+        while state
+            .route(Instance::Cloud, Request::ListPlugins, &|_| {})
+            .await
+            .is_err()
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    // Sends each part through the cloud connection, dropping the second part sent while `cut`.
+    let written = Mutex::new(Vec::new());
+    let lines = Mutex::new(Vec::new());
+    let upload = async |cut: bool| {
+        prompting_time_api::upload_plugin(
+            &archive,
+            &sha256.to_uppercase(),
+            async |request| {
+                if let Request::WritePluginUploadPart(part) = &request {
+                    let mut written = written.lock().unwrap();
+                    written.push(part.index);
+                    if cut && written.len() == 2 {
+                        return Err(cloud::cloud_unreachable("The invented connection dropped."));
+                    }
+                }
+                state
+                    .route(Instance::Cloud, request, &|line| {
+                        lines.lock().unwrap().push(line)
+                    })
+                    .await
+            },
+            &|line| lines.lock().unwrap().push(line),
+        )
+        .await
+    };
+    let cut = upload(true).await.unwrap_err();
+    assert_eq!(cut.code, "cloud-unreachable");
+    assert!(
+        cut.action
+            .unwrap()
+            .contains("the parts it holds aren't sent again")
+    );
+    assert_eq!(
+        *lines.lock().unwrap(),
+        ["Sent 0 of 2 parts", "Sent 1 of 2 parts"]
+    );
+    assert!(list_plugins_in(&state).await.is_empty());
+
+    // Tried again, only the part that didn't arrive goes, and the plugin installs and starts.
+    lines.lock().unwrap().clear();
+    let installed = upload(false).await.unwrap();
+    assert_eq!(*written.lock().unwrap(), [0, 1, 1]);
+    assert_eq!(
+        *lines.lock().unwrap(),
+        [
+            "Sent 1 of 2 parts",
+            "Sent 2 of 2 parts",
+            "Checking the archive",
+            "Installing the plugin"
+        ]
+    );
+    assert_eq!(installed.name, "upload-agent");
+    assert!(
+        installed
+            .page_url
+            .starts_with("pt-plugin://upload-agent.cloud/"),
+        "{}",
+        installed.page_url
+    );
+    assert!(
+        matches!(
+            installed.process,
+            prompting_time_api::PluginProcess::Started { .. }
+        ),
+        "{:?}",
+        installed.process
+    );
+    assert_eq!(names(&list_plugins_in(&state).await), ["upload-agent"]);
+    let staging = root.join("cloud/plugins/.staging");
+    let uploads: Vec<_> = std::fs::read_dir(&staging)
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("upload-"))
+        .collect();
+    assert!(uploads.is_empty(), "{uploads:?}");
+    assert!(root.join("cloud/plugins/upload-agent/filler.bin").exists());
+    assert!(!root.join("mac/plugins/upload-agent").exists());
+
+    state.shutdown().await;
+    server.stop().await;
+}
+
+async fn list_plugins_in(state: &AppState) -> Vec<PluginSnapshot> {
+    state
+        .route(Instance::Cloud, Request::ListPlugins, &|_| {})
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap()
+}
+
 async fn get(state: &AppState, uri: &str) -> tauri::http::Response<Vec<u8>> {
     let request = tauri::http::Request::builder()
         .uri(uri)

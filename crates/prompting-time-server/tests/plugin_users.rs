@@ -460,11 +460,34 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
         assert!(!alive(a_escaped));
         assert!(alive(b_escaped));
 
-        // A replacement keeps the plugin's uid.
-        install(&host, root, &a_folder).await;
+        // A replacement uploaded from the Mac keeps the plugin's uid; its parts wait where only
+        // the server reads them, and are gone once it's installed.
+        let (path, sha256) = pack(root, &a_folder);
+        let uploads = data.join(format!("plugins/.staging/upload-{sha256}"));
+        let uploaded = prompting_time_api::upload_plugin(
+            Path::new(&path),
+            &sha256,
+            async |request| {
+                if matches!(request, Request::InstallPluginUpload(_)) {
+                    assert_eq!(owner_and_mode(&uploads), (0, 0o700));
+                }
+                host.handler().handle(request, &|_| {}).await
+            },
+            &|_| {},
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(uploaded.process, PluginProcess::Started { .. }),
+            "{uploaded:?}"
+        );
+        assert!(!uploads.exists());
         let record = fs::read_to_string(data.join("plugins/probe-a.json")).unwrap();
         assert!(record.contains("\"uid\": 20001"), "{record}");
-        assert_eq!(owner_and_mode(&data.join("plugins/probe-a")).0, 20001);
+        assert_eq!(
+            owner_and_mode(&data.join("plugins/probe-a")),
+            (20001, 0o700)
+        );
 
         // A start command that exits on its own while no action runs takes what it left with it.
         let c_state = data.join("state/probe-c");

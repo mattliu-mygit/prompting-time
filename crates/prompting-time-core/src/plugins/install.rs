@@ -22,8 +22,9 @@ use crate::providers::child_path;
 
 /// Downloads and unpacked archives wait here until they are installed; PT empties it when it opens.
 pub(crate) const STAGING_DIR: &str = ".staging";
-/// The largest release archive PT downloads. Whooper's is about 4 MB.
-const MAX_DOWNLOAD_BYTES: &str = "268435456";
+/// The largest release archive PT downloads, or takes uploaded from the Mac. Whooper's is about
+/// 4 MB.
+pub const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
 /// The most an unpacked archive may hold; Whooper's checkout, more than its release holds, is about
 /// 16 MB in about 500 files. tar has no limit of its own, so PT checks after unpacking, which bounds
 /// what stays installed but not the space an archive takes while it unpacks; its SHA-256, which the
@@ -391,9 +392,9 @@ async fn download(
             "--max-time",
             "600",
             "--max-filesize",
-            MAX_DOWNLOAD_BYTES,
-            "--output",
         ])
+        .arg(MAX_ARCHIVE_BYTES.to_string())
+        .arg("--output")
         .arg(destination)
         .arg(url);
     let finished = run_to_end(command, staging, quitting, None).await?;

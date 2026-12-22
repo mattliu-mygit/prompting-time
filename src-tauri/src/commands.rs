@@ -396,6 +396,31 @@ pub async fn install_plugin(
         .try_into()
 }
 
+/// "Upload an archive…": sends the release archive at `path` on this Mac to the cloud instance in
+/// parts checked by their SHA-256, and installs it there as an archive install once its SHA-256 is
+/// the one given. `progress` gets "Sent 2 of 5 parts" as they go, then the cloud's install steps. An
+/// upload the connection cut off sends only the parts the cloud lacks when tried again.
+#[tauri::command]
+#[specta::specta]
+pub async fn upload_plugin(
+    state: State<'_, Arc<AppState>>,
+    request: UploadPluginRequest,
+    progress: Channel<String>,
+) -> Result<PluginSnapshot, CommandError> {
+    let report = |line| {
+        // A window that went away no longer needs the step.
+        let _ = progress.send(line);
+    };
+    let state = state.inner();
+    prompting_time_api::upload_plugin(
+        Path::new(&request.path),
+        &request.sha256,
+        |request| state.route(Instance::Cloud, request, &report),
+        &report,
+    )
+    .await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn list_plugins(
@@ -794,6 +819,7 @@ pub fn binding_builder() -> tauri_specta::Builder<tauri::Wry> {
             list_run_audits,
             load_run_audit,
             install_plugin,
+            upload_plugin,
             list_plugins,
             plugin_request,
             open_plugin_file,

@@ -38,6 +38,7 @@ use crate::forge_key;
 use crate::owned_process::OwnedProcess;
 use crate::providers::child_path;
 use install::Installed;
+pub use install::MAX_ARCHIVE_BYTES;
 pub(crate) use install::{STAGING_DIR, fetch_and_unpack};
 use manifest::Action;
 pub use manifest::{
@@ -382,6 +383,12 @@ impl PluginHost {
             inner.insert(installed);
         }
         Ok(Self { inner })
+    }
+
+    /// Where installs keep what they fetch and unpack until it's installed, such as an archive the
+    /// Mac uploads; emptied when the host is made, and the server's alone with plugin users.
+    pub fn staging_dir(&self) -> PathBuf {
+        self.inner.staging()
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<PluginChange> {
@@ -1246,7 +1253,7 @@ async fn supervise(
     }
 }
 
-pub(crate) fn is_sha256_hex(text: &str) -> bool {
+pub fn is_sha256_hex(text: &str) -> bool {
     text.len() == 64
         && text
             .bytes()
