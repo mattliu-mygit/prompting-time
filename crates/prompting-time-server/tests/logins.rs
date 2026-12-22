@@ -810,7 +810,7 @@ async fn a_login_saved_past_system_times_range_counts_as_ended() {
     let core = host.handler().core().unwrap();
     core.store().save_login("claude", i64::MAX).await.unwrap();
     let notices = logins::check(&core, SystemTime::now(), &[]).await.unwrap();
-    assert_eq!(notices, [Notice::Ended { cli: Cli::Claude }]);
+    assert_eq!(notices, [(Notice::Ended { cli: Cli::Claude }, i64::MAX)]);
     host.shutdown().await;
 }
 

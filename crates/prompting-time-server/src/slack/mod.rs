@@ -636,14 +636,14 @@ impl Bot {
                 return;
             }
         };
-        for notice in notices {
+        for (notice, saved_at) in notices {
             let text = render::login_notice(&notice);
             let told = match self
                 .api
                 .post_message(&session.channel, None, &text, None)
                 .await
             {
-                Ok(_) => logins::told(&core, &notice).await,
+                Ok(_) => logins::told(&core, &notice, saved_at).await,
                 Err(error) => Err(format!("Slack: can't tell Matt about a login: {error}")),
             };
             if let Err(error) = told {
