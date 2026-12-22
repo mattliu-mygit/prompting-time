@@ -28,8 +28,8 @@ In a CoreWeave sandbox started as deploy/Dockerfile sets it up (CW_SANDBOX_ID, P
 PT_SANDBOX_ARGS set), it also snapshots <dir> every hour and replaces itself on day 28.
 With SLACK_APP_TOKEN, SLACK_BOT_TOKEN and SLACK_USER_TOKEN set, it runs the Slack bot that
 deploy/slack-manifest.yaml describes; SLACK_API_URL replaces Slack's Web API address. Its
-`sign in to <claude|devin|github>` saves the login as a personal Forge secret with PT_FORGE_KEY,
-through W&B's GraphQL API or PT_FORGE_GRAPHQL_URL.
+`sign in to <claude|codex|devin|github>` saves the login as a personal Forge secret with
+PT_FORGE_KEY, through W&B's GraphQL API or PT_FORGE_GRAPHQL_URL.
 In a CoreWeave sandbox (CW_SANDBOX_ID set), no agent runs as a process of the server: each Claude
 task runs in a sandbox of its own from the image PT_IMAGE, which eevee's installed CoreWeave
 provider makes with PT_FORGE_KEY; tasks on a repo, and Codex and Devin, are refused.

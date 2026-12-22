@@ -71,8 +71,9 @@ async fn graphql(
 }
 
 /// The stand-in login CLIs, each recording its home in `<folder>/<name>-home`. `claude` refuses
-/// to run without a terminal, as Claude's does.
-fn login_stand_ins(folder: &Path) -> [(&'static str, String); 3] {
+/// to run without a terminal, as Claude's does, and `codex` fails once `<folder>/codex-fails`
+/// exists.
+fn login_stand_ins(folder: &Path) -> [(&'static str, String); 4] {
     let folder = folder.display();
     [
         (
@@ -86,6 +87,21 @@ printf '\033[1mBrowser did not open? Use the url below to sign in:\033[22m\n\nht
 read -r code
 [ "$code" = 'INVENTED&CODE#STATE' ] || {{ echo 'Invalid code'; exit 1; }}
 printf '\nYour OAuth token (valid for 1 year):\n\nsk-ant-oat01-INVENTED\n\nStore this token securely.\n'
+"#
+            ),
+        ),
+        (
+            "codex",
+            format!(
+                r#"#!/bin/sh
+echo "$HOME" > '{folder}/codex-home'
+[ "$*" = 'login --device-auth -c cli_auth_credentials_store="file"' ] || exit 2
+[ "$CODEX_HOME" = "$HOME/.codex" ] && [ -d "$CODEX_HOME" ] || exit 3
+echo 'Open this link to sign in: https://auth.codex.example/codex/device'
+echo 'Then enter this one-time code: WXYZ-5678'
+[ -e '{folder}/codex-fails' ] && {{ echo 'Error: the invented code expired' >&2; exit 1; }}
+printf '{{"auth_mode":"chatgpt","tokens":{{"refresh_token":"INVENTED-CODEX-REFRESH"}}}}\n' > "$CODEX_HOME/auth.json"
+echo 'Successfully logged in'
 "#
             ),
         ),
@@ -191,6 +207,7 @@ async fn signs_in(cli: &str, paste: Option<&str>, prompt: &str, secret: &str, va
         .await;
     let title = match cli {
         "claude" => "Claude",
+        "codex" => "Codex",
         "devin" => "Devin",
         _ => "GitHub",
     };
@@ -217,9 +234,16 @@ async fn signs_in(cli: &str, paste: Option<&str>, prompt: &str, secret: &str, va
         json!({ "input": { "secretName": secret, "secretValue": value } })
     );
 
+    // Also as it appears in a JSON string, quotes and line breaks escaped.
+    let escaped = json!(value).to_string();
+    let hidden = [value, escaped.trim_matches('"')];
     let seen = slack.seen.borrow();
     for message in seen.posts.iter().chain(&seen.updates) {
-        assert!(!message.to_string().contains(value), "{message}");
+        let message = message.to_string();
+        assert!(
+            !hidden.iter().any(|value| message.contains(value)),
+            "{message}"
+        );
     }
     drop(seen);
     let store = bot.host.handler().core().unwrap().store().clone();
@@ -229,7 +253,8 @@ async fn signs_in(cli: &str, paste: Option<&str>, prompt: &str, secret: &str, va
     bot.host.shutdown().await;
     for file in files(&bot.path("data")) {
         let file = String::from_utf8_lossy(&file);
-        assert!(!file.contains(value), "the data folder holds the login");
+        let holds = hidden.iter().any(|value| file.contains(value));
+        assert!(!holds, "the data folder holds the login");
     }
     let home = fs::read_to_string(bot.path(&format!("{}-home", stand_in_name(cli)))).unwrap();
     assert!(!Path::new(home.trim()).exists(), "{home} is still there");
@@ -323,6 +348,79 @@ async fn signing_in_to_github_relays_the_device_code_and_saves_gh_auth_token() {
         "gho_INVENTED",
     )
     .await;
+}
+
+#[tokio::test]
+async fn signing_in_to_codex_relays_the_device_code_printed_after_its_link_and_saves_auth_json() {
+    signs_in(
+        "codex",
+        None,
+        "Sign in to Codex at <https://auth.codex.example/codex/device> with the code WXYZ-5678. \
+         I'll save the login once it's done.",
+        "CODEX_AUTH_JSON",
+        "{\"auth_mode\":\"chatgpt\",\"tokens\":{\"refresh_token\":\"INVENTED-CODEX-REFRESH\"}}\n",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_failed_codex_sign_in_says_so_saves_nothing_and_removes_its_home() {
+    let (bot, forge) = bot_with_logins(WAIT).await;
+    fs::write(bot.path("codex-fails"), "").unwrap();
+    let slack = &bot.slack_stand_in;
+    let thread = slack.message(MATT, "sign in to codex", None);
+    slack
+        .until("how it ended", |seen| {
+            let posts = seen.posts.iter();
+            posts
+                .filter(|post| post["thread_ts"] == thread.as_str())
+                .count()
+                >= 2
+        })
+        .await;
+    assert_eq!(
+        texts(&slack.posts_in(&thread)),
+        [
+            "Sign in to Codex at <https://auth.codex.example/codex/device> with the code \
+             WXYZ-5678. I'll save the login once it's done.",
+            "Couldn't sign in to Codex: it failed (exit status: 1)",
+        ]
+    );
+    assert!(forge.calls().is_empty());
+    let store = bot.host.handler().core().unwrap().store().clone();
+    assert!(store.saved_logins().await.unwrap().is_empty());
+    bot.host.shutdown().await;
+    let home = fs::read_to_string(bot.path("codex-home")).unwrap();
+    assert!(!Path::new(home.trim()).exists(), "{home} is still there");
+}
+
+#[tokio::test]
+async fn a_codex_login_waits_for_a_code_printed_after_its_link_and_fails_without_auth_json() {
+    let folder = tempfile::tempdir().unwrap();
+    let clis = folder.path().join("login-clis");
+    // The code comes only once the link is out and the test says go, so it's read on its own.
+    let codex = "#!/bin/sh\necho 'Open https://auth.codex.example/codex/device'\ntouch \"$0.linked\"\n\
+        while [ ! -e \"$0.go\" ]; do sleep 0.01; done\necho 'WXYZ-5678'\n";
+    executable(&clis.join("codex"), codex);
+    let logins = Logins {
+        graphql_url: "http://127.0.0.1:9/graphql".to_owned(),
+        forge_key: FORGE_KEY.to_owned(),
+        cli_dir: Some(clis.clone()),
+        timeout: WAIT,
+    };
+    let mut login = Login::start(Cli::Codex, &logins).unwrap();
+    let go = async {
+        while !clis.join("codex.linked").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        fs::write(clis.join("codex.go"), "").unwrap();
+    };
+    let (prompt, ()) = tokio::join!(login.prompt(), go);
+    assert_eq!(prompt.unwrap().code.as_deref(), Some("WXYZ-5678"));
+    assert_eq!(
+        login.credential().await.unwrap_err(),
+        "it finished without writing its auth.json"
+    );
 }
 
 #[tokio::test]

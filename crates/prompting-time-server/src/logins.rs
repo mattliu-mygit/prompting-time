@@ -36,6 +36,11 @@ const CLAUDE_TOKEN_LIFETIME: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 const TERMINAL_COLUMNS: u16 = 4096;
 /// Where Devin keeps its login, under its home (eevee's `DEVIN_LOGIN`).
 const DEVIN_LOGIN: &str = ".local/share/devin/credentials.toml";
+/// Where Codex keeps its login, under its home: `$CODEX_HOME/auth.json`, as eevee's
+/// `CODEX_LOGIN_SCRIPT` writes it back.
+const CODEX_LOGIN: &str = ".codex/auth.json";
+/// How long a device flow's link waits for the code printed after it.
+const CODE_WAIT: Duration = Duration::from_secs(3);
 /// What a login gets from the instance's environment; everything else, such as the instance's
 /// Forge key and Slack tokens, stays out of the CLI's reach.
 const PASSED_ON: [&str; 3] = ["PATH", "LANG", "USER"];
@@ -44,6 +49,7 @@ const PASSED_ON: [&str; 3] = ["PATH", "LANG", "USER"];
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Cli {
     Claude,
+    Codex,
     Devin,
     GitHub,
 }
@@ -65,6 +71,7 @@ impl Cli {
     fn named(name: &str) -> Option<Cli> {
         match name {
             "claude" => Some(Cli::Claude),
+            "codex" => Some(Cli::Codex),
             "devin" => Some(Cli::Devin),
             "github" => Some(Cli::GitHub),
             _ => None,
@@ -75,6 +82,7 @@ impl Cli {
     pub fn name(self) -> &'static str {
         match self {
             Cli::Claude => "claude",
+            Cli::Codex => "codex",
             Cli::Devin => "devin",
             Cli::GitHub => "github",
         }
@@ -83,25 +91,28 @@ impl Cli {
     pub fn title(self) -> &'static str {
         match self {
             Cli::Claude => "Claude",
+            Cli::Codex => "Codex",
             Cli::Devin => "Devin",
             Cli::GitHub => "GitHub",
         }
     }
 
     /// The personal Forge secret the login is saved as: the names eevee's `Cli::secret` reads for
-    /// Claude (the token `claude setup-token` prints) and Devin (the text of its
-    /// `credentials.toml`), and GitHub's `GH_TOKEN`, which `gh` reads.
+    /// Claude (the token `claude setup-token` prints), Codex (the text of its `auth.json`) and
+    /// Devin (the text of its `credentials.toml`), and GitHub's `GH_TOKEN`, which `gh` reads.
     pub fn secret(self) -> &'static str {
         match self {
             Cli::Claude => "CLAUDE_CODE_OAUTH_TOKEN",
+            Cli::Codex => "CODEX_AUTH_JSON",
             Cli::Devin => "DEVIN_CREDS",
             Cli::GitHub => "GH_TOKEN",
         }
     }
 
-    /// Whether the login waits for something Matt pastes back from its page.
+    /// Whether the login waits for something Matt pastes back from its page; the others are
+    /// device flows, which show a code to enter there instead.
     pub fn reads_reply(self) -> bool {
-        self != Cli::GitHub
+        matches!(self, Cli::Claude | Cli::Devin)
     }
 
     /// The agent whose new turns a failed login refuses. GitHub's has none: no task needs it until
@@ -109,23 +120,35 @@ impl Cli {
     fn provider(self) -> Option<ProviderId> {
         match self {
             Cli::Claude => Some(ProviderId::Claude),
+            Cli::Codex => Some(ProviderId::Codex),
             Cli::Devin => Some(ProviderId::Devin),
             Cli::GitHub => None,
         }
     }
 
     /// How long a login lasts, when that's known: Claude's setup token a year. GitHub's lasts
-    /// until it's revoked or unused for a year, and Devin's until it's revoked.
+    /// until it's revoked or unused for a year, Devin's until it's revoked, and Codex's
+    /// `auth.json` holds a refresh token with no fixed end.
     fn lifetime(self) -> Option<Duration> {
         (self == Cli::Claude).then_some(CLAUDE_TOKEN_LIFETIME)
     }
 
     /// The login's command line. `gh` gets GitHub's device flow without a terminal, where it
     /// prints the code and link rather than asking anything, and keeps its token in the home
-    /// rather than a system keyring that would outlive it. `claude setup-token` needs a terminal.
+    /// rather than a system keyring that would outlive it; Codex's device flow likewise keeps its
+    /// login in `auth.json`. `claude setup-token` needs a terminal.
     fn login(self) -> (&'static str, &'static [&'static str]) {
         match self {
             Cli::Claude => ("claude", &["setup-token"]),
+            Cli::Codex => (
+                "codex",
+                &[
+                    "login",
+                    "--device-auth",
+                    "-c",
+                    "cli_auth_credentials_store=\"file\"",
+                ],
+            ),
             Cli::Devin => ("devin", &["auth", "login", "--force-manual-token-flow"]),
             Cli::GitHub => (
                 "gh",
@@ -150,8 +173,8 @@ pub struct Logins {
     pub graphql_url: String,
     /// The Forge key secrets are saved with, Matt's (`PT_FORGE_KEY`).
     pub forge_key: String,
-    /// The folder holding `claude`, `devin` and `gh`, such as a test's stand-ins; None finds them
-    /// on PATH.
+    /// The folder holding `claude`, `codex`, `devin` and `gh`, such as a test's stand-ins; None
+    /// finds them on PATH.
     pub cli_dir: Option<PathBuf>,
     /// How long a sign-in waits for Matt.
     pub timeout: Duration,
@@ -221,7 +244,7 @@ impl Logins {
 /// What a login asks Matt to open.
 pub struct Prompt {
     pub link: String,
-    /// A device code to enter there, as GitHub's.
+    /// A device code to enter there, as GitHub's and Codex's.
     pub code: Option<String>,
 }
 
@@ -243,7 +266,8 @@ pub struct Login {
 }
 
 impl Login {
-    /// Starts `cli`'s login in a new temporary home, with `XDG_*` folders and `TMPDIR` inside it.
+    /// Starts `cli`'s login in a new temporary home, with `CODEX_HOME`, `XDG_*` folders and
+    /// `TMPDIR` inside it.
     pub fn start(cli: Cli, logins: &Logins) -> Result<Login, String> {
         let (name, args) = cli.login();
         let program = logins
@@ -254,8 +278,11 @@ impl Login {
             .prefix("pt-login-")
             .tempdir()
             .map_err(|error| format!("can't make a temporary home: {error}"))?;
-        std::fs::create_dir(home.path().join("tmp"))
-            .map_err(|error| format!("can't make a temporary home: {error}"))?;
+        // Codex refuses a `CODEX_HOME` that doesn't exist.
+        for folder in ["tmp", ".codex"] {
+            std::fs::create_dir(home.path().join(folder))
+                .map_err(|error| format!("can't make a temporary home: {error}"))?;
+        }
         let mut command = command(&program, home.path());
         command.args(args);
         let shown = format!("`{name} {}`", args.join(" "));
@@ -295,15 +322,23 @@ impl Login {
         })
     }
 
-    /// Waits for the link the login prints, and a device code printed with it.
+    /// Waits for the link the login prints, and a device code printed with it: before it, or for
+    /// a device flow up to `CODE_WAIT` after it.
     pub async fn prompt(&mut self) -> Result<Prompt, String> {
         loop {
             let text = whole_lines(&self.printed);
             let mut words = text.split_whitespace();
             if let Some(link) = words.clone().find(|word| word.starts_with("https://")) {
+                let code = words.find(|word| is_device_code(word));
+                if code.is_none()
+                    && !self.cli.reads_reply()
+                    && matches!(tokio::time::timeout(CODE_WAIT, self.read()).await, Ok(true))
+                {
+                    continue;
+                }
                 return Ok(Prompt {
                     link: link.to_owned(),
-                    code: words.find(|word| is_device_code(word)).map(str::to_owned),
+                    code: code.map(str::to_owned),
                 });
             }
             if !self.read().await {
@@ -337,8 +372,8 @@ impl Login {
     }
 
     /// The login's credential once it has one and succeeded: the token Claude prints, the
-    /// `credentials.toml` Devin writes, or the token `gh auth token` prints once `gh auth login`
-    /// succeeded.
+    /// `auth.json` Codex writes, the `credentials.toml` Devin writes, or the token `gh auth token`
+    /// prints once `gh auth login` succeeded.
     pub async fn credential(&mut self) -> Result<String, String> {
         match self.cli {
             Cli::Claude => {
@@ -361,13 +396,16 @@ impl Login {
                 self.succeeded().await?;
                 Ok(token)
             }
-            Cli::Devin => {
+            Cli::Codex | Cli::Devin => {
                 self.succeeded().await?;
-                let path = self.home.path().join(DEVIN_LOGIN);
-                std::fs::read_to_string(path)
+                let (path, file) = match self.cli {
+                    Cli::Codex => (CODEX_LOGIN, "auth.json"),
+                    _ => (DEVIN_LOGIN, "credentials.toml"),
+                };
+                std::fs::read_to_string(self.home.path().join(path))
                     .ok()
                     .filter(|login| !login.trim().is_empty())
-                    .ok_or_else(|| "it finished without writing its credentials.toml".to_owned())
+                    .ok_or_else(|| format!("it finished without writing its {file}"))
             }
             Cli::GitHub => {
                 self.succeeded().await?;
@@ -429,13 +467,15 @@ impl Login {
 }
 
 /// The login's command: `program` with only `PASSED_ON` from this environment, and its home,
-/// `XDG_*` folders and `TMPDIR` in `home`, so everything it writes goes with the home.
+/// `CODEX_HOME`, `XDG_*` folders and `TMPDIR` in `home`, so everything it writes goes with the
+/// home.
 fn command(program: &Path, home: &Path) -> Command {
     let mut command = Command::new(program);
     command
         .env_clear()
         .envs(std::env::vars_os().filter(|(name, _)| PASSED_ON.iter().any(|kept| name == kept)))
         .env("HOME", home)
+        .env("CODEX_HOME", home.join(".codex"))
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("XDG_DATA_HOME", home.join(".local/share"))
         .env("XDG_STATE_HOME", home.join(".local/state"))
@@ -586,9 +626,10 @@ mod tests {
     fn sign_in_requests_name_a_cli_and_output_reads_as_plain_text() {
         assert_eq!(Cli::requested("Sign in to Claude."), Some(Ok(Cli::Claude)));
         assert_eq!(Cli::requested(" sign in to github "), Some(Ok(Cli::GitHub)));
+        assert_eq!(Cli::requested("sign in to codex"), Some(Ok(Cli::Codex)));
         assert_eq!(
-            Cli::requested("sign in to codex"),
-            Some(Err("codex".to_owned()))
+            Cli::requested("sign in to cursor"),
+            Some(Err("cursor".to_owned()))
         );
         assert_eq!(Cli::requested("fix CI"), None);
         assert_eq!(

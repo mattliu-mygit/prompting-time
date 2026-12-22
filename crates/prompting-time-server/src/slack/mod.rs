@@ -497,8 +497,9 @@ impl Bot {
     /// "sign in to <cli>" runs the CLI's login, with the thread under the message for its link and
     /// Matt's reply.
     fn sign_in(&mut self, requested: Result<Cli, String>, message: &Message) -> Result<(), String> {
-        let cli = requested
-            .map_err(|name| format!("I can sign in to claude, devin or github, not {name}"))?;
+        let cli = requested.map_err(|name| {
+            format!("I can sign in to claude, codex, devin or github, not {name}")
+        })?;
         let logins = self
             .logins
             .clone()
