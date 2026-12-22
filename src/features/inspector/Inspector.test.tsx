@@ -145,6 +145,7 @@ describe("ApprovalCard", () => {
     const view = render(() => <Inspector conversation={onRepo} providers={providers} refreshVersion={0} actions={actions()} />);
     expect((await screen.findByText("Repo")).parentElement).toHaveTextContent(/^Repoexample-org\/widgets$/);
     expect(screen.getByText("Branch").parentElement).toHaveTextContent(/^Branchrelease$/);
+    expect(screen.getByText("Mode").parentElement).toHaveTextContent(/^ModeCloud repo$/);
     expect(screen.queryByText("Project")).not.toBeInTheDocument();
     view.unmount();
     render(() => <Inspector conversation={{ ...onRepo, remote: { ...onRepo.remote, gitRef: null } }} providers={providers} refreshVersion={0} actions={actions()} />);

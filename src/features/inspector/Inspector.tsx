@@ -248,7 +248,7 @@ export function Inspector(props: InspectorProps) {
             {section("workspace", "Workspace", () => (
               <>
                 <dl class="inspector-list">
-                  <div><dt>Mode</dt><dd>{humanize(current().workspace.mode)}</dd></div>
+                  <div><dt>Mode</dt><dd>{props.conversation.remote ? "Cloud repo" : humanize(current().workspace.mode)}</dd></div>
                   <Show when={props.conversation.remote} fallback={<div><dt>Project</dt><dd>{props.conversation.projectRoot ?? "No project"}</dd></div>}>
                     {(remote) => (
                       <>
