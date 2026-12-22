@@ -41,12 +41,12 @@ const REQUEST_AWAITING_RESPONSE: u8 = 2;
 const REQUEST_FINISHED: u8 = 3;
 const REQUEST_CANCELLED: u8 = 4;
 const FATAL_RESPONSE_TIMEOUT: Duration = Duration::from_secs(1);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_THINKING_SESSIONS: usize = 256;
 
 #[path = "codex_children.rs"]
 mod children;
-mod context_budget;
+pub(crate) mod context_budget;
 #[path = "codex_operations.rs"]
 mod operations;
 
@@ -2675,7 +2675,7 @@ async fn deliver_or_buffer_turn_event(
     deliver_to_turn(state, thread_id, event, sender).await
 }
 
-fn parse_user_input(
+pub(crate) fn parse_user_input(
     params: &Value,
 ) -> Result<(Vec<UserInputQuestion>, Option<u64>), ProviderError> {
     let raw_questions = params
@@ -3140,7 +3140,7 @@ fn normalize_item(params: &Value) -> Result<Option<ProviderEvent>, ProviderError
     normalize_item_with_phase(params, false)
 }
 
-fn normalize_item_with_phase(
+pub(crate) fn normalize_item_with_phase(
     params: &Value,
     completed: bool,
 ) -> Result<Option<ProviderEvent>, ProviderError> {
@@ -3450,7 +3450,7 @@ async fn respond_to_server_request(
     Ok(())
 }
 
-fn approval_scope(params: &Value, canonical_fallback: &str) -> String {
+pub(crate) fn approval_scope(params: &Value, canonical_fallback: &str) -> String {
     params
         .get("reason")
         .and_then(Value::as_str)
@@ -3473,7 +3473,9 @@ fn required_i64(params: &Value, field: &str, category: &str) -> Result<i64, Prov
         .ok_or_else(|| protocol(category))
 }
 
-fn parse_file_changes(value: &Value) -> Result<Vec<FileChangeApprovalDetail>, ProviderError> {
+pub(crate) fn parse_file_changes(
+    value: &Value,
+) -> Result<Vec<FileChangeApprovalDetail>, ProviderError> {
     value
         .as_array()
         .ok_or_else(|| protocol("file-change-details"))?

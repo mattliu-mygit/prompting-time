@@ -110,6 +110,7 @@ impl DevinMapper {
                     id.clone(),
                     Pending {
                         eevee_id: request_id,
+                        owner: None,
                         asked: Asked::Permission {
                             allow: option(&options, ApprovalKind::AllowOnce),
                             reject: option(&options, ApprovalKind::RejectOnce),

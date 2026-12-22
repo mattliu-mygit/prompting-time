@@ -307,19 +307,30 @@ impl AppState {
         })?;
         let codex_installation = installation("codex", ProviderId::Codex).await;
         let mut adapters: Vec<Arc<dyn ProviderAdapter>> = Vec::new();
+        let transcripts = app_data_dir.join(EEVEE_TRANSCRIPTS_DIR);
+        if [ProviderId::Claude, ProviderId::Devin, ProviderId::Codex]
+            .into_iter()
+            .any(|provider| config.engine(provider) == Engine::Eevee)
+        {
+            remove_old_transcripts(&transcripts, TRANSCRIPT_RETENTION);
+        }
         let codex = match &codex_installation {
             Ok(installation) => match codex_login_status().await {
-                Ok(true) => match CodexAdapter::connect_with_model(
-                    PathBuf::from("codex"),
-                    Duration::from_secs(10),
-                    config.model(ProviderId::Codex),
-                )
-                .await
-                {
+                Ok(true) => match codex_adapter(&config, &transcripts).await {
                     Ok(adapter) => {
                         let capabilities = adapter.capabilities();
-                        adapters.push(Arc::new(adapter));
+                        adapters.push(adapter);
                         available_diagnostic(installation, capabilities)
+                    }
+                    Err(ProviderError::Protocol { category })
+                        if category
+                            == prompting_time_core::providers::eevee::EEVEE_CODEX_VERSION_CATEGORY =>
+                    {
+                        unavailable_installed_diagnostic(
+                            installation,
+                            "Codex is older than the eevee engine runs.",
+                            "Update Codex, or set engine.codex to \"native\" in config.json, then restart Prompting Time.".to_owned(),
+                        )
                     }
                     Err(error) => unavailable_installed_diagnostic(
                         installation,
@@ -340,13 +351,6 @@ impl AppState {
             },
             Err(diagnostic) => diagnostic.clone(),
         };
-        let transcripts = app_data_dir.join(EEVEE_TRANSCRIPTS_DIR);
-        if [ProviderId::Claude, ProviderId::Devin]
-            .into_iter()
-            .any(|provider| config.engine(provider) == Engine::Eevee)
-        {
-            remove_old_transcripts(&transcripts, TRANSCRIPT_RETENTION);
-        }
         let claude_model = config.model(ProviderId::Claude).map(str::to_owned);
         let (claude_adapter, claude) = match config.engine(ProviderId::Claude) {
             Engine::Native => claude_provider(PathBuf::from("claude"), claude_model).await,
@@ -873,6 +877,29 @@ async fn installation(
             }),
             capabilities: ProviderCapabilities::default(),
         })
+}
+
+/// Codex's adapter on the engine config.json picks, its app-server started and initialized
+/// within 10 s.
+async fn codex_adapter(
+    config: &AiConfig,
+    transcripts: &Path,
+) -> Result<Arc<dyn ProviderAdapter>, ProviderError> {
+    let binary = PathBuf::from("codex");
+    let model = config.model(ProviderId::Codex);
+    let limit = Duration::from_secs(10);
+    Ok(match config.engine(ProviderId::Codex) {
+        Engine::Native => Arc::new(CodexAdapter::connect_with_model(binary, limit, model).await?),
+        Engine::Eevee => Arc::new(
+            EeveeAdapter::codex(
+                binary,
+                model.map(str::to_owned),
+                transcripts.to_path_buf(),
+                limit,
+            )
+            .await?,
+        ),
+    })
 }
 
 async fn claude_provider(

@@ -6537,3 +6537,1299 @@ stop('cancelled')
         }
     }
 }
+
+/// Every Codex contract on both engines: Prompting Time's own app-server adapter (`codex.rs`) and
+/// eevee's shared app-server (`providers/eevee.rs`), against one stand-in
+/// (`tests/fixtures/codex_stand_in.py`). Where both engines must show the same, a test runs the
+/// turn on each and compares what the runtime got. The tests above this module pin the native
+/// adapter's own protocol layer (request ids, capacities, buffering), which eevee's
+/// `session_codex.rs` pins for eevee.
+mod codex_engines {
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use prompting_time_core::context_budget::ContextBudget;
+    use prompting_time_core::context_compaction::CompactionPhase;
+    use prompting_time_core::domain::{ConversationId, MutationState};
+    use prompting_time_core::providers::codex::CodexAdapter;
+    use prompting_time_core::providers::eevee::EeveeAdapter;
+    use prompting_time_core::providers::{
+        ApprovalRequestDetails, ApprovalResponse, DispatchCertainty, NativeChildEvent,
+        ProviderAdapter, ProviderCapability, ProviderError, ProviderErrorCategory, ProviderEvent,
+        ProviderHealth, ProviderId, ProviderSession, ProviderTurn, ResumeSession, StartSession,
+        TurnRequest,
+    };
+    use prompting_time_core::thinking::{ThinkingDecision, ThinkingPreference};
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
+    use tokio::time::timeout;
+
+    const STAND_IN: &str = include_str!("fixtures/codex_stand_in.py");
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Engine {
+        Native,
+        Eevee,
+    }
+
+    const ENGINES: [Engine; 2] = [Engine::Native, Engine::Eevee];
+
+    /// A stand-in `codex` in a folder of its own, its adapter, and a workspace beside it.
+    struct Codex {
+        directory: TempDir,
+        adapter: Arc<dyn ProviderAdapter>,
+        conversation: ConversationId,
+    }
+
+    impl Codex {
+        async fn new(engine: Engine) -> Self {
+            Self::with(engine, |_| {}).await
+        }
+
+        /// With `prepare` writing the stand-in's files before it starts.
+        async fn with(engine: Engine, prepare: impl FnOnce(&Path)) -> Self {
+            let directory = tempfile::tempdir().unwrap();
+            fs::create_dir(directory.path().join("work")).unwrap();
+            let binary = directory.path().join("codex");
+            fs::write(&binary, STAND_IN).unwrap();
+            fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+            prepare(directory.path());
+            let adapter = adapter(engine, directory.path()).await;
+            Self {
+                directory,
+                adapter,
+                conversation: ConversationId::new(),
+            }
+        }
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.directory.path().join(name)
+        }
+
+        /// Every message the stand-in read.
+        fn log(&self) -> Vec<Value> {
+            fs::read_to_string(self.path("log.jsonl"))
+                .unwrap_or_default()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        }
+
+        /// The params of each request `method` the stand-in read.
+        fn sent(&self, method: &str) -> Vec<Value> {
+            self.log()
+                .into_iter()
+                .filter(|message| message["method"] == method)
+                .map(|message| message["params"].clone())
+                .collect()
+        }
+
+        /// The answers the adapter sent to the stand-in's requests, by their ids.
+        fn answers(&self) -> Vec<Value> {
+            self.log()
+                .into_iter()
+                .filter(|message| message.get("method").is_none())
+                .collect()
+        }
+
+        fn start_request(&self, budget: ContextBudget) -> StartSession {
+            StartSession {
+                context_budget: budget,
+                conversation_id: self.conversation,
+                working_directory: self.path("work"),
+            }
+        }
+
+        async fn session(&self) -> ProviderSession {
+            self.adapter
+                .start_session(self.start_request(ContextBudget::provider_default()))
+                .await
+                .unwrap()
+        }
+
+        async fn resume_on(
+            &self,
+            adapter: &dyn ProviderAdapter,
+            native_id: &str,
+        ) -> Result<ProviderSession, ProviderError> {
+            adapter
+                .resume_session(
+                    native_id,
+                    ResumeSession {
+                        context_budget: ContextBudget::provider_default(),
+                        conversation_id: self.conversation,
+                        working_directory: self.path("work"),
+                    },
+                )
+                .await
+        }
+
+        async fn turn(&self, session: &ProviderSession, prompt: &str) -> ProviderTurn {
+            self.adapter
+                .start_turn(session, auto(prompt))
+                .await
+                .unwrap()
+        }
+
+        fn pid(&self) -> u32 {
+            fs::read_to_string(self.path("pid"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap()
+        }
+    }
+
+    async fn adapter(engine: Engine, folder: &Path) -> Arc<dyn ProviderAdapter> {
+        let binary = folder.join("codex");
+        match engine {
+            Engine::Native => Arc::new(CodexAdapter::connect(binary).await.unwrap()),
+            Engine::Eevee => Arc::new(
+                EeveeAdapter::codex(
+                    binary,
+                    None,
+                    folder.join("transcripts"),
+                    Duration::from_secs(10),
+                )
+                .await
+                .unwrap(),
+            ),
+        }
+    }
+
+    /// A turn of `prompt` whose effort Auto picks.
+    fn auto(prompt: &str) -> TurnRequest {
+        TurnRequest::new(prompt)
+            .with_thinking(ThinkingDecision::resolve(ThinkingPreference::Auto, prompt).unwrap())
+    }
+
+    async fn next(turn: &mut ProviderTurn) -> ProviderEvent {
+        timeout(Duration::from_secs(10), turn.recv())
+            .await
+            .expect("bounded event wait")
+            .expect("event")
+            .expect("no error")
+    }
+
+    /// The turn's events through its end, then its owner shut down.
+    async fn collect(turn: &mut ProviderTurn) -> Vec<Result<ProviderEvent, ProviderError>> {
+        let mut events = Vec::new();
+        while let Some(value) = timeout(Duration::from_secs(10), turn.recv()).await.unwrap() {
+            let end = value.as_ref().map_or(true, ProviderEvent::is_terminal);
+            events.push(value);
+            if end {
+                break;
+            }
+        }
+        turn.shutdown().await.unwrap();
+        events
+    }
+
+    /// The session as the runtime answers its sub-agent's requests.
+    fn child(session: &ProviderSession) -> ProviderSession {
+        ProviderSession {
+            native_id: "thread-1-child".into(),
+            ..session.clone()
+        }
+    }
+
+    /// The events until the first `wanted` one, which is last.
+    async fn until(
+        turn: &mut ProviderTurn,
+        wanted: impl Fn(&ProviderEvent) -> bool,
+    ) -> Vec<ProviderEvent> {
+        let mut events = Vec::new();
+        loop {
+            let event = next(turn).await;
+            let found = wanted(&event);
+            events.push(event);
+            if found {
+                return events;
+            }
+        }
+    }
+
+    fn gone(pid: u32) -> bool {
+        !std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    async fn wait_for(path: PathBuf) {
+        timeout(Duration::from_secs(10), async {
+            while !path.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    /// The same turn on each engine: what the runtime got, and the stand-in's folder.
+    async fn on_both<F, Fut>(run: F) -> Vec<Vec<Result<ProviderEvent, ProviderError>>>
+    where
+        F: Fn(Codex) -> Fut,
+        Fut: std::future::Future<Output = Vec<Result<ProviderEvent, ProviderError>>>,
+    {
+        let mut all = Vec::new();
+        for engine in ENGINES {
+            all.push(run(Codex::new(engine).await).await);
+        }
+        all
+    }
+
+    fn same(all: &[Vec<Result<ProviderEvent, ProviderError>>]) {
+        assert_eq!(all[0], all[1], "native, then eevee");
+    }
+
+    #[tokio::test]
+    async fn health_and_capabilities_are_the_app_servers() {
+        for engine in ENGINES {
+            let codex = Codex::new(engine).await;
+            assert!(
+                matches!(
+                    codex.adapter.health().await.unwrap(),
+                    ProviderHealth::Healthy { .. }
+                ),
+                "{engine:?}"
+            );
+            let capabilities = codex.adapter.capabilities();
+            for capability in [
+                ProviderCapability::Streaming,
+                ProviderCapability::Steering,
+                ProviderCapability::DeferredApproval,
+                ProviderCapability::Interruption,
+                ProviderCapability::Resume,
+                ProviderCapability::ChildAgents,
+            ] {
+                assert!(
+                    capabilities.supports(capability),
+                    "{engine:?}: {capability:?}"
+                );
+            }
+            assert_eq!(codex.adapter.id(), ProviderId::Codex);
+        }
+    }
+
+    #[tokio::test]
+    async fn sessions_open_threads_with_the_native_policy_and_resume_them() {
+        for engine in ENGINES {
+            let codex = Codex::new(engine).await;
+            let session = codex.session().await;
+            assert_eq!(session.provider, ProviderId::Codex);
+            assert_eq!(session.native_id, "thread-1", "{engine:?}");
+            assert_eq!(
+                session.native_group_id.as_deref(),
+                Some("session-thread-1"),
+                "{engine:?}"
+            );
+            let cwd = codex.path("work").display().to_string();
+            let started = codex.sent("thread/start");
+            assert_eq!(started.len(), 1);
+            assert_eq!(started[0]["cwd"], cwd.as_str(), "{engine:?}");
+            assert_eq!(started[0]["approvalPolicy"], "on-request");
+            assert_eq!(started[0]["sandbox"], "workspace-write");
+            assert_eq!(started[0].get("config"), None, "{engine:?}");
+
+            let resumed = codex
+                .resume_on(codex.adapter.as_ref(), "thread-9")
+                .await
+                .unwrap();
+            assert_eq!(resumed.native_id, "thread-9");
+            assert_eq!(resumed.native_group_id.as_deref(), Some("session-thread-9"));
+            let resume = codex.sent("thread/resume");
+            assert_eq!(resume.len(), 1);
+            assert_eq!(resume[0]["threadId"], "thread-9");
+            assert_eq!(resume[0]["cwd"], cwd.as_str());
+            assert_eq!(resume[0]["approvalPolicy"], "on-request");
+            assert_eq!(resume[0]["sandbox"], "workspace-write");
+            assert!(
+                codex
+                    .resume_on(codex.adapter.as_ref(), "missing-thread")
+                    .await
+                    .is_err()
+            );
+            // One app-server for every chat.
+            assert_eq!(
+                fs::read_to_string(codex.path("argvs"))
+                    .unwrap()
+                    .lines()
+                    .count(),
+                1,
+                "{engine:?}"
+            );
+            codex.adapter.shutdown().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turn_streams_its_items_alike_and_reports_its_thinking() {
+        let all = on_both(|codex| async move {
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "Look around.").await;
+            let thinking = turn.thinking().cloned().unwrap();
+            assert_eq!(thinking.model, "stand-in-model");
+            assert_eq!(
+                thinking.supported_efforts,
+                ["low", "medium", "high", "xhigh", "ultra"]
+            );
+            assert_eq!(thinking.configured_effort.as_deref(), Some("high"));
+            let events = collect(&mut turn).await;
+            let start = codex.sent("turn/start");
+            assert_eq!(start[0]["effort"], "high");
+            assert_eq!(start[0]["threadId"], "thread-1");
+            assert_eq!(
+                start[0]["input"],
+                json!([{"type": "text", "text": "Look around."}])
+            );
+            events
+        })
+        .await;
+        same(&all);
+        let events = &all[0];
+        assert_eq!(
+            events[0],
+            Ok(ProviderEvent::TurnStarted {
+                native_turn_id: "turn-1".into()
+            })
+        );
+        assert_eq!(events.last(), Some(&Ok(ProviderEvent::TurnCompleted)));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Ok(ProviderEvent::NativeItemActivity {
+                native_item_id,
+                mutation: MutationState::Observed,
+                ..
+            }) if native_item_id == "edit-2"
+        )));
+        let commands = events
+            .iter()
+            .filter(|event| matches!(event, Ok(ProviderEvent::NativeItemActivity { native_item_id, .. }) if native_item_id == "cmd-1"))
+            .count();
+        assert_eq!(commands, 2);
+    }
+
+    #[tokio::test]
+    async fn approvals_go_by_codexs_ids_and_take_accept_or_decline() {
+        for (prompt, id, response) in [
+            ("approve", "string:approval-1", ApprovalResponse::Approved),
+            ("approve number", "number:7", ApprovalResponse::Denied),
+            (
+                "approve string-seven",
+                "string:7",
+                ApprovalResponse::Approved,
+            ),
+        ] {
+            let all = on_both(|codex| {
+                let response = response.clone();
+                async move {
+                    let session = codex.session().await;
+                    let mut turn = codex.turn(&session, prompt).await;
+                    let mut events: Vec<_> =
+                        until(&mut turn, |event| event.control_request_id().is_some())
+                            .await
+                            .into_iter()
+                            .map(Ok)
+                            .collect();
+                    codex
+                        .adapter
+                        .respond(&session, id, response.clone())
+                        .await
+                        .unwrap();
+                    // Answered once: a second answer is refused.
+                    assert!(
+                        codex
+                            .adapter
+                            .respond(&session, id, ApprovalResponse::Approved)
+                            .await
+                            .is_err()
+                    );
+                    events.extend(collect(&mut turn).await);
+                    let decision = if response == ApprovalResponse::Approved {
+                        "accept"
+                    } else {
+                        "decline"
+                    };
+                    let answers = codex.answers();
+                    assert_eq!(answers.len(), 1, "{prompt}: {answers:?}");
+                    assert_eq!(answers[0]["result"], json!({"decision": decision}));
+                    events
+                }
+            })
+            .await;
+            same(&all);
+            assert!(all[0].iter().any(|event| matches!(
+                event,
+                Ok(ProviderEvent::ApprovalRequested { request_id, operation, scope, details: Some(ApprovalRequestDetails::CommandExecution { .. }) })
+                    if request_id == id && operation == "command execution" && scope == "Write a file."
+            )), "{prompt}: {:?}", all[0]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_approval_names_its_paths_but_not_the_patch() {
+        let all = on_both(|codex| async move {
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "file").await;
+            let mut events: Vec<_> = until(&mut turn, |event| event.control_request_id().is_some())
+                .await
+                .into_iter()
+                .map(Ok)
+                .collect();
+            codex
+                .adapter
+                .respond(&session, "string:file-1", ApprovalResponse::Approved)
+                .await
+                .unwrap();
+            events.extend(collect(&mut turn).await);
+            events
+        })
+        .await;
+        same(&all);
+        let approval = all[0]
+            .iter()
+            .find_map(|event| match event {
+                Ok(ProviderEvent::ApprovalRequested { details, .. }) => details.clone(),
+                _ => None,
+            })
+            .unwrap();
+        let ApprovalRequestDetails::FileChange { changes, .. } = &approval else {
+            panic!("{approval:?}");
+        };
+        assert_eq!(changes[0].path, "/invented/work/notes.md");
+        assert!(!serde_json::to_string(&approval).unwrap().contains("SECRET"));
+    }
+
+    #[tokio::test]
+    async fn a_permission_request_is_granted_exactly_what_it_asked_or_nothing() {
+        for (response, granted) in [
+            (
+                ApprovalResponse::Approved,
+                json!({"permissions": {"network": {"enabled": true}}, "scope": "turn"}),
+            ),
+            (
+                ApprovalResponse::Denied,
+                json!({"permissions": {}, "scope": "turn"}),
+            ),
+        ] {
+            let all = on_both(|codex| {
+                let response = response.clone();
+                let granted = granted.clone();
+                async move {
+                    let session = codex.session().await;
+                    let mut turn = codex.turn(&session, "permissions").await;
+                    let mut events: Vec<_> =
+                        until(&mut turn, |event| event.control_request_id().is_some())
+                            .await
+                            .into_iter()
+                            .map(Ok)
+                            .collect();
+                    codex
+                        .adapter
+                        .respond(&session, "string:permissions-1", response)
+                        .await
+                        .unwrap();
+                    events.extend(collect(&mut turn).await);
+                    assert_eq!(codex.answers()[0]["result"], granted);
+                    events
+                }
+            })
+            .await;
+            same(&all);
+        }
+    }
+
+    #[tokio::test]
+    async fn questions_show_as_codex_asks_them_and_take_answers_by_id() {
+        let all = on_both(|codex| async move {
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "question").await;
+            let mut events: Vec<_> = until(&mut turn, |event| event.control_request_id().is_some())
+                .await
+                .into_iter()
+                .map(Ok)
+                .collect();
+            // Every question's answer, by its id.
+            assert!(
+                codex
+                    .adapter
+                    .respond(
+                        &session,
+                        "string:question-1",
+                        ApprovalResponse::Answers(BTreeMap::from([(
+                            "color".into(),
+                            vec!["Red".into()]
+                        )]))
+                    )
+                    .await
+                    .is_err()
+            );
+            codex
+                .adapter
+                .respond(
+                    &session,
+                    "string:question-1",
+                    ApprovalResponse::Answers(BTreeMap::from([
+                        ("color".into(), vec!["Red".into()]),
+                        ("name".into(), vec!["Ada".into()]),
+                    ])),
+                )
+                .await
+                .unwrap();
+            events.extend(collect(&mut turn).await);
+            assert_eq!(
+                codex.answers()[0]["result"],
+                json!({"answers": {"color": {"answers": ["Red"]}, "name": {"answers": ["Ada"]}}})
+            );
+            events
+        })
+        .await;
+        same(&all);
+        let Some(Ok(ProviderEvent::UserInputRequested {
+            questions,
+            auto_resolution_ms,
+            ..
+        })) = all[0]
+            .iter()
+            .find(|event| matches!(event, Ok(ProviderEvent::UserInputRequested { .. })))
+        else {
+            panic!("{:?}", all[0]);
+        };
+        assert_eq!(*auto_resolution_ms, Some(60000));
+        assert_eq!(questions[0].header, "Color");
+        assert_eq!(
+            questions[0].options.as_ref().unwrap()[1].description,
+            "Cool."
+        );
+        assert!(questions[0].is_other);
+        assert!(questions[1].is_secret);
+    }
+
+    #[tokio::test]
+    async fn a_steer_goes_into_the_running_turn_it_names() {
+        let all = on_both(|codex| async move {
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "hold").await;
+            let mut events: Vec<_> = until(&mut turn, |event| {
+                matches!(event, ProviderEvent::AssistantMessageDelta { .. })
+            })
+            .await
+            .into_iter()
+            .map(Ok)
+            .collect();
+            // A steer naming another turn is refused, and the turn goes on.
+            assert!(
+                codex
+                    .adapter
+                    .steer(&session, "turn-9", "elsewhere")
+                    .await
+                    .is_err()
+            );
+            codex
+                .adapter
+                .steer(&session, "turn-1", "and more")
+                .await
+                .unwrap();
+            events.extend(collect(&mut turn).await);
+            let steers = codex.sent("turn/steer");
+            let ours = steers.last().unwrap();
+            assert_eq!(ours["threadId"], "thread-1");
+            assert_eq!(ours["expectedTurnId"], "turn-1");
+            assert_eq!(ours["input"], json!([{"type": "text", "text": "and more"}]));
+            events
+        })
+        .await;
+        same(&all);
+        assert!(all[0].contains(&Ok(ProviderEvent::AssistantMessageDelta {
+            native_item_id: "msg-steered".into(),
+            content: "steered: and more".into()
+        })));
+        assert_eq!(all[0].last(), Some(&Ok(ProviderEvent::TurnCompleted)));
+    }
+
+    #[tokio::test]
+    async fn an_interrupt_names_the_turn_and_ends_it_interrupted() {
+        let all = on_both(|codex| async move {
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "hold").await;
+            let mut events: Vec<_> = until(&mut turn, |event| {
+                matches!(event, ProviderEvent::AssistantMessageDelta { .. })
+            })
+            .await
+            .into_iter()
+            .map(Ok)
+            .collect();
+            codex.adapter.interrupt(&session, "turn-1").await.unwrap();
+            events.extend(collect(&mut turn).await);
+            let interrupts = codex.sent("turn/interrupt");
+            assert_eq!(
+                interrupts,
+                [json!({"threadId": "thread-1", "turnId": "turn-1"})]
+            );
+            events
+        })
+        .await;
+        same(&all);
+        assert_eq!(all[0].last(), Some(&Ok(ProviderEvent::Interrupted)));
+    }
+
+    #[tokio::test]
+    async fn an_interrupt_rejects_the_turns_waiting_requests() {
+        for engine in ENGINES {
+            let codex = Codex::new(engine).await;
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "hold approval").await;
+            until(&mut turn, |event| event.control_request_id().is_some()).await;
+            codex.adapter.interrupt(&session, "turn-1").await.unwrap();
+            let events = collect(&mut turn).await;
+            assert_eq!(
+                events.last(),
+                Some(&Ok(ProviderEvent::Interrupted)),
+                "{engine:?}"
+            );
+            assert!(
+                codex
+                    .adapter
+                    .respond(
+                        &session,
+                        "string:approval-hold-1",
+                        ApprovalResponse::Approved
+                    )
+                    .await
+                    .is_err()
+            );
+            timeout(Duration::from_secs(5), async {
+                while codex.answers().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let answers = codex.answers();
+            assert_eq!(answers.len(), 1, "{engine:?}: {answers:?}");
+            assert_eq!(answers[0]["id"], "approval-hold-1");
+            assert!(answers[0].get("error").is_some(), "{engine:?}: {answers:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turns_end_rejects_its_waiting_requests() {
+        for engine in ENGINES {
+            let codex = Codex::new(engine).await;
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "early end").await;
+            let events = collect(&mut turn).await;
+            assert_eq!(
+                events.last(),
+                Some(&Ok(ProviderEvent::TurnCompleted)),
+                "{engine:?}"
+            );
+            assert!(
+                codex
+                    .adapter
+                    .respond(
+                        &session,
+                        "string:approval-early-1",
+                        ApprovalResponse::Approved
+                    )
+                    .await
+                    .is_err()
+            );
+            timeout(Duration::from_secs(5), async {
+                while codex.answers().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let answers = codex.answers();
+            assert_eq!(
+                answers[0]["error"]["message"], "Turn completed before a response",
+                "{engine:?}: {answers:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_turn_fails_and_may_have_dispatched() {
+        let all = on_both(|codex| async move {
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "fail").await;
+            collect(&mut turn).await
+        })
+        .await;
+        same(&all);
+        let Some(Err(error)) = all[0].last() else {
+            panic!("{:?}", all[0]);
+        };
+        assert_eq!(
+            error,
+            &ProviderError::Protocol {
+                category: "turn-failed".into()
+            }
+        );
+        assert_eq!(
+            error.dispatch_certainty(),
+            DispatchCertainty::MayHaveDispatched
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unknown_notification_is_passed_on_by_its_method_alone() {
+        let all = on_both(|codex| async move {
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "unknown").await;
+            collect(&mut turn).await
+        })
+        .await;
+        same(&all);
+        assert!(all[0].contains(&Ok(ProviderEvent::Unrecognized {
+            method: "invented/notification".into()
+        })));
+        assert!(!format!("{:?}", all[0]).contains("MUST-NOT-RETAIN"));
+    }
+
+    #[tokio::test]
+    async fn a_compaction_keeps_its_codex_identity() {
+        let all = on_both(|codex| async move {
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "compact").await;
+            collect(&mut turn).await
+        })
+        .await;
+        same(&all);
+        let phases: Vec<_> = all[0]
+            .iter()
+            .filter_map(|event| match event {
+                Ok(ProviderEvent::Compaction { observation }) => Some(observation.phase.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            phases,
+            [
+                CompactionPhase::Started,
+                CompactionPhase::Completed {
+                    boundary_id: json!(["turn-1", "compact-1"]).to_string()
+                }
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn sub_agents_and_their_approvals_are_reported_as_theirs() {
+        let all = on_both(|codex| async move {
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "children").await;
+            let mut events: Vec<_> = until(&mut turn, |event| event.control_request_id().is_some())
+                .await
+                .into_iter()
+                .map(Ok)
+                .collect();
+            // As the runtime answers a sub-agent's request: as the sub-agent's thread.
+            assert!(
+                codex
+                    .adapter
+                    .respond(
+                        &session,
+                        "string:child-approval-1",
+                        ApprovalResponse::Approved
+                    )
+                    .await
+                    .is_err()
+            );
+            codex
+                .adapter
+                .respond(
+                    &child(&session),
+                    "string:child-approval-1",
+                    ApprovalResponse::Approved,
+                )
+                .await
+                .unwrap();
+            events.extend(collect(&mut turn).await);
+            events
+        })
+        .await;
+        for (engine, events) in ENGINES.iter().zip(&all) {
+            assert!(
+                events.iter().any(|event| matches!(
+                    event,
+                    Ok(ProviderEvent::NativeChild {
+                        owner,
+                        event: NativeChildEvent::ApprovalRequested { request_id, .. }
+                    }) if owner.native_thread_id == "thread-1-child"
+                        && owner.native_turn_id == "turn-thread-1-child"
+                        && request_id == "string:child-approval-1"
+                )),
+                "{engine:?}: {events:?}"
+            );
+            assert!(
+                events.iter().any(|event| matches!(
+                    event,
+                    Ok(ProviderEvent::NativeItemActivity { native_item_id, native_agent_id: Some(agent), .. })
+                        if native_item_id == "child-cmd" && agent == "thread-1-child"
+                )),
+                "{engine:?}: {events:?}"
+            );
+        }
+        same(&all);
+    }
+
+    #[tokio::test]
+    async fn a_sub_agent_still_running_when_its_turn_ends_is_interrupted() {
+        for engine in ENGINES {
+            let codex = Codex::new(engine).await;
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "children linger").await;
+            until(&mut turn, |event| event.control_request_id().is_some()).await;
+            // As the runtime answers a sub-agent's request: as the sub-agent's thread.
+            assert!(
+                codex
+                    .adapter
+                    .respond(
+                        &session,
+                        "string:child-approval-1",
+                        ApprovalResponse::Approved
+                    )
+                    .await
+                    .is_err()
+            );
+            codex
+                .adapter
+                .respond(
+                    &child(&session),
+                    "string:child-approval-1",
+                    ApprovalResponse::Approved,
+                )
+                .await
+                .unwrap();
+            let events = collect(&mut turn).await;
+            assert_eq!(
+                events.last(),
+                Some(&Ok(ProviderEvent::TurnCompleted)),
+                "{engine:?}"
+            );
+            timeout(Duration::from_secs(10), async {
+                while !codex.sent("turn/interrupt").contains(
+                    &json!({"threadId": "thread-1-child", "turnId": "turn-thread-1-child"}),
+                ) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{engine:?}: the sub-agent wasn't interrupted"));
+        }
+    }
+
+    #[tokio::test]
+    async fn interrupting_the_root_rejects_its_sub_agents_requests_and_interrupts_them() {
+        for engine in ENGINES {
+            let codex = Codex::new(engine).await;
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "children").await;
+            until(&mut turn, |event| event.control_request_id().is_some()).await;
+            codex.adapter.interrupt(&session, "turn-1").await.unwrap();
+            let events = collect(&mut turn).await;
+            assert_eq!(
+                events.last(),
+                Some(&Ok(ProviderEvent::Interrupted)),
+                "{engine:?}"
+            );
+            assert!(
+                codex
+                    .adapter
+                    .respond(
+                        &child(&session),
+                        "string:child-approval-1",
+                        ApprovalResponse::Approved
+                    )
+                    .await
+                    .is_err()
+            );
+            timeout(Duration::from_secs(10), async {
+                while !codex.sent("turn/interrupt").contains(
+                    &json!({"threadId": "thread-1-child", "turnId": "turn-thread-1-child"}),
+                ) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{engine:?}: the sub-agent wasn't interrupted"));
+            let answers = codex.answers();
+            assert!(
+                answers
+                    .iter()
+                    .any(|answer| answer["id"] == "child-approval-1"
+                        && answer.get("error").is_some()),
+                "{engine:?}: {answers:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_earlier_turns_late_end_ends_nothing() {
+        let all = on_both(|codex| async move {
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "stale").await;
+            collect(&mut turn).await
+        })
+        .await;
+        same(&all);
+        assert!(all[0].contains(&Ok(ProviderEvent::AssistantMessageDelta {
+            native_item_id: "msg-1".into(),
+            content: "lo.".into()
+        })));
+        assert_eq!(all[0].last(), Some(&Ok(ProviderEvent::TurnCompleted)));
+    }
+
+    #[tokio::test]
+    async fn two_interrupts_of_one_turn_share_its_end() {
+        for engine in ENGINES {
+            let codex = Codex::new(engine).await;
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "hold").await;
+            until(&mut turn, |event| {
+                matches!(event, ProviderEvent::AssistantMessageDelta { .. })
+            })
+            .await;
+            let (one, two) = tokio::join!(
+                codex.adapter.interrupt(&session, "turn-1"),
+                codex.adapter.interrupt(&session, "turn-1")
+            );
+            assert_eq!((one, two), (Ok(()), Ok(())), "{engine:?}");
+            assert_eq!(
+                collect(&mut turn).await.last(),
+                Some(&Ok(ProviderEvent::Interrupted))
+            );
+            assert_eq!(codex.sent("turn/interrupt").len(), 1, "{engine:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn effort_and_thinking_are_picked_from_the_model_list() {
+        for engine in ENGINES {
+            let codex = Codex::new(engine).await;
+            let session = codex.session().await;
+            let manual = |level: &str| {
+                TurnRequest::new("Hello").with_thinking(
+                    ThinkingDecision::resolve(
+                        ThinkingPreference::Manual {
+                            level: level.into(),
+                        },
+                        "Hello",
+                    )
+                    .unwrap(),
+                )
+            };
+            let mut turn = codex
+                .adapter
+                .start_turn(&session, manual("ultra"))
+                .await
+                .unwrap();
+            assert_eq!(
+                turn.thinking().unwrap().configured_effort.as_deref(),
+                Some("ultra")
+            );
+            collect(&mut turn).await;
+            // Provider default: the model's default, or the effort Codex's config names.
+            let default = TurnRequest::new("Hello");
+            let mut turn = codex
+                .adapter
+                .start_turn(&session, default.clone())
+                .await
+                .unwrap();
+            assert_eq!(
+                turn.thinking().unwrap().configured_effort.as_deref(),
+                Some("medium"),
+                "{engine:?}"
+            );
+            collect(&mut turn).await;
+            fs::write(codex.path("effort"), "xhigh").unwrap();
+            let mut turn = codex.adapter.start_turn(&session, default).await.unwrap();
+            collect(&mut turn).await;
+            let efforts: Vec<_> = codex
+                .sent("turn/start")
+                .iter()
+                .map(|start| start["effort"].clone())
+                .collect();
+            assert_eq!(
+                efforts,
+                [json!("ultra"), json!("medium"), json!("xhigh")],
+                "{engine:?}"
+            );
+            // An effort the model doesn't list is refused before the prompt.
+            let error = codex
+                .adapter
+                .start_turn(&session, manual("max"))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error,
+                ProviderError::NotDispatched {
+                    category: ProviderErrorCategory::UnsupportedThinking
+                },
+                "{engine:?}"
+            );
+            assert_eq!(codex.sent("turn/start").len(), 3);
+            let reads = codex.sent("config/read");
+            assert_eq!(reads.len(), 2, "{engine:?}");
+            assert_eq!(
+                reads[0],
+                json!({"cwd": codex.path("work").display().to_string(), "includeLayers": false})
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_context_budget_is_refused_where_codex_isnt_known_to_take_it() {
+        for engine in ENGINES {
+            let codex = Codex::new(engine).await;
+            let budget = ContextBudget::Tokens { tokens: 200_000 };
+            assert_eq!(
+                codex
+                    .adapter
+                    .start_session(codex.start_request(budget))
+                    .await
+                    .unwrap_err(),
+                ProviderError::NotDispatched {
+                    category: ProviderErrorCategory::UnsupportedContextBudget
+                },
+                "{engine:?}"
+            );
+            let session = codex.session().await;
+            let error = codex
+                .adapter
+                .start_turn(&session, auto("Hello").with_context_budget(budget))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error,
+                ProviderError::NotDispatched {
+                    category: ProviderErrorCategory::UnsupportedContextBudget
+                },
+                "{engine:?}"
+            );
+            assert!(codex.sent("turn/start").is_empty());
+        }
+    }
+
+    /// Review Focus 4: two chats on the one app-server; interrupting one leaves the other's turn
+    /// running, and the other then ends as it would have.
+    #[tokio::test]
+    async fn two_chats_share_the_app_server_and_an_interrupt_touches_one() {
+        for engine in ENGINES {
+            let codex = Codex::new(engine).await;
+            let first = codex.session().await;
+            let second = codex.session().await;
+            let mut one = codex.turn(&first, "hold").await;
+            let mut two = codex.turn(&second, "hold").await;
+            let started = |events: &[ProviderEvent]| match &events[0] {
+                ProviderEvent::TurnStarted { native_turn_id } => native_turn_id.clone(),
+                other => panic!("{other:?}"),
+            };
+            let one_id = started(
+                &until(&mut one, |event| {
+                    matches!(event, ProviderEvent::AssistantMessageDelta { .. })
+                })
+                .await,
+            );
+            let two_id = started(
+                &until(&mut two, |event| {
+                    matches!(event, ProviderEvent::AssistantMessageDelta { .. })
+                })
+                .await,
+            );
+            codex.adapter.interrupt(&first, &one_id).await.unwrap();
+            assert_eq!(
+                collect(&mut one).await.last(),
+                Some(&Ok(ProviderEvent::Interrupted)),
+                "{engine:?}"
+            );
+            codex
+                .adapter
+                .steer(&second, &two_id, "still here")
+                .await
+                .unwrap();
+            let events = collect(&mut two).await;
+            assert!(events.contains(&Ok(ProviderEvent::AssistantMessageDelta {
+                native_item_id: "msg-steered".into(),
+                content: "steered: still here".into()
+            })));
+            assert_eq!(
+                events.last(),
+                Some(&Ok(ProviderEvent::TurnCompleted)),
+                "{engine:?}"
+            );
+            assert_eq!(
+                fs::read_to_string(codex.path("argvs"))
+                    .unwrap()
+                    .lines()
+                    .count(),
+                1,
+                "{engine:?}: one app-server"
+            );
+            assert_eq!(
+                codex.sent("turn/interrupt"),
+                [json!({"threadId": "thread-1", "turnId": one_id})],
+                "{engine:?}"
+            );
+        }
+    }
+
+    /// Review Focus 2: a turn whose app-server exits after it had the message may have been
+    /// dispatched, so the runtime never sends it again; a refusal before the prompt wasn't.
+    #[tokio::test]
+    async fn an_app_server_that_exits_mid_turn_may_have_had_the_turn() {
+        for engine in ENGINES {
+            let codex = Codex::new(engine).await;
+            let session = codex.session().await;
+            let pid = codex.pid();
+            let mut turn = codex.turn(&session, "crash").await;
+            let mut events = Vec::new();
+            while let Some(value) = timeout(Duration::from_secs(10), turn.recv()).await.unwrap() {
+                let end = value.as_ref().map_or(true, ProviderEvent::is_terminal);
+                events.push(value);
+                if end {
+                    break;
+                }
+            }
+            let _ = turn.shutdown().await;
+            let Some(Err(error)) = events.last() else {
+                panic!("{engine:?}: {events:?}");
+            };
+            assert_eq!(
+                error.dispatch_certainty(),
+                DispatchCertainty::MayHaveDispatched,
+                "{engine:?}: {error:?}"
+            );
+            timeout(Duration::from_secs(10), async {
+                while codex.adapter.health().await.unwrap()
+                    != (ProviderHealth::Unavailable {
+                        category: "codex-app-server-exited".into(),
+                    })
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{engine:?}: still healthy"));
+            timeout(Duration::from_secs(10), async {
+                while !gone(pid) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{engine:?}: the app-server still runs"));
+            assert!(
+                codex
+                    .adapter
+                    .start_turn(&session, auto("again"))
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
+    /// A start dropped before Codex named its turn still interrupts the turn once named, and
+    /// never sends it again.
+    #[tokio::test]
+    async fn a_dropped_start_interrupts_its_turn_once_codex_names_it() {
+        for engine in ENGINES {
+            let codex = Codex::new(engine).await;
+            let session = codex.session().await;
+            let start = codex.adapter.start_turn(&session, auto("late hold"));
+            let ready = codex.path("late.ready");
+            let dropped = tokio::select! {
+                _ = start => false,
+                () = wait_for(ready) => true,
+            };
+            assert!(dropped, "{engine:?}");
+            fs::write(codex.path("late.release"), "").unwrap();
+            timeout(Duration::from_secs(10), async {
+                while codex.sent("turn/interrupt").is_empty() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{engine:?}: the turn wasn't interrupted"));
+            assert_eq!(codex.sent("turn/start").len(), 1, "{engine:?}");
+            // The chat's next turn runs.
+            fs::remove_file(codex.path("late.ready")).unwrap();
+            let mut turn = codex.turn(&session, "Hello").await;
+            assert_eq!(
+                collect(&mut turn).await.last(),
+                Some(&Ok(ProviderEvent::TurnCompleted)),
+                "{engine:?}"
+            );
+        }
+    }
+
+    /// Review Focus 1: a chat started on one engine goes on, on the other, in the same thread.
+    #[tokio::test]
+    async fn an_engine_switch_mid_conversation_resumes_the_same_thread() {
+        for (first, second) in [
+            (Engine::Native, Engine::Eevee),
+            (Engine::Eevee, Engine::Native),
+        ] {
+            let codex = Codex::new(first).await;
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "Hello").await;
+            collect(&mut turn).await;
+            codex.adapter.shutdown().await.unwrap();
+            let other = adapter(second, codex.directory.path()).await;
+            let resumed = codex
+                .resume_on(other.as_ref(), &session.native_id)
+                .await
+                .unwrap();
+            assert_eq!(resumed, session, "{first:?} then {second:?}");
+            let mut turn = other.start_turn(&resumed, auto("Again")).await.unwrap();
+            assert_eq!(
+                collect(&mut turn).await.last(),
+                Some(&Ok(ProviderEvent::TurnCompleted))
+            );
+            let starts = codex.sent("turn/start");
+            assert_eq!(starts.len(), 2);
+            assert!(
+                starts
+                    .iter()
+                    .all(|start| start["threadId"] == session.native_id.as_str())
+            );
+            assert_eq!(
+                codex.sent("thread/resume")[0]["threadId"],
+                session.native_id.as_str()
+            );
+            other.shutdown().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_the_app_server() {
+        for engine in ENGINES {
+            let codex = Codex::new(engine).await;
+            let session = codex.session().await;
+            let mut turn = codex.turn(&session, "hold").await;
+            until(&mut turn, |event| {
+                matches!(event, ProviderEvent::AssistantMessageDelta { .. })
+            })
+            .await;
+            let pid = codex.pid();
+            codex.adapter.shutdown().await.unwrap();
+            timeout(Duration::from_secs(10), async {
+                while !gone(pid) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{engine:?}: the app-server still runs"));
+            assert!(timeout(Duration::from_secs(10), turn.recv()).await.is_ok());
+        }
+    }
+}

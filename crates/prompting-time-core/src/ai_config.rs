@@ -9,7 +9,8 @@
 //! `ai` is `"codex"`, `"claude"`, `"devin"`, or `"auto"`; left out or `"auto"`, routing keeps the
 //! current provider and balances usage as before. A model left out keeps that CLI's own default.
 //! `archivedWorktreeDays` left out is 30. `engine` picks what runs each CLI's chats:
-//! `{"engine": {"claude": "eevee", "devin": "eevee"}}` runs Claude's and Devin's on eevee
+//! `{"engine": {"claude": "eevee", "devin": "eevee", "codex": "eevee"}}` runs Claude's, Devin's,
+//! and Codex's on eevee
 //! (`providers/eevee.rs`), and `"native"`, or leaving one out, on Prompting Time's own adapter. The file is read when Prompting
 //! Time starts.
 
@@ -42,6 +43,7 @@ pub struct AiConfig {
     devin: Option<String>,
     claude_engine: Engine,
     devin_engine: Engine,
+    codex_engine: Engine,
     archived_worktree_days: u32,
 }
 
@@ -54,6 +56,7 @@ impl Default for AiConfig {
             devin: None,
             claude_engine: Engine::Native,
             devin_engine: Engine::Native,
+            codex_engine: Engine::Native,
             archived_worktree_days: DEFAULT_ARCHIVED_WORKTREE_DAYS,
         }
     }
@@ -87,7 +90,6 @@ struct Agents {
     devin: Agent,
 }
 
-/// Claude's and Devin's chats can run on eevee so far; Codex's follow.
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Engines {
@@ -95,6 +97,8 @@ struct Engines {
     claude: Engine,
     #[serde(default)]
     devin: Engine,
+    #[serde(default)]
+    codex: Engine,
 }
 
 #[derive(Default, Deserialize)]
@@ -153,6 +157,7 @@ impl AiConfig {
             devin: model("devin", file.agents.devin)?,
             claude_engine: file.engine.claude,
             devin_engine: file.engine.devin,
+            codex_engine: file.engine.codex,
             archived_worktree_days: file.archived_worktree_days,
         })
     }
@@ -167,7 +172,7 @@ impl AiConfig {
         match provider {
             ProviderId::Claude => self.claude_engine,
             ProviderId::Devin => self.devin_engine,
-            ProviderId::Codex => Engine::Native,
+            ProviderId::Codex => self.codex_engine,
         }
     }
 
@@ -237,7 +242,7 @@ mod tests {
     }
 
     #[test]
-    fn engine_picks_what_runs_claudes_and_devins_chats() {
+    fn engine_picks_what_runs_each_clis_chats() {
         let eevee = AiConfig::parse(r#"{"engine":{"claude":"eevee"}}"#).unwrap();
         assert_eq!(eevee.engine(ProviderId::Claude), Engine::Eevee);
         assert_eq!(eevee.engine(ProviderId::Devin), Engine::Native);
@@ -245,11 +250,15 @@ mod tests {
         let both = AiConfig::parse(r#"{"engine":{"claude":"eevee","devin":"eevee"}}"#).unwrap();
         assert_eq!(both.engine(ProviderId::Claude), Engine::Eevee);
         assert_eq!(both.engine(ProviderId::Devin), Engine::Eevee);
+        assert_eq!(both.engine(ProviderId::Codex), Engine::Native);
+        let codex = AiConfig::parse(r#"{"engine":{"codex":"eevee"}}"#).unwrap();
+        assert_eq!(codex.engine(ProviderId::Codex), Engine::Eevee);
+        assert_eq!(codex.engine(ProviderId::Claude), Engine::Native);
         let native = AiConfig::parse(r#"{"engine":{"claude":"native"}}"#).unwrap();
         assert_eq!(native.engine(ProviderId::Claude), Engine::Native);
         for (text, message) in [
             (r#"{"engine":{"claude":"fast"}}"#, "unknown variant `fast`"),
-            (r#"{"engine":{"codex":"eevee"}}"#, "unknown field `codex`"),
+            (r#"{"engine":{"cursor":"eevee"}}"#, "unknown field `cursor`"),
         ] {
             let error = AiConfig::parse(text).unwrap_err();
             assert!(error.contains(message), "{text}: {error}");

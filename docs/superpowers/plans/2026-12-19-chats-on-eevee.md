@@ -59,7 +59,7 @@
 - [ ] Tests with the recorded app-server protocol; Review Focus 4. Commit, review, push.
 
 ### Task 8: Codex switch
-- [ ] Bridge uses one `CodexServer` for all chats; contract tests on both engines for Codex; model discovery feeds PT's `ThinkingConfiguration`. Set `[engine] codex = "eevee"`. Commit, review, install.
+- [x] Bridge uses one `CodexServer` for all chats; contract tests on both engines for Codex; model discovery feeds PT's `ThinkingConfiguration`. Set `[engine] codex = "eevee"`. Commit, review, install.
 
 ### Task 9: Remove the native adapters (a week after each switch)
 - [ ] For each CLI with a week of Matt's use and no regression: delete its native adapter, `process.rs`/`command.rs`/`codex_children.rs` once unused, and its `[engine]` value. Commit, review, install.
