@@ -12,7 +12,7 @@ use std::future::Future;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use eevee::archive::{pack_session, unpack_session};
+use eevee::archive::{RunsIn, pack_session, unpack_session};
 use eevee::registry::Cli;
 use prompting_time_core::app::{AppError, PromptingTime};
 use prompting_time_core::domain::ConversationId;
@@ -277,7 +277,7 @@ impl SessionPlace {
                     )
                 })
             }
-            SessionPlace::Home(_) => pack_session(cli, &self.home(cli), native, save)
+            SessionPlace::Home(_) => pack_session(cli, &self.home(cli), native, save, RunsIn::Same)
                 .map(|_| ())
                 .map_err(eevee_error),
         }
@@ -317,7 +317,7 @@ impl SessionPlace {
             SessionPlace::Home(_) => {
                 let home = self.home(cli);
                 fs::create_dir_all(&home).map_err(io_error)?;
-                unpack_session(cli, archive, &home, native)
+                unpack_session(cli, archive, &home, native, RunsIn::Same)
                     .map(|_| ())
                     .map_err(eevee_error)
             }
@@ -369,7 +369,7 @@ fn rehome_claude(
     let home = scratch.join("home");
     let _ = fs::remove_dir_all(&home);
     fs::create_dir_all(&home).map_err(io_error)?;
-    unpack_session(Cli::Claude, archive, &home, native).map_err(eevee_error)?;
+    unpack_session(Cli::Claude, archive, &home, native, RunsIn::Same).map_err(eevee_error)?;
     let projects = home.join(".claude/projects");
     let target = projects.join(claude_project(workdir));
     for entry in fs::read_dir(&projects).map_err(io_error)? {
@@ -390,7 +390,7 @@ fn rehome_claude(
         }
         fs::remove_dir_all(&path).map_err(io_error)?;
     }
-    pack_session(Cli::Claude, &home, native, save).map_err(eevee_error)?;
+    pack_session(Cli::Claude, &home, native, save, RunsIn::Same).map_err(eevee_error)?;
     fs::remove_dir_all(&home).map_err(io_error)
 }
 

@@ -8,13 +8,13 @@ async-trait.workspace = true
 base64 = "0.22"
 # Where jobs run and which providers are installed. A git dependency pinned by rev; bump the rev to
 # take a new eevee.
-eevee-sandbox = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "98db3176b4d59bf65121336be8e0fc53d0f0ff37" }
+eevee-sandbox = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "fe8775e878663c0972c60307ae051f716a044ad1" }
 # eevee's agent layer, which runs Claude's, Devin's, and Codex's chats (providers/eevee.rs). Same rev
 # as eevee-sandbox.
-eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "98db3176b4d59bf65121336be8e0fc53d0f0ff37" }
+eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "fe8775e878663c0972c60307ae051f716a044ad1" }
 # The machine's dependency stores, which a cloud task on a repo starts from (providers/eevee/repo.rs).
 # Same rev as eevee-sandbox.
-eevee-env = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "98db3176b4d59bf65121336be8e0fc53d0f0ff37" }
+eevee-env = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "fe8775e878663c0972c60307ae051f716a044ad1" }
 # File-system events for plugin state folders (FSEvents on macOS).
 notify = "=8.2.2"
 # The plugin side of the contract; PT applies its run lock rule from here, so both sides share it.
