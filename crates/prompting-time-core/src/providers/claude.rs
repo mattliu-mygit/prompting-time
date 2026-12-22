@@ -47,6 +47,9 @@ const MAX_CONTROLS: usize = 128;
 /// message (the eevee bridge's start waits as long), and how long each later write may take.
 pub(crate) const OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
 const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long each of health's `claude --version` and `claude auth status` may take: Claude, a Node
+/// program, can take over 5 s to start on a loaded Mac.
+const INSPECTION_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_MODELS: usize = 256;
 
 #[derive(Clone)]
@@ -612,7 +615,7 @@ async fn inspect(binary: &PathBuf, args: &[&str]) -> Result<(Vec<u8>, bool), Pro
             .map_err(|_| protocol_error("inspection-exit"))?;
         Ok((bytes, status.success()))
     };
-    let result = timeout_at(Instant::now() + Duration::from_secs(5), operation)
+    let result = timeout_at(Instant::now() + INSPECTION_TIMEOUT, operation)
         .await
         .unwrap_or_else(|_| Err(protocol_error("inspection-timeout")));
     if result.is_err() {

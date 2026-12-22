@@ -1214,6 +1214,28 @@ async fn health_checks_version_and_only_authenticated_availability() {
     );
 }
 
+/// Claude, a Node program, can take over 5 s to start on a loaded Mac.
+#[tokio::test]
+async fn health_waits_for_a_claude_slow_to_start() {
+    let directory = tempfile::tempdir().unwrap();
+    let binary = directory.path().join("claude");
+    executable(
+        &binary,
+        r#"#!/bin/sh
+case "$1" in
+--version) sleep 6; echo '2.1.205 (Claude Code)' ;;
+*) echo '{"loggedIn":true}' ;;
+esac
+"#,
+    );
+    assert_eq!(
+        ClaudeAdapter::new(binary).health().await.unwrap(),
+        ProviderHealth::Healthy {
+            version: "2.1.205".into()
+        }
+    );
+}
+
 #[tokio::test]
 async fn failed_version_inspection_cannot_report_healthy() {
     let fixture = Fixture::new("result()");
