@@ -35,7 +35,8 @@ settings:
   event_subscriptions:
     bot_events:
       - message.im
-  # Button taps on questions and approvals arrive over the socket as block_actions.
+  # Button taps on questions and approvals arrive over the socket as block_actions, and the
+  # question forms (modals, views.open) they open as view_submission. No scope is needed for them.
   interactivity:
     is_enabled: true
   org_deploy_enabled: false
