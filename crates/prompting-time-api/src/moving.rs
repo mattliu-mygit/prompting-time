@@ -42,10 +42,6 @@ const SESSION_FILE: &str = "session.tar.gz";
 const ROWS_LIMIT: u64 = 512 * 1024 * 1024;
 /// The most a chat's folder may hold to move, as a tar: eevee's limit for a session.
 const WORKSPACE_LIMIT: u64 = 256 * 1024 * 1024;
-/// The folder a cloud chat's Claude runs in, in its sandbox: eevee's run folder for a carried
-/// session (`/tmp/eevee-run-session`, `provider/run.rs`), whose `work/` the CLI starts in. Claude
-/// keeps a session in a project folder named after it.
-const SANDBOX_WORKDIR: &str = "/tmp/eevee-run-session/work";
 /// How long a CLI's `--version` may take.
 const VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// The codes of a call whose connection failed, or that the cloud didn't run as it replaces
@@ -257,8 +253,9 @@ impl SessionPlace {
         }
     }
 
-    /// Writes the session `native` of the chat `conversation`, which runs in `workdir` here, to
-    /// `save` in eevee's archive format.
+    /// Writes the session `native` of the chat `conversation` to `save` in eevee's archive format.
+    /// The Mac packs it for the cloud's sandbox, which starts a chat with no repo in eevee's own
+    /// folder (no `start_in`), as the only chats that move have none.
     fn pack(
         &self,
         cli: Cli,
@@ -277,15 +274,19 @@ impl SessionPlace {
                     )
                 })
             }
-            SessionPlace::Home(_) => pack_session(cli, &self.home(cli), native, save, RunsIn::Same)
-                .map(|_| ())
-                .map_err(eevee_error),
+            SessionPlace::Home(_) => {
+                let runs_in = RunsIn::Provider { start_in: None };
+                pack_session(cli, &self.home(cli), native, save, runs_in)
+                    .map(|_| ())
+                    .map_err(eevee_error)
+            }
         }
     }
 
     /// Places the session `native` of the chat `conversation` from the archive `archive` where
-    /// this place's CLI resumes it, the chat running in `workdir`; Claude's moves to the project
-    /// folder named after `workdir`, as Claude looks there. `scratch` is a folder of its own.
+    /// this place's CLI resumes it, the chat running in `workdir`: the cloud keeps the archive as
+    /// the Mac packed it, and the Mac unpacks it, eevee moving Claude's to the project folder
+    /// named after `workdir`, as Claude looks there.
     fn place(
         &self,
         cli: Cli,
@@ -293,20 +294,7 @@ impl SessionPlace {
         conversation: &str,
         archive: &Path,
         workdir: &Path,
-        scratch: &Path,
     ) -> Result<(), CommandError> {
-        let rehomed = scratch.join("rehomed.tar.gz");
-        let archive = match cli {
-            Cli::Claude => {
-                let workdir = match self {
-                    SessionPlace::Archives(_) => PathBuf::from(SANDBOX_WORKDIR),
-                    SessionPlace::Home(_) => workdir.canonicalize().map_err(io_error)?,
-                };
-                rehome_claude(native, archive, &workdir, scratch, &rehomed)?;
-                &rehomed
-            }
-            _ => archive,
-        };
         match self {
             SessionPlace::Archives(sessions) => {
                 fs::create_dir_all(sessions).map_err(io_error)?;
@@ -317,81 +305,12 @@ impl SessionPlace {
             SessionPlace::Home(_) => {
                 let home = self.home(cli);
                 fs::create_dir_all(&home).map_err(io_error)?;
-                unpack_session(cli, archive, &home, native, RunsIn::Same)
+                unpack_session(cli, archive, &home, native, RunsIn::Local(workdir))
                     .map(|_| ())
                     .map_err(eevee_error)
             }
         }
     }
-}
-
-/// The name Claude gives the project folder of a session that ran in `workdir`: each UTF-16 unit
-/// but a letter or digit as `-`, and past 200 of them, the first 200 and the path's hash in base
-/// 36 (Java's string hash, as Claude's `Che`).
-fn claude_project(workdir: &Path) -> String {
-    let units: Vec<u16> = workdir.to_string_lossy().encode_utf16().collect();
-    let name: String = (units.iter())
-        .map(|&unit| match char::from_u32(unit.into()) {
-            Some(c) if c.is_ascii_alphanumeric() => c,
-            _ => '-',
-        })
-        .collect();
-    if name.len() <= 200 {
-        return name;
-    }
-    let hash = (units.iter()).fold(0i32, |hash, &unit| {
-        hash.wrapping_mul(31).wrapping_add(unit.into())
-    });
-    let (mut left, mut digits) = (hash.unsigned_abs(), Vec::new());
-    loop {
-        digits.push(char::from_digit(left % 36, 36).expect("a digit under 36"));
-        left /= 36;
-        if left == 0 {
-            break;
-        }
-    }
-    format!(
-        "{}-{}",
-        &name[..200],
-        digits.iter().rev().collect::<String>()
-    )
-}
-
-/// Writes to `save` Claude's session `native` from `archive`, its files moved to the project
-/// folder named after `workdir`, through a home in `scratch`.
-fn rehome_claude(
-    native: &str,
-    archive: &Path,
-    workdir: &Path,
-    scratch: &Path,
-    save: &Path,
-) -> Result<(), CommandError> {
-    let home = scratch.join("home");
-    let _ = fs::remove_dir_all(&home);
-    fs::create_dir_all(&home).map_err(io_error)?;
-    unpack_session(Cli::Claude, archive, &home, native, RunsIn::Same).map_err(eevee_error)?;
-    let projects = home.join(".claude/projects");
-    let target = projects.join(claude_project(workdir));
-    for entry in fs::read_dir(&projects).map_err(io_error)? {
-        let path = entry.map_err(io_error)?.path();
-        if path == target {
-            continue;
-        }
-        if !target.exists() {
-            fs::rename(&path, &target).map_err(io_error)?;
-            continue;
-        }
-        // Kept in several project folders, the one named after `workdir` wins.
-        for file in fs::read_dir(&path).map_err(io_error)? {
-            let file = file.map_err(io_error)?;
-            if !target.join(file.file_name()).exists() {
-                fs::rename(file.path(), target.join(file.file_name())).map_err(io_error)?;
-            }
-        }
-        fs::remove_dir_all(&path).map_err(io_error)?;
-    }
-    pack_session(Cli::Claude, &home, native, save, RunsIn::Same).map_err(eevee_error)?;
-    fs::remove_dir_all(&home).map_err(io_error)
 }
 
 /// The files and folders in `folder` as a tar, refusing a link or anything but a file or a folder.
@@ -840,7 +759,6 @@ pub(crate) async fn accept(
                         &manifest.conversation_id,
                         &folder.join(SESSION_FILE),
                         workdir,
-                        &folder,
                     )
                 });
                 if placed.is_err() {
@@ -1219,19 +1137,5 @@ mod tests {
         }
         let refused = read_manifest(br#"{"formatVersion": 2}"#).unwrap_err();
         assert_eq!(refused.code, "update-required");
-    }
-
-    /// As Claude 2.1 names them: each UTF-16 unit but a letter or digit as `-`, and past 200, the
-    /// first 200 and the base-36 hash of the path.
-    #[test]
-    fn a_claude_project_folder_is_named_as_claude_names_it() {
-        let project = |path: &str| claude_project(Path::new(path));
-        assert_eq!(
-            project("/Users/invented 🦀/scratch/é"),
-            "-Users-invented----scratch--"
-        );
-        let long = format!("/data/{}work", "invented-folder/".repeat(15));
-        let named = format!("-data-{}in-d02aqe", "invented-folder-".repeat(12));
-        assert_eq!(project(&long), named);
     }
 }

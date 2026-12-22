@@ -49,13 +49,14 @@ pub const ANSWERS: &str = "assistant([{'type':'text','text':'INVENTED-ANSWER'}],
 pub const IMAGE: &str = "registry.example.com/prompting-time-server:invented";
 
 /// Lines the stand-in `claude` runs before a turn's own: it keeps the session where Claude does,
-/// so eevee can save it, and notes the sandbox it ran in and what its environment held.
+/// in the project folder named after the folder it runs in, so eevee can save it, and notes the
+/// sandbox it ran in and what its environment held.
 const IN_SANDBOX: &str = "\
-home = pathlib.Path(os.environ['FAKE_PROVIDER_ROOT'] + os.environ['HOME'])
-project = home / '.claude/projects/invented'
+top = os.path.realpath(os.environ['FAKE_PROVIDER_ROOT'])
+home = pathlib.Path(top + os.environ['HOME'])
+project = home / '.claude/projects' / ''.join(c if c.isascii() and c.isalnum() else '-' for c in os.getcwd()[len(top):])
 project.mkdir(parents=True, exist_ok=True)
-with open(project / (session + '.jsonl'), 'a') as file:
-    file.write('{}\\n')
+(project / (session + '.jsonl')).touch()
 append('sandboxes', os.environ['FAKE_PROVIDER_ROOT'])
 record('env', {name: os.environ.get(name) for name in NOTED})";
 
