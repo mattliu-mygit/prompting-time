@@ -285,24 +285,30 @@ fn alive(pid: u32) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-/// The leader starts a long sleep in its group and reports its pid; after `mode`'s cleanup that
-/// sleep must be gone, and an unrelated sleep outside the group must still run. The sleeps outlast
-/// the wait, so only cleanup can end them.
+/// The leader starts a long sleep in its group, reports its pid, and holds its `mode` tail until
+/// a line arrives, so no cleanup can end the sleep before it is seen running; after `mode`'s
+/// cleanup that sleep must be gone, and an unrelated sleep outside the group must still run. The
+/// sleeps outlast the wait, so only cleanup can end them.
 async fn descendant_cleanup(mode: &str) {
     let mut unrelated = shell("exec sleep 60").kill_on_drop(true).spawn().unwrap();
-    let tail = match mode {
-        "stdout-eof" => "exec 1>&-; wait",
-        "leader-exit" => "exit 0",
-        _ => "wait",
+    let (output, tail) = match mode {
+        "stdout-eof" => (">/dev/null 2>&1", "exec 1>&-; wait"),
+        // The sleep holds stdout, so the stream ends when cleanup ends the sleep, not when the
+        // leader exits: an exiting leader's stdout closes before waitid reports the exit, and the
+        // owner takes stdout's end before the exit for a running leader's.
+        "leader-exit" => ("", "exit 0"),
+        _ => (">/dev/null 2>&1", "wait"),
     };
     let command = shell(&format!(
-        "sleep 60 >/dev/null 2>&1 & printf '{{\"ready\":true,\"pid\":%s}}\\n' \"$!\"; {tail}"
+        "sleep 60 {output} & printf '{{\"ready\":true,\"pid\":%s}}\\n' \"$!\"; \
+         read -r go; {tail}"
     ));
     let mut process = JsonLineProcess::spawn(command).unwrap();
     let ready = process.recv().await.unwrap().unwrap();
     assert_eq!(ready["ready"], true);
     let descendant = u32::try_from(ready["pid"].as_u64().unwrap()).unwrap();
     assert!(alive(descendant));
+    process.send(&json!("go")).await.unwrap();
     match mode {
         "drop" => drop(process),
         "stdout-eof" => {
