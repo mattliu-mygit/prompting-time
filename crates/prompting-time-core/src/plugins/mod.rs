@@ -752,7 +752,7 @@ impl PluginHost {
         )
         .await;
         for uid in uids {
-            let _ = user::stop_all(uid).await;
+            let _ = inner.commands.stop_all(uid).await;
         }
     }
 }
@@ -914,7 +914,7 @@ impl Inner {
             let _ = started.supervisor.await;
         }
         match uid {
-            Some(uid) if self.config.plugin_users => user::stop_all(uid).await,
+            Some(uid) if self.config.plugin_users => self.commands.stop_all(uid).await,
             _ => Ok(()),
         }
     }

@@ -208,8 +208,9 @@ pub(crate) fn open_own(path: &Path, uid: Option<u32>) -> io::Result<File> {
 /// that user, which signals, at once, every process it may, which are its own alone, but itself,
 /// so none forks past it. Then waits, at most `STOP_WAIT`, until none runs. A plugin's actions run
 /// as its user too, so this stops them as well. The kill gets no variable but `PATH`: the user's
-/// processes could read its environment before it kills them.
-pub(crate) async fn stop_all(uid: u32) -> io::Result<()> {
+/// processes could read its environment before it kills them. Two at once as the same user kill
+/// each other, so each runs in its turn (`Commands::stop_all`).
+async fn stop_all(uid: u32) -> io::Result<()> {
     let kill = ["sh", "-c", "kill -9 -1 2>/dev/null; exit 0"].map(String::from);
     let argv = eevee::user::as_user(uid, &[], &kill);
     let mut command = Command::new(&argv[0]);
@@ -244,13 +245,14 @@ pub(crate) async fn stop_all(uid: u32) -> io::Result<()> {
 }
 
 /// How `Commands` kills every process of a user: `stop_all`, or a test's stand-in.
-type Kill = Box<dyn Fn(u32) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+type Kill = Box<dyn Fn(u32) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send>> + Send + Sync>;
 
 /// The commands PT runs now as each plugin's user, its start command and its actions, so that the
 /// end of the last one kills every process of the user: what a start command that exited on its
 /// own, or an action, left running in a process group or session of its own. While the start
 /// command runs, an action's leftovers run on until it ends or the plugin stops. A kill and the
-/// start of a command take turns, so a kill never meets a command that has just started.
+/// start of a command take turns, so a kill never meets a command that has just started, and so do
+/// two kills, which as the same user would kill each other.
 pub(crate) struct Commands {
     running: Mutex<BTreeMap<u32, usize>>,
     turns: tokio::sync::Mutex<()>,
@@ -260,13 +262,7 @@ pub(crate) struct Commands {
 impl Commands {
     /// Kills with `stop_all`.
     pub(crate) fn new() -> Arc<Self> {
-        Self::killing_with(Box::new(|uid| {
-            Box::pin(async move {
-                // Nothing waits on the kill, so its failure has no one to tell; the plugin's stop
-                // and PT's quitting kill again.
-                let _ = stop_all(uid).await;
-            })
-        }))
+        Self::killing_with(Box::new(|uid| Box::pin(stop_all(uid))))
     }
 
     fn killing_with(kill: Kill) -> Arc<Self> {
@@ -286,6 +282,12 @@ impl Commands {
             commands: Arc::clone(self),
             uid,
         }
+    }
+
+    /// Kills every process of user `uid` in its turn, as a plugin's stop and PT's quitting do.
+    pub(crate) async fn stop_all(&self, uid: u32) -> io::Result<()> {
+        let _turn = self.turns.lock().await;
+        (self.kill)(uid).await
     }
 
     fn running(&self) -> MutexGuard<'_, BTreeMap<u32, usize>> {
@@ -322,7 +324,9 @@ impl Drop for Running {
         runtime.spawn(async move {
             let _turn = commands.turns.lock().await;
             if !commands.running().contains_key(&uid) {
-                (commands.kill)(uid).await;
+                // Nothing waits on the kill, so its failure has no one to tell; the plugin's stop
+                // and PT's quitting kill again.
+                let _ = (commands.kill)(uid).await;
             }
         });
     }
@@ -524,8 +528,8 @@ pub(crate) mod tests {
         assert!(!runs_any(FIRST_UID - 2), "a uid no process has");
     }
 
-    /// `Commands` whose kill sends the user's uid to the returned receiver, after `hold` lets it
-    /// go when given.
+    /// `Commands` whose kill sends the user's uid to the returned receiver as it starts, then waits
+    /// until `hold` lets it go when given.
     fn recorded(
         hold: Option<Arc<tokio::sync::Notify>>,
     ) -> (Arc<Commands>, tokio::sync::mpsc::UnboundedReceiver<u32>) {
@@ -533,10 +537,11 @@ pub(crate) mod tests {
         let commands = Commands::killing_with(Box::new(move |uid| {
             let (sender, hold) = (sender.clone(), hold.clone());
             Box::pin(async move {
+                sender.send(uid).unwrap();
                 if let Some(hold) = hold {
                     hold.notified().await;
                 }
-                sender.send(uid).unwrap();
+                Ok(())
             })
         }));
         (commands, receiver)
@@ -582,6 +587,24 @@ pub(crate) mod tests {
         hold.notify_one();
         assert_eq!(kills.recv().await, Some(FIRST_UID));
         let _running = begun.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_stop_kills_only_once_a_running_kill_of_the_user_ends() {
+        let hold = Arc::new(tokio::sync::Notify::new());
+        let (commands, mut kills) = recorded(Some(Arc::clone(&hold)));
+        drop(commands.begin(FIRST_UID).await);
+        assert_eq!(kills.recv().await, Some(FIRST_UID));
+        let stop = tokio::spawn({
+            let commands = Arc::clone(&commands);
+            async move { commands.stop_all(FIRST_UID).await }
+        });
+        tokio::task::yield_now().await;
+        assert!(kills.try_recv().is_err(), "it killed during the other kill");
+        hold.notify_one();
+        assert_eq!(kills.recv().await, Some(FIRST_UID));
+        hold.notify_one();
+        stop.await.unwrap().unwrap();
     }
 
     #[test]
