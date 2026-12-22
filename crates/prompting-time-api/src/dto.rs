@@ -156,6 +156,24 @@ pub struct ConversationSummary {
     /// When the backup this chat was restored from was made, in milliseconds since 1970: the
     /// chat says "Restored from cloud, <date>". None for a chat that wasn't restored.
     pub restored_from: Option<String>,
+    /// Whether the chat is moving to the other instance, read-only meanwhile, or moved there.
+    pub handoff: Option<ConversationHandoff>,
+}
+
+/// A chat moving to the other instance, or one that moved there and stays here as a marker.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationHandoff {
+    pub moved: bool,
+    pub to: MovePlace,
+}
+
+/// The instance a chat moves to.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum MovePlace {
+    Cloud,
+    Mac,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]

@@ -953,6 +953,7 @@ export function App(props: { store: AppStore }) {
                         providers={snapshot().bootstrap?.providers ?? []}
                         refreshVersion={snapshot().conversationVersions[id] ?? 0}
                         actions={store.actions}
+                        cloud={snapshot().cloud}
                       />
                     )}
                   </Show>

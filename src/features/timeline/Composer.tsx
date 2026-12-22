@@ -259,6 +259,20 @@ export function Composer(props: ComposerProps) {
       setRebuilding(false);
     }
   }
+  const [callingOff, setCallingOff] = createSignal(false);
+  const [callOffError, setCallOffError] = createSignal<string | null>(null);
+  /** Calls off the chat's move; one the other instance already took finishes instead, and the chat reads as moved. */
+  async function callOffMove() {
+    setCallingOff(true);
+    setCallOffError(null);
+    try {
+      await store.cancelMove(conversationId);
+    } catch (reason) {
+      setCallOffError(reason instanceof Error ? reason.message : "The move could not be called off.");
+    } finally {
+      setCallingOff(false);
+    }
+  }
   // Keeps the dialog's words while it closes, after the pending interruption is gone.
   const shownInterruption = createMemo((previous: PendingInterruption | null | undefined) => pendingInterruption() ?? previous ?? null);
 
@@ -275,6 +289,12 @@ export function Composer(props: ComposerProps) {
             <div class="composer-retry">
               <Button disabled={rebuilding()} onClick={() => void rebuildWorktree()}>Try again</Button>
               <Show when={rebuildError()}>{(error) => <p role="alert" class="inline-error">{error()}</p>}</Show>
+            </div>
+          </Show>
+          <Show when={props.conversation.handoff?.moved === false}>
+            <div class="composer-retry">
+              <Button disabled={callingOff()} onClick={() => void callOffMove()}>Call off the move</Button>
+              <Show when={callOffError()}>{(error) => <p role="alert" class="inline-error">{error()}</p>}</Show>
             </div>
           </Show>
         </section>

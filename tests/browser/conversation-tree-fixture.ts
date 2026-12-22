@@ -77,6 +77,7 @@ function summary(id: string, title: string, parentId: string | null, hasChildren
     rollupStatus: runStatus === "running" ? "active" as const : "completed" as const,
     newestPendingApprovalId: null,
     restoredFrom: null,
+    handoff: null,
   };
 }
 

@@ -226,7 +226,8 @@ exec env -u WANDB_API_KEY -u {INSTANCE_VARIABLE} '{fake}' \"$@\"
 }
 
 /// A host in `folder`: the cloud instance's with `sandboxes`, the Mac's without. Its own `claude`
-/// in `cli/`, which runs `turn`, notes each start in `cli/local-runs`; the Mac runs it.
+/// in `cli/`, which runs `turn`, notes each start in `cli/local-runs`; the Mac runs it, its
+/// sessions in `home/`.
 pub async fn host(
     folder: &Path,
     turn: &str,
@@ -254,6 +255,7 @@ pub async fn host(
             cli_dir: Some(cli),
             claude_health: None,
             sandboxes,
+            cli_home: Some(folder.join("home")),
         })
         .await,
     )

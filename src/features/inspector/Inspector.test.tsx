@@ -42,6 +42,8 @@ function actions(overrides: Partial<AppActions> = {}): AppActions {
     }),
     listRunAudits: vi.fn().mockResolvedValue({ items: [], nextCursor: null }),
     loadRunAudit: vi.fn(),
+    moveConversation: vi.fn().mockResolvedValue(undefined),
+    cancelMove: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   };
 }
@@ -52,7 +54,7 @@ const conversation: ConversationSummary = {
   capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, canRebuildWorktree: false, unavailableReason: null },
   id: "conversation-1", title: "Work", workspaceId: "workspace-1", archived: false,
   projectRoot: "/repo", routingProfile: "balanced", currentRunId: "run-1", provider: "codex", runStatus: "running",
-  rollupStatus: "active", newestPendingApprovalId: null, restoredFrom: null,
+  rollupStatus: "active", newestPendingApprovalId: null, restoredFrom: null, handoff: null,
 };
 
 const providers: ProviderInstallation[] = [
@@ -111,6 +113,31 @@ describe("ApprovalCard", () => {
     expect(await screen.findByText("Requested: high · configured: medium · model: fixture-model")).toBeVisible();
     expect(screen.getByText("Engineering task.")).toBeVisible();
     expect(screen.queryByText("Requested: low")).not.toBeInTheDocument();
+  });
+  it("moves an idle chat with no repo to the other instance while the cloud answers, saying why one didn't move", async () => {
+    const moveConversation = vi.fn().mockRejectedValueOnce(new Error("Devin chats can't move.")).mockResolvedValueOnce(undefined);
+    const idle = { ...conversation, projectRoot: null, runStatus: "completed" as const, rollupStatus: "completed" as const };
+    const view = render(() => <Inspector conversation={idle} providers={providers} refreshVersion={0} actions={actions({ moveConversation })} cloud="connected" />);
+    click(await screen.findByRole("button", { name: "Move to cloud" }));
+    expect(await screen.findByText("Devin chats can't move.")).toBeVisible();
+    click(screen.getByRole("button", { name: "Move to cloud" }));
+    await waitFor(() => expect(moveConversation).toHaveBeenCalledTimes(2));
+    expect(moveConversation).toHaveBeenCalledWith("conversation-1", "to_cloud");
+    view.unmount();
+    render(() => <Inspector conversation={{ ...idle, instance: "cloud" }} providers={providers} refreshVersion={0} actions={actions()} cloud="connected" />);
+    expect(await screen.findByRole("button", { name: "Move to Mac" })).toBeVisible();
+  });
+  it("offers no move for a chat on a repo, a running one, or while the cloud doesn't answer, and says where a chat moves", async () => {
+    const idle = { ...conversation, projectRoot: null, runStatus: "completed" as const };
+    for (const [chat, cloud] of [[conversation, "connected"], [{ ...idle, runStatus: "running" as const }, "connected"], [idle, "unreachable"]] as const) {
+      const view = render(() => <Inspector conversation={chat} providers={providers} refreshVersion={0} actions={actions()} cloud={cloud} />);
+      expect(await screen.findByText("Execution path")).toBeVisible();
+      expect(screen.queryByRole("button", { name: /^Move to/ })).not.toBeInTheDocument();
+      view.unmount();
+    }
+    render(() => <Inspector conversation={{ ...idle, handoff: { moved: false, to: "cloud" } }} providers={providers} refreshVersion={0} actions={actions()} cloud="connected" />);
+    expect(await screen.findByText("Moving to the cloud")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /^Move to/ })).not.toBeInTheDocument();
   });
   it("names the backup a restored chat came from", async () => {
     renderInspector({ conversation: { ...conversation, restoredFrom: String(Date.UTC(2026, 11, 20, 12)) }, refreshVersion: 0, actions: actions() });

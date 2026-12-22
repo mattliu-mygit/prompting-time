@@ -1,7 +1,7 @@
 //! Files sent between instances in parts, each checked by its SHA-256 as it arrives, so a
 //! transfer cut off resumes by asking only for the parts it lacks. A part is a plain slice of the
-//! file: the files sent are already zstd. Backups pull parts with `ReadBackupChunk`; handoff can
-//! push them the same way.
+//! file: the files sent are already compressed. Backups pull parts with `ReadBackupChunk`; a move
+//! reads them with `ReadHandoffPart` and writes them with `WriteHandoffPart`.
 
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 pub const PART_SIZE: u64 = 8 * 1024 * 1024;
 
 /// A file to send: its name in its folder, size, SHA-256, and each part's SHA-256 in order.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FileManifest {
     pub name: String,

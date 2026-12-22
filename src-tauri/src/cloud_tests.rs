@@ -10,13 +10,15 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use prompting_time_api::{
-    BackupContents, ClientFrame, CloudStatus, CommandError, ConversationPage, ConversationSummary,
-    ConversationWorkspaceRequest, CreateConversationRequest, Handler, Host, HostOptions,
-    InstallPluginRequest, Instance, ListConversationsRequest, LoadBackupRequest,
-    LoadConversationRequest, OnChanged, OpenPluginFileRequest, PluginActionRequest,
-    PluginActionResult, PluginFile, PluginSnapshot, ProviderId, Request, Response,
-    RestoreBackupRequest, RestoreOutcome, RollupStatus, RoutingProfile,
-    SaveExecutionSettingsRequest, ServerFrame, SubmitMessageRequest,
+    BackupContents, ClientFrame, CloudStatus, CommandError, ConversationHandoff, ConversationPage,
+    ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest,
+    ExportHandoffRequest, Handler, HandoffManifest, HandoffRequest, HandoffStatus, Host,
+    HostOptions, InstallPluginRequest, Instance, ListConversationsRequest, LoadBackupRequest,
+    LoadConversationRequest, LoadTimelineRequest, MoveConversationRequest, MoveDirection,
+    MovePlace, OnChanged, OpenPluginFileRequest, PluginActionRequest, PluginActionResult,
+    PluginFile, PluginSnapshot, ProviderId, Request, Response, RestoreBackupRequest,
+    RestoreOutcome, RollupStatus, RoutingProfile, SaveExecutionSettingsRequest, ServerFrame,
+    SubmitMessageRequest, TimelinePage,
 };
 use prompting_time_core::execution::{Execution, ExecutionPaths};
 use prompting_time_core::plugins::{PluginHost, PluginHostConfig, PluginSource};
@@ -109,6 +111,7 @@ fn host_options(folder: &Path, name: &str) -> HostOptions {
         cli_dir: Some(cli),
         claude_health: None,
         sandboxes: None,
+        cli_home: None,
     }
 }
 
@@ -1569,6 +1572,450 @@ async fn sync_with_cloud_downloads_a_backup_over_the_socket_and_restores_it_on_t
     assert_eq!(copy.title, "Invented chat");
     assert_eq!(copy.instance, Instance::Local);
     assert_eq!(copy.restored_from, Some(contents.created_at));
+    state.shutdown().await;
+    server.stop().await;
+}
+
+/// A host like `host_options`'s whose stand-in `claude` keeps each session where Claude does, in
+/// `<folder>/<name>-home`, the host's CLI home: in the project folder named after the folder it
+/// runs in. Each turn answers with how many earlier messages it found there.
+fn moving_host(folder: &Path, name: &str) -> HostOptions {
+    let home = folder.join(format!("{name}-home"));
+    std::fs::create_dir_all(&home).unwrap();
+    let options = host_options(folder, name);
+    executable(
+        &options.cli_dir.as_ref().unwrap().join("claude"),
+        &format!(
+            "{}\n{}\n",
+            include_str!("../../crates/prompting-time-core/tests/fixtures/claude_stand_in.py"),
+            remembering_turn(&home, "''")
+        ),
+    );
+    HostOptions {
+        cli_home: Some(home),
+        ..options
+    }
+}
+
+/// The stand-in's turn: it reads the session's transcript in `<root><home>/.claude/projects`,
+/// named after the folder it runs in less `root`, a Python expression, adds the prompt to it, and
+/// answers EARLIER and how many lines it found.
+fn remembering_turn(home: &Path, root: &str) -> String {
+    format!(
+        "\
+work = os.getcwd()[len({root}):]
+project = pathlib.Path({root} + '{home}') / '.claude/projects' / ''.join(c if c.isascii() and c.isalnum() else '-' for c in work)
+project.mkdir(parents=True, exist_ok=True)
+transcript = project / (session + '.jsonl')
+earlier = transcript.read_text().splitlines() if transcript.exists() else []
+with open(transcript, 'a') as file:
+    file.write(json.dumps(prompt['message']['content']) + '\\n')
+assistant([{{'type':'text','text':'EARLIER %d' % len(earlier)}}], mid='message-' + str(os.getpid()))
+result()",
+        home = home.display()
+    )
+}
+
+/// A Mac and a cloud instance whose stand-ins remember their sessions, joined.
+async fn moving_pair(folder: &Path) -> (Arc<AppState>, CloudServer) {
+    let options = moving_host(folder, "cloud");
+    let server = CloudServer::serve(async move { Host::start(options).await }).await;
+    let url = Arc::new(Mutex::new(server.url()));
+    let state = AppState::with_host(
+        Host::start(moving_host(folder, "mac")).await,
+        Some(connection(&url)),
+        Arc::new(NoopNotifier),
+    );
+    (state, server)
+}
+
+/// Sends `text` to Claude in the chat and waits until its turn completes; returns the timeline's
+/// texts.
+async fn turn_in(state: &AppState, instance: Instance, id: &str, text: &str) -> Vec<String> {
+    let request = Request::SubmitMessage(SubmitMessageRequest {
+        context_budget: None,
+        thinking: None,
+        conversation_id: id.to_owned(),
+        text: text.to_owned(),
+        provider_override: Some(ProviderId::Claude),
+        command_id: command_id(),
+    });
+    state.route(instance, request, &|_| {}).await.unwrap();
+    let ended = timeout(WAIT, async {
+        loop {
+            match load(state, instance, id).await.unwrap().rollup_status {
+                Some(status @ (RollupStatus::Completed | RollupStatus::Failed)) => return status,
+                _ => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+    })
+    .await
+    .expect("the turn never ended");
+    let request = Request::LoadTimeline(LoadTimelineRequest {
+        conversation_id: id.to_owned(),
+        cursor: None,
+        limit: 100,
+    });
+    let page: TimelinePage = state
+        .route(instance, request, &|_| {})
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let texts: Vec<String> = page.items.into_iter().map(|item| item.content).collect();
+    assert_eq!(ended, RollupStatus::Completed, "{texts:?}");
+    texts
+}
+
+/// A new command's ID.
+fn command_id() -> String {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(100);
+    let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("019b0000-0000-7000-8000-{next:012}")
+}
+
+fn submit_request(id: &str) -> Request {
+    Request::SubmitMessage(SubmitMessageRequest {
+        context_budget: None,
+        thinking: None,
+        conversation_id: id.to_owned(),
+        text: "Still there?".to_owned(),
+        provider_override: Some(ProviderId::Claude),
+        command_id: command_id(),
+    })
+}
+
+fn handoff(handoff_id: &str) -> HandoffRequest {
+    HandoffRequest {
+        handoff_id: handoff_id.to_owned(),
+    }
+}
+
+/// What a move's wire saw: the move's ID, and each part it wrote.
+#[derive(Default)]
+struct Wire {
+    handoff_id: Mutex<Option<String>>,
+    written: Mutex<Vec<(String, u32)>>,
+    calls: Mutex<usize>,
+}
+
+impl Wire {
+    /// Calls the cloud instance, failing the `fail`th part sent either way as a lost connection.
+    async fn call(
+        &self,
+        state: &AppState,
+        request: Request,
+        fail: Option<usize>,
+    ) -> Result<Response, CommandError> {
+        match &request {
+            Request::ExportHandoff(ExportHandoffRequest { handoff_id, .. })
+            | Request::ReceiveHandoff(HandoffManifest { handoff_id, .. }) => {
+                *self.handoff_id.lock().unwrap() = Some(handoff_id.clone());
+            }
+            _ => {}
+        }
+        let part = match &request {
+            Request::WriteHandoffPart(part) => Some((part.file.clone(), part.index)),
+            Request::ReadHandoffPart(part) => Some((part.file.clone(), part.index)),
+            _ => None,
+        };
+        if part.is_some() {
+            let mut calls = self.calls.lock().unwrap();
+            *calls += 1;
+            if Some(*calls) == fail {
+                return Err(cloud::cloud_unreachable("The invented connection dropped."));
+            }
+        }
+        let response = state.route(Instance::Cloud, request, &|_| {}).await;
+        if let (Some(part), Ok(_)) = (part, &response) {
+            self.written.lock().unwrap().push(part);
+        }
+        response
+    }
+
+    fn handoff_id(&self) -> String {
+        self.handoff_id.lock().unwrap().clone().unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_chat_moves_to_the_cloud_in_parts_resumes_after_a_disconnect_and_goes_on_there() {
+    let folder = tempfile::tempdir().unwrap();
+    let (state, server) = moving_pair(folder.path()).await;
+    let chat = create(&state, Instance::Local, "Invented chat").await;
+    assert!(
+        turn_in(&state, Instance::Local, &chat.id, "Hello?")
+            .await
+            .contains(&"EARLIER 0".to_owned())
+    );
+    // A file over one part in the chat's folder, so the folder's tar moves in two.
+    let scratch = folder.path().join("mac/scratch").join(&chat.id);
+    let big: Vec<u8> = (0..9 * 1024 * 1024u32)
+        .map(|byte| (byte % 251) as u8)
+        .collect();
+    std::fs::write(scratch.join("invented.bin"), &big).unwrap();
+
+    let wire = Wire::default();
+    let cut = prompting_time_api::move_conversation(
+        state.handler(),
+        |request| wire.call(&state, request, Some(2)),
+        &chat.id,
+        MoveDirection::ToCloud,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(cut.code, "cloud-unreachable");
+    let moving = load(&state, Instance::Local, &chat.id).await.unwrap();
+    assert_eq!(
+        moving.handoff,
+        Some(ConversationHandoff {
+            moved: false,
+            to: MovePlace::Cloud
+        })
+    );
+    assert!(!moving.capabilities.can_send);
+    let refused = state
+        .route(Instance::Local, submit_request(&chat.id), &|_| {})
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "conversation-moving");
+
+    // Connected again, the move goes on, sending only what didn't arrive.
+    prompting_time_api::reconcile_moves(state.handler(), |request| {
+        wire.call(&state, request, None)
+    })
+    .await
+    .unwrap();
+    let mut written = wire.written.lock().unwrap().clone();
+    let sent = written.len();
+    written.sort();
+    written.dedup();
+    assert_eq!(written.len(), sent, "a part was sent twice: {written:?}");
+    assert!(written.contains(&("workspace.tar".to_owned(), 1)));
+    assert!(written.contains(&("session.tar.gz".to_owned(), 0)));
+
+    let moved = load(&state, Instance::Cloud, &chat.id).await.unwrap();
+    assert_eq!((moved.instance, moved.handoff), (Instance::Cloud, None));
+    let marker = load(&state, Instance::Local, &chat.id).await.unwrap();
+    assert_eq!(
+        marker.handoff,
+        Some(ConversationHandoff {
+            moved: true,
+            to: MovePlace::Cloud
+        })
+    );
+    let listed = list(&state, None, 10).await;
+    assert_eq!(
+        (listed.items.iter())
+            .map(|row| (row.id.as_str(), row.instance))
+            .collect::<Vec<_>>(),
+        [(chat.id.as_str(), Instance::Cloud)]
+    );
+    assert_eq!(
+        std::fs::read(
+            folder
+                .path()
+                .join("cloud/scratch")
+                .join(&chat.id)
+                .join("invented.bin")
+        )
+        .unwrap(),
+        big
+    );
+    // The cloud's Claude resumes the session the Mac's kept.
+    let texts = turn_in(&state, Instance::Cloud, &chat.id, "And now?").await;
+    assert!(texts.contains(&"EARLIER 1".to_owned()), "{texts:?}");
+
+    // Accept again answers with the chat; calling the move off now is refused.
+    let handoff_id = wire.handoff_id();
+    let again: ConversationSummary = state
+        .route(
+            Instance::Cloud,
+            Request::AcceptHandoff(handoff(&handoff_id)),
+            &|_| {},
+        )
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!(again.id, chat.id);
+    let refused = state
+        .route(
+            Instance::Cloud,
+            Request::AbortHandoff(handoff(&handoff_id)),
+            &|_| {},
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "handoff-accepted");
+    state.shutdown().await;
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_cloud_chat_moves_to_the_mac_its_session_unpacked_into_the_macs_home() {
+    let folder = tempfile::tempdir().unwrap();
+    let (state, server) = moving_pair(folder.path()).await;
+    let chat = create(&state, Instance::Cloud, "Invented chat").await;
+    turn_in(&state, Instance::Cloud, &chat.id, "Hello?").await;
+
+    let wire = Wire::default();
+    let cut = prompting_time_api::move_conversation(
+        state.handler(),
+        |request| wire.call(&state, request, Some(1)),
+        &chat.id,
+        MoveDirection::ToMac,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(cut.code, "cloud-unreachable");
+    let refused = state
+        .route(Instance::Cloud, submit_request(&chat.id), &|_| {})
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "conversation-moving");
+    state.reconcile_moves().await.unwrap();
+
+    let moved = load(&state, Instance::Local, &chat.id).await.unwrap();
+    assert_eq!((moved.instance, moved.handoff), (Instance::Local, None));
+    let scratch = folder
+        .path()
+        .join("mac/scratch")
+        .join(&chat.id)
+        .canonicalize()
+        .unwrap();
+    let project: String = (scratch.to_string_lossy().chars())
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let projects = folder.path().join("mac-home/.claude/projects");
+    let sessions: Vec<_> = std::fs::read_dir(projects.join(&project))
+        .unwrap()
+        .collect();
+    assert_eq!(sessions.len(), 1);
+    let texts = turn_in(&state, Instance::Local, &chat.id, "And now?").await;
+    assert!(texts.contains(&"EARLIER 1".to_owned()), "{texts:?}");
+    let marker = load(&state, Instance::Cloud, &chat.id).await.unwrap();
+    assert_eq!(
+        marker.handoff,
+        Some(ConversationHandoff {
+            moved: true,
+            to: MovePlace::Mac
+        })
+    );
+    state.shutdown().await;
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_move_called_off_before_accept_reopens_the_chat_and_neither_end_takes_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let (state, server) = moving_pair(folder.path()).await;
+    let chat = create(&state, Instance::Local, "Invented chat").await;
+    turn_in(&state, Instance::Local, &chat.id, "Hello?").await;
+
+    // The connection drops as the cloud would accept it; Matt calls the move off.
+    let wire = Wire::default();
+    let cut = prompting_time_api::move_conversation(
+        state.handler(),
+        |request| {
+            let lost = matches!(request, Request::AcceptHandoff(_));
+            let wire = &wire;
+            let state = &state;
+            async move {
+                match lost {
+                    true => Err(cloud::cloud_unreachable("The invented connection dropped.")),
+                    false => wire.call(state, request, None).await,
+                }
+            }
+        },
+        &chat.id,
+        MoveDirection::ToCloud,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(cut.code, "cloud-unreachable");
+    prompting_time_api::cancel_move(
+        state.handler(),
+        |request| state.route(Instance::Cloud, request, &|_| {}),
+        &chat.id,
+    )
+    .await
+    .unwrap();
+    let reopened = load(&state, Instance::Local, &chat.id).await.unwrap();
+    assert_eq!(reopened.handoff, None);
+    assert!(reopened.capabilities.can_send);
+    let handoff_id = wire.handoff_id();
+    for instance in [Instance::Local, Instance::Cloud] {
+        let status: HandoffStatus = state
+            .route(
+                instance,
+                Request::HandoffStatus(handoff(&handoff_id)),
+                &|_| {},
+            )
+            .await
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert_eq!(status, HandoffStatus::Aborted);
+    }
+    let refused = state
+        .route(
+            Instance::Cloud,
+            Request::AcceptHandoff(handoff(&handoff_id)),
+            &|_| {},
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "handoff-ended");
+    assert!(load(&state, Instance::Cloud, &chat.id).await.is_err());
+    assert!(
+        turn_in(&state, Instance::Local, &chat.id, "Still here?")
+            .await
+            .contains(&"EARLIER 1".to_owned())
+    );
+    state.shutdown().await;
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_devin_chat_is_refused_with_why() {
+    use prompting_time_core::providers::ProviderId as CoreProviderId;
+    use prompting_time_core::store::ProviderEventRecord;
+    let folder = tempfile::tempdir().unwrap();
+    let (state, server) = moving_pair(folder.path()).await;
+    let chat = create(&state, Instance::Local, "Invented Devin chat").await;
+    let store = state.handler().core().unwrap();
+    let id = prompting_time_api::parse_conversation_id(&chat.id).unwrap();
+    let (run, root) = store
+        .store()
+        .create_run(id, CoreProviderId::Devin)
+        .await
+        .unwrap();
+    for record in [
+        ProviderEventRecord::started(),
+        ProviderEventRecord::completed(),
+    ] {
+        store
+            .store()
+            .append_run_event(run.id, root.id, record)
+            .await
+            .unwrap();
+    }
+    let refused = state
+        .move_conversation(MoveConversationRequest {
+            conversation_id: chat.id.clone(),
+            direction: MoveDirection::ToCloud,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "move-refused");
+    assert!(
+        refused.message.starts_with("Devin chats can't move"),
+        "{}",
+        refused.message
+    );
+    let kept = load(&state, Instance::Local, &chat.id).await.unwrap();
+    assert_eq!(kept.handoff, None);
     state.shutdown().await;
     server.stop().await;
 }

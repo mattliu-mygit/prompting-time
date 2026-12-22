@@ -8,6 +8,7 @@ import type {
   BackupSummary,
   LoadBackupRequest,
   RestoreBackupRequest,
+  MoveDirection,
   RestoreOutcome,
   ConversationPath,
   RunStatus,
@@ -126,6 +127,8 @@ export type AppApi = {
   listBackups(): Promise<BackupSummary[]>;
   loadBackup(request: LoadBackupRequest): Promise<BackupContents>;
   restoreBackup(request: RestoreBackupRequest): Promise<RestoreOutcome>;
+  moveConversation(request: { conversationId: string; direction: MoveDirection }): Promise<ConversationSummary>;
+  cancelMove(request: { conversationId: string }): Promise<void>;
 };
 
 /** `AppApi`'s calls without `instance`, which the store fills in from the conversation they name, or with the instance the app is in. */
@@ -146,7 +149,8 @@ export type ConversationActions = Unrouted<Pick<
   | "inspectWorkspace"
 >>;
 
-export type AppActions = ConversationActions & Unrouted<Pick<AppApi, "listRunAudits" | "loadRunAudit">>;
+export type AppActions = ConversationActions & Unrouted<Pick<AppApi, "listRunAudits" | "loadRunAudit">>
+  & Pick<AppStore, "moveConversation" | "cancelMove">;
 
 /** What a plugin's screens run: its actions, saving its settings, opening a URL or file its page may open, and starting it for its page. */
 export type PluginActions = Unrouted<Pick<AppApi, "pluginRequest" | "savePluginSettings" | "openUrl" | "openPluginFile" | "startPlugin">>;
@@ -245,6 +249,10 @@ export type AppStore = {
   restoreConversation(conversationId: string, instance: Instance): Promise<RestoredConversation>;
   /** Switches the instance the app is in and remembers it on this device, then lists that instance's chats and plugins. */
   setInstance(instance: Instance): void;
+  /** "Move to cloud" or "Move to Mac": the chat is read-only while it moves, then shows where it moved. */
+  moveConversation(conversationId: string, direction: MoveDirection): Promise<void>;
+  /** Calls off the chat's move, unless the other instance already took it, then reads the chat again. */
+  cancelMove(conversationId: string): Promise<void>;
   /** Tries again to rebuild a restored chat's worktree, as the read-only composer's Try again does, then reads the chat again. */
   rebuildWorktree(conversationId: string): Promise<RestoredWorktree>;
   inspectProject(path: string): Promise<ProjectPathSnapshot>;
@@ -769,6 +777,9 @@ export function createAppStore(api: AppApi): AppStore {
       removeConversation(conversation.id);
       return;
     }
+    // A chat that moved shows where it is now: the marker it left where it was never replaces it.
+    const current = snapshot.conversationsById[conversation.id];
+    if (conversation.handoff?.moved && current && current.instance !== conversation.instance && current.handoff === null) return;
     const owner = conversation.parentId === null ? conversation.id : snapshot.executionOwners[conversation.id];
     if (!owner || (conversation.parentId !== null && !snapshot.conversationsById[owner])) return;
     const conversationsById = { ...snapshot.conversationsById, [conversation.id]: Object.freeze(conversation) };
@@ -840,6 +851,24 @@ export function createAppStore(api: AppApi): AppStore {
     const restored = await api.restoreConversation({ instance, conversationId });
     if (!disposed) mergeConversation(await api.loadConversation({ instance, conversationId }));
     return restored;
+  }
+
+  async function moveConversation(conversationId: string, direction: MoveDirection) {
+    try {
+      const moved = await api.moveConversation({ conversationId, direction });
+      if (!disposed) mergeConversation(moved);
+    } catch (reason) {
+      if (!disposed) requestConversationRefresh(conversationId);
+      throw reason;
+    }
+  }
+
+  async function cancelMove(conversationId: string) {
+    try {
+      await api.cancelMove({ conversationId });
+    } finally {
+      if (!disposed) requestConversationRefresh(conversationId);
+    }
   }
 
   async function rebuildWorktree(conversationId: string) {
@@ -1189,6 +1218,8 @@ export function createAppStore(api: AppApi): AppStore {
     restoreConversation,
     setInstance,
     rebuildWorktree,
+    moveConversation,
+    cancelMove,
     inspectProject: (path) => api.inspectProject({ path }),
     pickProjectDirectory: () => api.pickProjectDirectory(),
     installPlugin,
@@ -1248,6 +1279,8 @@ export function createAppStore(api: AppApi): AppStore {
       inspectWorkspace,
       listRunAudits: routed(api.listRunAudits, ({ conversationId }) => instanceOf(conversationId)),
       loadRunAudit: routed(api.loadRunAudit, ({ conversationId }) => instanceOf(conversationId)),
+      moveConversation,
+      cancelMove,
     },
     // Plugins and where jobs run are the instance's the app is in.
     pluginActions: {

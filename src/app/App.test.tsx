@@ -2568,7 +2568,7 @@ function createdConversation(overrides: Partial<ConversationSummary> = {}): Conv
     parentId: null, hasChildren: false, summary: null,
     capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, canRebuildWorktree: false, unavailableReason: null },
     archived: false, projectRoot: "/tmp/synthetic-project", currentRunId: null, provider: null,
-    runStatus: null, rollupStatus: null, newestPendingApprovalId: null, restoredFrom: null,
+    runStatus: null, rollupStatus: null, newestPendingApprovalId: null, restoredFrom: null, handoff: null,
     ...overrides,
   };
 }

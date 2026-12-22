@@ -155,6 +155,7 @@ fn options(data: &Path) -> HostOptions {
         cli_dir: Some(data.join("no-cli")),
         claude_health: None,
         sandboxes: None,
+        cli_home: None,
     }
 }
 

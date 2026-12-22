@@ -88,6 +88,7 @@ impl Pair {
                     version: "2.1.314".to_owned(),
                 }),
                 sandboxes: None,
+                cli_home: None,
             })
         };
         let (cloud, mac) = tokio::join!(host("cloud"), host("mac"));

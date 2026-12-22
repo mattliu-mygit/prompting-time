@@ -327,7 +327,7 @@ function conversation(
     currentRunId: `run-${id}`,
     provider: "codex",
     runStatus: "running",
-    rollupStatus: "active", newestPendingApprovalId: null, restoredFrom: null,
+    rollupStatus: "active", newestPendingApprovalId: null, restoredFrom: null, handoff: null,
     instance: "local", updatedAt: "0", contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null, thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
     ...overrides,
   };
@@ -603,6 +603,39 @@ describe("app store", () => {
     expect(fake.api.archiveConversation).toHaveBeenCalledWith({ instance: "local", conversationId: "c1" });
     expect(store.getSnapshot().conversationsById.c1).toBeUndefined();
     expect(store.getSnapshot().selectedConversationId).toBe("c2");
+  });
+
+  it("shows a moved chat where it moved, and its marker where it was never replaces it", async () => {
+    const fake = createFakeApi();
+    const moved = conversation("c1", { instance: "cloud", runStatus: "completed", rollupStatus: "completed" });
+    fake.api.moveConversation = vi.fn().mockResolvedValue(moved);
+    const marker = conversation("c1", { handoff: { moved: true, to: "cloud" }, capabilities: { canSend: false, canInterrupt: false, canArchive: true, canRoute: false, canRebuildWorktree: false, unavailableReason: "Moved to the cloud. Continue it there." } });
+    fake.api.loadConversation = vi.fn(async ({ instance }) => instance === "cloud" ? moved : marker);
+    const store = createAppStore(fake.api);
+    await store.initialize();
+
+    await store.moveConversation("c1", "to_cloud");
+
+    expect(fake.api.moveConversation).toHaveBeenCalledWith({ conversationId: "c1", direction: "to_cloud" });
+    expect(store.getSnapshot().conversationsById.c1?.instance).toBe("cloud");
+    fake.emit({ kind: "conversationChanged", sequence: "1", instance: "local", conversationId: "c1" });
+    await waitFor(() => expect(fake.api.loadConversation).toHaveBeenCalledWith({ instance: "local", conversationId: "c1" }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(store.getSnapshot().conversationsById.c1).toEqual(moved);
+  });
+
+  it("reads a chat again after its move fails or is called off", async () => {
+    const fake = createFakeApi();
+    fake.api.moveConversation = vi.fn().mockRejectedValue(new Error("Devin chats can't move."));
+    const store = createAppStore(fake.api);
+    await store.initialize();
+    const loads = vi.mocked(fake.api.loadConversation).mock.calls.length;
+
+    await expect(store.moveConversation("c1", "to_cloud")).rejects.toThrow("Devin chats can't move.");
+    await store.cancelMove("c1");
+
+    expect(fake.api.cancelMove).toHaveBeenCalledWith({ conversationId: "c1" });
+    await waitFor(() => expect(vi.mocked(fake.api.loadConversation).mock.calls.length).toBeGreaterThan(loads));
   });
 
   it("removes and reselects when a targeted refresh reports the selection archived", async () => {

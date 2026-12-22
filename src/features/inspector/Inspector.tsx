@@ -3,6 +3,8 @@ import type { JSX } from "@solidjs/web";
 import { restoredLabel } from "../settings/Backups";
 import type {
   CleanupBlocker,
+  CloudStatus,
+  ConversationHandoff,
   ConversationSummary,
   InspectorSnapshot,
   ProviderInstallation,
@@ -21,6 +23,8 @@ type InspectorProps = {
   providers: readonly ProviderInstallation[];
   refreshVersion: number;
   actions: AppActions;
+  /** Whether the cloud instance answers, which a move needs; "off" when none is set up. */
+  cloud?: CloudStatus;
 };
 
 const RUN_AUDIT_PAGE_SIZE = 10;
@@ -54,6 +58,25 @@ export function Inspector(props: InspectorProps) {
     disposed = true;
   });
   const refreshAvailable = () => snapshot() !== null && props.refreshVersion !== renderedVersion();
+  const [moving, setMoving] = createSignal(false);
+  const [moveError, setMoveError] = createSignal<string | null>(null);
+  /** A chat with no repo moves between turns, while both instances answer. */
+  const movable = () => {
+    const chat = props.conversation;
+    return props.cloud === "connected" && chat.parentId === null && chat.projectRoot === null && chat.handoff === null
+      && chat.capabilities.canSend && !["queued", "running", "waiting"].includes(chat.runStatus ?? "");
+  };
+  async function move() {
+    setMoving(true);
+    setMoveError(null);
+    try {
+      await props.actions.moveConversation(conversationId, props.conversation.instance === "local" ? "to_cloud" : "to_mac");
+    } catch (reason) {
+      if (!disposed) setMoveError(reason instanceof Error ? reason.message : "The chat could not move.");
+    } finally {
+      if (!disposed) setMoving(false);
+    }
+  }
 
   function refreshRunAudits(reset: boolean) {
     // Also called from the effect for a new run, which must rerun only for the run.
@@ -228,6 +251,7 @@ export function Inspector(props: InspectorProps) {
                   <div><dt>Mode</dt><dd>{humanize(current().workspace.mode)}</dd></div>
                   <div><dt>Project</dt><dd>{props.conversation.projectRoot ?? "No project"}</dd></div>
                   <Show when={props.conversation.restoredFrom}>{(from) => <div><dt>Origin</dt><dd>{restoredLabel(from())}</dd></div>}</Show>
+                  <Show when={props.conversation.handoff}>{(handoff) => <div><dt>Move</dt><dd>{movedLabel(handoff())}</dd></div>}</Show>
                   <div><dt>Execution path</dt><dd>{current().executionPath}</dd></div>
                   <div><dt>Worktree</dt><dd>{current().ownedWorktree ? "Prompting Time owned" : "Not app-owned"}</dd></div>
                   <div><dt>Cleanup</dt><dd>{current().cleanup.eligible ? "Eligible" : `Cleanup blocked: ${cleanupLabel(current().cleanup.blocker)}`}</dd></div>
@@ -236,6 +260,12 @@ export function Inspector(props: InspectorProps) {
                   <ul class="change-list"><For each={current().workspace.changes}>{(change) => <li><span>{humanize(change.kind)}</span> {change.relativePath}</li>}</For></ul>
                 </Show>
                 <Show when={current().workspace.truncated}><p class="truncation-note">Changed-file summary is truncated.</p></Show>
+                <Show when={movable() || moving()}>
+                  <button type="button" class="pt-button" disabled={moving()} onClick={() => void move()}>
+                    {moving() ? "Moving…" : props.conversation.instance === "local" ? "Move to cloud" : "Move to Mac"}
+                  </button>
+                </Show>
+                <Show when={moveError()}>{(error) => <p role="alert" class="inline-error">{error()}</p>}</Show>
               </>
             ))}
             <Show when={props.conversation.capabilities.canSend}>
@@ -337,4 +367,9 @@ function mergeRunAudits(newest: readonly RunAuditSummarySnapshot[], disclosed: r
 
 function messageFor(reason: unknown) {
   return reason instanceof Error ? reason.message : "Prompting Time could not inspect this conversation.";
+}
+
+/** Where a chat is moving, or moved: "Moving to the cloud", "Moved to the Mac". */
+function movedLabel(handoff: ConversationHandoff): string {
+  return `${handoff.moved ? "Moved" : "Moving"} to ${handoff.to === "cloud" ? "the cloud" : "the Mac"}`;
 }

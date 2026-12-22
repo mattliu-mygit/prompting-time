@@ -146,6 +146,7 @@ fn only_a_plugin_that_asks_gets_the_forge_key_the_instance_keeps_for_plugins() {
             cli_dir: Some(root.join("no-cli")),
             claude_health: None,
             sandboxes: None,
+            cli_home: None,
         })
         .await;
         let mut events = host.subscribe();

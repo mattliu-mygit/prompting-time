@@ -132,6 +132,7 @@ async fn main() -> ExitCode {
             cli_dir: None,
             claude_health: None,
             sandboxes: sandboxes.clone(),
+            cli_home: None,
         })
         .await,
     );

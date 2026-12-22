@@ -208,6 +208,7 @@ async fn host(data: &Path, folder: &Path, max_root_runs: usize) -> Host {
         cli_dir: Some(folder.join("cli")),
         claude_health: None,
         sandboxes: None,
+        cli_home: None,
     })
     .await
 }

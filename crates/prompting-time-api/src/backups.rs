@@ -362,7 +362,7 @@ pub(crate) fn read_chunk(
 
 /// The values of the environment variables whose names say they hold a secret, such as
 /// PT_BEARER_TOKEN, SLACK_BOT_TOKEN or CLAUDE_CODE_OAUTH_TOKEN.
-fn environment_secrets() -> Vec<String> {
+pub(crate) fn environment_secrets() -> Vec<String> {
     secrets_in(std::env::vars())
 }
 
@@ -387,7 +387,7 @@ fn secrets_in(variables: impl Iterator<Item = (String, String)>) -> Vec<String> 
 /// URL in them, such as a DATABASE_URL an agent printed, and every word starting like a known
 /// token. Secrets are matched as they're spelled, so one said another way, such as percent- or
 /// base64-encoded or split across lines, stays.
-fn redact(value: &mut Value, secrets: &[String]) {
+pub(crate) fn redact(value: &mut Value, secrets: &[String]) {
     let Value::String(text) = value else {
         return;
     };
@@ -815,7 +815,7 @@ fn read_task(folder: &Path, task: &BackupTask) -> Result<BackupRows, CommandErro
 }
 
 /// `compressed` decompressed, or None when it isn't zstd or decompresses past `limit` bytes.
-fn decompress(compressed: &[u8], limit: u64) -> Option<Vec<u8>> {
+pub(crate) fn decompress(compressed: &[u8], limit: u64) -> Option<Vec<u8>> {
     let mut content = Vec::new();
     zstd::stream::read::Decoder::new(compressed)
         .ok()?

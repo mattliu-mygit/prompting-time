@@ -1,3 +1,5 @@
+use prompting_time_core::store::{MoveRefusal, Place};
+
 use super::*;
 
 impl From<&ProviderDiagnostic> for ProviderInstallation {
@@ -134,6 +136,13 @@ impl From<ConversationOverview> for ConversationSummary {
             rollup_status: value.rollup_status.map(Into::into),
             newest_pending_approval_id: value.newest_pending_approval_id.map(|id| id.to_string()),
             restored_from: value.restored_from.map(|at| at.to_string()),
+            handoff: value.handoff.map(|handoff| ConversationHandoff {
+                moved: handoff.moved,
+                to: match handoff.to {
+                    Place::Cloud => MovePlace::Cloud,
+                    Place::Mac => MovePlace::Mac,
+                },
+            }),
         }
     }
 }
@@ -1289,11 +1298,67 @@ fn store_error(error: StoreError) -> CommandError {
             message: "That command identifier belongs to a different request.".to_owned(),
             action: Some("Retry with a new command identifier.".to_owned()),
         },
+        StoreError::MoveRefused(refusal) => move_refused(refusal),
         _ => CommandError {
             code: "storage-error".into(),
             message: "Prompting Time could not update its local conversation data.".to_owned(),
             action: Some("Retry once; if the problem persists, restart Prompting Time.".to_owned()),
         },
+    }
+}
+
+/// Why a chat can't move, or takes no turn while it moves or after it moved.
+fn move_refused(refusal: MoveRefusal) -> CommandError {
+    let place = |place: Place| match place {
+        Place::Cloud => "the cloud",
+        Place::Mac => "the Mac",
+    };
+    let (code, message, action) = match refusal {
+        MoveRefusal::Moving(to) => (
+            "conversation-moving",
+            format!(
+                "This chat is moving to {}, so it takes nothing new until the move ends.",
+                place(to)
+            ),
+            None,
+        ),
+        MoveRefusal::Moved(to) => (
+            "conversation-moved",
+            format!("This chat moved to {}.", place(to)),
+            Some("Continue it there."),
+        ),
+        MoveRefusal::HasRepo => (
+            "move-refused",
+            "Only chats with no repo can move for now.".to_owned(),
+            None,
+        ),
+        MoveRefusal::NotMovable => (
+            "move-refused",
+            "Only a chat that isn't archived or a sub-agent's can move.".to_owned(),
+            None,
+        ),
+        MoveRefusal::TurnRunning => (
+            "move-refused",
+            "This chat has a turn running, so it can't move yet.".to_owned(),
+            Some("Wait for the turn to end, or stop it, then move the chat."),
+        ),
+        MoveRefusal::Devin => (
+            "move-refused",
+            "Devin chats can't move: Devin keeps every chat in one shared database, so one chat \
+             can't be packed alone."
+                .to_owned(),
+            None,
+        ),
+        MoveRefusal::AlreadyHere => (
+            "move-refused",
+            "This chat is already on the instance it would move to.".to_owned(),
+            None,
+        ),
+    };
+    CommandError {
+        code: code.into(),
+        message,
+        action: action.map(str::to_owned),
     }
 }
 

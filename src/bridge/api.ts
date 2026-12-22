@@ -65,6 +65,7 @@ import type {
   BackupContents,
   LoadBackupRequest,
   RestoreBackupRequest,
+  MoveConversationRequest,
   RestoreOutcome,
 } from "./types";
 
@@ -360,6 +361,16 @@ export function loadBackup(request: LoadBackupRequest): Promise<BackupContents> 
 /** Restores a backup's tasks as new tasks on this Mac; the cloud's stay as they are. */
 export function restoreBackup(request: RestoreBackupRequest): Promise<RestoreOutcome> {
   return call("restore_backup", { request });
+}
+
+/** "Move to cloud" or "Move to Mac": the chat's copy where it moved, which owns it from then on. */
+export function moveConversation(request: MoveConversationRequest): Promise<ConversationSummary> {
+  return call("move_conversation", { request });
+}
+
+/** Calls off a chat's move that hasn't finished, unless the other instance already took it. */
+export function cancelMove(request: { conversationId: string }): Promise<void> {
+  return call("cancel_move", { request });
 }
 
 export async function listenToAppEvents(handler: (event: AppEvent) => void): Promise<() => void> {

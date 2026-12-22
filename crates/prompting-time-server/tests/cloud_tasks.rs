@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use prompting_time_api::{
     CommandError, ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest,
-    Host, LoadConversationRequest, LoadTimelineRequest, ProviderId, Request, Response,
-    RollupStatus, RoutingProfile, SubmitMessageRequest, ThinkingPreference, TimelinePage,
+    Host, LoadConversationRequest, LoadTimelineRequest, MoveDirection, ProviderId, Request,
+    Response, RollupStatus, RoutingProfile, SubmitMessageRequest, ThinkingPreference, TimelinePage,
 };
 use prompting_time_server::SECRET_VARIABLES;
 use serde_json::{Value, json};
@@ -794,4 +794,115 @@ async fn a_repo_tasks_commits_and_edits_survive_a_pause_and_resume_in_a_new_sand
         assert!(files.contains(&json!(file)), "{file}: {resumed}");
     }
     host.shutdown().await;
+}
+
+/// A turn that reads the session's transcript where Claude keeps it, in `<root><home>/.claude/
+/// projects` in the folder named after the one it runs in less `root` (Python expressions; the
+/// fake provider's root is a sandbox's `/`), adds the prompt, and answers EARLIER and how many
+/// lines it found.
+fn remembering(root: &str, home: &str) -> String {
+    format!(
+        "\
+base = {root}
+work = os.getcwd()[len(os.path.realpath(base)) if base else 0:]
+project = pathlib.Path(base + {home}) / '.claude/projects' / ''.join(c if c.isascii() and c.isalnum() else '-' for c in work)
+project.mkdir(parents=True, exist_ok=True)
+transcript = project / (session + '.jsonl')
+earlier = transcript.read_text().splitlines() if transcript.exists() else []
+with open(transcript, 'a') as file:
+    file.write(json.dumps(prompt['message']['content']) + '\\n')
+assistant([{{'type':'text','text':'EARLIER %d' % len(earlier)}}], mid='message-' + str(os.getpid()))
+result()"
+    )
+}
+
+/// Moves `conversation_id` with the Mac's handler driving, `cloud` answering its calls.
+async fn move_chat(
+    mac: &Host,
+    cloud: &Host,
+    conversation_id: &str,
+    direction: MoveDirection,
+) -> Result<ConversationSummary, CommandError> {
+    prompting_time_api::move_conversation(
+        mac.handler(),
+        |request| cloud.handler().handle(request, &|_| {}),
+        conversation_id,
+        direction,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_mac_chat_moved_to_the_cloud_resumes_in_its_sandbox_and_moved_back_resumes_on_the_mac() {
+    let (_cloud_folder, sandboxes, cloud) = cloud(
+        &remembering("os.environ['FAKE_PROVIDER_ROOT']", "os.environ['HOME']"),
+        None,
+    )
+    .await;
+    let mac_folder = tempfile::tempdir().unwrap();
+    let home = mac_folder.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let mac = support::sandboxes::host(
+        mac_folder.path(),
+        &remembering("''", &format!("'{}'", home.display())),
+        None,
+        &[],
+    )
+    .await;
+    let task = create(&mac, ConversationWorkspaceRequest::Projectless)
+        .await
+        .unwrap();
+    assert_eq!(
+        turn(&mac, &task.id, "Hello?").await,
+        RollupStatus::Completed
+    );
+    assert!(
+        timeline(&mac, &task.id)
+            .await
+            .contains(&"EARLIER 0".to_owned())
+    );
+
+    let moved = move_chat(&mac, &cloud, &task.id, MoveDirection::ToCloud)
+        .await
+        .unwrap();
+    assert_eq!(moved.id, task.id);
+    // The archive the sandbox restores is the Mac's session, packed by eevee, in the project
+    // folder Claude finds in the sandbox's work folder.
+    let archives: Vec<_> = std::fs::read_dir(sandboxes.folder.join("sessions"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    let [archive] = archives.as_slice() else {
+        panic!("{archives:?}");
+    };
+    let listed = std::process::Command::new("tar")
+        .arg("-tzf")
+        .arg(archive)
+        .output()
+        .unwrap();
+    let listed = String::from_utf8(listed.stdout).unwrap();
+    assert!(
+        listed.contains(".claude/projects/-tmp-eevee-run-session-work/"),
+        "{listed}"
+    );
+    assert_eq!(
+        turn(&cloud, &task.id, "And now?").await,
+        RollupStatus::Completed
+    );
+    let said = timeline(&cloud, &task.id).await;
+    assert!(said.contains(&"EARLIER 1".to_owned()), "{said:?}");
+
+    let back = move_chat(&mac, &cloud, &task.id, MoveDirection::ToMac)
+        .await
+        .unwrap();
+    assert_eq!(back.handoff, None);
+    assert!(sandboxes.live().is_empty());
+    assert_eq!(turn(&mac, &task.id, "Back?").await, RollupStatus::Completed);
+    let said = timeline(&mac, &task.id).await;
+    assert!(said.contains(&"EARLIER 2".to_owned()), "{said:?}");
+    let refused = submit(&cloud, &task.id, ProviderId::Claude, "Still there?")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "conversation-moved");
+    tokio::join!(mac.shutdown(), cloud.shutdown());
 }

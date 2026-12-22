@@ -116,7 +116,7 @@ function conversation(overrides: Partial<ConversationSummary> = {}): Conversatio
     parentId: null, hasChildren: false, summary: null,
     capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, canRebuildWorktree: false, unavailableReason: null },
     projectRoot: null, routingProfile: "balanced", currentRunId: null, provider: null, runStatus: null,
-    rollupStatus: null, newestPendingApprovalId: null, restoredFrom: null, ...overrides,
+    rollupStatus: null, newestPendingApprovalId: null, restoredFrom: null, handoff: null, ...overrides,
   };
 }
 
@@ -294,6 +294,30 @@ describe("Composer", () => {
     await waitFor(() => expect(rebuild).toHaveBeenCalledTimes(2));
     expect(rebuild).toHaveBeenCalledWith("conversation-1");
     await waitFor(() => expect(composer.queryByText(/Still couldn't rebuild it/)).not.toBeInTheDocument());
+  });
+
+  it("keeps a moving chat read-only, saying where it goes, and calls the move off", async () => {
+    const reason = "Moving to the cloud. It takes messages again once the move ends.";
+    const callOff = vi.spyOn(testStore, "cancelMove").mockRejectedValueOnce(new Error("The cloud instance didn't answer.")).mockResolvedValueOnce(undefined);
+    renderComposer({ conversation: conversation({ handoff: { moved: false, to: "cloud" }, capabilities: { canSend: false, canInterrupt: false, canArchive: false, canRoute: false, canRebuildWorktree: false, unavailableReason: reason } }),
+      providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    const composer = within(screen.getByRole("region", { name: "Message composer" }));
+    expect(composer.getByText(reason)).toBeVisible();
+    expect(composer.queryByRole("textbox")).not.toBeInTheDocument();
+    fireEvent.click(composer.getByRole("button", { name: "Call off the move" }));
+    expect(await composer.findByText("The cloud instance didn't answer.")).toBeVisible();
+    fireEvent.click(composer.getByRole("button", { name: "Call off the move" }));
+    await waitFor(() => expect(callOff).toHaveBeenCalledTimes(2));
+    expect(callOff).toHaveBeenCalledWith("conversation-1");
+  });
+
+  it("shows a moved chat's marker without a way to call the move off", () => {
+    const reason = "Moved to the cloud. Continue it there.";
+    renderComposer({ conversation: conversation({ handoff: { moved: true, to: "cloud" }, capabilities: { canSend: false, canInterrupt: false, canArchive: true, canRoute: false, canRebuildWorktree: false, unavailableReason: reason } }),
+      providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    const composer = within(screen.getByRole("region", { name: "Message composer" }));
+    expect(composer.getByText(reason)).toBeVisible();
+    expect(composer.queryByRole("button", { name: "Call off the move" })).not.toBeInTheDocument();
   });
 
   it("restores provider choice, preview and draft across a recorded child visit", () => {

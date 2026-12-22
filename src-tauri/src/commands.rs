@@ -628,6 +628,34 @@ pub async fn sync_with_cloud(
     .await
 }
 
+/// "Move to cloud" or "Move to Mac": moves a chat with no repo to the other instance, which owns it
+/// from then on, and returns its copy there. A move the connection cut off goes on once the cloud
+/// instance is back.
+#[tauri::command]
+#[specta::specta]
+pub async fn move_conversation(
+    state: State<'_, Arc<AppState>>,
+    request: MoveConversationRequest,
+) -> Result<ConversationSummary, CommandError> {
+    state.inner().move_conversation(request).await
+}
+
+/// Calls off a chat's move that hasn't finished, unless the other instance already took it.
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_move(
+    state: State<'_, Arc<AppState>>,
+    request: LoadConversationRequest,
+) -> Result<(), CommandError> {
+    let state = state.inner();
+    prompting_time_api::cancel_move(
+        state.handler(),
+        |request| state.route(Instance::Cloud, request, &|_| {}),
+        &request.conversation_id,
+    )
+    .await
+}
+
 /// The backups on this Mac, newest first.
 #[tauri::command]
 #[specta::specta]
@@ -727,6 +755,8 @@ pub fn binding_builder() -> tauri_specta::Builder<tauri::Wry> {
             list_backups,
             load_backup,
             restore_backup,
+            move_conversation,
+            cancel_move,
             update_menu_bar,
         ])
         .typ::<AppEvent>()

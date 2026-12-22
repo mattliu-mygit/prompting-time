@@ -121,6 +121,14 @@ export const commands = {
 	/**  Restores a backup's tasks as new tasks on this Mac; the cloud's are untouched. */
 	restoreBackup: (request: RestoreBackupRequest) => typedError<RestoreOutcome, CommandError>(__TAURI_INVOKE("restore_backup", { request })),
 	/**
+	 *  "Move to cloud" or "Move to Mac": moves a chat with no repo to the other instance, which owns it
+	 *  from then on, and returns its copy there. A move the connection cut off goes on once the cloud
+	 *  instance is back.
+	 */
+	moveConversation: (request: MoveConversationRequest) => typedError<ConversationSummary, CommandError>(__TAURI_INVOKE("move_conversation", { request })),
+	/**  Calls off a chat's move that hasn't finished, unless the other instance already took it. */
+	cancelMove: (request: LoadConversationRequest) => typedError<null, CommandError>(__TAURI_INVOKE("cancel_move", { request })),
+	/**
 	 *  Shows the background agents' status in the menu bar extra as the window's sidebar shows it, or
 	 *  removes the extra when the request says not to show it.
 	 */
@@ -293,6 +301,12 @@ export type ConversationCapabilities = {
 	unavailableReason: string | null,
 };
 
+/**  A chat moving to the other instance, or one that moved there and stays here as a marker. */
+export type ConversationHandoff = {
+	moved: boolean,
+	to: MovePlace,
+};
+
 export type ConversationPage = {
 	items: ConversationSummary[],
 	nextCursor: string | null,
@@ -340,6 +354,8 @@ export type ConversationSummary = {
 	 *  chat says "Restored from cloud, <date>". None for a chat that wasn't restored.
 	 */
 	restoredFrom: string | null,
+	/**  Whether the chat is moving to the other instance, read-only meanwhile, or moved there. */
+	handoff: ConversationHandoff | null,
 };
 
 export type ConversationWorkspaceRequest = { kind: "projectless" } | { kind: "isolated"; path: string } | { kind: "direct"; path: string } | 
@@ -619,6 +635,18 @@ export type MenuBarControl = {
 };
 
 export type MessageRole = "user" | "assistant";
+
+/**  "Move to cloud" or "Move to Mac" for a chat, as the window asks the Mac's shell. */
+export type MoveConversationRequest = {
+	conversationId: string,
+	direction: MoveDirection,
+};
+
+/**  Which way a chat moves. */
+export type MoveDirection = "to_cloud" | "to_mac";
+
+/**  The instance a chat moves to. */
+export type MovePlace = "cloud" | "mac";
 
 /**
  *  What a restore does with a task whose copy here changed: add a second copy, or archive the

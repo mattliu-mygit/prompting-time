@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use prompting_time_api::{
     AppInvalidation, CloudStatus, CommandError, ConversationPage, ConversationSummary, Handler,
-    Host, HostEvent, HostOptions, Instance, ListConversationsRequest, Request, Response,
-    StartupDiagnostic, parse_conversation_id,
+    Host, HostEvent, HostOptions, Instance, ListConversationsRequest, MoveConversationRequest,
+    Request, Response, StartupDiagnostic, parse_conversation_id,
 };
 use prompting_time_core::ai_config::AiConfig;
 use prompting_time_core::app::{ConversationOverview, PromptingTime};
@@ -168,6 +168,7 @@ impl AppState {
             cli_dir: None,
             claude_health: None,
             sandboxes: None,
+            cli_home: None,
         })
         .await;
         Self::with_host(host, cloud, notifier)
@@ -259,6 +260,28 @@ impl AppState {
         Ok(response)
     }
 
+    /// Moves a chat to the other instance, this Mac driving (`prompting_time_api::move_conversation`).
+    pub async fn move_conversation(
+        &self,
+        request: MoveConversationRequest,
+    ) -> Result<ConversationSummary, CommandError> {
+        prompting_time_api::move_conversation(
+            self.handler(),
+            |request| self.route(Instance::Cloud, request, &|_| {}),
+            &request.conversation_id,
+            request.direction,
+        )
+        .await
+    }
+
+    /// Takes up the moves a lost connection or a quit cut off (`prompting_time_api::reconcile_moves`).
+    pub async fn reconcile_moves(&self) -> Result<(), CommandError> {
+        prompting_time_api::reconcile_moves(self.handler(), |request| {
+            self.route(Instance::Cloud, request, &|_| {})
+        })
+        .await
+    }
+
     /// One list of both instances' root chats, newest change first, ties by id as each store
     /// orders them. The cursor keeps each instance's own cursor after the last row this page took
     /// from it. A cloud instance that doesn't answer within 5 s, or answers only rows the list can't
@@ -310,6 +333,9 @@ impl AppState {
             Source::new(local, &cursor.local),
             Source::new(cloud, &cursor.cloud),
         ];
+        // With both instances listed, a chat that moved shows once, where it is now: its marker
+        // where it was is left out.
+        let merged = instance == Instance::Local && status == CloudStatus::Connected;
         let mut items = Vec::new();
         while items.len() < request.limit as usize {
             let [local, cloud] = &sources;
@@ -328,7 +354,9 @@ impl AppState {
                 conversation_list_cursor(sort_key(&row)?.0, parse_conversation_id(&row.id)?)
                     .map_err(|_| unexpected_response())?,
             );
-            items.push(row);
+            if !(merged && row.handoff.is_some_and(|handoff| handoff.moved)) {
+                items.push(row);
+            }
         }
         let [local, cloud] = sources.map(Source::next);
         Ok(ConversationPage {
@@ -391,7 +419,16 @@ impl AppState {
                             HostEvent::Changed(invalidation) => {
                                 events.emit(&app, Instance::Cloud, invalidation);
                             }
-                            HostEvent::Lagged => events.emit_reload(&app),
+                            HostEvent::Lagged => {
+                                events.emit_reload(&app);
+                                // Connected again: the moves the connection cut off go on.
+                                if state.cloud.as_ref().is_some_and(CloudConnection::is_connected) {
+                                    let state = Arc::clone(&state);
+                                    tauri::async_runtime::spawn(async move {
+                                        let _ = state.reconcile_moves().await;
+                                    });
+                                }
+                            }
                         }
                         continue;
                     }

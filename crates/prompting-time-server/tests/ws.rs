@@ -58,6 +58,7 @@ impl Server {
                 cli_dir: Some(cli),
                 claude_health: None,
                 sandboxes: None,
+                cli_home: None,
             })
             .await,
         );

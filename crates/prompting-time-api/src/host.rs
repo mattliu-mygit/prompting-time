@@ -1,3 +1,4 @@
+use crate::moving::SessionPlace;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -95,6 +96,10 @@ pub struct HostOptions {
     /// store, and a chat on a folder is refused, as are each CLI's turns until its login is
     /// saved. None on the Mac, whose agents run as today and a chat on a repo is refused.
     pub sandboxes: Option<Sandboxes>,
+    /// The home the agent CLIs keep their sessions in, which a move packs a chat's from and
+    /// unpacks one into: a test's own; None is `$HOME` (Codex's `CODEX_HOME`, else `~/.codex`).
+    /// With `sandboxes`, moves use the sandboxes' session archives instead.
+    pub cli_home: Option<PathBuf>,
 }
 
 /// Why Devin doesn't run on the cloud instance, where nothing runs but in a sandbox: eevee runs
@@ -166,13 +171,15 @@ impl Host {
         });
         let execution = execution(options.forge_key_file.clone(), options.plugin_users);
         let host = match try_initialize(&options).await {
-            Ok((service, providers)) => Self::new(Handler::new(
-                Some(service),
-                providers,
-                None,
-                plugins,
-                execution,
-            )),
+            Ok((service, providers)) => {
+                let mut handler = Handler::new(Some(service), providers, None, plugins, execution);
+                handler.sessions = match &options.sandboxes {
+                    Some(sandboxes) => SessionPlace::Archives(sandboxes.sessions.clone()),
+                    None => SessionPlace::Home(options.cli_home.clone()),
+                };
+                handler.cli_dir = options.cli_dir.clone();
+                Self::new(handler)
+            }
             Err(diagnostic) => Self::failed_with(diagnostic, plugins, execution),
         };
         host.start_loops();
@@ -1331,6 +1338,7 @@ mod tests {
             cli_dir: Some(data_dir.join("no-clis")),
             claude_health: None,
             sandboxes: None,
+            cli_home: None,
             data_dir,
         }
     }

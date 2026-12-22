@@ -96,6 +96,14 @@ pub struct Handler {
     /// Held by an export or a restore while it runs: two exports at once would delete each other's
     /// files, and two restores of one task would each find no copy and make one.
     backup_writes: tokio::sync::Mutex<()>,
+    /// Held by each request of a move while it runs, so two steps never work on one bundle.
+    moves: tokio::sync::Mutex<()>,
+    /// Held by the Mac's drive of its moves (`move_conversation`, `reconcile_moves`).
+    pub(crate) driving: tokio::sync::Mutex<()>,
+    /// Where this instance's CLIs keep the sessions a move carries.
+    pub(crate) sessions: crate::moving::SessionPlace,
+    /// The folder holding the CLIs this instance runs, None for PATH (`HostOptions::cli_dir`).
+    pub(crate) cli_dir: Option<std::path::PathBuf>,
 }
 
 impl Handler {
@@ -116,6 +124,10 @@ impl Handler {
             replacing: watch::Sender::new(Replacing::No),
             syncing: tokio::sync::Mutex::default(),
             backup_writes: tokio::sync::Mutex::default(),
+            moves: tokio::sync::Mutex::default(),
+            driving: tokio::sync::Mutex::default(),
+            sessions: crate::moving::SessionPlace::Home(None),
+            cli_dir: None,
         }
     }
 
@@ -498,6 +510,39 @@ impl Handler {
             Request::RestoreBackup(request) => {
                 let _writing = self.backup_writes.lock().await;
                 Response::RestoreOutcome(backups::restore(&*self.core()?, request).await?)
+            }
+            Request::ExportHandoff(request) => {
+                let _moving = self.moves.lock().await;
+                Response::HandoffManifest(moving::export(self, request).await?)
+            }
+            Request::ReceiveHandoff(manifest) => {
+                let _moving = self.moves.lock().await;
+                Response::MissingParts(moving::receive(self, manifest).await?)
+            }
+            Request::ReadHandoffPart(request) => {
+                Response::BackupChunk(moving::read_part(self, request).await?)
+            }
+            Request::WriteHandoffPart(request) => {
+                let _moving = self.moves.lock().await;
+                moving::write_part(self, request).await?;
+                Response::Unit(())
+            }
+            Request::AcceptHandoff(request) => {
+                let _moving = self.moves.lock().await;
+                Response::ConversationSummary(moving::accept(self, &request.handoff_id).await?)
+            }
+            Request::FinishHandoff(request) => {
+                let _moving = self.moves.lock().await;
+                moving::finish(self, &request.handoff_id).await?;
+                Response::Unit(())
+            }
+            Request::AbortHandoff(request) => {
+                let _moving = self.moves.lock().await;
+                moving::abort(self, &request.handoff_id).await?;
+                Response::Unit(())
+            }
+            Request::HandoffStatus(request) => {
+                Response::HandoffStatus(moving::status(self, &request.handoff_id).await?)
             }
             Request::SetExecutionProviderKey(request) => {
                 self.execution()?

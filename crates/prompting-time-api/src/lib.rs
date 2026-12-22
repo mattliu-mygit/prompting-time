@@ -56,6 +56,7 @@ mod dto;
 mod frames;
 mod handler;
 mod host;
+mod moving;
 pub mod plugin_pages;
 pub mod transfer;
 
@@ -71,6 +72,11 @@ pub use handler::{
     Handler, ProviderDiagnostic, StartupDiagnostic, StateError, parse_conversation_id,
 };
 pub use host::{AppInvalidation, Host, HostEvent, HostOptions, WriteHold};
+pub use moving::{
+    ExportHandoffRequest, HANDOFF_FORMAT_VERSION, HandoffManifest, HandoffPart, HandoffRequest,
+    HandoffStatus, MissingParts, MoveConversationRequest, MoveDirection, WriteHandoffPartRequest,
+    cancel_move, move_conversation, reconcile_moves,
+};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -123,6 +129,19 @@ pub enum Request {
     ListBackups,
     LoadBackup(LoadBackupRequest),
     RestoreBackup(RestoreBackupRequest),
+    /// The source of a move: marks the chat moving and builds its bundle.
+    ExportHandoff(ExportHandoffRequest),
+    /// The destination of a move: records its manifest and lists the parts it lacks.
+    ReceiveHandoff(HandoffManifest),
+    ReadHandoffPart(HandoffPart),
+    WriteHandoffPart(WriteHandoffPartRequest),
+    /// The destination of a move: makes the chat its own, the move's commit point.
+    AcceptHandoff(HandoffRequest),
+    /// The source of a move: marks its copy moved.
+    FinishHandoff(HandoffRequest),
+    /// Either end of a move: calls it off, refused once the chat moved.
+    AbortHandoff(HandoffRequest),
+    HandoffStatus(HandoffRequest),
 }
 
 impl Request {
@@ -137,6 +156,8 @@ impl Request {
                     | Request::SaveExecutionSettings(_)
                     | Request::SetExecutionProviderKey(_)
                     | Request::ExportBackup(_)
+                    | Request::ReceiveHandoff(_)
+                    | Request::WriteHandoffPart(_)
             )
     }
 
@@ -164,6 +185,10 @@ impl Request {
                 | Request::RestoreConversation(_)
                 | Request::RebuildWorktree(_)
                 | Request::RestoreBackup(_)
+                | Request::ExportHandoff(_)
+                | Request::AcceptHandoff(_)
+                | Request::FinishHandoff(_)
+                | Request::AbortHandoff(_)
         )
     }
 
@@ -235,6 +260,9 @@ responses! {
     Backups(Vec<BackupSummary>),
     Backup(BackupContents),
     RestoreOutcome(RestoreOutcome),
+    HandoffManifest(HandoffManifest),
+    MissingParts(MissingParts),
+    HandoffStatus(HandoffStatus),
 }
 
 #[cfg(test)]

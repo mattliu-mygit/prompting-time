@@ -39,6 +39,7 @@ const conversations: ConversationSummary[] = Array.from({ length: 60 }, (_, inde
   rollupStatus: syntheticStatus === "failed" ? "failed" : syntheticStatus === "waiting" ? "needsAttention" : syntheticStatus === "completed" ? "completed" : "active",
   newestPendingApprovalId: null,
   restoredFrom: null,
+  handoff: null,
 }));
 if (workScenario) conversations.splice(0, conversations.length, ...workConversations(conversations[0]!));
 
@@ -153,6 +154,7 @@ const api: AppApi = {
       rollupStatus: null,
       newestPendingApprovalId: null,
       restoredFrom: null,
+      handoff: null,
     };
     conversations.unshift(conversation);
     return conversation;
@@ -193,6 +195,8 @@ const api: AppApi = {
   listBackups: async () => [],
   loadBackup: unsupported,
   restoreBackup: unsupported,
+  moveConversation: unsupported,
+  cancelMove: unsupported,
 };
 
 const fixtureExecution: ExecutionSettings = {
