@@ -67,7 +67,7 @@ pub use backups::{
     BACKUP_FORMAT_VERSION, BackupChunk, BackupContents, BackupManifest, BackupSummary, BackupTask,
     BackupTaskSummary, CopyState, ExportBackupRequest, LoadBackupRequest, OnChanged,
     ReadBackupChunkRequest, RestoreBackupRequest, RestoreOutcome, RestoreResult, RestoredTask,
-    sync_with_cloud,
+    keep_out_of_backups, sync_with_cloud,
 };
 pub use dto::*;
 pub use environments::{

@@ -522,7 +522,7 @@ impl Handler {
             }
             Request::ExportBackup(request) => {
                 let _writing = self.backup_writes.lock().await;
-                Response::BackupManifest(backups::export(&*self.core()?, request.since).await?)
+                Response::BackupManifest(backups::export(self, request.since).await?)
             }
             Request::ReadBackupChunk(request) => {
                 Response::BackupChunk(backups::read_chunk(&*self.core()?, &request)?)
@@ -533,7 +533,7 @@ impl Handler {
             }
             Request::RestoreBackup(request) => {
                 let _writing = self.backup_writes.lock().await;
-                Response::RestoreOutcome(backups::restore(&*self.core()?, request).await?)
+                Response::RestoreOutcome(backups::restore(self, request).await?)
             }
             Request::ExportHandoff(request) => {
                 let _moving = self.moves.lock().await;

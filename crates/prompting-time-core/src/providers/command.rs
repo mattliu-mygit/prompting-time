@@ -21,7 +21,7 @@ pub fn withhold_from_providers(names: &[&'static str]) {
 }
 
 /// The variables `withhold_from_providers` named.
-pub(crate) fn withheld() -> Vec<&'static str> {
+pub fn withheld() -> Vec<&'static str> {
     WITHHELD
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

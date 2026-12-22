@@ -11,14 +11,14 @@ use std::time::Duration;
 
 use prompting_time_api::transfer::{self, FileManifest};
 use prompting_time_api::{
-    ApprovalListKind, ApprovalPage, ApprovalResponse, BackupChunk, BackupContents, BackupManifest,
-    BackupSummary, BackupTask, CommandError, ConversationPage, ConversationSummary,
-    ConversationWorkspaceRequest, CopyState, CreateConversationRequest, ExportBackupRequest, Host,
-    HostOptions, ListConversationsRequest, LoadApprovalsRequest, LoadBackupRequest,
-    LoadConversationRequest, LoadTimelineRequest, OnChanged, ProviderId, ReadBackupChunkRequest,
-    Request, RespondToApprovalRequest, Response, RestoreBackupRequest, RestoreOutcome,
-    RestoreResult, RollupStatus, RoutingProfile, SubmitMessageRequest, TimelinePage,
-    sync_with_cloud,
+    ApprovalListKind, ApprovalPage, ApprovalResponse, BACKUP_FORMAT_VERSION, BackupChunk,
+    BackupContents, BackupManifest, BackupSummary, BackupTask, CommandError, ConversationPage,
+    ConversationSummary, ConversationWorkspaceRequest, CopyState, CreateConversationRequest,
+    ExportBackupRequest, Host, HostOptions, ListConversationsRequest, LoadApprovalsRequest,
+    LoadBackupRequest, LoadConversationRequest, LoadTimelineRequest, OnChanged, ProviderId,
+    ReadBackupChunkRequest, Request, RespondToApprovalRequest, Response, RestoreBackupRequest,
+    RestoreOutcome, RestoreResult, RollupStatus, RoutingProfile, SubmitMessageRequest,
+    TimelinePage, keep_out_of_backups, sync_with_cloud,
 };
 use prompting_time_core::providers::ProviderHealth;
 use tempfile::TempDir;
@@ -35,14 +35,22 @@ assistant([{'type':'text','text':'INVENTED-ANSWER ' + os.environ.get('PT_INVENTE
 result()";
 /// A secret in the cloud's environment, by a name that says so.
 const SECRET: &str = "invented-backup-secret-4711";
+/// One of the cloud's own secrets, which it withholds from agent CLIs, by a name that doesn't say
+/// so and of letters alone.
+const WITHHELD: (&str, &str) = ("PT_INVENTED_WITHHELD", "InventedWithheldLettersOnly");
+/// A token in a login the cloud saved, which looks like no known token.
+const LOGIN_TOKEN: &str = "inventedLoginAccessToken0123";
 const WAIT: Duration = Duration::from_secs(20);
 
 /// Every test sets the same variable before it starts a host, so no host reads the environment
 /// while it changes.
 fn seed_environment() {
     static SEED: Once = Once::new();
-    // SAFETY: the first test sets it before any host or stand-in starts, and none sets it again.
-    SEED.call_once(|| unsafe { std::env::set_var("PT_INVENTED_BACKUP_TOKEN", SECRET) });
+    // SAFETY: the first test sets them before any host or stand-in starts, and none sets them again.
+    SEED.call_once(|| unsafe {
+        std::env::set_var("PT_INVENTED_BACKUP_TOKEN", SECRET);
+        std::env::set_var(WITHHELD.0, WITHHELD.1);
+    });
 }
 
 /// Writes `body` to `path` as an executable through `sh`, so this process never holds `path` open
@@ -67,16 +75,27 @@ struct Pair {
 
 impl Pair {
     async fn start() -> Self {
+        Self::start_with(|_| TURN.to_owned()).await
+    }
+
+    /// A pair whose stand-ins take the turn `turn` gives for the host's own home, where its CLIs
+    /// keep their sessions.
+    async fn start_with(turn: impl Fn(&Path) -> String) -> Self {
         seed_environment();
         let folder = tempfile::tempdir().unwrap();
         let host = |name: &str| {
             let cli = folder.path().join(name).join("cli");
+            let home = folder.path().join(name).join("home");
             fs::create_dir_all(&cli).unwrap();
-            executable(&cli.join("claude"), &format!("{STAND_IN}\n{TURN}\n"));
+            fs::create_dir_all(&home).unwrap();
+            executable(
+                &cli.join("claude"),
+                &format!("{STAND_IN}\n{}\n", turn(&home)),
+            );
             Host::start(HostOptions {
                 data_dir: folder.path().join(name).join("data"),
                 plugin_state_dir: None,
-                withheld_variables: &[],
+                withheld_variables: &[WITHHELD.0],
                 plugin_users: false,
                 forge_key_file: None,
                 max_root_runs: 4,
@@ -88,7 +107,7 @@ impl Pair {
                     version: "2.1.314".to_owned(),
                 }),
                 sandboxes: None,
-                cli_home: None,
+                cli_home: Some(home),
             })
         };
         let (cloud, mac) = tokio::join!(host("cloud"), host("mac"));
@@ -399,6 +418,113 @@ async fn a_changed_task_offers_keep_both_or_replace() {
     pair.shutdown().await;
 }
 
+/// A turn that keeps each prompt, with the cloud's secret, in its session's transcript where
+/// Claude keeps it in `home`, in the project folder named after the folder it runs in, and answers
+/// with how many lines the transcript held before.
+fn remembering(home: &Path) -> String {
+    format!(
+        "\
+project = pathlib.Path({home:?}) / '.claude/projects' / ''.join(c if c.isascii() and c.isalnum() else '-' for c in os.getcwd())
+project.mkdir(parents=True, exist_ok=True)
+transcript = project / (session + '.jsonl')
+earlier = transcript.read_text().splitlines() if transcript.exists() else []
+with open(transcript, 'a') as file:
+    file.write(json.dumps([prompt['message']['content'], os.environ.get('PT_INVENTED_BACKUP_TOKEN')]) + '\\n')
+assistant([{{'type':'text','text':'EARLIER %d' % len(earlier)}}])
+result()"
+    )
+}
+
+/// The arguments the stand-in `claude` of `host` ("cloud" or "mac") last ran with.
+fn last_args(pair: &Pair, host: &str) -> Vec<String> {
+    let args = fs::read_to_string(pair.folder.path().join(host).join("cli/args")).unwrap();
+    serde_json::from_str(&args).unwrap()
+}
+
+fn answered(said: &[String], answer: &str) -> bool {
+    said.iter().any(|line| line.ends_with(answer))
+}
+
+#[tokio::test]
+async fn a_restored_claude_chat_resumes_its_session_and_a_second_copy_continues_from_its_messages()
+{
+    let pair = Pair::start_with(remembering).await;
+    let task = finished_task(&pair.cloud, "Invented remembered task").await;
+    assert!(answered(
+        &timeline(&pair.cloud, &task.id).await,
+        "EARLIER 0"
+    ));
+    let session = last_args(&pair, "cloud")
+        .iter()
+        .find_map(|arg| arg.strip_prefix("--session-id=").map(str::to_owned))
+        .expect("the turn started a session");
+
+    let backup = pair.sync().await;
+    // The backup carries the session with the cloud's secret blanked.
+    let folder = backup_folder(&pair.backups(), &backup.id);
+    let content = zstd::decode_all(
+        fs::read(folder.join(format!("{}.zst", task.id)))
+            .unwrap()
+            .as_slice(),
+    )
+    .unwrap();
+    let file: serde_json::Value = serde_json::from_slice(&content).unwrap();
+    let archive = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        file["session"]["archive"].as_str().unwrap(),
+    )
+    .unwrap();
+    let mut tar = Vec::new();
+    std::io::Read::read_to_end(
+        &mut flate2::read::GzDecoder::new(archive.as_slice()),
+        &mut tar,
+    )
+    .unwrap();
+    assert!(contains(&tar, "Invented question?") && contains(&tar, "[redacted]"));
+    assert!(!contains(&tar, SECRET));
+
+    let restored = restore(&pair.mac, &backup.id, &task.id, OnChanged::KeepBoth)
+        .await
+        .unwrap();
+    let copy = restored.tasks[0].local_id.clone().unwrap();
+    finish_turn(&pair.mac, &copy, "INVENTED-FOLLOW-UP").await;
+    assert!(last_args(&pair, "mac").contains(&format!("--resume={session}")));
+    assert!(answered(&timeline(&pair.mac, &copy).await, "EARLIER 1"));
+    let prompts = fs::read_to_string(pair.folder.path().join("mac/cli/prompts")).unwrap();
+    let prompt = prompts.lines().last().unwrap();
+    assert!(
+        prompt.contains("INVENTED-FOLLOW-UP") && !prompt.contains("Invented question?"),
+        "{prompt}"
+    );
+
+    // A second copy can't share the first one's session: it starts its own from the messages.
+    finish_turn(&pair.cloud, &task.id, "Invented second question?").await;
+    let second = pair.sync().await;
+    let kept = restore(&pair.mac, &second.id, &task.id, OnChanged::KeepBoth)
+        .await
+        .unwrap();
+    assert_eq!(kept.tasks[0].result, RestoreResult::Restored);
+    let second_copy = kept.tasks[0].local_id.clone().unwrap();
+    finish_turn(&pair.mac, &second_copy, "INVENTED-SECOND-FOLLOW-UP").await;
+    let args = last_args(&pair, "mac");
+    assert!(
+        args.iter().any(|arg| arg.starts_with("--session-id=")),
+        "{args:?}"
+    );
+    assert!(answered(
+        &timeline(&pair.mac, &second_copy).await,
+        "EARLIER 0"
+    ));
+    let prompts = fs::read_to_string(pair.folder.path().join("mac/cli/prompts")).unwrap();
+    let prompt = prompts.lines().last().unwrap();
+    assert!(
+        prompt.contains("INVENTED-SECOND-FOLLOW-UP")
+            && prompt.contains("Invented second question?"),
+        "{prompt}"
+    );
+    pair.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_backup_in_a_newer_format_is_refused_with_update_prompting_time() {
     let pair = Pair::start().await;
@@ -413,9 +539,13 @@ async fn a_backup_in_a_newer_format_is_refused_with_update_prompting_time() {
     let manifest = folder.join("manifest.json");
     let text = fs::read_to_string(&manifest).unwrap();
     fs::set_permissions(&manifest, fs::Permissions::from_mode(0o644)).unwrap();
+    let newer = BACKUP_FORMAT_VERSION + 1;
     fs::write(
         &manifest,
-        text.replace("\"formatVersion\": 1", "\"formatVersion\": 2"),
+        text.replace(
+            &format!("\"formatVersion\": {BACKUP_FORMAT_VERSION}"),
+            &format!("\"formatVersion\": {newer}"),
+        ),
     )
     .unwrap();
 
@@ -468,6 +598,40 @@ async fn no_secret_from_the_clouds_environment_is_in_a_backup() {
         copied.contains("INVENTED-ANSWER [redacted] [redacted]"),
         "{copied}"
     );
+    pair.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_clouds_own_secrets_and_saved_logins_are_in_no_backup_whatever_they_look_like() {
+    keep_out_of_backups(&format!(
+        r#"{{"tokens": {{"access_token": "{LOGIN_TOKEN}", "account_id": "invented"}}}}"#
+    ));
+    let pair = Pair::start_with(|_| {
+        format!(
+            "assistant([{{'type':'text','text':'INVENTED-ANSWER {} {LOGIN_TOKEN}'}}])\nresult()",
+            WITHHELD.1
+        )
+    })
+    .await;
+    let task = finished_task(&pair.cloud, "Invented known secrets").await;
+    let said = timeline(&pair.cloud, &task.id).await.join("\n");
+    assert!(
+        said.contains(WITHHELD.1) && said.contains(LOGIN_TOKEN),
+        "{said}"
+    );
+
+    pair.sync().await;
+    for (path, bytes) in files(&pair.backups()) {
+        assert!(
+            !contains(&bytes, WITHHELD.1),
+            "{path:?} holds the cloud's secret"
+        );
+        assert!(!contains(&bytes, LOGIN_TOKEN), "{path:?} holds the login");
+    }
+    let said = files(&pair.backups())
+        .into_iter()
+        .any(|(_, bytes)| contains(&bytes, "INVENTED-ANSWER [redacted] [redacted]"));
+    assert!(said, "the backup holds the answer, blanked");
     pair.shutdown().await;
 }
 
@@ -1024,16 +1188,22 @@ async fn sync_altered(
     let mut content: serde_json::Value = serde_json::from_slice(&content).unwrap();
     alter(&mut content["rows"]);
     let content = serde_json::to_vec(&content).unwrap();
-    let compressed = zstd::encode_all(content.as_slice(), 3).unwrap();
+    sync_task(pair, BACKUP_FORMAT_VERSION, task_id, &content).await
+}
+
+/// Syncs the Mac with a cloud whose backup, in format `version`, holds the task `task_id` whose
+/// file's content is `content`.
+async fn sync_task(pair: &Pair, version: u32, task_id: &str, content: &[u8]) -> BackupSummary {
+    let compressed = zstd::encode_all(content, 3).unwrap();
     let manifest = BackupManifest {
-        format_version: 1,
+        format_version: version,
         id: uuid::Uuid::new_v4().to_string(),
         created_at: 1,
         tasks: vec![BackupTask {
             conversation_id: task_id.to_owned(),
             title: "Invented altered task".to_owned(),
             updated_at: 1,
-            content_hash: transfer::sha256(&content),
+            content_hash: transfer::sha256(content),
             file: FileManifest {
                 name: format!("{task_id}.zst"),
                 size: compressed.len() as u64,
@@ -1054,6 +1224,40 @@ async fn sync_altered(
     .await
     .unwrap()
     .expect("a backup")
+}
+
+/// A task of each earlier backup format, as that format's export wrote it, restores into this
+/// schema from a cloud on that Prompting Time, and continues from its messages.
+#[tokio::test]
+async fn a_task_of_each_earlier_format_restores() {
+    let pair = Pair::start().await;
+    for version in 1..BACKUP_FORMAT_VERSION {
+        let path = format!(
+            "{}/tests/fixtures/backup-format-{version}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let fixture = fs::read(&path).unwrap_or_else(|_| {
+            panic!("{path} is missing: add a task as format {version}'s export wrote it")
+        });
+        let file: serde_json::Value = serde_json::from_slice(&fixture).unwrap();
+        let task_id = file["rows"]["conversations"][0]["id"].as_str().unwrap();
+        let content = serde_json::to_vec(&file).unwrap();
+        let backup = sync_task(&pair, version, task_id, &content).await;
+        let restored = restore(&pair.mac, &backup.id, task_id, OnChanged::KeepBoth)
+            .await
+            .unwrap_or_else(|error| panic!("format {version}: {error:?}"));
+        let copy = restored.tasks[0].local_id.clone().unwrap();
+        let said = timeline(&pair.mac, &copy).await;
+        assert!(
+            answered(&said, "INVENTED-ANSWER [redacted] [redacted]"),
+            "format {version}: {said:?}"
+        );
+        finish_turn(&pair.mac, &copy, "INVENTED-FOLLOW-UP").await;
+        let prompts = fs::read_to_string(pair.folder.path().join("mac/cli/prompts")).unwrap();
+        let prompt = prompts.lines().last().unwrap();
+        assert!(prompt.contains("INVENTED-ANSWER [redacted]"), "{prompt}");
+    }
+    pair.shutdown().await;
 }
 
 #[tokio::test]
@@ -1078,12 +1282,12 @@ async fn a_restored_value_the_mac_cant_read_or_must_not_take_is_refused_as_damag
         ("approvals", "details_json", not_json.clone()),
         ("provider_runs", "created_at", 1.5.into()),
         ("provider_runs", "status", "invented-status".into()),
-        // A column a backup leaves out, such as the provider's session on the cloud, which a
-        // copy here would try to continue.
+        // A column a backup leaves out, such as the cloud's lease on a run, which a copy here
+        // would take as its own.
         (
             "provider_runs",
-            "provider_session_id",
-            "invented-session".into(),
+            "dispatch_owner_id",
+            "invented-owner".into(),
         ),
         ("messages", "sequence", 7.into()),
         ("messages", "created_at", "yesterday".into()),

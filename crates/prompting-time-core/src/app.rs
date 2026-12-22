@@ -38,7 +38,7 @@ use crate::store::{
     ConversationMove, ConversationPath, ConversationSettings, EventDetail,
     MAX_CANONICAL_MESSAGE_BYTES, MoveRefusal, MoveSource, NewSubmission, Page, Place,
     ProviderEventRecord, RestoredOrigin, SidebarDetails, Store, StoreChange, StoreError,
-    TimelineRecord, validate_conversation_settings,
+    TimelineRecord, backup_session, validate_conversation_settings,
 };
 use crate::thinking::{ThinkingConfiguration, ThinkingDecision, ThinkingError, ThinkingPreference};
 use crate::workspace::{
@@ -465,11 +465,15 @@ impl PromptingTime {
     }
 
     /// Makes `rows`, a backup's copy of a chat, a new projectless chat here, with new IDs, and
-    /// returns its ID.
+    /// returns its ID. The copy resumes the CLI session `rows` keep once `place` has put the CLI's
+    /// saved session where the copy, given its ID and folder, resumes it; `place` isn't asked when
+    /// a chat here has that session, as two chats on one session would each continue the other's,
+    /// and the copy then continues with the chat's messages as context.
     pub async fn restore_copy(
         &self,
-        rows: &BackupRows,
+        rows: BackupRows,
         origin: &RestoredOrigin,
+        place: impl FnOnce(ConversationId, &std::path::Path) -> bool,
     ) -> Result<ConversationId, AppError> {
         let conversation_id = ConversationId::new();
         let prepared = self
@@ -477,11 +481,19 @@ impl PromptingTime {
             .prepare_for_persistence(WorkspaceRequest::projectless(conversation_id))
             .await?;
         let workspace = prepared.workspace(WorkspaceId::new());
-        match self
-            .store
-            .restore_copy(conversation_id, &workspace, rows, origin)
-            .await
-        {
+        let restored = async {
+            let resumes = match backup_session(&rows) {
+                Some((_, native)) => {
+                    !self.store.native_session_held(native).await?
+                        && place(conversation_id, &workspace.execution_path)
+                }
+                None => false,
+            };
+            (self.store)
+                .restore_copy(conversation_id, &workspace, rows, origin, resumes)
+                .await
+        };
+        match restored.await {
             Ok(()) => {
                 prepared.commit();
                 Ok(conversation_id)
@@ -494,6 +506,32 @@ impl PromptingTime {
                 })
             }
         }
+    }
+
+    /// Lets go of the session of the newest CLI of `conversation_id` while none of its turns is
+    /// queued, running or waiting, holding off new ones meanwhile, so what the CLI saved holds the
+    /// chat's last turn, as a backup carries it. Returns that CLI and session; None while a turn is
+    /// on, or when the chat has none.
+    pub async fn release_finished_session(
+        &self,
+        conversation_id: ConversationId,
+    ) -> Result<Option<(ProviderId, String)>, AppError> {
+        let _submission = self.submissions.lock().await;
+        let Some(provider) = self.store.latest_provider(conversation_id).await? else {
+            return Ok(None);
+        };
+        let session = self
+            .store
+            .load_provider_session(conversation_id, provider)
+            .await?;
+        let Some(session) = session else {
+            return Ok(None);
+        };
+        if self.store.turn_on(conversation_id).await? {
+            return Ok(None);
+        }
+        self.release_session(provider, &session.native_id).await;
+        Ok(Some((provider, session.native_id)))
     }
 
     /// The source's first step of the move `handoff_id`: once no turn is being submitted, makes
