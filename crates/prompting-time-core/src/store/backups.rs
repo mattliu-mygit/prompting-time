@@ -9,17 +9,22 @@ use super::*;
 /// A task's rows as a backup carries them, by table: each row its columns' values by name.
 pub type BackupRows = BTreeMap<String, Vec<Map<String, Value>>>;
 
+/// A table a copy carries: its name, the query for its rows (`?1` is the chat), and the columns
+/// left out.
+pub(super) type Table = (&'static str, &'static str, &'static [&'static str]);
+
 /// The tables a backup carries for a root chat, in the order a restore inserts them: each with the
 /// query for its rows (`?1` is the chat) and the columns left out. Left out are the provider's
 /// sessions on the machine that ran them (a copy continues with the chat's messages as context,
 /// as after a provider switch), the run supervisor's leases, the handoff capsules (they name the
-/// task folder), the agent counts the triggers keep, and the row sequences. Not carried: the
-/// folder, the commands' idempotency keys, staged events, Slack threads and saved logins.
-const TABLES: &[(&str, &str, &[&str])] = &[
+/// task folder), the agent counts the triggers keep, the row sequences, and a move's state. Not
+/// carried: the folder, the commands' idempotency keys, staged events, Slack threads and saved
+/// logins.
+pub(super) const TABLES: &[Table] = &[
     (
         "conversations",
         "SELECT * FROM conversations WHERE id = ?1 AND parent_id IS NULL",
-        &["workspace_id"],
+        &["workspace_id", "handoff_state", "handoff_to"],
     ),
     (
         "conversation_settings",
@@ -143,6 +148,7 @@ impl Store {
     ) -> Result<Vec<ConversationId>, StoreError> {
         let ids: Vec<String> = sqlx::query_scalar(
             "SELECT id FROM conversations WHERE parent_id IS NULL AND updated_at > ? \
+             AND handoff_state IS NULL \
              AND EXISTS (SELECT 1 FROM provider_runs WHERE provider_runs.conversation_id = conversations.id) \
              ORDER BY updated_at, id",
         )
@@ -160,9 +166,19 @@ impl Store {
         &self,
         conversation_id: ConversationId,
     ) -> Result<BackupRows, StoreError> {
+        self.export_tables(conversation_id, TABLES).await
+    }
+
+    /// The rows `tables` name of the root chat `conversation_id`, with the answers to secret
+    /// questions replaced.
+    pub(super) async fn export_tables(
+        &self,
+        conversation_id: ConversationId,
+        tables_carried: &[Table],
+    ) -> Result<BackupRows, StoreError> {
         let mut transaction = self.pool.begin().await?;
         let mut tables = BackupRows::new();
-        for (table, query, left_out) in TABLES {
+        for (table, query, left_out) in tables_carried {
             let rows = sqlx::query(*query)
                 .bind(conversation_id.to_string())
                 .fetch_all(&mut *transaction)
@@ -206,127 +222,19 @@ impl Store {
         rows: &BackupRows,
         origin: &RestoredOrigin,
     ) -> Result<(), StoreError> {
-        let damaged = |detail: &str| StoreError::InvalidData {
-            entity: "backup",
-            detail: detail.to_owned(),
-        };
-        if let Some(table) = rows
-            .keys()
-            .find(|table| TABLES.iter().all(|(name, ..)| name != table))
-        {
-            return Err(damaged(&format!("unknown table {table}")));
-        }
-        let [root] = rows
-            .get("conversations")
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-        else {
-            return Err(damaged("it doesn't hold one chat"));
-        };
-        let text = |name: &str| root.get(name).and_then(Value::as_str).map(str::to_owned);
-        let source = text("id").ok_or_else(|| damaged("the chat has no ID"))?;
-        let mut ids = HashMap::from([(source, conversation_id.to_string())]);
+        let root = checked_root(rows, TABLES)?;
+        let source = (root.get("id").and_then(Value::as_str))
+            .ok_or_else(|| damaged("the chat has no ID"))?;
+        let mut ids = HashMap::from([(source.to_owned(), conversation_id.to_string())]);
         for row in rows.values().flatten() {
             if let Some(id) = row.get("id").and_then(Value::as_str) {
                 ids.entry(id.to_owned())
                     .or_insert_with(|| Uuid::new_v4().to_string());
             }
         }
-        for (table, row) in rows
-            .iter()
-            .flat_map(|(table, rows)| rows.iter().map(move |row| (table, row)))
-        {
-            for (column, value) in row {
-                if let Some(text) = value.as_str()
-                    && !readable(column, text)
-                {
-                    return Err(damaged(&format!("{table}.{column} can't be read")));
-                }
-            }
-        }
-        let now = now_millis();
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        sqlx::query(
-            "INSERT INTO conversations (id, title, workspace_id, status, created_at, updated_at, \
-             thinking_preference_json, context_budget_json) \
-             VALUES (?, ?, NULL, 'active', ?, ?, \
-                     coalesce(?, '{\"kind\":\"auto\"}'), coalesce(?, '{\"kind\":\"tokens\",\"tokens\":300000}'))",
-        )
-        .bind(conversation_id.to_string())
-        .bind(normalize_conversation_title(text("title").unwrap_or_default())?)
-        .bind(root.get("created_at").and_then(Value::as_i64).unwrap_or(now))
-        .bind(now)
-        .bind(text("thinking_preference_json"))
-        .bind(text("context_budget_json"))
-        .execute(&mut *transaction)
-        .await?;
-        insert_workspace(&mut transaction, workspace, now).await?;
-        sqlx::query("UPDATE conversations SET workspace_id = ? WHERE id = ?")
-            .bind(workspace.id.to_string())
-            .bind(conversation_id.to_string())
-            .execute(&mut *transaction)
-            .await?;
-        for (table, _, left_out) in &TABLES[1..] {
-            let columns: HashMap<String, String> =
-                sqlx::query_as("SELECT name, type FROM pragma_table_info(?)")
-                    .bind(*table)
-                    .fetch_all(&mut *transaction)
-                    .await?
-                    .into_iter()
-                    .collect();
-            for row in rows.get(*table).into_iter().flatten() {
-                for (column, value) in row {
-                    match columns.get(column) {
-                        // One a backup leaves out, such as the provider's session on the machine
-                        // that ran it, is never this Mac's to take.
-                        _ if left_out.contains(&column.as_str()) => {
-                            return Err(damaged(&format!(
-                                "{table}.{column} is left out of backups"
-                            )));
-                        }
-                        None => return Err(damaged(&format!("unknown column {table}.{column}"))),
-                        // The readers decode an INTEGER column as an i64, which a REAL or TEXT
-                        // value there fails, failing every list that shows the chat.
-                        Some(kind) if kind == "INTEGER" && !value.is_null() && !value.is_i64() => {
-                            return Err(damaged(&format!("{table}.{column} isn't an integer")));
-                        }
-                        Some(_) => {}
-                    }
-                }
-                let mut insert = QueryBuilder::<Sqlite>::new(format!("INSERT INTO {table} ("));
-                let mut names = insert.separated(", ");
-                row.keys().for_each(|column| {
-                    names.push(column);
-                });
-                insert.push(") VALUES (");
-                let mut values = insert.separated(", ");
-                for value in row.values() {
-                    match value {
-                        Value::Null => values.push_bind(None::<String>),
-                        Value::Number(number) => match number.as_i64() {
-                            Some(integer) => values.push_bind(integer),
-                            None => values.push_bind(number.as_f64()),
-                        },
-                        Value::String(text) => values.push_bind(new_ids(text, &ids)),
-                        _ => return Err(damaged(&format!("a value in {table} isn't a column's"))),
-                    };
-                }
-                insert.push(")");
-                // A value the schema refuses, such as a status it doesn't know, is damage too.
-                insert
-                    .build()
-                    .execute(&mut *transaction)
-                    .await
-                    .map_err(
-                        |error| match error.as_database_error().map(|error| error.kind()) {
-                            Some(sqlx::error::ErrorKind::Other) | None => StoreError::from(error),
-                            Some(_) => {
-                                damaged(&format!("a row of {table} breaks a rule of its table"))
-                            }
-                        },
-                    )?;
-            }
-        }
+        insert_root(&mut transaction, conversation_id, root, workspace).await?;
+        insert_tables(&mut transaction, &TABLES[1..], rows, &ids).await?;
         sqlx::query(
             "INSERT INTO restored_conversations (conversation_id, backup_id, source_id, content_hash) \
              VALUES (?, ?, ?, ?)",
@@ -397,6 +305,147 @@ impl Store {
             })
             .collect()
     }
+}
+
+/// What a copy that can't be inserted is: damaged.
+pub(super) fn damaged(detail: &str) -> StoreError {
+    StoreError::InvalidData {
+        entity: "backup",
+        detail: detail.to_owned(),
+    }
+}
+
+/// The one chat of `rows`, once every table is one of `tables` and every value reads as its
+/// column's.
+pub(super) fn checked_root<'a>(
+    rows: &'a BackupRows,
+    tables: &[Table],
+) -> Result<&'a Map<String, Value>, StoreError> {
+    if let Some(table) = rows
+        .keys()
+        .find(|table| tables.iter().all(|(name, ..)| name != table))
+    {
+        return Err(damaged(&format!("unknown table {table}")));
+    }
+    let [root] = rows
+        .get("conversations")
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    else {
+        return Err(damaged("it doesn't hold one chat"));
+    };
+    for (table, row) in rows
+        .iter()
+        .flat_map(|(table, rows)| rows.iter().map(move |row| (table, row)))
+    {
+        for (column, value) in row {
+            if let Some(text) = value.as_str()
+                && !readable(column, text)
+            {
+                return Err(damaged(&format!("{table}.{column} can't be read")));
+            }
+        }
+    }
+    Ok(root)
+}
+
+/// Inserts `root` as the active chat `conversation_id` in `workspace`, changed now.
+pub(super) async fn insert_root(
+    transaction: &mut Transaction<'_, Sqlite>,
+    conversation_id: ConversationId,
+    root: &Map<String, Value>,
+    workspace: &Workspace,
+) -> Result<(), StoreError> {
+    let text = |name: &str| root.get(name).and_then(Value::as_str).map(str::to_owned);
+    let now = now_millis();
+    sqlx::query(
+        "INSERT INTO conversations (id, title, workspace_id, status, created_at, updated_at, \
+         thinking_preference_json, context_budget_json) \
+         VALUES (?, ?, NULL, 'active', ?, ?, \
+                 coalesce(?, '{\"kind\":\"auto\"}'), coalesce(?, '{\"kind\":\"tokens\",\"tokens\":300000}'))",
+    )
+    .bind(conversation_id.to_string())
+    .bind(normalize_conversation_title(text("title").unwrap_or_default())?)
+    .bind(root.get("created_at").and_then(Value::as_i64).unwrap_or(now))
+    .bind(now)
+    .bind(text("thinking_preference_json"))
+    .bind(text("context_budget_json"))
+    .execute(&mut **transaction)
+    .await?;
+    insert_workspace(transaction, workspace, now).await?;
+    sqlx::query("UPDATE conversations SET workspace_id = ? WHERE id = ?")
+        .bind(workspace.id.to_string())
+        .bind(conversation_id.to_string())
+        .execute(&mut **transaction)
+        .await?;
+    Ok(())
+}
+
+/// Inserts `rows`' rows of `tables`, in order, each ID that `ids` names replaced by its new one.
+pub(super) async fn insert_tables(
+    transaction: &mut Transaction<'_, Sqlite>,
+    tables: &[Table],
+    rows: &BackupRows,
+    ids: &HashMap<String, String>,
+) -> Result<(), StoreError> {
+    for (table, _, left_out) in tables {
+        let columns: HashMap<String, String> =
+            sqlx::query_as("SELECT name, type FROM pragma_table_info(?)")
+                .bind(*table)
+                .fetch_all(&mut **transaction)
+                .await?
+                .into_iter()
+                .collect();
+        for row in rows.get(*table).into_iter().flatten() {
+            for (column, value) in row {
+                match columns.get(column) {
+                    // One a backup leaves out, such as the provider's session on the machine
+                    // that ran it, is never this Mac's to take.
+                    _ if left_out.contains(&column.as_str()) => {
+                        return Err(damaged(&format!("{table}.{column} is left out of backups")));
+                    }
+                    None => return Err(damaged(&format!("unknown column {table}.{column}"))),
+                    // The readers decode an INTEGER column as an i64, which a REAL or TEXT
+                    // value there fails, failing every list that shows the chat.
+                    Some(kind) if kind == "INTEGER" && !value.is_null() && !value.is_i64() => {
+                        return Err(damaged(&format!("{table}.{column} isn't an integer")));
+                    }
+                    Some(_) => {}
+                }
+            }
+            let mut insert = QueryBuilder::<Sqlite>::new(format!("INSERT INTO {table} ("));
+            let mut names = insert.separated(", ");
+            row.keys().for_each(|column| {
+                names.push(column);
+            });
+            insert.push(") VALUES (");
+            let mut values = insert.separated(", ");
+            for value in row.values() {
+                match value {
+                    Value::Null => values.push_bind(None::<String>),
+                    Value::Number(number) => match number.as_i64() {
+                        Some(integer) => values.push_bind(integer),
+                        None => values.push_bind(number.as_f64()),
+                    },
+                    Value::String(text) => values.push_bind(new_ids(text, ids)),
+                    _ => return Err(damaged(&format!("a value in {table} isn't a column's"))),
+                };
+            }
+            insert.push(")");
+            // A value the schema refuses, such as a status it doesn't know, is damage too.
+            insert
+                .build()
+                .execute(&mut **transaction)
+                .await
+                .map_err(
+                    |error| match error.as_database_error().map(|error| error.kind()) {
+                        Some(sqlx::error::ErrorKind::Other) | None => StoreError::from(error),
+                        Some(_) => damaged(&format!("a row of {table} breaks a rule of its table")),
+                    },
+                )?;
+        }
+    }
+    Ok(())
 }
 
 /// Whether `text`, a restored `column`'s value, reads as what Prompting Time parses there: JSON in

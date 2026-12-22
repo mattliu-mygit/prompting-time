@@ -489,6 +489,11 @@ pub trait ProviderAdapter: Send + Sync {
         active_turn: &str,
     ) -> Result<(), ProviderError>;
 
+    /// Lets go of the session `native_id`, when this adapter holds one open, and waits until it
+    /// has: a chat moving away takes its session's files whole, and one moving back opens them
+    /// anew. On the cloud instance the stop saves the session's archive.
+    async fn release_session(&self, _native_id: &str) {}
+
     /// Gracefully stops and awaits resources owned by this adapter.
     ///
     /// Implementations must retain ownership if this future is cancelled so a subsequent forced

@@ -3,11 +3,16 @@ mod backups;
 mod context_compaction;
 mod conversations;
 mod logins;
+mod moves;
 mod operations;
 mod slack;
 pub use backups::{BackupRows, RestoredCopy, RestoredOrigin, StoredBackup};
 pub use conversations::{ArchivedConversation, ConversationBinding, ConversationPath};
 pub use logins::SavedLogin;
+pub use moves::{
+    ConversationMove, HandoffDrive, HandoffRecord, HandoffRole, HandoffStep, MoveRefusal,
+    MoveSource, Place,
+};
 pub use slack::SlackThread;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -191,6 +196,8 @@ pub enum StoreError {
     DispatchOwnerMismatch(RunId),
     #[error("the database stayed busy, so it could not be checkpointed")]
     CheckpointBusy,
+    #[error(transparent)]
+    MoveRefused(#[from] MoveRefusal),
 }
 
 /// The database file kept as `Store::checkpoint` left it, until this is dropped.
@@ -754,6 +761,8 @@ pub struct SidebarDetails {
     /// When the backup this chat was restored from was made, in milliseconds; None for a chat
     /// that wasn't restored.
     pub restored_from: Option<i64>,
+    /// Whether the chat is moving to the other instance, or moved there.
+    pub handoff: Option<ConversationMove>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -4537,6 +4546,7 @@ impl Store {
                     (SELECT backups.created_at FROM restored_conversations \
                      JOIN backups ON backups.id = restored_conversations.backup_id \
                      WHERE restored_conversations.conversation_id = selected.id) AS restored_from, \
+                    conversations.handoff_state, conversations.handoff_to, \
                     latest_runs.id AS run_id, latest_runs.provider, \
                     latest_runs.fallback_from_run_id, latest_runs.native_session_id, \
                     CASE WHEN conversations.observed_agent_id IS NOT NULL THEN sidebar_agents.status ELSE latest_runs.status END AS run_status, latest_runs.mutation_state, \
@@ -4619,6 +4629,7 @@ impl Store {
                     summary: None,
                     worktree_removed: false,
                     restored_from: None,
+                    handoff: None,
                 },
             );
         }
@@ -4635,6 +4646,7 @@ impl Store {
             details.project_root = row.project_root.clone().map(PathBuf::from);
             details.worktree_removed = row.worktree_removed;
             details.restored_from = row.restored_from;
+            details.handoff = row.handoff()?;
             details.binding = row.binding()?;
             details.has_children = row.has_children;
             details.routing_profile = parse_routing_profile(&row.routing_profile)?;
@@ -8153,6 +8165,8 @@ struct SidebarDetailRow {
     project_root: Option<String>,
     worktree_removed: bool,
     restored_from: Option<i64>,
+    handoff_state: Option<String>,
+    handoff_to: Option<String>,
     run_id: Option<String>,
     provider: Option<String>,
     fallback_from_run_id: Option<String>,
@@ -8168,6 +8182,25 @@ struct SidebarDetailRow {
 }
 
 impl SidebarDetailRow {
+    fn handoff(&self) -> Result<Option<ConversationMove>, StoreError> {
+        let (Some(state), Some(to)) = (&self.handoff_state, &self.handoff_to) else {
+            return Ok(None);
+        };
+        Ok(Some(ConversationMove {
+            moved: state == "moved",
+            to: match to.as_str() {
+                "cloud" => Place::Cloud,
+                "mac" => Place::Mac,
+                other => {
+                    return Err(StoreError::InvalidData {
+                        entity: "sidebar conversation",
+                        detail: format!("unknown place {other}"),
+                    });
+                }
+            },
+        }))
+    }
+
     fn binding(&self) -> Result<ConversationBinding, StoreError> {
         match &self.observed_agent_id {
             None => Ok(ConversationBinding::Managed),

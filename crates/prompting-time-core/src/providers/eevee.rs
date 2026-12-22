@@ -1735,6 +1735,16 @@ impl ProviderAdapter for EeveeAdapter {
     }
 
     /// Stops every session, a turn still starting included, and waits for each turn's thread.
+    /// Stops the session's eevee session, Codex's thread included, and forgets its binding; the
+    /// next turn opens it again under its id, from what the CLI keeps.
+    async fn release_session(&self, native_id: &str) {
+        let binding = self.inner.sessions.lock().unwrap().remove(native_id);
+        let session = binding.and_then(|binding| binding.session.lock().unwrap().take());
+        if let Some(session) = session {
+            let _ = tokio::task::spawn_blocking(move || session.stop()).await;
+        }
+    }
+
     async fn shutdown(&self) -> Result<(), ProviderError> {
         self.inner.stopped.store(true, Ordering::Release);
         self.inner.stopping.notify_waiters();

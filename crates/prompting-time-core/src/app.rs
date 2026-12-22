@@ -33,9 +33,10 @@ use crate::runtime::{
 };
 use crate::store::{
     ApprovalPage, ArchivedConversation, BackupRows, CheckpointedFile, ConversationBinding,
-    ConversationPath, ConversationSettings, EventDetail, MAX_CANONICAL_MESSAGE_BYTES,
-    NewSubmission, Page, ProviderEventRecord, RestoredOrigin, SidebarDetails, Store, StoreChange,
-    StoreError, TimelineRecord, validate_conversation_settings,
+    ConversationMove, ConversationPath, ConversationSettings, EventDetail,
+    MAX_CANONICAL_MESSAGE_BYTES, MoveRefusal, MoveSource, NewSubmission, Page, Place,
+    ProviderEventRecord, RestoredOrigin, SidebarDetails, Store, StoreChange, StoreError,
+    TimelineRecord, validate_conversation_settings,
 };
 use crate::thinking::{ThinkingConfiguration, ThinkingDecision, ThinkingError, ThinkingPreference};
 use crate::workspace::{
@@ -140,6 +141,8 @@ pub struct ConversationOverview {
     /// When the backup this chat was restored from was made, in milliseconds; None for a chat
     /// that wasn't restored.
     pub restored_from: Option<i64>,
+    /// Whether the chat is moving to the other instance, or moved there.
+    pub handoff: Option<ConversationMove>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -408,6 +411,7 @@ impl PromptingTime {
             rollup_status: None,
             newest_pending_approval_id: None,
             restored_from: None,
+            handoff: None,
         })
     }
 
@@ -462,6 +466,90 @@ impl PromptingTime {
         }
     }
 
+    /// The source's first step of the move `handoff_id`: once no turn is being submitted, makes
+    /// the chat read-only, moving `to`, and says what moves (`Store::begin_move`).
+    pub async fn begin_move(
+        &self,
+        handoff_id: &str,
+        conversation_id: ConversationId,
+        to: Place,
+    ) -> Result<MoveSource, AppError> {
+        let _submission = self.submissions.lock().await;
+        Ok(self
+            .store
+            .begin_move(handoff_id, conversation_id, to)
+            .await?)
+    }
+
+    /// Lets go of `provider`'s session `native_id` here, so the files of a chat moving away are
+    /// whole and one moving back opens them anew (`ProviderAdapter::release_session`).
+    pub async fn release_session(&self, provider: ProviderId, native_id: &str) {
+        if let Some(adapter) = self.providers.get(&provider) {
+            adapter.release_session(native_id).await;
+        }
+    }
+
+    /// The destination's commit of the move `handoff_id`: `rows`, the moved chat, become the
+    /// active chat `conversation_id` with the same IDs, in the folder of the marker its earlier
+    /// move away left, or a new projectless one, which `fill` fills first.
+    pub async fn accept_move(
+        &self,
+        handoff_id: &str,
+        conversation_id: ConversationId,
+        rows: &BackupRows,
+        fill: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
+    ) -> Result<(), AppError> {
+        let unfilled = |error: std::io::Error| StoreError::InvalidData {
+            entity: "handoff",
+            detail: format!("the chat's folder can't be filled: {error}"),
+        };
+        let marker = self.store.conversation_move(conversation_id).await?;
+        if marker.is_some_and(|marker| marker.moved) {
+            let workspace = self.store.load_workspace(conversation_id).await?;
+            let filled = std::fs::read_dir(&workspace.execution_path).and_then(|entries| {
+                for entry in entries {
+                    let entry = entry?;
+                    match entry.file_type()?.is_dir() {
+                        true => std::fs::remove_dir_all(entry.path())?,
+                        false => std::fs::remove_file(entry.path())?,
+                    }
+                }
+                fill(&workspace.execution_path)
+            });
+            filled.map_err(unfilled)?;
+            self.store
+                .accept_move(handoff_id, conversation_id, &workspace, rows)
+                .await?;
+            return Ok(());
+        }
+        let prepared = self
+            .workspace_manager
+            .prepare_for_persistence(WorkspaceRequest::projectless(conversation_id))
+            .await?;
+        let workspace = prepared.workspace(WorkspaceId::new());
+        let accepted = match fill(&workspace.execution_path) {
+            Ok(()) => {
+                self.store
+                    .accept_move(handoff_id, conversation_id, &workspace, rows)
+                    .await
+            }
+            Err(error) => Err(unfilled(error)),
+        };
+        match accepted {
+            Ok(()) => {
+                prepared.commit();
+                Ok(())
+            }
+            Err(source) => {
+                let cleanup_error = prepared.rollback().await.err();
+                Err(AppError::ConversationPersistence {
+                    source,
+                    cleanup_error,
+                })
+            }
+        }
+    }
+
     /// The folder this instance keeps its data in.
     pub fn data_dir(&self) -> &std::path::Path {
         self.workspace_manager.app_data_dir()
@@ -505,6 +593,7 @@ impl PromptingTime {
         if conversation.archived {
             return Err(StoreError::ConversationArchived(conversation.id).into());
         }
+        self.require_staying(request.conversation_id).await?;
         // Restore rebuilds a removed worktree, and a chat whose rebuild failed is read-only. A send
         // that still arrives tries again, so it gets a clear error rather than an agent that
         // cannot find its folder. The sweep removes only archived chats' worktrees, so the check
@@ -689,12 +778,27 @@ impl PromptingTime {
         Ok(())
     }
 
+    /// Refuses a chat that is moving to the other instance, or moved there: it takes no turn and
+    /// no change here.
+    async fn require_staying(&self, conversation_id: ConversationId) -> Result<(), AppError> {
+        match self.store.conversation_move(conversation_id).await? {
+            Some(ConversationMove { moved: false, to }) => {
+                Err(StoreError::MoveRefused(MoveRefusal::Moving(to)).into())
+            }
+            Some(ConversationMove { moved: true, to }) => {
+                Err(StoreError::MoveRefused(MoveRefusal::Moved(to)).into())
+            }
+            None => Ok(()),
+        }
+    }
+
     async fn require_conversation_run(
         &self,
         conversation_id: ConversationId,
         run_id: RunId,
     ) -> Result<(), AppError> {
         self.require_managed_conversation(conversation_id).await?;
+        self.require_staying(conversation_id).await?;
         if self.store.load_run(run_id).await?.conversation_id != conversation_id {
             return Err(AppError::RunConversationMismatch {
                 conversation_id,
@@ -748,6 +852,7 @@ impl PromptingTime {
         preference: ThinkingPreference,
     ) -> Result<(), AppError> {
         self.require_managed_conversation(conversation_id).await?;
+        self.require_staying(conversation_id).await?;
         preference.validate()?;
         self.store
             .set_thinking_preference(conversation_id, &preference)
@@ -761,6 +866,7 @@ impl PromptingTime {
         preference: ContextBudget,
     ) -> Result<(), AppError> {
         self.require_managed_conversation(conversation_id).await?;
+        self.require_staying(conversation_id).await?;
         preference.validate()?;
         self.store
             .set_context_budget(conversation_id, &preference)
@@ -1562,7 +1668,16 @@ fn overview(conversation: Conversation, details: SidebarDetails) -> Conversation
         conversation,
         has_children: details.has_children,
         summary: details.summary,
-        capabilities: if details.worktree_removed {
+        capabilities: if let Some(handoff) = details.handoff {
+            ConversationCapabilities {
+                can_send: false,
+                can_interrupt: false,
+                can_archive: handoff.moved,
+                can_route: false,
+                can_rebuild_worktree: false,
+                unavailable_reason: Some(move_note(handoff)),
+            }
+        } else if details.worktree_removed {
             ConversationCapabilities {
                 can_send: false,
                 can_interrupt: false,
@@ -1580,6 +1695,19 @@ fn overview(conversation: Conversation, details: SidebarDetails) -> Conversation
         rollup_status: details.rollup_status,
         newest_pending_approval_id: details.newest_pending_approval_id,
         restored_from: details.restored_from,
+        handoff: details.handoff,
+    }
+}
+
+/// What a chat that is moving, or moved, says in place of its composer.
+pub fn move_note(handoff: ConversationMove) -> String {
+    let place = match handoff.to {
+        Place::Cloud => "the cloud",
+        Place::Mac => "the Mac",
+    };
+    match handoff.moved {
+        false => format!("Moving to {place}. It takes messages again once the move ends."),
+        true => format!("Moved to {place}. Continue it there."),
     }
 }
 
