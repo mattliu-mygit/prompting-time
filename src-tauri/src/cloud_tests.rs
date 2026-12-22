@@ -10,15 +10,15 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use prompting_time_api::{
-    BackupContents, ClientFrame, CloudStatus, CommandError, ConversationHandoff, ConversationPage,
-    ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest,
-    ExportHandoffRequest, Handler, HandoffManifest, HandoffRequest, HandoffStatus, Host,
+    BackupContents, CLOSE_UPDATE, ClientFrame, CloudStatus, CommandError, ConversationHandoff,
+    ConversationPage, ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest,
+    ExportHandoffRequest, Handler, HandoffManifest, HandoffRequest, HandoffStatus, Host, HostEvent,
     HostOptions, InstallPluginRequest, Instance, ListConversationsRequest, LoadBackupRequest,
     LoadConversationRequest, LoadTimelineRequest, MoveConversationRequest, MoveDirection,
-    MovePlace, OnChanged, OpenPluginFileRequest, PluginActionRequest, PluginActionResult,
-    PluginFile, PluginSnapshot, ProviderId, Request, Response, RestoreBackupRequest,
-    RestoreOutcome, RollupStatus, RoutingProfile, SaveExecutionSettingsRequest, ServerFrame,
-    SubmitMessageRequest, TimelinePage,
+    MovePlace, OnChanged, OpenPluginFileRequest, PROTOCOL_VERSION, PluginActionRequest,
+    PluginActionResult, PluginFile, PluginSnapshot, ProviderId, Request, Response,
+    RestoreBackupRequest, RestoreOutcome, RollupStatus, RoutingProfile,
+    SaveExecutionSettingsRequest, ServerFrame, SubmitMessageRequest, TimelinePage, UPDATE_CLOUD,
 };
 use prompting_time_core::execution::{Execution, ExecutionPaths};
 use prompting_time_core::plugins::{PluginHost, PluginHostConfig, PluginSource};
@@ -506,37 +506,96 @@ async fn a_cloud_row_the_list_cant_place_is_skipped_and_a_page_of_only_those_is_
 }
 
 #[tokio::test]
-async fn a_cloud_instance_on_another_protocol_version_asks_for_an_update() {
-    let folder = tempfile::tempdir().unwrap();
+async fn a_cloud_instance_on_another_protocol_version_names_the_side_to_update() {
+    // A later version's server names it; one before servers named theirs spoke version 1.
+    for (reason, update) in [
+        (
+            format!("protocol {}", PROTOCOL_VERSION + 1),
+            "update Prompting Time",
+        ),
+        ("update Prompting Time".to_owned(), UPDATE_CLOUD),
+    ] {
+        let folder = tempfile::tempdir().unwrap();
+        let url = stand_in(move |mut socket| {
+            let reason = reason.clone();
+            async move {
+                socket.next().await;
+                let _ = socket
+                    .close(Some(CloseFrame {
+                        code: CLOSE_UPDATE.into(),
+                        reason: reason.into(),
+                    }))
+                    .await;
+            }
+        })
+        .await;
+        let state = mac(folder.path(), Some(connection(&Arc::new(Mutex::new(url))))).await;
+
+        let error = load(
+            &state,
+            Instance::Cloud,
+            "019b0000-0000-7000-8000-000000000001",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "cloud-unreachable");
+        assert!(error.message.contains(update), "{}", error.message);
+        let page = list(&state, None, 20).await;
+        assert_eq!(page.cloud, CloudStatus::Unreachable);
+
+        state.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn a_later_builds_reply_fails_only_its_call_and_its_event_reloads() {
+    // Welcomes the shell with an event of a kind added later, and answers the first call with a
+    // response added later and each other with Unit.
     let url = stand_in(|mut socket| async move {
         socket.next().await;
-        let _ = socket
-            .close(Some(CloseFrame {
-                code: 4000.into(),
-                reason: "update Prompting Time".into(),
-            }))
-            .await;
+        for frame in [
+            serde_json::json!({"frame": "welcome"}),
+            serde_json::json!({"frame": "event", "event": "added_later"}),
+        ] {
+            socket.send(Message::text(frame.to_string())).await.unwrap();
+        }
+        let mut first = true;
+        while let Some(Ok(Message::Text(text))) = socket.next().await {
+            let Ok(ClientFrame::Call { id, .. }) = serde_json::from_str(&text) else {
+                continue;
+            };
+            let reply = if std::mem::take(&mut first) {
+                serde_json::json!({"frame": "reply", "id": id, "result": {"Ok": {"response": "added_later", "value": {}}}})
+            } else {
+                serde_json::to_value(ServerFrame::Reply {
+                    id,
+                    result: Ok(Response::Unit(())),
+                })
+                .unwrap()
+            };
+            socket.send(Message::text(reply.to_string())).await.unwrap();
+        }
     })
     .await;
-    let state = mac(folder.path(), Some(connection(&Arc::new(Mutex::new(url))))).await;
+    let (cloud, mut events) = connection(&Arc::new(Mutex::new(url)));
+    // One for connecting, and one for the event.
+    for _ in 0..2 {
+        let event = timeout(WAIT, events.recv()).await.unwrap();
+        assert_eq!(event, Some(HostEvent::Lagged));
+    }
 
-    let error = load(
-        &state,
-        Instance::Cloud,
-        "019b0000-0000-7000-8000-000000000001",
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(error.code, "cloud-unreachable");
+    let error = cloud.call(Request::ListPlugins, &|_| {}).await.unwrap_err();
+    assert_eq!(error.code, "unexpected-response");
     assert!(
         error.message.contains("update Prompting Time"),
         "{}",
         error.message
     );
-    let page = list(&state, None, 20).await;
-    assert_eq!(page.cloud, CloudStatus::Unreachable);
-
-    state.shutdown().await;
+    assert!(matches!(
+        cloud.call(Request::ListPlugins, &|_| {}).await,
+        Ok(Response::Unit(()))
+    ));
+    assert!(cloud.is_connected());
 }
 
 #[tokio::test]

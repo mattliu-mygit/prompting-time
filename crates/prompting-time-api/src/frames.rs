@@ -1,20 +1,49 @@
 use serde::{Deserialize, Serialize};
+use specta::Type;
 
-use crate::{CommandError, HostEvent, Request, Response};
+use crate::{CommandError, HostEvent, PROTOCOL_VERSION, Request, Response};
+
+/// The close code of a server that refuses a client's `Hello`, or a frame it can't read. Its reason
+/// is `update_reason`'s.
+pub const CLOSE_UPDATE: u16 = 4000;
+/// What to do when the cloud instance is the older side.
+pub const UPDATE_CLOUD: &str =
+    "update the cloud instance with `prompting-time-server upgrade --image <ref>`";
+
+/// The reason a server closes with `CLOSE_UPDATE`: the protocol version it speaks.
+pub fn update_reason() -> String {
+    format!("protocol {PROTOCOL_VERSION}")
+}
+
+/// What a client says when a server closes with `CLOSE_UPDATE` and `reason`: to update itself when
+/// the server speaks a later version, else the server, which speaks an earlier one, or is an
+/// earlier build of the same one that couldn't read a frame.
+pub fn update_message(reason: &str) -> String {
+    // Servers before `update_reason` closed with "update Prompting Time", and spoke version 1.
+    let theirs = reason
+        .strip_prefix("protocol ")
+        .and_then(|version| version.parse().ok())
+        .unwrap_or(1);
+    if theirs > PROTOCOL_VERSION {
+        "The cloud instance runs a newer version: update Prompting Time.".to_owned()
+    } else {
+        format!("The cloud instance runs an older version: {UPDATE_CLOUD}.")
+    }
+}
 
 /// What a client sends a server over its WebSocket, one JSON frame per text message.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(tag = "frame", rename_all = "snake_case")]
 pub enum ClientFrame {
     /// The first frame. A server that speaks another `PROTOCOL_VERSION` closes the socket with
-    /// code 4000 and "update Prompting Time".
+    /// `CLOSE_UPDATE` and `update_reason`.
     Hello { protocol_version: u32 },
     /// Runs `request`; its `Reply`, and any `Progress`, carry the same `id`.
     Call { id: u64, request: Request },
 }
 
 /// What a server sends a client over its WebSocket, one JSON frame per text message.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, Type)]
 #[serde(tag = "frame", rename_all = "snake_case")]
 #[expect(
     clippy::large_enum_variant,

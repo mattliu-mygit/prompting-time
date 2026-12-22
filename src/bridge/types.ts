@@ -776,12 +776,12 @@ export type PluginSnapshot = {
 	 */
 	settingsError: string | null,
 	/**  The manifest's `needs_forge_key`: the plugin's commands use the user's Forge key. */
-	usesForgeKey: boolean,
+	usesForgeKey?: boolean,
 	/**
 	 *  The plugin asks for the Forge key, and this instance, the cloud one, has none set for
 	 *  plugins yet; it runs without one.
 	 */
-	forgeKeyMissing: boolean,
+	forgeKeyMissing?: boolean,
 	process: PluginProcess,
 	/**  The manifest's `status` key: null unless the status action prints status format 2. */
 	status: PluginStatusConfig | null,

@@ -21,6 +21,7 @@ use prompting_time_core::router::Router;
 use prompting_time_core::store::{CheckpointedFile, Store};
 use prompting_time_core::workspace::WorkspaceManager;
 use serde::{Deserialize, Serialize};
+use specta::Type;
 use tokio::sync::{OwnedRwLockWriteGuard, broadcast, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
@@ -43,7 +44,7 @@ const EVENT_CHANNEL_CAPACITY: usize = 256;
 /// interrupt within seconds, and Codex's grace is 30.
 const INTERRUPT_GRACE: Duration = Duration::from_secs(60);
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(
     rename_all = "snake_case",
     rename_all_fields = "camelCase",
@@ -51,10 +52,13 @@ const INTERRUPT_GRACE: Duration = Duration::from_secs(60);
 )]
 pub enum AppInvalidation {
     Conversation {
+        #[specta(type = String)]
         conversation_id: prompting_time_core::domain::ConversationId,
     },
     Run {
+        #[specta(type = String)]
         conversation_id: prompting_time_core::domain::ConversationId,
+        #[specta(type = String)]
         run_id: prompting_time_core::domain::RunId,
     },
     Plugin {
@@ -107,7 +111,7 @@ const DEVIN_ASKS_ONLY_HERE: &str = "devin-asks-before-commands-only-on-the-mac";
 const IN_SANDBOXES: [(ProviderId, &str); 2] =
     [(ProviderId::Codex, "codex"), (ProviderId::Claude, "claude")];
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(tag = "event", content = "change", rename_all = "snake_case")]
 pub enum HostEvent {
     Changed(AppInvalidation),

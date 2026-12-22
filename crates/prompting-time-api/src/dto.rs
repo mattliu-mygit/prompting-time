@@ -1071,9 +1071,11 @@ pub struct PluginSnapshot {
     /// does not start until they can be.
     pub settings_error: Option<String>,
     /// The manifest's `needs_forge_key`: the plugin's commands use the user's Forge key.
+    #[serde(default)]
     pub uses_forge_key: bool,
     /// The plugin asks for the Forge key, and this instance, the cloud one, has none set for
     /// plugins yet; it runs without one.
+    #[serde(default)]
     pub forge_key_missing: bool,
     pub process: PluginProcess,
     /// The manifest's `status` key: null unless the status action prints status format 2.
@@ -1199,9 +1201,10 @@ pub struct PluginPageFileRequest {
 /// path a file to open resolves to, with every symlink followed, which the Mac names its copy;
 /// empty for a page file, which the Mac serves rather than copies, and from a server that predates
 /// it, whose files the Mac then refuses to open.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 pub struct PluginFile {
     #[serde(with = "base64_bytes")]
+    #[specta(type = String)]
     pub bytes: Vec<u8>,
     pub content_type: String,
     #[serde(default)]
