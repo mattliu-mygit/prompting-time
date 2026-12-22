@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { PluginsSnapshot, PluginStatusRead } from "../../app/store";
-import type { ConversationSummary, PluginSnapshot } from "../../bridge/types";
+import type { CloudStatus, ConversationSummary, PluginSnapshot } from "../../bridge/types";
 import { fixturePlugin, fixtureStatus } from "../../test/plugins";
 import { menuBarChats, menuBarRequest, readMenuBarEnabled, saveMenuBarEnabled } from "./menuBar";
 
@@ -76,7 +76,7 @@ describe("the menu bar extra", () => {
       chat("hidden", waiting), chat("archived", { ...working, archived: true }), chat("done-3"), chat("done-4"), chat("done-5"), chat("done-6"),
     ];
     // The hidden chat waits too, but the user took it out of Needs you, so it is one of the others.
-    expect(menuBarChats(roots, ["wait-1", "proposal"]).map(({ id, state, section, cloud }) => [id, state, section, cloud])).toEqual([
+    expect(menuBarChats(roots, ["wait-1", "proposal"], "connected").map(({ id, state, section, cloud }) => [id, state, section, cloud])).toEqual([
       ["wait-1", "waiting for you", "needsYou", false],
       ["proposal", "waiting for you", "needsYou", true],
       ["run-1", "working", "running", false],
@@ -88,14 +88,20 @@ describe("the menu bar extra", () => {
       ["done-3", "completed", "recent", false],
       ["done-4", "completed", "recent", false],
     ]);
-    expect(menuBarChats([chat("done-2", { title: "Deploy", instance: "cloud" })], [])).toEqual([
-      { id: "done-2", title: "Deploy", state: "completed", section: "recent", cloud: true },
+    expect(menuBarChats([chat("done-2", { title: "Deploy", instance: "cloud" })], [], "connected")).toEqual([
+      { id: "done-2", title: "Deploy", state: "completed", section: "recent", cloud: true, offline: false },
     ]);
+  });
+
+  it("marks the cloud's chats offline while the cloud is unreachable, as the sidebar grays them", () => {
+    const offline = (cloud: CloudStatus) => menuBarChats([chat("mac"), chat("in-cloud", { instance: "cloud" })], [], cloud).map(({ id, offline }) => [id, offline]);
+    expect(offline("unreachable")).toEqual([["mac", false], ["in-cloud", true]]);
+    expect(offline("connected")).toEqual([["mac", false], ["in-cloud", false]]);
   });
 
   it("shows only while turned on with a chat or an agent to list, and remembers when the user turns it off", () => {
     expect(menuBarRequest(plugins([]), {}, 0, [], true).visible).toBe(false);
-    const chats = menuBarChats([chat("done-1")], []);
+    const chats = menuBarChats([chat("done-1")], [], "off");
     expect(menuBarRequest(plugins([]), {}, 0, chats, true)).toEqual({ visible: true, needsYou: 0, chats, agents: [] });
     expect(menuBarRequest(plugins([]), {}, 0, chats, false).visible).toBe(false);
     expect(menuBarRequest(plugins([whooper()]), {}, 0, [], false).visible).toBe(false);

@@ -375,8 +375,9 @@ checks, starts, and stops them, and the window shows them.
   macOS menu bar, a template image that macOS draws in the menu bar's own color, with a dot at its
   top right while a chat waits on you, or a plugin's row is red, its status lists a blocker, or it
   can't start. Its menu starts with the chats, from both instances while the cloud is connected,
-  each with its title, "(cloud)" for a cloud task, and its row's status words, such as "Auth
-  refactor · working"; choosing one opens it. Needs you lists the chats waiting on you that the
+  each with its title, "(cloud)" for a cloud task, or "(cloud, offline)" for one the sidebar grays
+  because the cloud doesn't answer, and its row's status words, such as "Auth refactor · working";
+  choosing one opens it. Needs you lists the chats waiting on you that the
   sidebar's Needs you shows, then how many items need you, which opens the first; Running, the chats that
   work, wait for their turn, or prepare their repo; Recent, the five most recent others. Each
   section lists eight chats at most and counts the rest, and a long title is cut short. Then it

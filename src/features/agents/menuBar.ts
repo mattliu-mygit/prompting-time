@@ -1,6 +1,6 @@
 import type { PluginsSnapshot } from "../../app/store";
 import { readPreference, savePreference } from "../../app/preferences";
-import type { ConversationSummary, MenuBarAction, MenuBarChat, MenuBarControl, MenuBarSection, UpdateMenuBarRequest } from "../../bridge/types";
+import type { CloudStatus, ConversationSummary, MenuBarAction, MenuBarChat, MenuBarControl, MenuBarSection, UpdateMenuBarRequest } from "../../bridge/types";
 import { conversationState } from "../work/AllWork";
 import { menuBarButtons, type AgentAction } from "./agentMenu";
 import { describeAgent } from "./status";
@@ -27,13 +27,14 @@ const isMenuBarAction = (action: AgentAction): action is MenuBarAction => action
  * The chats the menu bar extra lists, from the root chats in list order (most recent first): those
  * under the sidebar's Needs you (`waiting`, by ID), those whose row has the dot of a chat that runs
  * (working, queued, or preparing its repo), then the most recent others. Each has its row's status
- * words, and says whether it is a cloud task.
+ * words, says whether it is a cloud task, and whether the sidebar grays it because `cloud` is unreachable.
  */
-export function menuBarChats(roots: readonly ConversationSummary[], waiting: readonly string[]): MenuBarChat[] {
+export function menuBarChats(roots: readonly ConversationSummary[], waiting: readonly string[], cloud: CloudStatus): MenuBarChat[] {
   const chats = roots.filter(({ archived }) => !archived).map((chat): MenuBarChat => {
     const { words, status } = conversationState(chat);
     const section = waiting.includes(chat.id) ? "needsYou" : status === "running" ? "running" : "recent";
-    return { id: chat.id, title: chat.title, state: words, section, cloud: chat.instance === "cloud" };
+    const inCloud = chat.instance === "cloud";
+    return { id: chat.id, title: chat.title, state: words, section, cloud: inCloud, offline: inCloud && cloud === "unreachable" };
   });
   const listed = (section: MenuBarSection) => chats.filter((chat) => chat.section === section);
   return [...listed("needsYou"), ...listed("running"), ...listed("recent").slice(0, RECENT_CHATS)];

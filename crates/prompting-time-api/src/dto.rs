@@ -1316,6 +1316,11 @@ pub struct MenuBarChat {
     pub section: MenuBarSection,
     /// Whether it runs on the cloud instance, which "(cloud)" after its title marks.
     pub cloud: bool,
+    /// Whether it runs on the cloud instance while the cloud doesn't answer, which "(cloud,
+    /// offline)" marks instead, where the sidebar grays its row. Choosing it still opens it, as
+    /// clicking that row does, so the menu doesn't disable it: AppKit sends no click for a disabled
+    /// item.
+    pub offline: bool,
 }
 
 /// Where a chat shows in the menu bar extra, in the menu's order.
