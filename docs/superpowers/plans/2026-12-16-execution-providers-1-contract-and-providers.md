@@ -143,7 +143,7 @@
   - `Config::provider_for(&self, product: &str, job: &str) -> Result<Option<ProviderSpec>, Error>`: the job's setting, then `[<product>].default`, then the top-level `default`; `None` for `local` or unset. A name with no `[providers.<name>]` table is `invalid` naming the file and the name.
   - `ProviderSpec { name: String, command: Vec<String>, options: serde_json::Value }`: `command` is `[providers.<name>].command`, a string with `~` expanded or an array; `options` is the rest of that table as JSON.
 
-- [ ] **Step 1: Write the failing test** `jobs_override_products_which_override_the_default`: with the spec's example config (default `local`, `[whooper] review = "coreweave"`, `[golem] draft_calls = "coreweave"`, `judge_calls = "local"`), assert `provider_for("whooper","review")` is `coreweave` with `options == {"team": "matt-forge-team"}`, `provider_for("whooper","ask")` is `None`, `provider_for("golem","judge_calls")` is `None`, and a job naming `nowhere` is `invalid` with `nowhere` in the message. Also `a_missing_config_file_means_everything_runs_locally`.
+- [ ] **Step 1: Write the failing test** `jobs_override_products_which_override_the_default`: with the spec's example config (default `local`, `[whooper] review = "coreweave"`, `[golem] draft_calls = "coreweave"`, `judge_calls = "local"`), assert `provider_for("whooper","review")` is `coreweave` with `options == {"team": "my-forge-team"}`, `provider_for("whooper","ask")` is `None`, `provider_for("golem","judge_calls")` is `None`, and a job naming `nowhere` is `invalid` with `nowhere` in the message. Also `a_missing_config_file_means_everything_runs_locally`.
 - [ ] **Step 2: Run it to verify it fails**
   Run: `cargo test -p execution-provider --test config`
   Expected: compile error.
