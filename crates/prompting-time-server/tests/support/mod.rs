@@ -20,7 +20,7 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::{get, post};
 use prompting_time_api::{ConversationPage, Host, HostOptions, ListConversationsRequest, Request};
-use prompting_time_server::logins::Logins;
+use prompting_time_server::logins::{CHECK_EVERY, Logins};
 use prompting_time_server::slack::{Slack, SlackConfig};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -114,6 +114,8 @@ impl StandIn {
             bot_token: BOT_TOKEN.to_owned(),
             user_token: USER_TOKEN.to_owned(),
             logins,
+            sandboxes: None,
+            check_every: CHECK_EVERY,
         }
     }
 
@@ -456,8 +458,18 @@ impl Bot {
 
     /// The bot on `host`, saving logins with `logins`, connected to a new stand-in Slack.
     pub async fn start_with((folder, host): (TempDir, Arc<Host>), logins: Option<Logins>) -> Self {
+        Self::start_configured((folder, host), |config| config.logins = logins).await
+    }
+
+    /// The bot on `host`, connected to a new stand-in Slack, with its config as `configure`
+    /// leaves it.
+    pub async fn start_configured(
+        (folder, host): (TempDir, Arc<Host>),
+        configure: impl FnOnce(&mut SlackConfig),
+    ) -> Self {
         let stand_in = StandIn::start(folder.path()).await;
-        let config = stand_in.config(logins);
+        let mut config = stand_in.config(None);
+        configure(&mut config);
         let slack = Arc::new(Slack::start(Arc::clone(&host), config).await.unwrap());
         stand_in
             .until("the socket open", |seen| seen.sockets_opened == 1)
@@ -482,6 +494,22 @@ impl Bot {
         let response = self.host.handler().handle(request, &|_| {}).await;
         response.unwrap().try_into().unwrap()
     }
+}
+
+/// Waits until `done` holds.
+pub async fn until(what: &str, done: impl Fn() -> bool) {
+    until_within(WAIT, what, done).await
+}
+
+/// Waits until `done` holds, at most `limit`.
+pub async fn until_within(limit: Duration, what: &str, done: impl Fn() -> bool) {
+    timeout(limit, async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what} never happened"));
 }
 
 /// Writes `body` to `path` as an executable through `sh`, so this process never holds `path` open

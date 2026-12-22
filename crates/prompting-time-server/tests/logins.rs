@@ -12,12 +12,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::extract::State;
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use axum::{Json, extract};
 use prompting_time_api::{
-    ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest, ProviderId,
-    Request, RoutingProfile, SubmitMessageRequest,
+    CommandError, ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest,
+    ProviderId, Request, Response, RoutingProfile, SubmitMessageRequest,
 };
 use prompting_time_core::providers::ProviderId as CoreProviderId;
 use prompting_time_server::logins::{self, Cli, Login, Logins, Notice};
@@ -25,6 +25,7 @@ use prompting_time_server::slack::Slack;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
+use support::sandboxes::{CODEX_LOGIN_WRITTEN, FakeSandboxes, GITHUB_LOGIN};
 use support::*;
 
 const FORGE_KEY: &str = "invented-forge-key";
@@ -33,6 +34,15 @@ const FORGE_AUTH: &str = "Basic YXBpOmludmVudGVkLWZvcmdlLWtleQ==";
 /// The stand-in `claude`'s turn: it answers INVENTED-ANSWER.
 const ANSWERS: &str = "assistant([{'type':'text','text':'INVENTED-ANSWER'}])\nresult()";
 const DAY: u64 = 24 * 60 * 60;
+
+/// What the GraphQL stand-in quotes of the login when it refuses it: one token of Codex's
+/// `auth.json`, escaped as in a JSON string, which removing an exact copy of the login misses.
+const REFUSAL: &str =
+    r#"invalid secretValue: {\"tokens\":{\"refresh_token\":\"INVENTED-CODEX-REFRESH\"}}"#;
+/// The part of the login `REFUSAL` quotes.
+const QUOTED: &str = "INVENTED-CODEX-REFRESH";
+/// Set in the process `w_and_b_s_error_text_reaches_neither_slack_nor_a_log` starts.
+const CHILD: &str = "PT_TEST_REFUSED_SAVE_CHILD";
 
 /// Each GraphQL request's authorization and body.
 type Calls = Arc<Mutex<Vec<(String, Value)>>>;
@@ -45,12 +55,17 @@ struct Forge {
 
 impl Forge {
     async fn start() -> Self {
+        Self::answering(false).await
+    }
+
+    /// The stand-in, which, when it `refuses`, answers each request 400 with `REFUSAL`.
+    async fn answering(refuses: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/graphql", listener.local_addr().unwrap());
-        let calls = Arc::default();
+        let calls: Calls = Arc::default();
         let app = Router::new()
             .route("/graphql", post(graphql))
-            .with_state(Arc::clone(&calls));
+            .with_state((Arc::clone(&calls), refuses));
         tokio::spawn(async move { axum::serve(listener, app).await });
         Self { url, calls }
     }
@@ -61,13 +76,22 @@ impl Forge {
 }
 
 async fn graphql(
-    State(calls): State<Calls>,
+    State((calls, refuses)): State<(Calls, bool)>,
     headers: HeaderMap,
     extract::Json(body): extract::Json<Value>,
-) -> Json<Value> {
+) -> (StatusCode, Json<Value>) {
     let auth = headers["authorization"].to_str().unwrap().to_owned();
     calls.lock().unwrap().push((auth, body));
-    Json(json!({ "data": { "upsertUserSecret": { "clientMutationId": null } } }))
+    match refuses {
+        true => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "errors": [{ "message": REFUSAL }] })),
+        ),
+        false => (
+            StatusCode::OK,
+            Json(json!({ "data": { "upsertUserSecret": { "clientMutationId": null } } })),
+        ),
+    }
 }
 
 /// The stand-in login CLIs, each recording its home in `<folder>/<name>-home`. `claude` refuses
@@ -147,12 +171,16 @@ esac
 
 /// The bot with the stand-in login CLIs and GraphQL API, giving a sign-in `timeout`.
 async fn bot_with_logins(timeout: Duration) -> (Bot, Forge) {
+    bot_with_forge(timeout, Forge::start().await).await
+}
+
+/// The bot with the stand-in login CLIs and `forge`, giving a sign-in `timeout`.
+async fn bot_with_forge(timeout: Duration, forge: Forge) -> (Bot, Forge) {
     let (folder, host) = Bot::host(ANSWERS).await;
     let clis = folder.path().join("login-clis");
     for (name, body) in login_stand_ins(folder.path()) {
         executable(&clis.join(name), &body);
     }
-    let forge = Forge::start().await;
     let logins = Logins {
         graphql_url: forge.url.clone(),
         forge_key: FORGE_KEY.to_owned(),
@@ -396,6 +424,64 @@ async fn a_failed_codex_sign_in_says_so_saves_nothing_and_removes_its_home() {
     bot.host.shutdown().await;
     let home = fs::read_to_string(bot.path("codex-home")).unwrap();
     assert!(!Path::new(home.trim()).exists(), "{home} is still there");
+}
+
+#[test]
+fn w_and_b_s_error_text_reaches_neither_slack_nor_a_log() {
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "a_refused_save_says_only_w_and_b_s_status",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let printed = String::from_utf8_lossy(&child.stdout).into_owned()
+        + &String::from_utf8_lossy(&child.stderr);
+    assert!(child.status.success(), "{printed}");
+    assert!(printed.contains("1 passed"), "{printed}");
+    assert!(!printed.contains(QUOTED), "{printed}");
+}
+
+/// Run by `w_and_b_s_error_text_reaches_neither_slack_nor_a_log` in a process of its own, whose
+/// output holds everything the server logs; passes at once otherwise.
+#[tokio::test]
+#[ignore = "run by w_and_b_s_error_text_reaches_neither_slack_nor_a_log"]
+async fn a_refused_save_says_only_w_and_b_s_status() {
+    if std::env::var_os(CHILD).is_none() {
+        return;
+    }
+    let (bot, forge) = bot_with_forge(WAIT, Forge::answering(true).await).await;
+    let slack = &bot.slack_stand_in;
+    let thread = slack.message(MATT, "Sign into Codex CLI", None);
+    slack
+        .until("how it ended", |seen| {
+            let posts = seen.posts.iter();
+            posts
+                .filter(|post| post["thread_ts"] == thread.as_str())
+                .count()
+                >= 2
+        })
+        .await;
+    assert_eq!(
+        texts(&slack.posts_in(&thread)),
+        [
+            "Sign in to Codex at <https://auth.codex.example/codex/device> with the code \
+             WXYZ-56A8B. I'll save the login once it's done.",
+            "Couldn't sign in to Codex: W&amp;B didn't save it (400 Bad Request)",
+        ]
+    );
+    assert_eq!(forge.calls().len(), 1);
+    let seen = slack.seen.borrow();
+    for message in seen.posts.iter().chain(&seen.updates) {
+        assert!(!message.to_string().contains(QUOTED));
+    }
+    drop(seen);
+    let store = bot.host.handler().core().unwrap().store().clone();
+    assert!(store.saved_logins().await.unwrap().is_empty());
+    bot.host.shutdown().await;
 }
 
 #[tokio::test]
@@ -723,7 +809,144 @@ async fn a_login_saved_past_system_times_range_counts_as_ended() {
     let (_folder, host) = Bot::host(ANSWERS).await;
     let core = host.handler().core().unwrap();
     core.store().save_login("claude", i64::MAX).await.unwrap();
-    let notices = logins::check(&core, SystemTime::now()).await.unwrap();
+    let notices = logins::check(&core, SystemTime::now(), &[]).await.unwrap();
     assert_eq!(notices, [Notice::Ended { cli: Cli::Claude }]);
     host.shutdown().await;
+}
+
+/// The status commands' stand-ins in `fake`'s sandboxes, `codex login status` and `gh auth
+/// status`: each checks it got its login by name, as eevee writes it, in a home of its own, notes
+/// the sandbox it ran in in `sandbox-bin/<name>.checked`, and fails once `sandbox-bin/<name>-revoked`
+/// exists. `codex` runs the tasks' stand-in otherwise.
+fn status_stand_ins(fake: &FakeSandboxes) {
+    let bin = fake.folder.join("sandbox-bin");
+    fs::rename(bin.join("codex"), bin.join("codex-app")).unwrap();
+    executable(
+        &bin.join("codex"),
+        &format!(
+            r#"#!/bin/sh
+[ "$*" = 'login status' ] || exec "$0-app" "$@"
+[ "$HOME" = "$PWD/codex" ] && [ "$(cat "$CODEX_HOME/auth.json")" = '{CODEX_LOGIN_WRITTEN}' ] || exit 2
+echo "$FAKE_PROVIDER_ROOT" >> "$0.checked"
+[ ! -e "$0-revoked" ] || {{ echo 'Not logged in'; exit 1; }}
+echo 'Logged in using ChatGPT'
+"#
+        ),
+    );
+    executable(
+        &bin.join("gh"),
+        &format!(
+            r#"#!/bin/sh
+[ "$*" = 'auth status --hostname github.com' ] && [ "$GH_TOKEN" = '{GITHUB_LOGIN}' ] && [ "$HOME" = "$PWD/github" ] || exit 2
+echo "$FAKE_PROVIDER_ROOT" >> "$0.checked"
+[ ! -e "$0-revoked" ] || {{ echo 'The token in GH_TOKEN is invalid.' >&2; exit 1; }}
+"#
+        ),
+    );
+}
+
+/// Submits a turn for Codex in a new task on `host`.
+async fn submit_to_codex(host: &prompting_time_api::Host) -> Result<Response, CommandError> {
+    let create = Request::CreateConversation(CreateConversationRequest {
+        title: "Invented task".to_owned(),
+        objective: String::new(),
+        constraints: Vec::new(),
+        workspace: ConversationWorkspaceRequest::Projectless,
+        routing_profile: RoutingProfile::Balanced,
+    });
+    let task: ConversationSummary = (host.handler().handle(create, &|_| {}).await)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let submit = Request::SubmitMessage(SubmitMessageRequest {
+        context_budget: None,
+        thinking: None,
+        command_id: format!("invented-turn-in-{}", task.id),
+        conversation_id: task.id,
+        text: "Hello?".to_owned(),
+        provider_override: Some(ProviderId::Codex),
+    });
+    host.handler().handle(submit, &|_| {}).await
+}
+
+#[tokio::test]
+async fn the_daily_check_runs_codex_s_and_github_s_status_in_a_sandbox_and_a_failure_lasts_until_a_sign_in()
+ {
+    let folder = tempfile::tempdir().unwrap();
+    let fake = FakeSandboxes::new(folder.path(), sandboxes::ANSWERS);
+    status_stand_ins(&fake);
+    let in_sandboxes = fake.sandboxes(None);
+    let host = sandboxes::host(
+        folder.path(),
+        sandboxes::ANSWERS,
+        Some(in_sandboxes.clone()),
+        &[],
+    )
+    .await;
+    sandboxes::sign_in(&host, CoreProviderId::Codex).await;
+    let core = host.handler().core().unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    core.store()
+        .save_login("github", now.as_secs() as i64)
+        .await
+        .unwrap();
+    let bot = Bot::start_configured((folder, host), |config| {
+        config.sandboxes = Some(in_sandboxes);
+        config.check_every = Duration::from_millis(200);
+    })
+    .await;
+    let slack = &bot.slack_stand_in;
+    let checked = |name: &str| {
+        let checked = fake.read(&format!("{name}.checked"));
+        checked.lines().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let told = || {
+        let dms = top_level(slack).into_iter();
+        dms.filter(|dm| dm.contains("login")).collect::<Vec<_>>()
+    };
+
+    // Each check starts a provider and runs two commands, which a loaded machine makes slow.
+    let limit = WAIT * 3;
+
+    // Passing checks tell Matt nothing; each runs both commands in one sandbox, gone once done.
+    until_within(limit, "two checks", || checked("gh").len() >= 2).await;
+    assert_eq!(checked("codex")[..2], checked("gh")[..2]);
+    assert_ne!(checked("gh")[0], checked("gh")[1]);
+    assert!(!Path::new(&checked("gh")[0]).exists());
+    assert_eq!(told(), Vec::<String>::new());
+
+    // A failing check DMs Matt once and refuses Codex's turns until he signs in again; GitHub's
+    // still passes, and Codex's isn't checked meanwhile.
+    fs::write(fake.folder.join("sandbox-bin/codex-revoked"), "").unwrap();
+    let failed = "Your Codex login stopped working; send \"sign in to codex\".";
+    until_within(limit, "the DM", || told().contains(&failed.to_owned())).await;
+    let refused = submit_to_codex(&bot.host).await.unwrap_err();
+    assert_eq!(refused.message, "Sign in to codex, then try again.");
+    // Every check from here on started after Matt was told.
+    let (codex_runs, gh_runs) = (checked("codex").len(), checked("gh").len());
+    until_within(limit, "another check", || checked("gh").len() > gh_runs).await;
+    assert_eq!(checked("codex").len(), codex_runs);
+    assert_eq!(told(), [failed]);
+
+    // A sign-in clears it, and Codex's login is checked again, passing.
+    fs::remove_file(fake.folder.join("sandbox-bin/codex-revoked")).unwrap();
+    let forge = Forge::start().await;
+    let logins = Logins {
+        graphql_url: forge.url.clone(),
+        forge_key: FORGE_KEY.to_owned(),
+        cli_dir: None,
+        timeout: WAIT,
+    };
+    logins
+        .save(&core, Cli::Codex, sandboxes::CODEX_LOGIN)
+        .await
+        .unwrap();
+    assert!(submit_to_codex(&bot.host).await.is_ok());
+    // The second check of Codex's new login starts once the first one's answer was handled.
+    until_within(limit, "two checks of the new login", || {
+        checked("codex").len() >= codex_runs + 2
+    })
+    .await;
+    assert_eq!(told(), [failed]);
+    bot.host.shutdown().await;
 }
