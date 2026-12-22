@@ -634,6 +634,8 @@ describe("app store", () => {
     const loads = vi.mocked(fake.api.loadConversation).mock.calls.length;
 
     await expect(store.moveConversation("c1", "to_cloud")).rejects.toThrow("Devin chats can't move.");
+    await expect(store.moveConversation("c1", "to_mac", "/invented/widgets")).rejects.toThrow();
+    expect(fake.api.moveConversation).toHaveBeenLastCalledWith({ conversationId: "c1", direction: "to_mac", repoFolder: "/invented/widgets" });
     await store.cancelMove("c1");
 
     expect(fake.api.cancelMove).toHaveBeenCalledWith({ conversationId: "c1" });

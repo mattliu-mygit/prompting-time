@@ -134,9 +134,10 @@ export const commands = {
 	/**  Restores a backup's tasks as new tasks on this Mac; the cloud's are untouched. */
 	restoreBackup: (request: RestoreBackupRequest) => typedError<RestoreOutcome, CommandError>(__TAURI_INVOKE("restore_backup", { request })),
 	/**
-	 *  "Move to cloud" or "Move to Mac": moves a chat with no repo to the other instance, which owns it
-	 *  from then on, and returns its copy there. A move the connection cut off goes on once the cloud
-	 *  instance is back.
+	 *  "Move to cloud" or "Move to Mac": moves a chat to the other instance, which owns it from then
+	 *  on, and returns its copy there; a task on a repo moving to the Mac lands in a worktree of the
+	 *  clone `repoFolder` names, or of one the Mac's chats use. A move the connection cut off goes on
+	 *  once the cloud instance is back.
 	 */
 	moveConversation: (request: MoveConversationRequest) => typedError<ConversationSummary, CommandError>(__TAURI_INVOKE("move_conversation", { request })),
 	/**  Calls off a chat's move that hasn't finished, unless the other instance already took it. */
@@ -737,6 +738,11 @@ export type MessageRole = "user" | "assistant";
 export type MoveConversationRequest = {
 	conversationId: string,
 	direction: MoveDirection,
+	/**
+	 *  The Mac's clone a task on a repo moving to the Mac lands in, as Matt chose it; None to
+	 *  look among the folders of the Mac's chats.
+	 */
+	repoFolder?: string | null,
 };
 
 /**  Which way a chat moves. */

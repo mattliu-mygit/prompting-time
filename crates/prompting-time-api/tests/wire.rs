@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use prompting_time_api::{
     ArchivedConversation, ClientFrame, ConversationPage, ConversationSummary, ExecutionProvider,
-    PROTOCOL_VERSION, PluginSnapshot, Response, ServerFrame,
+    HandoffManifest, PROTOCOL_VERSION, PluginSnapshot, Response, ServerFrame,
 };
 use serde_json::{Value, json};
 use specta::datatype::DataType;
@@ -72,6 +72,14 @@ fn an_earlier_builds_answers_read_without_the_fields_added_since() {
     }))
     .unwrap();
     assert_eq!(provider.forge_key_set, None);
+
+    let manifest: HandoffManifest = serde_json::from_value(json!({
+        "formatVersion": 1, "handoffId": "move", "conversationId": "chat", "direction": "to_cloud",
+        "title": "Invented chat", "cli": null, "nativeSessionId": null, "cliVersion": null,
+        "files": []
+    }))
+    .unwrap();
+    assert_eq!(manifest.repo, None);
 }
 
 #[test]

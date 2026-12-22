@@ -85,7 +85,7 @@ mod repo;
 
 pub use repo::{
     Builder, CREDENTIAL_HELPER, EnvironmentProposal, FileCopy, KeyChange, ProposalImages, Repos,
-    Synced,
+    Synced, TASK_FOLDER,
 };
 
 use std::collections::{BTreeMap, HashMap};

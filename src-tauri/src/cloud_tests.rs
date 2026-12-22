@@ -12,8 +12,8 @@ use futures_util::{SinkExt, StreamExt};
 use prompting_time_api::{
     BackupContents, CLOSE_UPDATE, ClientFrame, CloudStatus, CommandError, ConversationHandoff,
     ConversationPage, ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest,
-    ExportHandoffRequest, Handler, HandoffManifest, HandoffRequest, HandoffStatus, Host, HostEvent,
-    HostOptions, InstallPluginRequest, Instance, ListConversationsRequest, LoadBackupRequest,
+    ExportHandoffRequest, Handler, HandoffRequest, HandoffStatus, Host, HostEvent, HostOptions,
+    InstallPluginRequest, Instance, ListConversationsRequest, LoadBackupRequest,
     LoadConversationRequest, LoadTimelineRequest, MoveConversationRequest, MoveDirection,
     MovePlace, OnChanged, OpenPluginFileRequest, PROTOCOL_VERSION, PluginActionRequest,
     PluginActionResult, PluginFile, PluginSnapshot, ProviderId, Request, Response,
@@ -1766,12 +1766,13 @@ impl Wire {
         request: Request,
         fail: Option<usize>,
     ) -> Result<Response, CommandError> {
-        match &request {
-            Request::ExportHandoff(ExportHandoffRequest { handoff_id, .. })
-            | Request::ReceiveHandoff(HandoffManifest { handoff_id, .. }) => {
-                *self.handoff_id.lock().unwrap() = Some(handoff_id.clone());
-            }
-            _ => {}
+        let handoff_id = match &request {
+            Request::ExportHandoff(ExportHandoffRequest { handoff_id, .. }) => Some(handoff_id),
+            Request::ReceiveHandoff(manifest) => Some(&manifest.handoff_id),
+            _ => None,
+        };
+        if let Some(handoff_id) = handoff_id {
+            *self.handoff_id.lock().unwrap() = Some(handoff_id.clone());
         }
         let part = match &request {
             Request::WriteHandoffPart(part) => Some((part.file.clone(), part.index)),
@@ -1820,6 +1821,7 @@ async fn a_chat_moves_to_the_cloud_in_parts_resumes_after_a_disconnect_and_goes_
         |request| wire.call(&state, request, Some(2)),
         &chat.id,
         MoveDirection::ToCloud,
+        None,
     )
     .await
     .unwrap_err();
@@ -1924,6 +1926,7 @@ async fn a_cloud_chat_moves_to_the_mac_its_session_unpacked_into_the_macs_home()
         |request| wire.call(&state, request, Some(1)),
         &chat.id,
         MoveDirection::ToMac,
+        None,
     )
     .await
     .unwrap_err();
@@ -1989,6 +1992,7 @@ async fn a_move_called_off_before_accept_reopens_the_chat_and_neither_end_takes_
         },
         &chat.id,
         MoveDirection::ToCloud,
+        None,
     )
     .await
     .unwrap_err();
@@ -2064,6 +2068,7 @@ async fn a_devin_chat_is_refused_with_why() {
         .move_conversation(MoveConversationRequest {
             conversation_id: chat.id.clone(),
             direction: MoveDirection::ToCloud,
+            repo_folder: None,
         })
         .await
         .unwrap_err();
@@ -2075,6 +2080,145 @@ async fn a_devin_chat_is_refused_with_why() {
     );
     let kept = load(&state, Instance::Local, &chat.id).await.unwrap();
     assert_eq!(kept.handoff, None);
+    state.shutdown().await;
+    server.stop().await;
+}
+
+/// git in `folder`, as an invented user, with no system config; its output, trimmed.
+fn git(folder: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=Invented",
+            "-c",
+            "user.email=invented@example.com",
+        ])
+        .args(args)
+        .current_dir(folder)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// A Mac chat on `workspace`, which has had a turn when `ran`.
+async fn chat_on(
+    state: &AppState,
+    workspace: ConversationWorkspaceRequest,
+    ran: bool,
+) -> ConversationSummary {
+    let request = CreateConversationRequest {
+        workspace,
+        ..projectless("Invented task")
+    };
+    let chat: ConversationSummary = state
+        .route(
+            Instance::Local,
+            Request::CreateConversation(request),
+            &|_| {},
+        )
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap();
+    if ran {
+        turn_in(state, Instance::Local, &chat.id, "Hello?").await;
+    }
+    chat
+}
+
+/// Moves `chat` to the cloud, which refuses it, and checks that it stayed on the Mac, taking
+/// turns; returns why.
+async fn refused_move(state: &AppState, chat: &ConversationSummary) -> String {
+    let request = MoveConversationRequest {
+        conversation_id: chat.id.clone(),
+        direction: MoveDirection::ToCloud,
+        repo_folder: None,
+    };
+    let refused = state.move_conversation(request).await.unwrap_err();
+    assert_eq!(refused.code, "move-refused", "{}", refused.message);
+    let kept = load(state, Instance::Local, &chat.id).await.unwrap();
+    assert_eq!(kept.handoff, None);
+    assert!(kept.capabilities.can_send);
+    refused.message
+}
+
+#[tokio::test]
+async fn a_folder_not_on_github_a_task_that_never_ran_or_one_with_too_much_work_is_refused() {
+    let folder = tempfile::tempdir().unwrap();
+    let (state, server) = moving_pair(folder.path()).await;
+    let direct = |path: &Path| ConversationWorkspaceRequest::Direct {
+        path: path.display().to_string(),
+    };
+
+    let plain = folder.path().join("plain");
+    std::fs::create_dir(&plain).unwrap();
+    let never_ran = chat_on(&state, direct(&plain), false).await;
+    let why = refused_move(&state, &never_ran).await;
+    assert!(why.starts_with("This chat hasn't run"), "{why}");
+    let chat = chat_on(&state, direct(&plain), true).await;
+    let why = refused_move(&state, &chat).await;
+    assert!(why.contains("isn't a git repo"), "{why}");
+
+    // A clone whose origin isn't on GitHub.
+    let elsewhere = folder.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    git(&elsewhere, &["init", "-q", "--initial-branch=main"]);
+    git(
+        &elsewhere,
+        &["commit", "-q", "--allow-empty", "-m", "invented"],
+    );
+    let gitlab = "https://gitlab.example.com/example-org/widgets.git";
+    git(&elsewhere, &["remote", "add", "origin", gitlab]);
+    let chat = chat_on(&state, direct(&elsewhere), true).await;
+    let why = refused_move(&state, &chat).await;
+    assert!(why.contains("no origin on GitHub"), "{why}");
+
+    // A worktree of a GitHub clone whose work is over the limit: a file of 33 MiB git can't
+    // compress, uncommitted. GitHub is a local repo, which git's config puts in its place.
+    let local = format!("file://{}/widgets.git", folder.path().display());
+    git(
+        &elsewhere,
+        &["clone", "-q", "--bare", ".", "../widgets.git"],
+    );
+    git(folder.path(), &["clone", "-q", &local, "widgets"]);
+    let clone = folder.path().join("widgets");
+    let url = "https://github.com/example-org/widgets.git";
+    git(&clone, &["config", "remote.origin.url", url]);
+    git(&clone, &["config", &format!("url.{local}.insteadOf"), url]);
+    let isolated = ConversationWorkspaceRequest::Isolated {
+        path: clone.display().to_string(),
+    };
+    let chat = chat_on(&state, isolated, true).await;
+    let id = prompting_time_api::parse_conversation_id(&chat.id).unwrap();
+    let core = state.handler().core().unwrap();
+    let worktree = core
+        .store()
+        .load_workspace(id)
+        .await
+        .unwrap()
+        .execution_path;
+    let mut state_of_noise = 0x9e37_79b9_7f4a_7c15_u64;
+    let noise: Vec<u8> = (0..33 * 1024 * 1024)
+        .map(|_| {
+            state_of_noise ^= state_of_noise << 13;
+            state_of_noise ^= state_of_noise >> 7;
+            state_of_noise ^= state_of_noise << 17;
+            state_of_noise as u8
+        })
+        .collect();
+    std::fs::write(worktree.join("invented.bin"), noise).unwrap();
+    let why = refused_move(&state, &chat).await;
+    assert!(why.contains("over 32 MiB"), "{why}");
+    assert_eq!(
+        git(&clone, &["for-each-ref", "refs/prompting-time/wip"]),
+        ""
+    );
     state.shutdown().await;
     server.stop().await;
 }
@@ -2114,6 +2258,7 @@ async fn a_move_called_off_during_its_upload_stops_and_reopens_the_chat() {
         },
         &chat.id,
         MoveDirection::ToCloud,
+        None,
     );
     let calling_off = async {
         while core.store().drives().await.unwrap().is_empty() {
@@ -2170,6 +2315,7 @@ async fn a_move_the_cloud_refuses_while_it_replaces_itself_goes_on_or_is_called_
         },
         &chat.id,
         MoveDirection::ToCloud,
+        None,
     )
     .await
     .unwrap_err();
@@ -2238,6 +2384,7 @@ async fn a_refusal_then_a_lost_connection(direction: MoveDirection, refused: fn(
         },
         &chat.id,
         direction,
+        None,
     )
     .await
     .unwrap_err();
@@ -2308,6 +2455,7 @@ async fn a_chat_whose_folder_holds_a_read_only_folder_moves_to_the_cloud_and_bac
             |request| wire.call(&state, request, None),
             &chat.id,
             direction,
+            None,
         )
         .await
         .unwrap();

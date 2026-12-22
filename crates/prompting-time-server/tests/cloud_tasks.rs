@@ -6,6 +6,7 @@
 
 mod support;
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Once};
 use std::time::Duration;
@@ -1624,18 +1625,21 @@ result()"
     )
 }
 
-/// Moves `conversation_id` with the Mac's handler driving, `cloud` answering its calls.
+/// Moves `conversation_id` with the Mac's handler driving, `cloud` answering its calls; a task on
+/// a repo moving to the Mac lands in `repo_folder` when given.
 async fn move_chat(
     mac: &Host,
     cloud: &Host,
     conversation_id: &str,
     direction: MoveDirection,
+    repo_folder: Option<&Path>,
 ) -> Result<ConversationSummary, CommandError> {
     prompting_time_api::move_conversation(
         mac.handler(),
         |request| cloud.handler().handle(request, &|_| {}),
         conversation_id,
         direction,
+        repo_folder,
     )
     .await
 }
@@ -1670,7 +1674,7 @@ async fn a_mac_chat_moved_to_the_cloud_resumes_in_its_sandbox_and_moved_back_res
             .contains(&"EARLIER 0".to_owned())
     );
 
-    let moved = move_chat(&mac, &cloud, &task.id, MoveDirection::ToCloud)
+    let moved = move_chat(&mac, &cloud, &task.id, MoveDirection::ToCloud, None)
         .await
         .unwrap();
     assert_eq!(moved.id, task.id);
@@ -1700,7 +1704,7 @@ async fn a_mac_chat_moved_to_the_cloud_resumes_in_its_sandbox_and_moved_back_res
     let said = timeline(&cloud, &task.id).await;
     assert!(said.contains(&"EARLIER 1".to_owned()), "{said:?}");
 
-    let back = move_chat(&mac, &cloud, &task.id, MoveDirection::ToMac)
+    let back = move_chat(&mac, &cloud, &task.id, MoveDirection::ToMac, None)
         .await
         .unwrap();
     assert_eq!(back.handoff, None);
@@ -1712,5 +1716,335 @@ async fn a_mac_chat_moved_to_the_cloud_resumes_in_its_sandbox_and_moved_back_res
         .await
         .unwrap_err();
     assert_eq!(refused.code, "conversation-moved");
+    tokio::join!(mac.shutdown(), cloud.shutdown());
+}
+
+/// Lines a turn in a repo's checkout runs before it answers: for each `COMMIT-<name>` in the
+/// prompt it commits `<name>.txt`; given `EDIT` it leaves `invented-edit.txt` uncommitted; then it
+/// notes what the checkout holds.
+const REPO_WORK: &str = r#"
+import re, subprocess
+def git(*args):
+    return subprocess.run(['git', '-c', 'user.name=Invented', '-c', 'user.email=invented@example.com', *args], capture_output=True, text=True).stdout.strip()
+for name in re.findall(r'COMMIT-(\w+)', json.dumps(prompt)):
+    pathlib.Path(name + '.txt').write_text(name)
+    git('add', name + '.txt')
+    git('commit', '-qm', 'invented ' + name)
+if 'EDIT' in json.dumps(prompt):
+    pathlib.Path('invented-edit.txt').write_text('uncommitted')
+append('checkouts', {'cwd': os.getcwd(), 'head': git('rev-parse', 'HEAD'), 'branch': git('branch', '--show-current'), 'log': git('log', '--format=%s', '-3').splitlines(), 'files': sorted(os.listdir('.')), 'status': git('status', '--porcelain')})"#;
+
+/// A cloud instance whose sandboxes' Claude does [`REPO_WORK`] and remembers its session, with
+/// [`REPO`]'s store built from `main`, and a Mac whose Claude does the same, its sessions in its
+/// `home/`; returns the commit `feature` is at.
+async fn repo_pair() -> (
+    tempfile::TempDir,
+    FakeSandboxes,
+    std::sync::Arc<Host>,
+    tempfile::TempDir,
+    std::sync::Arc<Host>,
+    String,
+) {
+    let turn = |root: &str, home: &str| format!("{REPO_WORK}\n{}", remembering(root, home));
+    let in_sandbox = turn("os.environ['FAKE_PROVIDER_ROOT']", "os.environ['HOME']");
+    let (cloud_folder, sandboxes, cloud) = cloud(&in_sandbox, None).await;
+    let feature = widgets(&sandboxes, true);
+    let mac_folder = tempfile::tempdir().unwrap();
+    let home = mac_folder.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let on_mac = turn("''", &format!("'{}'", home.display()));
+    let mac = support::sandboxes::host(mac_folder.path(), &on_mac, None, &[]).await;
+    (cloud_folder, sandboxes, cloud, mac_folder, mac, feature)
+}
+
+/// Matt's clone of [`REPO`] in `folder`, of `main` alone: its origin is GitHub's, which git
+/// rewrites to the local origin, so nothing reaches GitHub.
+fn mac_clone(sandboxes: &FakeSandboxes, folder: &Path) -> PathBuf {
+    let origin = sandboxes.folder.join("origin").join(REPO);
+    let clone = folder.join("widgets");
+    let local = format!("file://{}", origin.display());
+    git(
+        folder,
+        &[
+            "clone",
+            "-q",
+            "--single-branch",
+            "--branch",
+            "main",
+            &local,
+            "widgets",
+        ],
+    );
+    let github = format!("https://github.com/{REPO}.git");
+    git(&clone, &["config", "remote.origin.url", &github]);
+    git(
+        &clone,
+        &["config", &format!("url.{local}.insteadOf"), &github],
+    );
+    clone
+}
+
+/// The Mac's workspace of `conversation_id`.
+async fn mac_workspace(
+    mac: &Host,
+    conversation_id: &str,
+) -> prompting_time_core::domain::Workspace {
+    let id = prompting_time_api::parse_conversation_id(conversation_id).unwrap();
+    let core = mac.handler().core().unwrap();
+    core.store().load_workspace(id).await.unwrap()
+}
+
+/// Asserts that git's short status `status` shows the uncommitted `invented-edit.txt`, and that
+/// nothing is staged: the store's `deps`, which the repo doesn't ignore, is untracked too.
+fn assert_edit_unstaged(status: &str) {
+    assert!(
+        status.lines().any(|line| line == "?? invented-edit.txt"),
+        "{status}"
+    );
+    assert!(
+        status.lines().all(|line| line.starts_with("?? ")),
+        "{status}"
+    );
+}
+
+/// What the Claude of the sandboxes, or of the Mac, noted of its last checkout.
+fn last_checkout(noted: &str) -> Value {
+    let line = noted.lines().last().expect("no turn noted its checkout");
+    serde_json::from_str(line).unwrap()
+}
+
+#[tokio::test]
+async fn a_cloud_task_on_a_repo_moves_to_a_mac_worktree_with_its_commits_and_edit_and_resumes() {
+    let (_cloud_folder, sandboxes, cloud, mac_folder, mac, feature) = repo_pair().await;
+    let task = create(&cloud, on(REPO, Some("feature"))).await.unwrap();
+    for text in ["Invented change: COMMIT-one", "And COMMIT-two, then EDIT"] {
+        assert_eq!(turn(&cloud, &task.id, text).await, RollupStatus::Completed);
+    }
+
+    // The Mac knows no clone of the repo yet, so the move doesn't start until Matt names one.
+    let needed = move_chat(&mac, &cloud, &task.id, MoveDirection::ToMac, None)
+        .await
+        .unwrap_err();
+    assert_eq!(needed.code, "repo-folder-needed");
+    assert_eq!(task_now(&cloud, &task.id).await.handoff, None);
+    let clone = mac_clone(&sandboxes, mac_folder.path());
+    let moved = move_chat(&mac, &cloud, &task.id, MoveDirection::ToMac, Some(&clone))
+        .await
+        .unwrap();
+    assert_eq!((moved.id.as_str(), moved.handoff), (task.id.as_str(), None));
+    assert_eq!(moved.remote, None);
+    assert!(sandboxes.live().is_empty());
+
+    // A worktree Prompting Time owns, on the chat's own branch from the commit the task started
+    // from, which the clone fetched: both commits, and the edit, unstaged.
+    let workspace = mac_workspace(&mac, &task.id).await;
+    assert!(workspace.owned_worktree);
+    assert_eq!(workspace.project_root, Some(clone.canonicalize().unwrap()));
+    assert_eq!(
+        workspace.worktree_base_commit.as_deref(),
+        Some(feature.as_str())
+    );
+    let worktree = &workspace.execution_path;
+    assert_eq!(
+        git(worktree, &["branch", "--show-current"]),
+        format!("prompting-time/{}", task.id)
+    );
+    assert_eq!(
+        git(worktree, &["log", "--format=%s", "-3"]),
+        "invented two\ninvented one\ninvented commit"
+    );
+    assert_edit_unstaged(&git(worktree, &["status", "--porcelain"]));
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("invented-edit.txt")).unwrap(),
+        "uncommitted"
+    );
+    assert_eq!(
+        git(&clone, &["for-each-ref", "refs/prompting-time/wip"]),
+        ""
+    );
+
+    // Claude resumes the session the cloud kept, in the worktree.
+    assert_eq!(
+        turn(&mac, &task.id, "And now?").await,
+        RollupStatus::Completed
+    );
+    let said = timeline(&mac, &task.id).await;
+    assert!(said.contains(&"EARLIER 2".to_owned()), "{said:?}");
+    let checkout =
+        last_checkout(&std::fs::read_to_string(mac_folder.path().join("cli/checkouts")).unwrap());
+    assert_eq!(
+        Path::new(checkout["cwd"].as_str().unwrap()),
+        worktree.canonicalize().unwrap()
+    );
+    let refused = submit(&cloud, &task.id, ProviderId::Claude, "Still there?")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "conversation-moved");
+    // The cloud let go of the task's store and of its carry folder.
+    let carried = std::fs::read_dir(sandboxes.folder.join("sessions")).unwrap();
+    assert!(
+        carried
+            .flatten()
+            .all(|entry| !entry.path().join("task.bundle").exists()),
+        "a carry folder stayed"
+    );
+    assert_eq!(usage(&sandboxes).1, Vec::<String>::new());
+    tokio::join!(mac.shutdown(), cloud.shutdown());
+}
+
+#[tokio::test]
+async fn a_mac_task_on_a_repo_moves_to_the_cloud_with_its_commit_and_edit_and_back_to_its_worktree()
+{
+    let (_cloud_folder, sandboxes, cloud, mac_folder, mac, _) = repo_pair().await;
+    let clone = mac_clone(&sandboxes, mac_folder.path());
+    let path = clone.display().to_string();
+    let task = create(&mac, ConversationWorkspaceRequest::Isolated { path })
+        .await
+        .unwrap();
+    let text = "Invented change: COMMIT-mac and EDIT";
+    assert_eq!(turn(&mac, &task.id, text).await, RollupStatus::Completed);
+    let worktree = mac_workspace(&mac, &task.id).await.execution_path;
+    let branch = format!("prompting-time/{}", task.id);
+
+    let moved = move_chat(&mac, &cloud, &task.id, MoveDirection::ToCloud, None)
+        .await
+        .unwrap();
+    let remote = moved.remote.expect("a cloud task on the repo");
+    assert_eq!(remote.repository, REPO);
+    assert_eq!(remote.git_ref.as_deref(), Some(branch.as_str()));
+    // The Mac's clone and worktree are as they were.
+    assert_edit_unstaged(&git(&worktree, &["status", "--porcelain"]));
+    assert_eq!(
+        git(&clone, &["for-each-ref", "refs/prompting-time/wip"]),
+        ""
+    );
+
+    // The sandbox starts on the store at main, puts the Mac's commit and edit over it, and Claude
+    // resumes the Mac's session there.
+    assert_eq!(
+        turn(&cloud, &task.id, "And now?").await,
+        RollupStatus::Completed
+    );
+    let said = timeline(&cloud, &task.id).await;
+    assert!(said.contains(&"EARLIER 1".to_owned()), "{said:?}");
+    let checkout = last_checkout(&sandboxes.read("checkouts"));
+    assert!(
+        checkout["cwd"]
+            .as_str()
+            .unwrap()
+            .ends_with("/workspace/head"),
+        "{checkout}"
+    );
+    assert_eq!(checkout["branch"], branch.as_str());
+    assert_eq!(checkout["log"][0], "invented mac");
+    assert_edit_unstaged(checkout["status"].as_str().unwrap());
+    let files = checkout["files"].as_array().unwrap();
+    for file in ["mac.txt", "invented-edit.txt", "deps"] {
+        assert!(files.contains(&json!(file)), "{file}: {checkout}");
+    }
+    let refused = submit(&mac, &task.id, ProviderId::Claude, "Still here?")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "conversation-moved");
+
+    // Back to the Mac: its own worktree again, at what the cloud saved.
+    let text = "One more: COMMIT-cloud";
+    assert_eq!(turn(&cloud, &task.id, text).await, RollupStatus::Completed);
+    move_chat(&mac, &cloud, &task.id, MoveDirection::ToMac, None)
+        .await
+        .unwrap();
+    assert_eq!(mac_workspace(&mac, &task.id).await.execution_path, worktree);
+    assert_eq!(
+        git(&worktree, &["log", "--format=%s", "-2"]),
+        "invented cloud\ninvented mac"
+    );
+    assert_edit_unstaged(&git(&worktree, &["status", "--porcelain"]));
+    assert_eq!(turn(&mac, &task.id, "Back?").await, RollupStatus::Completed);
+    let said = timeline(&mac, &task.id).await;
+    assert!(said.contains(&"EARLIER 3".to_owned()), "{said:?}");
+    tokio::join!(mac.shutdown(), cloud.shutdown());
+}
+
+#[tokio::test]
+async fn a_mac_task_on_a_repo_moving_to_the_cloud_called_off_mid_upload_stays_as_it_was() {
+    let (_cloud_folder, sandboxes, cloud, mac_folder, mac, _) = repo_pair().await;
+    let clone = mac_clone(&sandboxes, mac_folder.path());
+    let path = clone.display().to_string();
+    let task = create(&mac, ConversationWorkspaceRequest::Isolated { path })
+        .await
+        .unwrap();
+    let text = "Invented change: COMMIT-mac and EDIT";
+    assert_eq!(turn(&mac, &task.id, text).await, RollupStatus::Completed);
+    let core = mac.handler().core().unwrap();
+    let handoff = std::sync::Mutex::new(None);
+    // Each part waits until Matt has called the move off.
+    let moving = prompting_time_api::move_conversation(
+        mac.handler(),
+        |request| {
+            let (cloud, core, handoff) = (&cloud, &core, &handoff);
+            async move {
+                if let Request::ReceiveHandoff(manifest) = &request {
+                    *handoff.lock().unwrap() = Some(manifest.handoff_id.clone());
+                }
+                if matches!(request, Request::WriteHandoffPart(_)) {
+                    while !core.store().drives().await.unwrap()[0].cancelled {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                }
+                cloud.handler().handle(request, &|_| {}).await
+            }
+        },
+        &task.id,
+        MoveDirection::ToCloud,
+        None,
+    );
+    let calling_off = async {
+        while core.store().drives().await.unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        prompting_time_api::cancel_move(
+            mac.handler(),
+            |request| cloud.handler().handle(request, &|_| {}),
+            &task.id,
+        )
+        .await
+    };
+    let (moved, called_off) = timeout(WAIT, async { tokio::join!(moving, calling_off) })
+        .await
+        .unwrap();
+    assert_eq!(moved.unwrap_err().code, "move-cancelled");
+    called_off.unwrap();
+    let handoff_id = handoff
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("the cloud heard of the move");
+    for host in [&mac, &cloud] {
+        let status: prompting_time_api::HandoffStatus = call(
+            host,
+            Request::HandoffStatus(prompting_time_api::HandoffRequest {
+                handoff_id: handoff_id.clone(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, prompting_time_api::HandoffStatus::Aborted);
+    }
+    let load = Request::LoadConversation(LoadConversationRequest {
+        conversation_id: task.id.clone(),
+    });
+    assert!(call::<ConversationSummary>(&cloud, load).await.is_err());
+    let kept = task_now(&mac, &task.id).await;
+    assert_eq!((kept.handoff, kept.remote), (None, None));
+    let worktree = mac_workspace(&mac, &task.id).await.execution_path;
+    assert_edit_unstaged(&git(&worktree, &["status", "--porcelain"]));
+    assert_eq!(
+        git(&clone, &["for-each-ref", "refs/prompting-time/wip"]),
+        ""
+    );
+    assert_eq!(
+        turn(&mac, &task.id, "Still here?").await,
+        RollupStatus::Completed
+    );
     tokio::join!(mac.shutdown(), cloud.shutdown());
 }

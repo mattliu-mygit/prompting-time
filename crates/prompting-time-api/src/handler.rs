@@ -530,7 +530,7 @@ impl Handler {
             }
             Request::ReceiveHandoff(manifest) => {
                 let _moving = self.moves.lock().await;
-                Response::MissingParts(moving::receive(self, manifest).await?)
+                Response::MissingParts(moving::receive(self, *manifest).await?)
             }
             Request::ReadHandoffPart(request) => {
                 Response::BackupChunk(moving::read_part(self, request).await?)

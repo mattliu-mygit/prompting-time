@@ -270,6 +270,7 @@ impl AppState {
             |request| self.route(Instance::Cloud, request, &|_| {}),
             &request.conversation_id,
             request.direction,
+            request.repo_folder.as_deref().map(std::path::Path::new),
         )
         .await
     }

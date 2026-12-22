@@ -84,7 +84,7 @@ const PACK_MOST: usize = 32 * 1024 * 1024;
 const TOP_UP_LIMIT: Duration = shared::BUILD_LIMIT;
 const TOP_UP_MARGIN: Duration = Duration::from_secs(10 * 60);
 /// Where the store's checkout, the task's folder, is in the sandbox.
-pub(super) const TASK_FOLDER: &str = "/workspace/head";
+pub const TASK_FOLDER: &str = "/workspace/head";
 /// Where the carry folder is put in the sandbox.
 const CARRY_AT: &str = "/workspace/.prompting-time";
 /// The output the after command writes, which eevee brings back into the carry folder.
@@ -425,8 +425,14 @@ impl Repos {
         let git = self.clone(repo, &url).map_err(Refusal::Unreadable)?;
         let (head, branch) = match (recorded("head"), recorded("branch")) {
             (Some(head), Some(branch)) => {
-                (git.run(&["cat-file", "-e", &format!("{head}^{{commit}}")], None))
-                    .map_err(Refusal::Unreadable)?;
+                // A task moved from the Mac starts from a commit of origin's the clone may lack.
+                let commit = format!("{head}^{{commit}}");
+                if git.run(&["cat-file", "-e", &commit], None).is_err() {
+                    let fetch = ["fetch", "--quiet", "--filter=blob:none", "origin", &head];
+                    git.run(&fetch, None).map_err(Refusal::Unreadable)?;
+                    git.run(&["cat-file", "-e", &commit], None)
+                        .map_err(Refusal::Unreadable)?;
+                }
                 (head, branch)
             }
             _ => resolve(&git, remote.git_ref.as_deref()).map_err(Refusal::Unreadable)?,

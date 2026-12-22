@@ -120,6 +120,8 @@ pub struct HandoffDrive {
     pub conversation_id: ConversationId,
     pub to: Place,
     pub cancelled: bool,
+    /// The Mac's clone a task on a repo moving to the Mac lands in.
+    pub repo_folder: Option<PathBuf>,
 }
 
 /// Why a chat can't move, or can't take a turn while it moves or after it moved.
@@ -129,8 +131,8 @@ pub enum MoveRefusal {
     Moving(Place),
     #[error("the chat moved")]
     Moved(Place),
-    #[error("the chat has a repo")]
-    HasRepo,
+    #[error("the chat hasn't run on its folder or repo")]
+    NotStarted,
     #[error("the chat is archived or a sub-agent's")]
     NotMovable,
     #[error("the chat has a turn running")]
@@ -142,12 +144,12 @@ pub enum MoveRefusal {
 }
 
 /// What the source moves: the chat's newest provider and its native session, if it ran, and the
-/// chat's folder.
+/// chat's workspace: its folder, and its repo.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MoveSource {
     pub provider: Option<ProviderId>,
     pub native_session_id: Option<String>,
-    pub execution_path: PathBuf,
+    pub workspace: Workspace,
 }
 
 fn invalid_move(detail: String) -> StoreError {
@@ -230,9 +232,10 @@ impl Store {
         .transpose()
     }
 
-    /// The source's first step: once the root chat `conversation_id` has no repo, no turn queued
-    /// or running, and its newest agent isn't Devin, records the move `handoff_id` as exported and
-    /// makes the chat read-only, moving `to`, and says what it moves.
+    /// The source's first step: once the root chat `conversation_id` has no turn queued or
+    /// running, its newest agent isn't Devin, and, on a folder or a repo, it has a session to
+    /// carry, records the move `handoff_id` as exported and makes the chat read-only, moving `to`,
+    /// and says what it moves.
     pub(crate) async fn begin_move(
         &self,
         handoff_id: &str,
@@ -269,16 +272,13 @@ impl Store {
         if status != "active" || parent.is_some() {
             return Err(StoreError::MoveRefused(MoveRefusal::NotMovable));
         }
-        let (on_repo, execution_path): (bool, String) = sqlx::query_as(
-            "SELECT project_root IS NOT NULL OR remote_repository IS NOT NULL, execution_path \
+        let on_repo: bool = sqlx::query_scalar(
+            "SELECT project_root IS NOT NULL OR remote_repository IS NOT NULL \
              FROM workspaces WHERE conversation_id = ?",
         )
         .bind(&id)
         .fetch_one(&mut *transaction)
         .await?;
-        if on_repo {
-            return Err(StoreError::MoveRefused(MoveRefusal::HasRepo));
-        }
         let running: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM provider_runs WHERE conversation_id = ? \
              AND status IN ('queued', 'running', 'waiting'))",
@@ -312,6 +312,9 @@ impl Store {
             .flatten(),
             None => None,
         };
+        if on_repo && native_session_id.is_none() {
+            return Err(StoreError::MoveRefused(MoveRefusal::NotStarted));
+        }
         let now = now_millis();
         sqlx::query(
             "INSERT INTO handoffs (id, conversation_id, role, step, created_at, updated_at) \
@@ -337,7 +340,7 @@ impl Store {
         Ok(MoveSource {
             provider,
             native_session_id,
-            execution_path: PathBuf::from(execution_path),
+            workspace: self.load_workspace(conversation_id).await?,
         })
     }
 
@@ -358,7 +361,7 @@ impl Store {
         Ok(MoveSource {
             provider,
             native_session_id,
-            execution_path: self.load_workspace(conversation_id).await?.execution_path,
+            workspace: self.load_workspace(conversation_id).await?,
         })
     }
 
@@ -520,16 +523,17 @@ impl Store {
     }
 
     /// Records that the Mac drives the move `handoff_id` of `conversation_id` `to` the other
-    /// instance.
+    /// instance, a task on a repo landing in the clone `repo_folder`.
     pub async fn start_drive(
         &self,
         handoff_id: &str,
         conversation_id: ConversationId,
         to: Place,
+        repo_folder: Option<&Path>,
     ) -> Result<(), StoreError> {
         sqlx::query(
-            "INSERT INTO handoff_drives (id, conversation_id, direction, created_at) \
-             VALUES (?, ?, ?, ?)",
+            "INSERT INTO handoff_drives (id, conversation_id, direction, created_at, repo_folder) \
+             VALUES (?, ?, ?, ?, ?)",
         )
         .bind(handoff_id)
         .bind(conversation_id.to_string())
@@ -538,6 +542,7 @@ impl Store {
             Place::Mac => "to_mac",
         })
         .bind(now_millis())
+        .bind(repo_folder.map(|folder| folder.to_string_lossy().into_owned()))
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -545,14 +550,14 @@ impl Store {
 
     /// The moves the Mac drives that haven't ended, oldest first.
     pub async fn drives(&self) -> Result<Vec<HandoffDrive>, StoreError> {
-        let rows: Vec<(String, String, String, bool)> = sqlx::query_as(
-            "SELECT id, conversation_id, direction, cancelled FROM handoff_drives \
+        let rows: Vec<(String, String, String, bool, Option<String>)> = sqlx::query_as(
+            "SELECT id, conversation_id, direction, cancelled, repo_folder FROM handoff_drives \
              ORDER BY created_at, id",
         )
         .fetch_all(&self.pool)
         .await?;
         rows.into_iter()
-            .map(|(id, conversation_id, direction, cancelled)| {
+            .map(|(id, conversation_id, direction, cancelled, repo_folder)| {
                 Ok(HandoffDrive {
                     id,
                     conversation_id: parse_uuid("conversation", &conversation_id)?.into(),
@@ -561,9 +566,22 @@ impl Store {
                         _ => Place::Mac,
                     },
                     cancelled,
+                    repo_folder: repo_folder.map(PathBuf::from),
                 })
             })
             .collect()
+    }
+
+    /// The project folders of this instance's chats, the most recently used first: where a task on
+    /// a repo moving here looks for its clone.
+    pub async fn project_roots(&self) -> Result<Vec<PathBuf>, StoreError> {
+        let roots: Vec<String> = sqlx::query_scalar(
+            "SELECT project_root FROM workspaces WHERE project_root IS NOT NULL \
+             GROUP BY project_root ORDER BY MAX(updated_at) DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(roots.into_iter().map(PathBuf::from).collect())
     }
 
     /// Marks the Mac's moves of `conversation_id` as called off.
@@ -834,21 +852,56 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_cloud_task_on_a_repo_is_refused_like_a_chat_on_a_folder() {
+    async fn a_task_on_a_repo_moves_with_its_repo_once_it_has_a_session_to_carry() {
         let store = Store::open_in_memory().await.unwrap();
-        let (conversation_id, _) = finished_chat(&store, ProviderId::Claude).await;
-        sqlx::query("UPDATE workspaces SET remote_repository = 'example-org/example' WHERE conversation_id = ?")
-            .bind(conversation_id.to_string())
-            .execute(&store.pool)
+        let (started, _) = finished_chat(&store, ProviderId::Claude).await;
+        let unstarted = ConversationId::new();
+        let settings = ConversationSettings {
+            objective: String::new(),
+            constraints: Vec::new(),
+            routing_profile: RoutingProfile::Balanced,
+        };
+        let scratch = workspace(unstarted, "/invented/scratch");
+        store
+            .create_configured_conversation(
+                unstarted,
+                "Invented task".to_owned(),
+                &scratch,
+                &settings,
+            )
             .await
             .unwrap();
+        for id in [started, unstarted] {
+            sqlx::query("UPDATE workspaces SET remote_repository = 'example-org/example' WHERE conversation_id = ?")
+                .bind(id.to_string())
+                .execute(&store.pool)
+                .await
+                .unwrap();
+        }
         let error = store
-            .begin_move(&Uuid::new_v4().to_string(), conversation_id, Place::Mac)
+            .begin_move(&Uuid::new_v4().to_string(), unstarted, Place::Mac)
             .await
             .unwrap_err();
         assert!(
-            matches!(error, StoreError::MoveRefused(MoveRefusal::HasRepo)),
+            matches!(error, StoreError::MoveRefused(MoveRefusal::NotStarted)),
             "{error:?}"
+        );
+        assert_eq!(store.conversation_move(unstarted).await.unwrap(), None);
+        let source = store
+            .begin_move(&Uuid::new_v4().to_string(), started, Place::Mac)
+            .await
+            .unwrap();
+        assert_eq!(
+            source.native_session_id.as_deref(),
+            Some("invented-session")
+        );
+        assert_eq!(
+            source
+                .workspace
+                .remote
+                .map(|remote| remote.repository)
+                .as_deref(),
+            Some("example-org/example")
         );
     }
 }

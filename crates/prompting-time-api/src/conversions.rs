@@ -1350,10 +1350,12 @@ fn move_refused(refusal: MoveRefusal) -> CommandError {
             format!("This chat moved to {}.", place(to)),
             Some("Continue it there."),
         ),
-        MoveRefusal::HasRepo => (
+        MoveRefusal::NotStarted => (
             "move-refused",
-            "Only chats with no repo can move for now.".to_owned(),
-            None,
+            "This chat hasn't run in its folder or on its repo yet, so there's nothing of it to \
+             move."
+                .to_owned(),
+            Some("Start it where you want it to run."),
         ),
         MoveRefusal::NotMovable => (
             "move-refused",
