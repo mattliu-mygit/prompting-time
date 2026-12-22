@@ -128,12 +128,13 @@ exec /bin/sh \"$@\"
         );
         // The provider notes what it was given, then serves without the key: the fake gives its
         // commands its own environment, where CoreWeave gives a sandbox none of the provider's.
+        // /sbin is where macOS keeps the sha256sum eevee's session save runs.
         executable(
             &folder.join("provider"),
             &format!(
                 "#!/bin/sh
 env | grep -E '^(WANDB_API_KEY|GH_TOKEN|PT_[A-Z_]*|SLACK_[A-Z_]*)=' > '{folder}/provider-env'
-export PATH='{bin}:/usr/local/bin:/usr/bin:/bin' FAKE_PROVIDER_STATE='{folder}/state'
+export PATH='{bin}:/usr/local/bin:/usr/bin:/bin:/sbin' FAKE_PROVIDER_STATE='{folder}/state'
 export FAKE_PROVIDER_SECRET_CLAUDE_CODE_OAUTH_TOKEN='{CLAUDE_LOGIN}'
 export FAKE_PROVIDER_SECRET_CODEX_AUTH_JSON='{CODEX_LOGIN}'
 export FAKE_PROVIDER_SECRET_GH_TOKEN='{GITHUB_LOGIN}'
