@@ -250,8 +250,9 @@ fn now_millis() -> i64 {
 fn read_manifest(bytes: &[u8]) -> Result<BackupManifest, CommandError> {
     let value: Value =
         serde_json::from_slice(bytes).map_err(|_| damaged("The backup's manifest is damaged"))?;
-    let version = value["formatVersion"].as_u64().unwrap_or(u64::MAX);
-    if version > u64::from(BACKUP_FORMAT_VERSION) {
+    if let Some(version) = value["formatVersion"].as_u64()
+        && version > u64::from(BACKUP_FORMAT_VERSION)
+    {
         return Err(error(
             "update-required",
             format!("This backup was made by a newer Prompting Time (backup format {version})."),
@@ -897,5 +898,15 @@ mod tests {
             error.action.as_deref(),
             Some("Update Prompting Time to restore it.")
         );
+    }
+
+    #[test]
+    fn a_manifest_without_a_format_version_is_damaged() {
+        for manifest in [r#"{"id": "invented"}"#, r#"{"formatVersion": "1"}"#] {
+            assert_eq!(
+                read_manifest(manifest.as_bytes()).unwrap_err().code,
+                "damaged"
+            );
+        }
     }
 }

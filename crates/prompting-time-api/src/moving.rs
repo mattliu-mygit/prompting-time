@@ -455,8 +455,9 @@ fn unpack_workspace(archive: &Path, folder: &Path) -> io::Result<()> {
 fn read_manifest(bytes: &[u8]) -> Result<HandoffManifest, CommandError> {
     let value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|_| damaged("The move's manifest"))?;
-    let version = value["formatVersion"].as_u64().unwrap_or(u64::MAX);
-    if version > u64::from(HANDOFF_FORMAT_VERSION) {
+    if let Some(version) = value["formatVersion"].as_u64()
+        && version > u64::from(HANDOFF_FORMAT_VERSION)
+    {
         return Err(error(
             "update-required",
             format!("This move was made by a newer Prompting Time (format {version})."),
@@ -1179,4 +1180,20 @@ where
         .await
         .map_err(store)?;
     reconcile_moves(local, cloud).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_manifest_without_a_format_version_is_damaged_and_a_newer_one_asks_for_an_update() {
+        for version in ["", r#""formatVersion": -1,"#, r#""formatVersion": "1","#] {
+            let manifest = format!(r#"{{{version} "handoffId": "invented"}}"#);
+            let refused = read_manifest(manifest.as_bytes()).unwrap_err();
+            assert_eq!(refused.code, "damaged", "{version}");
+        }
+        let refused = read_manifest(br#"{"formatVersion": 2}"#).unwrap_err();
+        assert_eq!(refused.code, "update-required");
+    }
 }
