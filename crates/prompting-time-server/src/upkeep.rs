@@ -99,10 +99,11 @@ impl Upkeep {
     /// upgrade. Answers once a replacement succeeded, holding writes; a failed one leaves this
     /// instance running as before.
     pub async fn run(&self, host: &Host, mut upgrades: mpsc::Receiver<Upgrade>) -> Replaced {
-        let mut ticks = tokio::time::interval_at(Instant::now() + self.every, self.every);
+        // Counted from the end of each attempt, which can take longer than `every`.
+        let mut next = Instant::now() + self.every;
         loop {
             tokio::select! {
-                _ = ticks.tick() => {
+                () = tokio::time::sleep_until(next) => {
                     let due = SystemTime::now() >= self.replace_at;
                     match (due, &self.image) {
                         (true, Some(image)) => match self.replace(host, image).await {
@@ -129,6 +130,7 @@ impl Upkeep {
                             }
                         }
                     }
+                    next = Instant::now() + self.every;
                 }
                 Some(upgrade) = upgrades.recv() => match self.replace(host, &upgrade.image).await {
                     Ok(replaced) => {

@@ -359,8 +359,9 @@ async fn a_failed_replacement_keeps_the_instance_snapshots_it_and_tries_again_ne
         async move { upkeep.run(&host, received).await }
     });
     instance.appears("failed-1").await;
-    // Writes resume between the failure and the next try, two seconds later.
-    tokio::time::timeout(Duration::from_secs(1), async {
+    // Writes resume between the failure and the next try, two seconds after the snapshot that
+    // follows it, which refuses a create that comes too late.
+    tokio::time::timeout(WAIT, async {
         writes_refused(&instance.host, false).await;
         instance.create("between").await
     })
@@ -910,6 +911,40 @@ async fn a_plugin_started_during_the_turn_wait_stops_and_held_writes_refuse_plug
     }
     assert!(!plugin_runs(&instance.host).await);
     drop(replaced);
+    instance.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_failed_replacement_that_runs_past_a_period_tries_again_a_period_after_it_ends() {
+    let instance = Instance::start().await;
+    fs::write(instance.path("failures"), "3").unwrap();
+    // The snapshot after the first failure waits for `go`, past two periods.
+    fs::write(instance.path("gate"), "").unwrap();
+    let every = Duration::from_millis(400);
+    let upkeep = instance.upkeep(UNIX_EPOCH, every);
+    let (_upgrades, received) = mpsc::channel(1);
+    let running = tokio::spawn({
+        let host = Arc::clone(&instance.host);
+        async move { upkeep.run(&host, received).await }
+    });
+    let when = |name: &'static str| {
+        let instance = &instance;
+        async move {
+            instance.appears(name).await;
+            std::time::Instant::now()
+        }
+    };
+
+    when("running").await;
+    tokio::time::sleep(every * 2).await;
+    fs::remove_file(instance.path("gate")).unwrap();
+    let released = std::time::Instant::now();
+    fs::write(instance.path("go"), "").unwrap();
+    let second = when("failed-2").await;
+    let third = when("failed-3").await;
+    assert!(second - released >= every, "{:?}", second - released);
+    assert!(third - second >= every, "{:?}", third - second);
+    tokio::time::timeout(WAIT, running).await.unwrap().unwrap();
     instance.host.shutdown().await;
 }
 
