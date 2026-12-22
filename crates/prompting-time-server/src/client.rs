@@ -1,8 +1,12 @@
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
-use prompting_time_api::{ClientFrame, Host, HostEvent, PROTOCOL_VERSION, ServerFrame};
+use futures_util::FutureExt;
+use prompting_time_api::{
+    ClientFrame, CommandError, Host, HostEvent, PROTOCOL_VERSION, Response, ServerFrame,
+};
 use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
 
@@ -51,7 +55,7 @@ pub async fn serve(mut socket: WebSocket, host: Arc<Host>) {
                             let progress = |line| {
                                 let _ = frames.send(ServerFrame::Progress { id, line });
                             };
-                            let result = host.handler().handle(request, &progress).await;
+                            let result = answered(host.handler().handle(request, &progress)).await;
                             let _ = frames.send(ServerFrame::Reply { id, result });
                         });
                     }
@@ -93,6 +97,21 @@ pub async fn serve(mut socket: WebSocket, host: Arc<Host>) {
     }
 }
 
+/// What `call` answers. One that panics answers that its outcome is unknown, as a lost connection
+/// does, since it may have changed something first; else its caller would wait for a reply on a
+/// connection that stays up.
+async fn answered(
+    call: impl Future<Output = Result<Response, CommandError>>,
+) -> Result<Response, CommandError> {
+    AssertUnwindSafe(call).catch_unwind().await.unwrap_or_else(|_| {
+        Err(CommandError {
+            code: "outcome-unknown".into(),
+            message: "The cloud instance failed while it ran this, so Prompting Time can't tell whether this happened.".to_owned(),
+            action: None,
+        })
+    })
+}
+
 async fn send(socket: &mut WebSocket, frame: &ServerFrame) -> Result<(), axum::Error> {
     let text = serde_json::to_string(frame).expect("frames encode as JSON");
     socket.send(Message::Text(text.into())).await
@@ -105,4 +124,15 @@ async fn close_for_update(mut socket: WebSocket) {
             reason: "update Prompting Time".into(),
         })))
         .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_call_that_panics_is_answered_with_an_unknown_outcome() {
+        let call = async { panic!("an invented failure") };
+        assert_eq!(answered(call).await.unwrap_err().code, "outcome-unknown");
+    }
 }
