@@ -74,6 +74,17 @@ fn restored(rebuilt: Result<bool, AppError>) -> Result<RestoredWorktree, AppErro
     }
 }
 
+/// Where a chat that moves here works.
+#[derive(Clone, Debug)]
+pub enum Arrival {
+    /// A chat with no repo: in a scratch folder.
+    Scratch,
+    /// A cloud task on a repo: in a sandbox, the scratch folder only the instance's.
+    Remote(RemoteRepo),
+    /// A Mac task on a repo: in a worktree of `clone`, Matt's clone, from `base_commit`.
+    Worktree { clone: PathBuf, base_commit: String },
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConversationWorkspace {
     Projectless,
@@ -502,44 +513,78 @@ impl PromptingTime {
         }
     }
 
+    /// Lets go of what the sessions of `conversation_id`, archived or moved away, hold here: on the
+    /// cloud instance a task on a repo's dependency store (`ProviderAdapter::release_conversation`).
+    pub async fn release_conversation(&self, conversation_id: ConversationId) {
+        for adapter in self.providers.values() {
+            adapter.release_conversation(conversation_id).await;
+        }
+    }
+
     /// The destination's commit of the move `handoff_id`: `rows`, the moved chat, become the
-    /// active chat `conversation_id` with the same IDs, in the folder of the marker its earlier
-    /// move away left, or a new projectless one, which `fill` fills first.
+    /// active chat `conversation_id` with the same IDs, in the folder `arrival` says, which `fill`
+    /// fills first: a chat with no repo, or a cloud task on one, in the scratch folder of the
+    /// marker its earlier move away left, or a new one; a Mac task on a repo in its worktree of
+    /// the repo's clone.
     pub async fn accept_move(
         &self,
         handoff_id: &str,
         conversation_id: ConversationId,
         rows: &BackupRows,
+        arrival: Arrival,
         fill: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
     ) -> Result<(), AppError> {
         let unfilled = |error: std::io::Error| StoreError::InvalidData {
             entity: "handoff",
             detail: format!("the chat's folder can't be filled: {error}"),
         };
+        let (request, remote) = match arrival {
+            Arrival::Scratch => (WorkspaceRequest::projectless(conversation_id), None),
+            Arrival::Remote(remote) => {
+                let repos = (self.cloud_repos.as_ref()).ok_or(AppError::RepoTasksOnCloud)?;
+                check_remote(&repos.stores, &remote)?;
+                (WorkspaceRequest::projectless(conversation_id), Some(remote))
+            }
+            Arrival::Worktree { clone, base_commit } => (
+                WorkspaceRequest::moved_for(conversation_id, clone, base_commit),
+                None,
+            ),
+        };
         let marker = self.store.conversation_move(conversation_id).await?;
-        if marker.is_some_and(|marker| marker.moved) {
+        let scratch = matches!(request, WorkspaceRequest::Projectless { .. });
+        if scratch && marker.is_some_and(|marker| marker.moved) {
             let workspace = self.store.load_workspace(conversation_id).await?;
-            let filled = std::fs::read_dir(&workspace.execution_path).and_then(|entries| {
-                for entry in entries {
-                    let entry = entry?;
-                    match entry.file_type()?.is_dir() {
-                        true => remove_folder(&entry.path())?,
-                        false => std::fs::remove_file(entry.path())?,
+            // Only a scratch folder is emptied: a marker on a folder of Matt's keeps it.
+            if workspace.project_root.is_none() {
+                let filled = std::fs::read_dir(&workspace.execution_path).and_then(|entries| {
+                    for entry in entries {
+                        let entry = entry?;
+                        match entry.file_type()?.is_dir() {
+                            true => remove_folder(&entry.path())?,
+                            false => std::fs::remove_file(entry.path())?,
+                        }
                     }
-                }
-                fill(&workspace.execution_path)
-            });
-            filled.map_err(unfilled)?;
-            self.store
-                .accept_move(handoff_id, conversation_id, &workspace, rows)
-                .await?;
-            return Ok(());
+                    fill(&workspace.execution_path)
+                });
+                filled.map_err(unfilled)?;
+                let workspace = Workspace {
+                    remote,
+                    ..workspace
+                };
+                self.store
+                    .accept_move(handoff_id, conversation_id, &workspace, rows)
+                    .await?;
+                return Ok(());
+            }
         }
         let prepared = self
             .workspace_manager
-            .prepare_for_persistence(WorkspaceRequest::projectless(conversation_id))
+            .prepare_for_persistence(request)
             .await?;
-        let workspace = prepared.workspace(WorkspaceId::new());
+        let workspace = Workspace {
+            remote,
+            ..prepared.workspace(WorkspaceId::new())
+        };
         let accepted = match fill(&workspace.execution_path) {
             Ok(()) => {
                 self.store
@@ -890,9 +935,7 @@ impl PromptingTime {
     pub async fn archive(&self, conversation_id: ConversationId) -> Result<(), AppError> {
         self.require_managed_conversation(conversation_id).await?;
         self.store.archive_conversation(conversation_id).await?;
-        for adapter in self.providers.values() {
-            adapter.release_conversation(conversation_id).await;
-        }
+        self.release_conversation(conversation_id).await;
         Ok(())
     }
 

@@ -146,7 +146,7 @@ pub enum Request {
     /// The source of a move: marks the chat moving and builds its bundle.
     ExportHandoff(ExportHandoffRequest),
     /// The destination of a move: records its manifest and lists the parts it lacks.
-    ReceiveHandoff(HandoffManifest),
+    ReceiveHandoff(Box<HandoffManifest>),
     ReadHandoffPart(HandoffPart),
     WriteHandoffPart(WriteHandoffPartRequest),
     /// The destination of a move: makes the chat its own, the move's commit point.

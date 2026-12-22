@@ -646,9 +646,10 @@ pub async fn sync_with_cloud(
     .await
 }
 
-/// "Move to cloud" or "Move to Mac": moves a chat with no repo to the other instance, which owns it
-/// from then on, and returns its copy there. A move the connection cut off goes on once the cloud
-/// instance is back.
+/// "Move to cloud" or "Move to Mac": moves a chat to the other instance, which owns it from then
+/// on, and returns its copy there; a task on a repo moving to the Mac lands in a worktree of the
+/// clone `repoFolder` names, or of one the Mac's chats use. A move the connection cut off goes on
+/// once the cloud instance is back.
 #[tauri::command]
 #[specta::specta]
 pub async fn move_conversation(

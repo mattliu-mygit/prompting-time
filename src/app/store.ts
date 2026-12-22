@@ -129,7 +129,7 @@ export type AppApi = {
   listBackups(): Promise<BackupSummary[]>;
   loadBackup(request: LoadBackupRequest): Promise<BackupContents>;
   restoreBackup(request: RestoreBackupRequest): Promise<RestoreOutcome>;
-  moveConversation(request: { conversationId: string; direction: MoveDirection }): Promise<ConversationSummary>;
+  moveConversation(request: { conversationId: string; direction: MoveDirection; repoFolder?: string }): Promise<ConversationSummary>;
   cancelMove(request: { conversationId: string }): Promise<void>;
 };
 
@@ -152,7 +152,7 @@ export type ConversationActions = Unrouted<Pick<
 >>;
 
 export type AppActions = ConversationActions & Unrouted<Pick<AppApi, "listRunAudits" | "loadRunAudit">>
-  & Pick<AppStore, "moveConversation" | "cancelMove">;
+  & Pick<AppStore, "moveConversation" | "cancelMove" | "pickProjectDirectory">;
 
 /** What a plugin's screens run: its actions, saving its settings, opening a URL or file its page may open, and starting it for its page. */
 export type PluginActions = Unrouted<Pick<AppApi, "pluginRequest" | "savePluginSettings" | "openUrl" | "openPluginFile" | "startPlugin">>;
@@ -251,8 +251,8 @@ export type AppStore = {
   restoreConversation(conversationId: string, instance: Instance): Promise<RestoredConversation>;
   /** Switches the instance the app is in and remembers it on this device, then lists that instance's chats and plugins. */
   setInstance(instance: Instance): void;
-  /** "Move to cloud" or "Move to Mac": the chat is read-only while it moves, then shows where it moved. */
-  moveConversation(conversationId: string, direction: MoveDirection): Promise<void>;
+  /** "Move to cloud" or "Move to Mac": the chat is read-only while it moves, then shows where it moved. A task on a repo moving to the Mac lands in a worktree of `repoFolder`, Matt's clone, when given. */
+  moveConversation(conversationId: string, direction: MoveDirection, repoFolder?: string): Promise<void>;
   /** Calls off the chat's move, unless the other instance already took it, then reads the chat again. */
   cancelMove(conversationId: string): Promise<void>;
   /** Tries again to rebuild a restored chat's worktree, as the read-only composer's Try again does, then reads the chat again. */
@@ -857,9 +857,9 @@ export function createAppStore(api: AppApi): AppStore {
     return restored;
   }
 
-  async function moveConversation(conversationId: string, direction: MoveDirection) {
+  async function moveConversation(conversationId: string, direction: MoveDirection, repoFolder?: string) {
     try {
-      const moved = await api.moveConversation({ conversationId, direction });
+      const moved = await api.moveConversation(repoFolder === undefined ? { conversationId, direction } : { conversationId, direction, repoFolder });
       if (!disposed) mergeConversation(moved);
     } catch (reason) {
       if (!disposed) requestConversationRefresh(conversationId);
@@ -1295,6 +1295,7 @@ export function createAppStore(api: AppApi): AppStore {
       loadRunAudit: routed(api.loadRunAudit, ({ conversationId }) => instanceOf(conversationId)),
       moveConversation,
       cancelMove,
+      pickProjectDirectory: () => api.pickProjectDirectory(),
     },
     // Plugins and where jobs run are the instance's the app is in.
     pluginActions: {

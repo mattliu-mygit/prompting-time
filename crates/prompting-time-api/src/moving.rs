@@ -1,11 +1,19 @@
-//! Moving a chat with no repo between the Mac and the cloud instance ("Move to cloud", "Move to
-//! Mac"). The source exports a bundle under `<data>/handoffs/<id>/`: its manifest, the chat's rows
-//! with the same IDs (`rows.json.zst`), its folder's files (`workspace.tar`), and its CLI's session
-//! in eevee's archive format (`session.tar.gz`). The destination receives it in parts, checks
-//! them, and accepts it: it places the session where its CLI resumes it, and makes the chat its
-//! own, the commit point. The source then marks its copy moved. The Mac drives every move, in
-//! steps a repeat answers as the first time, so a move cut off goes on at the next start or
-//! reconnect. Devin's chats don't move: eevee can't pack one Devin session alone.
+//! Moving a chat between the Mac and the cloud instance ("Move to cloud", "Move to Mac"). The
+//! source exports a bundle under `<data>/handoffs/<id>/`: its manifest, the chat's rows with the
+//! same IDs (`rows.json.zst`), its CLI's session in eevee's archive format (`session.tar.gz`), and
+//! either its folder's files (`workspace.tar`), or, for a task on a repo, its work in a git bundle
+//! (`repo.bundle`, `repo.rs`). The destination receives it in parts, checks them, and accepts it:
+//! it places the session where its CLI resumes it, and makes the chat its own, the commit point.
+//! The source then marks its copy moved. The Mac drives every move, in steps a repeat answers as
+//! the first time, so a move cut off goes on at the next start or reconnect. Devin's chats don't
+//! move: eevee can't pack one Devin session alone.
+//!
+//! A task on a repo lands on the cloud in a sandbox on its store, at `/workspace/head`, its work
+//! in its carry folder, where its first turn puts it back over the checkout; and on the Mac in a
+//! worktree Prompting Time owns of Matt's clone, on the chat's own branch. Earlier messages keep
+//! the paths of where the task ran before.
+
+mod repo;
 
 use std::fs;
 use std::future::Future;
@@ -14,8 +22,9 @@ use std::path::{Component, Path, PathBuf};
 
 use eevee::archive::{RunsIn, pack_session, unpack_session};
 use eevee::registry::Cli;
-use prompting_time_core::app::{AppError, PromptingTime};
-use prompting_time_core::domain::ConversationId;
+use prompting_time_core::app::{AppError, Arrival, PromptingTime};
+use prompting_time_core::domain::{ConversationId, RemoteRepo};
+use prompting_time_core::providers::eevee::TASK_FOLDER;
 use prompting_time_core::providers::{ProviderId as CoreProviderId, provider_command};
 use prompting_time_core::store::{
     BackupRows, HandoffRecord, HandoffRole, HandoffStep, Place, StoreError,
@@ -30,14 +39,24 @@ use crate::{
     BackupChunk, CommandError, ConversationSummary, Handler, LoadConversationRequest, ProviderId,
     Request, Response, parse_conversation_id,
 };
+pub use repo::MovedRepo;
 
-/// The bundle format this Prompting Time writes, and the newest it reads.
-pub const HANDOFF_FORMAT_VERSION: u32 = 1;
+/// The newest bundle format this Prompting Time reads, which it writes for a task on a repo; a
+/// chat with no repo's bundle is still format 1, which an earlier build reads.
+pub const HANDOFF_FORMAT_VERSION: u32 = 2;
 const HANDOFFS_DIR: &str = "handoffs";
 const MANIFEST_FILE: &str = "manifest.json";
 const ROWS_FILE: &str = "rows.json.zst";
 const WORKSPACE_FILE: &str = "workspace.tar";
 const SESSION_FILE: &str = "session.tar.gz";
+const REPO_FILE: &str = "repo.bundle";
+/// The files a bundle may hold.
+const FILES: [&str; 4] = [ROWS_FILE, WORKSPACE_FILE, SESSION_FILE, REPO_FILE];
+/// What the cloud instance's carry folder of a task on a repo keeps of its work (`repo.rs` in the
+/// core): the commit it started from, its branch, and its work since.
+const CARRIED_HEAD: &str = "head";
+const CARRIED_BRANCH: &str = "branch";
+const CARRIED_BUNDLE: &str = "task.bundle";
 /// The most a chat's rows decompress to, as a backup's task file may.
 const ROWS_LIMIT: u64 = 512 * 1024 * 1024;
 /// The most a chat's folder may hold to move, as a tar: eevee's limit for a session.
@@ -89,6 +108,9 @@ pub struct HandoffManifest {
     pub native_session_id: Option<String>,
     pub cli_version: Option<String>,
     pub files: Vec<FileManifest>,
+    /// A task on a repo's repo; its work is the file `repo.bundle`.
+    #[serde(default)]
+    pub repo: Option<MovedRepo>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
@@ -105,6 +127,10 @@ pub struct ExportHandoffRequest {
 pub struct MoveConversationRequest {
     pub conversation_id: String,
     pub direction: MoveDirection,
+    /// The Mac's clone a task on a repo moving to the Mac lands in, as Matt chose it; None to
+    /// look among the folders of the Mac's chats.
+    #[serde(default)]
+    pub repo_folder: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
@@ -245,23 +271,33 @@ impl SessionPlace {
         }
     }
 
-    /// The archive of a sandboxed chat's session: Claude's named after it, Codex's after the chat.
-    fn archive(sessions: &Path, cli: Cli, native: &str, conversation: &str) -> PathBuf {
+    /// What the cloud keeps a sandboxed chat's session as: Claude's named after it, Codex's after
+    /// the chat; its archive is `<name>.tar.gz`, and a task on a repo's carry folder `<name>`.
+    fn kept_as(cli: Cli, native: &str, conversation: &str) -> String {
         match cli {
-            Cli::Codex => sessions.join(format!("codex-{conversation}.tar.gz")),
-            _ => sessions.join(format!("{native}.tar.gz")),
+            Cli::Codex => format!("codex-{conversation}"),
+            _ => native.to_owned(),
         }
     }
 
+    /// The archive of a sandboxed chat's session.
+    fn archive(sessions: &Path, cli: Cli, native: &str, conversation: &str) -> PathBuf {
+        sessions.join(format!(
+            "{}.tar.gz",
+            Self::kept_as(cli, native, conversation)
+        ))
+    }
+
     /// Writes the session `native` of the chat `conversation` to `save` in eevee's archive format.
-    /// The Mac packs it for the cloud's sandbox, which starts a chat with no repo in eevee's own
-    /// folder (no `start_in`), as the only chats that move have none.
+    /// The Mac packs it for the cloud's sandbox, which starts the chat in `start_in`, a task on a
+    /// repo's checkout, or for a chat with no repo, in eevee's own folder.
     fn pack(
         &self,
         cli: Cli,
         native: &str,
         conversation: &str,
         save: &Path,
+        start_in: Option<&Path>,
     ) -> Result<(), CommandError> {
         match self {
             SessionPlace::Archives(sessions) => {
@@ -275,7 +311,7 @@ impl SessionPlace {
                 })
             }
             SessionPlace::Home(_) => {
-                let runs_in = RunsIn::Provider { start_in: None };
+                let runs_in = RunsIn::Provider { start_in };
                 pack_session(cli, &self.home(cli), native, save, runs_in)
                     .map(|_| ())
                     .map_err(eevee_error)
@@ -310,6 +346,64 @@ impl SessionPlace {
                     .map_err(eevee_error)
             }
         }
+    }
+
+    /// Writes the work of the task on a repo in `workspace` to `save`, its session kept as `kept`
+    /// on the cloud: the Mac bundles its folder's (`repo::pack`); the cloud copies the bundle its
+    /// carry folder holds, which the release of its session saved last.
+    fn pack_repo(
+        &self,
+        workspace: &prompting_time_core::domain::Workspace,
+        kept: &str,
+        save: &Path,
+    ) -> Result<MovedRepo, CommandError> {
+        let (SessionPlace::Archives(sessions), Some(remote)) = (self, &workspace.remote) else {
+            return repo::pack(&workspace.execution_path, save);
+        };
+        let carry = sessions.join(kept);
+        let read =
+            |name: &str| fs::read_to_string(carry.join(name)).map(|text| text.trim().to_owned());
+        let carried = (read(CARRIED_HEAD), read(CARRIED_BRANCH));
+        let (Ok(start), Ok(branch)) = carried else {
+            return Err(error(
+                "move-refused",
+                format!(
+                    "The task's work on {} isn't saved on the cloud yet, so it can't move.",
+                    remote.repository
+                ),
+                None,
+            ));
+        };
+        fs::copy(carry.join(CARRIED_BUNDLE), save).map_err(io_error)?;
+        Ok(MovedRepo {
+            repository: remote.repository.clone(),
+            branch: (!branch.is_empty()).then_some(branch),
+            start,
+        })
+    }
+
+    /// Puts the work of the task on `repo` in `bundle` where it goes on here, its session kept as
+    /// `kept` on the cloud: the cloud writes it to the task's carry folder, where its sandbox's
+    /// first turn puts it over the store's checkout; the Mac over `workdir`, the task's worktree.
+    fn place_repo(
+        &self,
+        kept: &str,
+        repo: &MovedRepo,
+        bundle: &Path,
+        workdir: &Path,
+    ) -> io::Result<()> {
+        let SessionPlace::Archives(sessions) = self else {
+            return repo::unpack(bundle, workdir);
+        };
+        let carry = sessions.join(kept);
+        let _ = fs::remove_dir_all(&carry);
+        fs::create_dir_all(&carry)?;
+        fs::write(carry.join(CARRIED_HEAD), &repo.start)?;
+        fs::write(
+            carry.join(CARRIED_BRANCH),
+            repo.branch.as_deref().unwrap_or_default(),
+        )?;
+        fs::copy(bundle, carry.join(CARRIED_BUNDLE)).map(|_| ())
     }
 }
 
@@ -409,7 +503,8 @@ fn read_manifest(bytes: &[u8]) -> Result<HandoffManifest, CommandError> {
     }
     let manifest: HandoffManifest =
         serde_json::from_value(value).map_err(|_| damaged("The move's manifest"))?;
-    let named = |name: &str| [ROWS_FILE, WORKSPACE_FILE, SESSION_FILE].contains(&name);
+    let named = |name: &str| FILES.contains(&name);
+    let has = |name: &str| manifest.files.iter().any(|file| file.name == name);
     let mut names: Vec<_> = manifest.files.iter().map(|file| &file.name).collect();
     names.sort();
     names.dedup();
@@ -417,9 +512,12 @@ fn read_manifest(bytes: &[u8]) -> Result<HandoffManifest, CommandError> {
         && Uuid::parse_str(&manifest.conversation_id).is_ok()
         && names.len() == manifest.files.len()
         && manifest.files.iter().all(|file| named(&file.name))
-        && manifest.files.iter().any(|file| file.name == ROWS_FILE)
-        && manifest.files.iter().any(|file| file.name == SESSION_FILE)
-            == manifest.native_session_id.is_some();
+        && has(ROWS_FILE)
+        && has(SESSION_FILE) == manifest.native_session_id.is_some()
+        && has(REPO_FILE) == manifest.repo.is_some()
+        && (manifest.repo.as_ref()).is_none_or(|repo| {
+            repo.valid() && manifest.cli.is_some() && manifest.native_session_id.is_some()
+        });
     match valid {
         true => Ok(manifest),
         false => Err(damaged("The move's manifest")),
@@ -527,17 +625,32 @@ async fn build(
     let conversation_id = parse_conversation_id(&request.conversation_id)?;
     let _ = fs::remove_dir_all(folder);
     fs::create_dir_all(folder).map_err(io_error)?;
-    let mut names = vec![ROWS_FILE, WORKSPACE_FILE];
+    let workspace = &source.workspace;
+    let on_repo = workspace.project_root.is_some() || workspace.remote.is_some();
+    let mut names = vec![ROWS_FILE];
+    let mut repo = None;
     if let (Some(provider), Some(native)) = (source.provider, &source.native_session_id) {
         let cli = cli(provider)?;
+        // Stopped first, so a cloud task's last save brings its work back.
         core.release_session(provider, native).await;
+        if on_repo {
+            let kept = SessionPlace::kept_as(cli, native, &request.conversation_id);
+            let save = folder.join(REPO_FILE);
+            repo = Some(handler.sessions.pack_repo(workspace, &kept, &save)?);
+            names.push(REPO_FILE);
+        }
         handler.sessions.pack(
             cli,
             native,
             &request.conversation_id,
             &folder.join(SESSION_FILE),
+            on_repo.then_some(Path::new(TASK_FOLDER)),
         )?;
         names.push(SESSION_FILE);
+    }
+    if !on_repo {
+        pack_workspace(&workspace.execution_path, &folder.join(WORKSPACE_FILE))?;
+        names.push(WORKSPACE_FILE);
     }
     let secrets = environment_secrets();
     let mut rows = core
@@ -552,12 +665,15 @@ async fn build(
     let content = serde_json::to_vec(&rows).expect("rows encode as JSON");
     let compressed = zstd::encode_all(content.as_slice(), 3).map_err(io_error)?;
     fs::write(folder.join(ROWS_FILE), compressed).map_err(io_error)?;
-    pack_workspace(&source.execution_path, &folder.join(WORKSPACE_FILE))?;
     let title = (rows["conversations"].first())
         .and_then(|root| root.get("title")?.as_str().map(str::to_owned))
         .unwrap_or_default();
     let manifest = HandoffManifest {
-        format_version: HANDOFF_FORMAT_VERSION,
+        format_version: if repo.is_some() {
+            HANDOFF_FORMAT_VERSION
+        } else {
+            1
+        },
         handoff_id: request.handoff_id.clone(),
         conversation_id: request.conversation_id.clone(),
         direction: request.direction,
@@ -572,6 +688,7 @@ async fn build(
             .map(|name| transfer::describe(folder, name))
             .collect::<Result<_, _>>()
             .map_err(io_error)?,
+        repo,
     };
     let bytes = manifest_bytes(&manifest);
     write_whole(&folder.join(MANIFEST_FILE), &bytes).map_err(io_error)?;
@@ -656,7 +773,7 @@ pub(crate) async fn read_part(
     if record.step != HandoffStep::Exported {
         return Err(ended(record.step));
     }
-    if ![ROWS_FILE, WORKSPACE_FILE, SESSION_FILE].contains(&request.file.as_str()) {
+    if !FILES.contains(&request.file.as_str()) {
         return Err(error(
             "invalid-request",
             "The bundle's file name is invalid.",
@@ -747,11 +864,45 @@ pub(crate) async fn accept(
     if let (Some(provider), Some(native)) = (provider, &manifest.native_session_id) {
         core.release_session(provider, native).await;
     }
+    let arrival = match (&manifest.repo, &handler.sessions) {
+        (None, _) => Arrival::Scratch,
+        (Some(repo), SessionPlace::Archives(_)) => Arrival::Remote(RemoteRepo {
+            repository: repo.repository.clone(),
+            git_ref: repo.branch.clone(),
+        }),
+        (Some(repo), SessionPlace::Home(_)) => {
+            let drives = core.store().drives().await.map_err(store)?;
+            let chosen = (drives.into_iter())
+                .find(|drive| drive.id == handoff_id)
+                .and_then(|drive| drive.repo_folder);
+            let clone = find_clone(&core, &repo.repository, chosen.as_deref()).await?;
+            repo::fetch_start(&clone, &repo.start)?;
+            Arrival::Worktree {
+                clone,
+                base_commit: repo.start.clone(),
+            }
+        }
+    };
+    let session = provider.zip(manifest.native_session_id.as_deref());
+    let kept = match session {
+        Some((provider, native)) => Some(SessionPlace::kept_as(
+            cli(provider)?,
+            native,
+            &manifest.conversation_id,
+        )),
+        None => None,
+    };
     let mut placed = Ok(());
     let accepted = core
-        .accept_move(handoff_id, conversation_id, &rows, |workdir| {
-            unpack_workspace(&folder.join(WORKSPACE_FILE), workdir)?;
-            if let (Some(provider), Some(native)) = (provider, &manifest.native_session_id) {
+        .accept_move(handoff_id, conversation_id, &rows, arrival, |workdir| {
+            match (&manifest.repo, &kept) {
+                (Some(repo), Some(kept)) => {
+                    let bundle = folder.join(REPO_FILE);
+                    handler.sessions.place_repo(kept, repo, &bundle, workdir)?;
+                }
+                _ => unpack_workspace(&folder.join(WORKSPACE_FILE), workdir)?,
+            }
+            if let Some((provider, native)) = session {
                 placed = cli(provider).and_then(|cli| {
                     handler.sessions.place(
                         cli,
@@ -792,7 +943,36 @@ async fn summary(
         .into())
 }
 
-/// The source's last step: marks its copy moved. A repeat does nothing.
+/// The clone of `repository` on this Mac a task on it moving here lands in: `chosen`, the folder
+/// Matt chose, or else the first of the folders of the Mac's chats that is one.
+async fn find_clone(
+    core: &PromptingTime,
+    repository: &str,
+    chosen: Option<&Path>,
+) -> Result<PathBuf, CommandError> {
+    if let Some(chosen) = chosen {
+        return repo::clone_of(chosen, repository).ok_or_else(|| {
+            error(
+                "move-refused",
+                format!("{} isn't a clone of {repository}.", chosen.display()),
+                Some("Choose the folder of your clone of it."),
+            )
+        });
+    }
+    let roots = core.store().project_roots().await.map_err(store)?;
+    (roots.iter())
+        .find_map(|root| repo::clone_of(root, repository))
+        .ok_or_else(|| {
+            error(
+                "repo-folder-needed",
+                format!("Prompting Time knows no clone of {repository} on this Mac."),
+                Some("Choose the folder that holds it."),
+            )
+        })
+}
+
+/// The source's last step: marks its copy moved. A repeat does nothing. The cloud lets go of a
+/// task on a repo's store, and of its carry folder.
 pub(crate) async fn finish(handler: &Handler, handoff_id: &str) -> Result<(), CommandError> {
     let core = handler.core()?;
     let record = record(&core, handoff_id, HandoffRole::Source)
@@ -808,6 +988,24 @@ pub(crate) async fn finish(handler: &Handler, handoff_id: &str) -> Result<(), Co
         .await
         .map_err(store)?;
     let _ = fs::remove_dir_all(folder(&core, handoff_id)?);
+    if let SessionPlace::Archives(sessions) = &handler.sessions {
+        let conversation_id = record.conversation_id;
+        let source = core
+            .store()
+            .move_source(conversation_id)
+            .await
+            .map_err(store)?;
+        if source.workspace.remote.is_some() {
+            core.release_conversation(conversation_id).await;
+            if let (Some(Ok(cli)), Some(native)) =
+                (source.provider.map(cli), &source.native_session_id)
+            {
+                let kept = SessionPlace::kept_as(cli, native, &conversation_id.to_string());
+                let _ = fs::remove_dir_all(sessions.join(&kept));
+                let _ = fs::remove_dir_all(sessions.join(format!("{kept}.store-pack")));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -957,7 +1155,9 @@ where
         let sent = async {
             self.go_on(handoff_id).await?;
             let manifest: HandoffManifest = self.call(true, Request::ExportHandoff(export)).await?;
-            let missing: MissingParts = self.call(false, Request::ReceiveHandoff(manifest)).await?;
+            let missing: MissingParts = self
+                .call(false, Request::ReceiveHandoff(Box::new(manifest)))
+                .await?;
             for part in missing.parts {
                 self.go_on(handoff_id).await?;
                 let chunk: BackupChunk = self
@@ -1044,13 +1244,16 @@ where
 }
 
 /// Moves `conversation_id` `direction`, the Mac driving: `local` is the Mac's handler and `cloud`
-/// calls the cloud instance. Returns the chat's copy at its destination. A move cut off by the
-/// connection goes on at `reconcile_moves`; one an end refuses is called off.
+/// calls the cloud instance. A task on a repo moving to the Mac lands in `repo_folder`, Matt's
+/// clone, or one the Mac's chats use; with neither, it doesn't start ("repo-folder-needed").
+/// Returns the chat's copy at its destination. A move cut off by the connection goes on at
+/// `reconcile_moves`; one an end refuses is called off.
 pub async fn move_conversation<F, Fut>(
     local: &Handler,
     cloud: F,
     conversation_id: &str,
     direction: MoveDirection,
+    repo_folder: Option<&Path>,
 ) -> Result<ConversationSummary, CommandError>
 where
     F: Fn(Request) -> Fut,
@@ -1059,10 +1262,23 @@ where
     let conversation = parse_conversation_id(conversation_id)?;
     let _driving = local.driving.lock().await;
     let core = local.core()?;
+    let clone = match direction {
+        MoveDirection::ToCloud => None,
+        MoveDirection::ToMac => {
+            let request = Request::LoadConversation(LoadConversationRequest {
+                conversation_id: conversation_id.to_owned(),
+            });
+            let chat: ConversationSummary = cloud(request).await.and_then(TryInto::try_into)?;
+            match chat.remote {
+                Some(remote) => Some(find_clone(&core, &remote.repository, repo_folder).await?),
+                None => None,
+            }
+        }
+    };
     let handoff_id = Uuid::new_v4().to_string();
     let to = direction.place();
     core.store()
-        .start_drive(&handoff_id, conversation, to)
+        .start_drive(&handoff_id, conversation, to, clone.as_deref())
         .await
         .map_err(store)?;
     let ends = Ends {
@@ -1135,7 +1351,7 @@ mod tests {
             let refused = read_manifest(manifest.as_bytes()).unwrap_err();
             assert_eq!(refused.code, "damaged", "{version}");
         }
-        let refused = read_manifest(br#"{"formatVersion": 2}"#).unwrap_err();
+        let refused = read_manifest(br#"{"formatVersion": 3}"#).unwrap_err();
         assert_eq!(refused.code, "update-required");
     }
 }

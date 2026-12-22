@@ -44,6 +44,7 @@ function actions(overrides: Partial<AppActions> = {}): AppActions {
     loadRunAudit: vi.fn(),
     moveConversation: vi.fn().mockResolvedValue(undefined),
     cancelMove: vi.fn().mockResolvedValue(undefined),
+    pickProjectDirectory: vi.fn().mockResolvedValue(null),
     ...overrides,
   };
 }
@@ -114,7 +115,7 @@ describe("ApprovalCard", () => {
     expect(screen.getByText("Engineering task.")).toBeVisible();
     expect(screen.queryByText("Requested: low")).not.toBeInTheDocument();
   });
-  it("moves an idle chat with no repo to the other instance while the cloud answers, saying why one didn't move", async () => {
+  it("moves an idle chat to the other instance while the cloud answers, saying why one didn't move", async () => {
     const moveConversation = vi.fn().mockRejectedValueOnce(new Error("Devin chats can't move.")).mockResolvedValueOnce(undefined);
     const idle = { ...conversation, projectRoot: null, runStatus: "completed" as const, rollupStatus: "completed" as const };
     const view = render(() => <Inspector conversation={idle} providers={providers} refreshVersion={0} actions={actions({ moveConversation })} cloud="connected" />);
@@ -127,10 +128,24 @@ describe("ApprovalCard", () => {
     render(() => <Inspector conversation={{ ...idle, instance: "cloud" }} providers={providers} refreshVersion={0} actions={actions()} cloud="connected" />);
     expect(await screen.findByRole("button", { name: "Move to Mac" })).toBeVisible();
   });
-  it("offers no move for a chat on a repo, a running one, or while the cloud doesn't answer, and says where a chat moves", async () => {
+  it("moves a cloud task on a repo to the Mac, asking for the clone's folder when the Mac knows none", async () => {
+    const needed = Object.assign(new Error("Prompting Time knows no clone of example-org/widgets on this Mac."), { code: "repo-folder-needed" });
+    const moveConversation = vi.fn().mockRejectedValueOnce(needed).mockResolvedValueOnce(undefined);
+    const pickProjectDirectory = vi.fn().mockResolvedValue("/invented/widgets");
+    const onRepo = { ...conversation, instance: "cloud" as const, projectRoot: null, runStatus: "completed" as const,
+      remote: { repository: "example-org/widgets", gitRef: "feature" } };
+    render(() => <Inspector conversation={onRepo} providers={providers} refreshVersion={0} actions={actions({ moveConversation, pickProjectDirectory })} cloud="connected" />);
+    click(await screen.findByRole("button", { name: "Move to Mac" }));
+    expect(await screen.findByText("Prompting Time knows no clone of example-org/widgets on this Mac.")).toBeVisible();
+    expect(moveConversation).toHaveBeenCalledWith("conversation-1", "to_mac");
+    click(screen.getByRole("button", { name: "Choose the clone's folder…" }));
+    await waitFor(() => expect(moveConversation).toHaveBeenLastCalledWith("conversation-1", "to_mac", "/invented/widgets"));
+    expect(await screen.findByText("Moved. Earlier messages keep the paths of where it ran before.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Choose the clone's folder…" })).not.toBeInTheDocument();
+  });
+  it("offers no move for a running chat, or while the cloud doesn't answer, and says where a chat moves", async () => {
     const idle = { ...conversation, projectRoot: null, runStatus: "completed" as const };
-    const onRepo = { ...idle, remote: { repository: "example-org/widgets", gitRef: null } };
-    for (const [chat, cloud] of [[conversation, "connected"], [onRepo, "connected"], [{ ...idle, runStatus: "running" as const }, "connected"], [idle, "unreachable"]] as const) {
+    for (const [chat, cloud] of [[conversation, "connected"], [{ ...idle, runStatus: "running" as const }, "connected"], [idle, "unreachable"]] as const) {
       const view = render(() => <Inspector conversation={chat} providers={providers} refreshVersion={0} actions={actions()} cloud={cloud} />);
       expect(await screen.findByText("Execution path")).toBeVisible();
       expect(screen.queryByRole("button", { name: /^Move to/ })).not.toBeInTheDocument();

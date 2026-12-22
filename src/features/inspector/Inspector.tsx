@@ -60,22 +60,36 @@ export function Inspector(props: InspectorProps) {
   const refreshAvailable = () => snapshot() !== null && props.refreshVersion !== renderedVersion();
   const [moving, setMoving] = createSignal(false);
   const [moveError, setMoveError] = createSignal<string | null>(null);
-  /** A chat with no repo moves between turns, while both instances answer. */
+  /** Whether a task on a repo moving to the Mac waits for Matt to choose his clone, as the Mac knows none. */
+  const [needsFolder, setNeedsFolder] = createSignal(false);
+  const [moved, setMoved] = createSignal(false);
+  /** A chat moves between turns, while both instances answer. */
   const movable = () => {
     const chat = props.conversation;
-    return props.cloud === "connected" && chat.parentId === null && chat.projectRoot === null && chat.remote === null && chat.handoff === null
+    return props.cloud === "connected" && chat.parentId === null && chat.handoff === null
       && chat.capabilities.canSend && !["queued", "running", "waiting"].includes(chat.runStatus ?? "");
   };
-  async function move() {
+  async function move(repoFolder?: string) {
     setMoving(true);
     setMoveError(null);
+    setNeedsFolder(false);
+    const direction = props.conversation.instance === "local" ? "to_cloud" : "to_mac";
     try {
-      await props.actions.moveConversation(conversationId, props.conversation.instance === "local" ? "to_cloud" : "to_mac");
+      await (repoFolder === undefined
+        ? props.actions.moveConversation(conversationId, direction)
+        : props.actions.moveConversation(conversationId, direction, repoFolder));
+      if (!disposed) setMoved(true);
     } catch (reason) {
-      if (!disposed) setMoveError(reason instanceof Error ? reason.message : "The chat could not move.");
+      if (disposed) return;
+      setMoveError(reason instanceof Error ? reason.message : "The chat could not move.");
+      setNeedsFolder(reason instanceof Error && "code" in reason && reason.code === "repo-folder-needed");
     } finally {
       if (!disposed) setMoving(false);
     }
+  }
+  async function chooseRepoFolder() {
+    const folder = await props.actions.pickProjectDirectory();
+    if (folder !== null && !disposed) await move(folder);
   }
 
   function refreshRunAudits(reset: boolean) {
@@ -273,6 +287,10 @@ export function Inspector(props: InspectorProps) {
                   </button>
                 </Show>
                 <Show when={moveError()}>{(error) => <p role="alert" class="inline-error">{error()}</p>}</Show>
+                <Show when={needsFolder() && !moving()}>
+                  <button type="button" class="pt-button" onClick={() => void chooseRepoFolder()}>Choose the clone's folder…</button>
+                </Show>
+                <Show when={moved()}><p>Moved. Earlier messages keep the paths of where it ran before.</p></Show>
               </>
             ))}
             <Show when={props.conversation.capabilities.canSend}>

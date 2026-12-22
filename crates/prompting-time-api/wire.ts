@@ -352,6 +352,7 @@ export type HandoffManifest = {
 	nativeSessionId: string | null,
 	cliVersion: string | null,
 	files: FileManifest[],
+	repo?: MovedRepo | null,
 };
 
 export type HandoffPart = {
@@ -468,6 +469,12 @@ export type MissingParts = {
 export type MoveDirection = "to_cloud" | "to_mac";
 
 export type MovePlace = "cloud" | "mac";
+
+export type MovedRepo = {
+	repository: string,
+	branch: string | null,
+	start: string,
+};
 
 export type OnChanged = "keepBoth" | "replace";
 

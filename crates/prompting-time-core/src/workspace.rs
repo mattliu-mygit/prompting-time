@@ -46,6 +46,8 @@ pub enum WorkspaceRequest {
     Isolated {
         conversation_id: ConversationId,
         selected_path: PathBuf,
+        /// The commit the worktree starts from; None is the project's `HEAD`.
+        base_commit: Option<String>,
     },
     Direct {
         conversation_id: ConversationId,
@@ -69,6 +71,21 @@ impl WorkspaceRequest {
         Self::Isolated {
             conversation_id,
             selected_path: selected_path.into(),
+            base_commit: None,
+        }
+    }
+
+    /// A worktree of the clone `selected_path` from `base_commit`, for a task on a repo moving
+    /// here; the chat's own worktree again when it has one.
+    pub fn moved_for(
+        conversation_id: ConversationId,
+        selected_path: impl Into<PathBuf>,
+        base_commit: String,
+    ) -> Self {
+        Self::Isolated {
+            conversation_id,
+            selected_path: selected_path.into(),
+            base_commit: Some(base_commit),
         }
     }
 
@@ -606,6 +623,7 @@ impl WorkspaceManager {
             WorkspaceRequest::Isolated {
                 conversation_id,
                 selected_path,
+                base_commit,
             } => {
                 create_dir_all(&self.app_data_dir, "create application data directory")?;
                 let app_data_dir =
@@ -698,7 +716,7 @@ impl WorkspaceManager {
                         }
                     }
                 } else {
-                    (current_head, true)
+                    (base_commit.unwrap_or(current_head), true)
                 };
 
                 self.spawn_owned_worktree(
