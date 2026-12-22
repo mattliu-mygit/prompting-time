@@ -1,6 +1,8 @@
 //! The Slack bot. Matt starts a cloud task with a message in his DM with the bot and follows it in
 //! the thread under that message: the bot keeps the task's status in its first reply, and pings
-//! him only with a question or approval to answer, and with the result. Slack reaches the instance
+//! him only with a question or approval to answer, and with the result. A message naming a repo
+//! starts the task on it (`repos.rs`); one naming several gets a question in its thread, whose
+//! answer starts the task. Slack reaches the instance
 //! over Socket Mode, so the instance needs no public address. Only Matt's messages and taps count.
 //!
 //! "sign in to <cli>" signs an agent in instead (`crate::logins`), in a thread of its own under the
@@ -9,6 +11,7 @@
 
 mod api;
 mod render;
+mod repos;
 mod socket;
 mod threads;
 
@@ -37,6 +40,7 @@ use tokio::time::{Instant, timeout};
 use crate::logins::{self, Cli, Login, Logins};
 use api::{Api, Message};
 use render::Answer;
+use repos::Named;
 use socket::{Incoming, Session};
 
 /// Slack's Web API.
@@ -356,11 +360,41 @@ impl Bot {
         }
     }
 
-    /// A top-level message starts a task, with a thread under the message.
-    ///
-    /// Every task starts without a project for now: phase 7 adds cloud tasks on a repository,
-    /// with the repository and branch read from the message.
+    /// A top-level message starts a task, with a thread under the message, on the repo it names.
+    /// One that names several asks which, in its thread.
     async fn start_task(&mut self, message: &Message) -> Result<(), String> {
+        let workspace = match repos::named(&message.text, &self.known_repos()) {
+            Named::Nothing => ConversationWorkspaceRequest::Projectless,
+            Named::One { repository, branch } => ConversationWorkspaceRequest::Remote {
+                repository,
+                git_ref: branch,
+            },
+            Named::Several(repos) => {
+                let channel = &self.session().channel;
+                let asked = render::which_repo(&repos);
+                return (self
+                    .api
+                    .post_message(channel, Some(&message.ts), &asked, None))
+                .await
+                .map(drop);
+            }
+        };
+        self.start_task_in(message, workspace).await
+    }
+
+    /// The repos the instance has an environment file for.
+    fn known_repos(&self) -> Vec<String> {
+        (self.host.handler().core())
+            .map(|core| core.cloud_repos())
+            .unwrap_or_default()
+    }
+
+    /// Starts `message`'s task in `workspace`, with a thread under the message.
+    async fn start_task_in(
+        &mut self,
+        message: &Message,
+        workspace: ConversationWorkspaceRequest,
+    ) -> Result<(), String> {
         let thread = match self.store.slack_thread(&message.ts).await.map_err(text)? {
             Some(thread) => thread,
             None => {
@@ -369,7 +403,7 @@ impl Bot {
                         title: render::title(&message.text),
                         objective: String::new(),
                         constraints: Vec::new(),
-                        workspace: ConversationWorkspaceRequest::Projectless,
+                        workspace,
                         routing_profile: RoutingProfile::Balanced,
                     }))
                     .await?;
@@ -441,16 +475,28 @@ impl Bot {
             return Err(sign_in_ended(cli));
         }
         let Some(thread) = self.store.slack_thread(thread_ts).await.map_err(text)? else {
-            // A thread with no task: one under "status", or a sign-in this bot no longer tracks,
-            // such as one a restart ended. What Matt pastes under a sign-in can be the login.
+            // A thread with no task: one under "status", a task that asked which repo, or a
+            // sign-in this bot no longer tracks, such as one a restart ended. What Matt pastes
+            // under a sign-in can be the login.
             let session = self.session();
             let root = self.api.thread_root(&session.channel, thread_ts).await?;
-            if let Some(root) = root
-                && root.user.as_deref() == Some(session.matt.as_str())
-                && let Some(Ok(cli)) = Cli::requested(&root.text)
-            {
+            let Some(root) = root.filter(|root| root.user.as_deref() == Some(&session.matt)) else {
+                return Ok(());
+            };
+            if let Some(Ok(cli)) = Cli::requested(&root.text) {
                 self.delete_paste(message).await?;
                 return Err(sign_in_ended(cli));
+            }
+            // The answer to "which repo?" starts the task the thread's message asked for, once.
+            if let Named::Several(asked) = repos::named(&root.text, &self.known_repos()) {
+                let Named::One { repository, branch } = repos::named(&message.text, &asked) else {
+                    return Err(render::still_which_repo(&asked));
+                };
+                let workspace = ConversationWorkspaceRequest::Remote {
+                    repository,
+                    git_ref: branch,
+                };
+                return self.start_task_in(&root, workspace).await;
             }
             return Ok(());
         };

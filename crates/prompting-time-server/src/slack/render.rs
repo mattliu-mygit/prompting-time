@@ -176,6 +176,35 @@ pub(super) fn error(message: &str) -> String {
     format!("Couldn't do that: {}", escape(message))
 }
 
+/// The question a message naming several repos gets in its thread.
+pub(super) fn which_repo(repos: &[String]) -> String {
+    format!(
+        "Which repo should this task work on: {}? Reply with one.",
+        or_list(repos)
+    )
+}
+
+/// What the bot says to an answer that names none of the repos it asked about.
+pub(super) fn still_which_repo(repos: &[String]) -> String {
+    format!(
+        "I still can't tell which of {} you mean, so send the task again naming one",
+        or_list(repos)
+    )
+}
+
+/// `repos` as `a`, `a or b`, or `a, b or c`, each in code marks.
+fn or_list(repos: &[String]) -> String {
+    let names: Vec<String> = repos
+        .iter()
+        .map(|repo| format!("`{}`", escape(repo)))
+        .collect();
+    match names.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
 /// A sign-in's link, and its code, with what Matt does next.
 pub(super) fn sign_in_prompt(cli: Cli, prompt: &Prompt) -> String {
     let mut text = format!("Sign in to {} at <{}>", cli.title(), escape(&prompt.link));

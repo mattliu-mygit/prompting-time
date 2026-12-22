@@ -145,6 +145,62 @@ async fn on_the_cloud_instance_a_dms_task_answers_from_its_sandbox() {
 }
 
 #[tokio::test]
+async fn on_the_cloud_instance_a_dm_naming_two_repos_asks_which_and_the_answer_starts_the_task() {
+    let folder = tempfile::tempdir().unwrap();
+    let sandboxes = sandboxes::FakeSandboxes::new(folder.path(), sandboxes::ANSWERS);
+    for repo in ["example-org/widgets", "example-org/gadgets"] {
+        sandboxes.environment(repo, &json!({"image": sandboxes::IMAGE}));
+    }
+    let host = sandboxes::host(
+        folder.path(),
+        sandboxes::ANSWERS,
+        Some(sandboxes.sandboxes(None)),
+        &[],
+    )
+    .await;
+    let bot = Bot::start_with((folder, host), None).await;
+    let slack = &bot.slack_stand_in;
+    let thread = slack.message(
+        MATT,
+        "Compare example-org/widgets with example-org/gadgets",
+        None,
+    );
+    let asked = "Which repo should this task work on: `example-org/widgets` or `example-org/gadgets`? Reply with one.";
+    slack
+        .until("the question", |seen| {
+            seen.posts
+                .iter()
+                .any(|post| post["thread_ts"] == thread.as_str() && post["text"] == asked)
+        })
+        .await;
+    slack.message(MATT, "example-org/gadgets@invented-branch", Some(&thread));
+    let core = bot.host.handler().core().unwrap();
+    let task = tokio::time::timeout(WAIT, async {
+        loop {
+            if let Some(task) = core.store().slack_thread(&thread).await.unwrap() {
+                return task;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the answer started no task");
+    let workspace = core
+        .store()
+        .load_workspace(task.conversation_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        workspace.remote,
+        Some(prompting_time_core::domain::RemoteRepo {
+            repository: "example-org/gadgets".to_owned(),
+            git_ref: Some("invented-branch".to_owned()),
+        })
+    );
+    bot.host.shutdown().await;
+}
+
+#[tokio::test]
 async fn progress_edits_one_message_and_only_the_result_posts_a_new_reply() {
     let bot = Bot::start(ANSWERS).await;
     let slack = &bot.slack_stand_in;
