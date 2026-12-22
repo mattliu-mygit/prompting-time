@@ -112,6 +112,20 @@ exec \"$@\"
 ",
         );
         executable(&bin.join("chown"), "#!/bin/sh\nexit 0\n");
+        // eevee's store checkout runs from `/workspace`, which the fake puts under its root, so a
+        // command that starts there starts there instead, as eevee's own tests rewrite it.
+        executable(
+            &bin.join("sh"),
+            "#!/bin/sh
+prefix=\"cd '/workspace' && \"
+if [ \"$1\" = -c ] && [ \"${2#\"$prefix\"}\" != \"$2\" ]; then
+  command=${2#\"$prefix\"}
+  shift 2
+  set -- -c \"cd \\\"\\$FAKE_PROVIDER_ROOT/workspace\\\" && $command\" \"$@\"
+fi
+exec /bin/sh \"$@\"
+",
+        );
         // The provider notes what it was given, then serves without the key: the fake gives its
         // commands its own environment, where CoreWeave gives a sandbox none of the provider's.
         executable(

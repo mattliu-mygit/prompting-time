@@ -765,6 +765,17 @@ async fn a_task_on_a_repo_starts_from_its_store_with_its_branch_checked_out() {
     for file in ["deps", "feature.txt", "go.sum"] {
         assert!(files.contains(&json!(file)), "{file}: {checkout}");
     }
+    // eevee placed the session on the store (`session_from`): the branch's pack is kept in parts
+    // beside the task's carry folder, for each sandbox the session opens.
+    let sessions = std::fs::read_dir(folder.path().join("sessions")).unwrap();
+    let packs: Vec<_> = (sessions.flatten())
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".store-pack"))
+        .map(|entry| entry.path().join("part-0000"))
+        .collect();
+    assert!(
+        matches!(packs.as_slice(), [part] if part.is_file()),
+        "{packs:?}"
+    );
     let live = sandboxes.live();
     assert_eq!(live.len(), 1, "{live:?}");
     // The sandbox gets GitHub's Forge secret by name, and may reach GitHub, to push; nothing of

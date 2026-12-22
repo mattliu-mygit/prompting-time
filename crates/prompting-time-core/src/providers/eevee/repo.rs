@@ -14,11 +14,13 @@
 //!   again before each run, so the report doesn't lapse; and a restart, which ends the holds,
 //!   holds again the stores the tasks not archived used, as their carry folders record
 //!   ([`Repos::hold_again`]).
-//! - The session's carry folder (`<sessions>/<session>/`) is put at `/workspace/.prompting-time`
-//!   in each sandbox the session opens, idle resumes included: the store checkout's pack, and the
-//!   task's work from the last save. A before command, as root, checks the commit the task
-//!   started from out over the store (`eevee_env::shared::checkout_from`'s checkout), then the
-//!   task's work on top; an after command, as the agent's user at each save, bundles the branch's
+//! - eevee places the session on the store (`eevee_env::shared::session_from`): the store
+//!   checkout's pack, kept in `<sessions>/<session>.store-pack/`, is put in each sandbox the
+//!   session opens, idle resumes included, and a before command, as root, checks the commit the
+//!   task started from out over the store. The session's carry folder (`<sessions>/<session>/`)
+//!   is put at `/workspace/.prompting-time`, with the task's work from the last save, which a
+//!   second before command puts on top; an after command, as the agent's user at each save,
+//!   bundles the branch's
 //!   commits and the uncommitted files since that commit (`refs/prompting-time/wip`, whose
 //!   message names the branch) into the output eevee brings back into the carry folder. So a
 //!   pause, which deletes the sandbox, keeps the task's commits and edits.
@@ -38,6 +40,7 @@ use std::sync::{Arc, Mutex};
 
 use eevee::spec::Mount;
 use eevee_env::Format;
+use eevee_env::runner::PUT_PART;
 use eevee_env::shared::{self, FromStore, Report, Stores};
 use eevee_env::stores::{Git, Lookup, Target};
 use uuid::Uuid;
@@ -46,8 +49,8 @@ use crate::domain::{ConversationId, RemoteRepo};
 
 /// The product name eevee's stores know Prompting Time's use by.
 const PRODUCT: &str = "prompting-time";
-/// The most a store checkout's pack may take: it goes into the sandbox with the task's bundle in
-/// one put of at most 64 MiB, so the rest is the bundle's.
+/// The most a store checkout's pack may take: eevee puts it into the sandbox with the task's
+/// bundle in one put of at most 64 MiB, so the rest is the bundle's.
 const PACK_MOST: usize = 32 * 1024 * 1024;
 /// Where the store's checkout, the task's folder, is in the sandbox.
 pub(super) const TASK_FOLDER: &str = "/workspace/head";
@@ -234,27 +237,29 @@ impl Repos {
                 ));
             }
         };
-        let (puts, checkout) = shared::checkout_from(FromStore {
-            store: &store,
-            pack,
-            head: &head,
-            second: None,
-        })
+        let file_name = carry.file_name().unwrap_or_default().to_string_lossy();
+        let placement = shared::session_from(
+            FromStore {
+                store: &store,
+                pack,
+                head: &head,
+                second: None,
+            },
+            &carry.with_file_name(format!("{file_name}.store-pack")),
+            PUT_PART,
+        )
         .map_err(Refusal::NoStore)?;
         let written = (|| {
             fs::create_dir_all(carry)?;
             fs::write(carry.join("head"), &head)?;
             fs::write(carry.join("branch"), &branch)?;
             fs::write(carry.join("store"), &store.snapshot)?;
-            fs::write(carry.join("conversation"), conversation.to_string())?;
-            let pack = puts.into_iter().next().map(|put| put.bytes);
-            fs::write(carry.join("store.pack"), pack.unwrap_or_default())
+            fs::write(carry.join("conversation"), conversation.to_string())
         })();
         written.map_err(|error| {
             Refusal::Unreadable(format!("can't keep the task's start: {error}"))
         })?;
         self.hold(carry.to_owned(), conversation, store.snapshot.clone());
-        let checkout = shell_words(&checkout.argv);
         let restore = shell_words(&[
             "sh".into(),
             "-c".into(),
@@ -265,21 +270,25 @@ impl Repos {
             url,
             CREDENTIAL_HELPER.into(),
         ]);
-        // As root, in the task's folder; the store's checkout runs in the workspace above it.
-        let before = format!(
-            "set -e\nexport GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'\n\
-             cd ..\nif [ -s .prompting-time/store.pack ]; then mkdir -p .eevee-store-pack && \
-             cp .prompting-time/store.pack .eevee-store-pack/part-0; fi\n{checkout}\ncd head\n{restore}"
+        // As root, in the task's folder, after the store's checkout.
+        let restore = format!(
+            "set -e\nexport GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'\n{restore}"
         );
+        let mounts = placement.mounts.into_iter().map(|mount| Mount {
+            local: mount.local,
+            at: mount.at,
+            read_only: false,
+        });
+        let carried = Mount {
+            local: carry.to_owned(),
+            at: CARRY_AT.into(),
+            read_only: false,
+        };
         Ok(Placed {
-            snapshot: store.snapshot.clone(),
-            mounts: vec![Mount {
-                local: carry.to_owned(),
-                at: CARRY_AT.into(),
-                read_only: false,
-            }],
+            snapshot: placement.snapshot,
+            mounts: mounts.chain([carried]).collect(),
             outputs: vec![BUNDLE_OUTPUT.into()],
-            before: vec![before],
+            before: placement.before.into_iter().chain([restore]).collect(),
             after: vec![AFTER.to_owned()],
         })
     }
