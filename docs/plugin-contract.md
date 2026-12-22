@@ -99,11 +99,15 @@ after a burst of more than 100 files, it says instead that anything may have cha
   it atomically, so Prompting Time never reads half a line: write a temporary file in the same
   folder, then rename it over the file, as in
   `printf '%s\n' "$step" > "$PROMPTING_TIME_PROGRESS.tmp" && mv "$PROMPTING_TIME_PROGRESS.tmp" "$PROMPTING_TIME_PROGRESS"`.
-  Prompting Time reads the file about every 250 ms while the action runs and keeps its first line,
-  trimmed and cut to 200 characters; a step that lasts less than that may never show. While the
-  confirmed run (`--expect`) of a confirm action goes on in the background, a notice names the
-  plugin, the action, and its latest step, until the run ends; other callers ignore it, and a
-  preview (`--print`) gets the variable too.
+  Prompting Time reads the file each time the system reports a change in that folder, and every
+  250 ms besides, while the action runs, and keeps its first line, trimmed and cut to 200
+  characters. The file holds only the latest step, so a step replaced before Prompting Time reads
+  it never shows: on a Mac, steps 20 ms apart were all read in testing, while steps a few
+  milliseconds apart were often skipped. While the confirmed run (`--expect`) of a confirm action
+  goes on in the background, a notice names the plugin, the action, and its latest step, until the
+  run ends; while a bulk confirmation runs its items one after another, it shows the running
+  item's title and latest step. Other callers ignore it, and a preview (`--print`) gets the
+  variable too.
 
 ### Action names
 

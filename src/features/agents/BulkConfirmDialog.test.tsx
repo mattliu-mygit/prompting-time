@@ -99,6 +99,37 @@ describe("confirming a bulk plugin action once", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it("shows the running item's latest step while it runs, and none from an item that ended", async () => {
+    const finishes = new Map<string, () => void>();
+    const reporters = new Map<string, (step: string) => void>();
+    const pluginRequest = vi.fn(async (sent: PluginActionRequest, onProgress?: (step: string) => void) => {
+      if (sent.confirmedFingerprint === null) return preview(idOf(sent));
+      reporters.set(idOf(sent), onProgress!);
+      return new Promise<PluginActionResult>((resolve) => finishes.set(idOf(sent), () => resolve(actionResult({ stdout: "deleted\n" }))));
+    });
+    const onClose = vi.fn();
+    render(() => <BulkConfirmDialog plugin={fixtureV2Plugin()} action="delete" items={ITEMS.slice(0, 2)} actions={{ pluginRequest, savePluginSettings: vi.fn(), openUrl: vi.fn(), openPluginFile: vi.fn(), startPlugin: vi.fn() }} onClose={onClose} />);
+    const dialog = () => within(screen.getByRole("alertdialog", { name: "Delete run" }));
+    await list();
+    await confirm();
+    await waitFor(() => expect(reporters.has("run-a")).toBe(true));
+    expect(dialog().getByText("Sending 1 of 2…")).toBeInTheDocument();
+    reporters.get("run-a")!("Committing fix 1 of 2");
+    await waitFor(() => expect(dialog().getByText("Sending 1 of 2 · Review this stack of PRs: Committing fix 1 of 2…")).toBeInTheDocument());
+    reporters.get("run-a")!("Committing fix 2 of 2...");
+    await waitFor(() => expect(dialog().getByText("Sending 1 of 2 · Review this stack of PRs: Committing fix 2 of 2…")).toBeInTheDocument());
+
+    finishes.get("run-a")!();
+    await waitFor(() => expect(reporters.has("run-b")).toBe(true));
+    reporters.get("run-a")!("Late step");
+    await settle();
+    expect(dialog().getByText("Sending 2 of 2…")).toBeInTheDocument();
+    reporters.get("run-b")!("Pushing the branch");
+    await waitFor(() => expect(dialog().getByText("Sending 2 of 2 · Score last week's sessions: Pushing the branch…")).toBeInTheDocument());
+    finishes.get("run-b")!();
+    await waitFor(() => expect(onClose).toHaveBeenCalledExactlyOnceWith({ ran: 2, failed: 0, cancelled: 0, failure: null }));
+  });
+
   it("offers only Close when no item's preview succeeded", async () => {
     const { onClose } = renderBulk(() => actionResult({ exitCode: 10, stderr: "fixture-runs: gone\n" }));
     await list();

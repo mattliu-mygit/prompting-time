@@ -27,7 +27,8 @@ const CHANGED = 13;
  * item's title with what it will send, or "won't run" and why when its preview refused, and on
  * Confirm runs each ready item with its own fingerprint, one after another; Cancel runs nothing. The
  * items whose request changed since (exit 13) are previewed again and shown for one more
- * confirmation.
+ * confirmation. While an item runs, the dialog shows the step it last reported, such as
+ * "Committing fix 2 of 4".
  */
 export function BulkConfirmDialog(props: Props) {
   const plugin = untrack(() => props.plugin);
@@ -45,13 +46,15 @@ export function BulkConfirmDialog(props: Props) {
   // "previewing" or "running" with how far it got, or "ready" for the user's choice.
   const [step, setStep] = createSignal<{ kind: "previewing" | "running"; done: number; total: number } | { kind: "ready" }>({ kind: "previewing", done: 0, total: 0 });
   const [note, setNote] = createSignal<string | null>(null);
+  // The running item's title and the step it last reported, if it reported one.
+  const [current, setCurrent] = createSignal<{ title: string; step: string | null } | null>(null);
   const totals = { ran: 0, failed: 0, failure: null as string | null };
   // How many items the current round asks about, which Cancel counts as cancelled while they preview.
   let pending = 0;
   let active = true;
 
-  const request = (args: readonly string[], confirmedFingerprint: string | null) =>
-    props.actions.pluginRequest({ plugin: plugin.name, action: name, args: [...args], confirmedFingerprint });
+  const request = (args: readonly string[], confirmedFingerprint: string | null, onProgress?: (step: string) => void) =>
+    props.actions.pluginRequest({ plugin: plugin.name, action: name, args: [...args], confirmedFingerprint }, onProgress);
   const ready = (list = shown) => list.filter((row): row is Extract<Row, { kind: "ready" }> => row.kind === "ready");
   const refused = (list = shown) => list.filter((row) => row.kind === "refused");
 
@@ -87,8 +90,13 @@ export function BulkConfirmDialog(props: Props) {
       // A dialog that is gone sends nothing more.
       if (!active) return;
       setStep({ kind: "running", done: index, total: items.length });
+      setCurrent({ title: row.title, step: null });
+      // A step that arrives after this item's run ended belongs to no running item, so it shows nothing.
+      let running = true;
       try {
-        const result = await request(row.args, row.fingerprint);
+        const result = await request(row.args, row.fingerprint, (text) => {
+          if (running) setCurrent({ title: row.title, step: text.replace(/[.…]+$/, "") });
+        });
         if (result.exitCode === 0) totals.ran += 1;
         else if (result.exitCode === CHANGED) changed.push(row);
         else {
@@ -98,8 +106,11 @@ export function BulkConfirmDialog(props: Props) {
       } catch (reason) {
         totals.failed += 1;
         totals.failure ??= messageFor(reason);
+      } finally {
+        running = false;
       }
     }
+    setCurrent(null);
     if (!active) return;
     if (changed.length === 0) return close(0);
     // This round's items that won't run count now, as a second round lists only the changed items.
@@ -117,6 +128,11 @@ export function BulkConfirmDialog(props: Props) {
     };
   });
 
+  // The running item's latest step, in the words of the notice for a single confirmed run.
+  const runningStep = () => {
+    const item = current();
+    return item?.step ? ` · ${item.title}: ${item.step}…` : "…";
+  };
   const count = (n: number) => `${n} ${n === 1 ? "item" : "items"}`;
   return (
     <ConfirmDialog
@@ -153,7 +169,7 @@ export function BulkConfirmDialog(props: Props) {
         </ul>
         <p class="plugin-note">If a request changes before it is sent, nothing is sent for it and you see the new version.</p>
         <Show when={step().kind === "running" ? step() as { done: number; total: number } : null}>
-          {(now) => <p role="status">Sending {now().done + 1} of {now().total}…</p>}
+          {(now) => <p role="status">Sending {now().done + 1} of {now().total}{runningStep()}</p>}
         </Show>
       </Show>
     </ConfirmDialog>

@@ -411,8 +411,9 @@ checks, starts, and stops them, and the window shows them.
   arguments, is refused until it ends, while the same action with other arguments, such as a
   submit of another review, runs beside it. While
   it runs, a notice shows the step it last reported, such as "Committing fix 2 of 4…": every action
-  gets `PROMPTING_TIME_PROGRESS`, a file to write that step to, which Prompting Time reads every
-  250 ms and removes when the action ends. Exit 13 means the request changed, so the confirmation
+  gets `PROMPTING_TIME_PROGRESS`, a file to write that step to, which Prompting Time reads when it
+  changes (and every 250 ms besides) and removes when the action ends; a bulk confirmation shows
+  the running item's step the same way. Exit 13 means the request changed, so the confirmation
   opens again on the new one and asks again; any other failure shows a notice naming the plugin,
   the action, and the last line it printed on stderr. A refusal at `--print` shows the exit code
   and stderr in the confirmation. Settings are saved through the `save-settings` action, which

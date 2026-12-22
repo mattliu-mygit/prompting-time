@@ -7,12 +7,14 @@ use std::future::Future;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
+use notify::Watcher;
 use prompting_time_plugin::run_lock::runs_program;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 use super::PluginError;
 use super::user::{self, PluginUser};
@@ -37,7 +39,8 @@ pub(crate) const EXIT_LOG_LIMIT: u64 = 4 * 1024;
 /// The variable that names the file an action may write its current step to, such as "Committing
 /// fix 2 of 4", which the confirmation shows while the action runs.
 pub(crate) const PROGRESS_VARIABLE: &str = "PROMPTING_TIME_PROGRESS";
-/// How often PT reads an action's progress file.
+/// How often PT reads an action's progress file even when no change was reported, in case the
+/// watch on its folder missed one or could not start.
 const PROGRESS_POLL: Duration = Duration::from_millis(250);
 /// The most characters of an action's progress line PT passes on; a step is a few words.
 const PROGRESS_LIMIT: usize = 200;
@@ -175,31 +178,64 @@ impl ProgressFile {
         self.folder.join("progress")
     }
 
-    /// Runs `run` to its end, reading the progress file every `PROGRESS_POLL` and passing each line
-    /// that differs from the last one to `report`.
+    /// Runs `run` to its end, reading the progress file each time the system reports a change in
+    /// its folder, and every `PROGRESS_POLL` besides, and passing each line that differs from the
+    /// last one to `report`.
     pub(crate) async fn watch<T>(
         &self,
         run: impl Future<Output = T>,
         report: &(dyn Fn(String) + Sync),
     ) -> T {
+        self.watch_every(PROGRESS_POLL, run, report).await
+    }
+
+    /// `watch`, reading the file every `poll` besides; a test passes a poll too long to matter.
+    async fn watch_every<T>(
+        &self,
+        poll: Duration,
+        run: impl Future<Output = T>,
+        report: &(dyn Fn(String) + Sync),
+    ) -> T {
         let path = self.path();
-        let mut ticks = tokio::time::interval(PROGRESS_POLL);
+        // A step that the plugin replaces before PT reads it is still lost, as the file holds only
+        // the latest one; reading on each change shrinks that window from the poll's 250 ms to the
+        // time the system takes to report the change. A burst of changes leaves one stored permit,
+        // so it costs one read, and a change during a read leaves a permit for the next one.
+        let changed = Arc::new(Notify::new());
+        // Without a watch, such as when the system refuses one, the poll alone reads the file.
+        let _watcher = watch_folder(&self.folder, Arc::clone(&changed)).ok();
+        let mut ticks = tokio::time::interval(poll);
         let mut last = None;
         tokio::pin!(run);
         loop {
             tokio::select! {
                 output = &mut run => return output,
-                _ = ticks.tick() => {
-                    if let Some(line) = read_progress(&path, self.owner).await
-                        && last.as_ref() != Some(&line)
-                    {
-                        report(line.clone());
-                        last = Some(line);
-                    }
-                }
+                _ = changed.notified() => {}
+                _ = ticks.tick() => {}
+            }
+            if let Some(line) = read_progress(&path, self.owner).await
+                && last.as_ref() != Some(&line)
+            {
+                report(line.clone());
+                last = Some(line);
             }
         }
     }
+}
+
+/// Watches `folder`, the progress file's own, and wakes `changed` on every change in it. An error
+/// from the watch wakes it too, so the file is read at once.
+fn watch_folder(folder: &Path, changed: Arc<Notify>) -> notify::Result<notify::RecommendedWatcher> {
+    let mut watcher = notify::RecommendedWatcher::new(
+        move |event: notify::Result<notify::Event>| {
+            if !matches!(&event, Ok(event) if matches!(event.kind, notify::EventKind::Access(_))) {
+                changed.notify_one();
+            }
+        },
+        notify::Config::default().with_follow_symlinks(false),
+    )?;
+    watcher.watch(folder, notify::RecursiveMode::NonRecursive)?;
+    Ok(watcher)
 }
 
 impl Drop for ProgressFile {
@@ -418,6 +454,31 @@ mod tests {
                 "{name}: {envs:?}"
             );
         }
+    }
+
+    /// Each step is written as the contract asks, and the next only once PT reported it. With a poll
+    /// too long to matter, only the watch on the folder can read them, so this fails without it.
+    #[tokio::test]
+    async fn each_change_to_the_progress_file_is_read_without_waiting_for_the_poll() {
+        let scratch = tempfile::tempdir().unwrap();
+        let progress = ProgressFile::create(scratch.path(), None).unwrap();
+        let path = progress.path();
+        let (reported, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let steps = ["Committing fix 1 of 2", "Committing fix 2 of 2", "Pushing"];
+        let run = async {
+            for step in steps {
+                let temporary = path.with_extension("tmp");
+                fs::write(&temporary, format!("{step}\n")).unwrap();
+                fs::rename(&temporary, &path).unwrap();
+                assert_eq!(heard.recv().await.as_deref(), Some(step));
+            }
+        };
+        let report = |line| reported.send(line).unwrap();
+        let watched = progress.watch_every(Duration::from_secs(3600), run, &report);
+        // Only a bound on a failing run, which would otherwise wait forever.
+        tokio::time::timeout(Duration::from_secs(30), watched)
+            .await
+            .expect("every step was read as it was written");
     }
 
     #[test]
