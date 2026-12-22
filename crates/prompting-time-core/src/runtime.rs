@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::domain::{
     AgentId, ApprovalResolution, ApprovalResponseIntentStatus, ConversationId, MutationState,
-    RunId, RunStatus,
+    RemoteRepo, RunId, RunStatus,
 };
 use crate::providers::{
     ApprovalResponse, DispatchCertainty, ProviderAdapter, ProviderError, ProviderErrorCategory,
@@ -251,6 +251,7 @@ impl ActiveTurnPanicBarrier {
 pub struct RunRequest {
     conversation_id: ConversationId,
     working_directory: PathBuf,
+    remote: Option<RemoteRepo>,
     provider: ProviderId,
     fallback: Option<FallbackRequest>,
     native_session_id: Option<String>,
@@ -277,11 +278,18 @@ impl RunRequest {
         Self {
             conversation_id,
             working_directory,
+            remote: None,
             provider,
             fallback: None,
             native_session_id: None,
             turn,
         }
+    }
+
+    /// Runs on `remote`, a cloud task's repo, when given.
+    pub fn on(mut self, remote: Option<RemoteRepo>) -> Self {
+        self.remote = remote;
+        self
     }
 
     pub fn with_fallback(mut self, provider: ProviderId) -> Self {
@@ -2658,6 +2666,7 @@ async fn execute_attempt(
         context_budget: job.request.turn.context_budget,
         conversation_id: job.request.conversation_id,
         working_directory: job.request.working_directory.clone(),
+        remote: job.request.remote.clone(),
     };
     let session_call = async {
         match &attempt.resume_native_id {
@@ -2670,6 +2679,7 @@ async fn execute_attempt(
                             context_budget: session_request.context_budget,
                             conversation_id: session_request.conversation_id,
                             working_directory: session_request.working_directory,
+                            remote: session_request.remote,
                         },
                     )
                     .await
@@ -4319,6 +4329,7 @@ mod tests {
                 context_budget: request.context_budget,
                 conversation_id: request.conversation_id,
                 working_directory: request.working_directory,
+                remote: request.remote,
             })
             .await
         }

@@ -17,7 +17,7 @@ pub use crate::domain::{
     RequestedNetworkPermissions, RequestedPermissionProfile, RequestedSpecialPath, UserInputOption,
     UserInputQuestion, UserInputRequest,
 };
-use crate::domain::{ConversationId, MutationState};
+use crate::domain::{ConversationId, MutationState, RemoteRepo};
 use crate::thinking::{ThinkingConfiguration, ThinkingDecision};
 
 pub mod claude;
@@ -117,6 +117,9 @@ pub struct StartSession {
     pub context_budget: ContextBudget,
     pub conversation_id: ConversationId,
     pub working_directory: PathBuf,
+    /// A cloud task's repo, which its sandbox starts on; None on the Mac.
+    #[serde(default)]
+    pub remote: Option<RemoteRepo>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -126,6 +129,9 @@ pub struct ResumeSession {
     pub context_budget: ContextBudget,
     pub conversation_id: ConversationId,
     pub working_directory: PathBuf,
+    /// A cloud task's repo, which its sandbox starts on; None on the Mac.
+    #[serde(default)]
+    pub remote: Option<RemoteRepo>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -568,12 +574,28 @@ macro_rules! sandbox_codes {
             concat!($cli, "-sandbox-refused"),
             concat!("CoreWeave refused or lost ", $title, "'s sandbox. Try again."),
         ),
+        (
+            concat!($cli, "-sandbox-no-stores"),
+            concat!($title, "'s sandbox can't start on the repo: the cloud instance's eevee config names no provider for dependency stores ([stores] build)."),
+        ),
+        (
+            concat!($cli, "-sandbox-no-environment"),
+            concat!($title, "'s sandbox can't start: the repo has no environment file on the cloud instance."),
+        ),
+        (
+            concat!($cli, "-sandbox-repo-unreadable"),
+            concat!($title, "'s sandbox can't start: the cloud instance couldn't read the repo or its branch from GitHub. Check its GitHub sign-in and the branch's name."),
+        ),
+        (
+            concat!($cli, "-sandbox-no-store"),
+            concat!($title, "'s sandbox can't start: no dependency store of the repo fits this task yet. The cloud instance builds stores every 15 minutes; try again after the next one."),
+        ),
     )+]};
 }
 
 /// Why a cloud instance's Claude or Codex chat couldn't get its sandbox (`eevee::Sandboxes`), as
 /// the chat shows it.
-const SANDBOX_CODES: [(&str, &str); 10] = sandbox_codes!("claude" "Claude", "codex" "Codex");
+const SANDBOX_CODES: [(&str, &str); 18] = sandbox_codes!("claude" "Claude", "codex" "Codex");
 
 impl ProviderError {
     pub fn diagnostic_code(&self) -> Option<ProviderErrorCode> {

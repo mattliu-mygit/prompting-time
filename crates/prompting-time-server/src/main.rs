@@ -3,13 +3,15 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use eevee_env::shared::Stores;
 use eevee_sandbox::installed;
 use prompting_time_api::{Host, HostOptions};
 use prompting_time_core::forge_key;
 use prompting_time_core::plugins::PluginHostConfig;
-use prompting_time_core::providers::eevee::Sandboxes;
+use prompting_time_core::providers::eevee::{Repos, Sandboxes};
 use prompting_time_core::providers::provider_command;
 use prompting_time_server::slack::{Slack, SlackConfig};
+use prompting_time_server::stores::{SYNC_EVERY, StoreSync, configure};
 use prompting_time_server::upkeep::{
     REPLACE_AFTER, Replaced, TURNS_WAIT, Upkeep, listen_for_upgrades, request_upgrade,
     sandbox_started,
@@ -21,6 +23,7 @@ use tokio::sync::oneshot;
 
 const USAGE: &str = "usage: prompting-time-server serve --data <dir> --listen <addr>
        prompting-time-server upgrade --image <ref>
+       prompting-time-server eevee-env store [status [--json] | sync [--quiet] | build <owner/name> | rebuild <owner/name> | evict]
 
 serve: serves Prompting Time's commands over a WebSocket at /ws, and /health.
 PT_BEARER_TOKEN, from the environment, is the token clients must send, at least 32 characters.
@@ -31,11 +34,15 @@ deploy/slack-manifest.yaml describes; SLACK_API_URL replaces Slack's Web API add
 `sign in to <claude|codex|devin|github>` saves the login as a personal Forge secret with
 PT_FORGE_KEY, through W&B's GraphQL API or PT_FORGE_GRAPHQL_URL.
 In a CoreWeave sandbox (CW_SANDBOX_ID set), no agent runs as a process of the server: each Claude
-task runs in a sandbox of its own from the image PT_IMAGE, which eevee's installed CoreWeave
-provider makes with PT_FORGE_KEY; tasks on a repo, and Codex and Devin, are refused.
+or Codex task runs in a sandbox of its own, which eevee's installed CoreWeave provider makes with
+PT_FORGE_KEY: from the image PT_IMAGE, or, for a task on a repo, from the repo's dependency store,
+which eevee builds from the repo's environment file in eevee's config folder. It syncs the stores
+every 15 minutes, fetching repos with GH_TOKEN. Tasks on a folder, and Devin, are refused.
 
 upgrade: asks the server in this sandbox to replace itself with a successor running <ref>, and
-prints the successor's sandbox_id and url.";
+prints the successor's sandbox_id and url.
+
+eevee-env: runs eevee-env's command on this machine's dependency stores (EEVEE_STATE, EEVEE_CONFIG).";
 /// The PRD's 5 cloud tasks running at once.
 const MAX_ROOT_RUNS: usize = 5;
 /// Where a server with upkeep listens for `upgrade`: outside the data folder snapshots capture.
@@ -62,6 +69,7 @@ async fn main() -> ExitCode {
         [upgrade, rest @ ..] if upgrade == "upgrade" => {
             return request(option(rest, "--image")).await;
         }
+        [command, rest @ ..] if command == "eevee-env" => return eevee_env(rest),
         [help] if help == "--help" || help == "-h" => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -111,6 +119,7 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let sandboxes = sandboxes(Path::new(&data));
     let host = Arc::new(
         Host::start(HostOptions {
             data_dir: PathBuf::from(&data),
@@ -122,7 +131,7 @@ async fn main() -> ExitCode {
             codex_signed_in: codex_login_status().await,
             cli_dir: None,
             claude_health: None,
-            sandboxes: sandboxes(Path::new(&data)),
+            sandboxes: sandboxes.clone(),
         })
         .await,
     );
@@ -142,6 +151,18 @@ async fn main() -> ExitCode {
         },
         None => None,
     };
+    let sync = sandboxes.is_some().then(|| {
+        tokio::spawn(
+            StoreSync {
+                command: myself(&["eevee-env", "store", "sync", "--quiet"]),
+                withheld: SECRET_VARIABLES,
+                forge_key: set("PT_FORGE_KEY"),
+                github_token: set("GH_TOKEN"),
+                every: SYNC_EVERY,
+            }
+            .run(),
+        )
+    });
     let (done, replaced) = oneshot::channel();
     if let (Some(mut upkeep), Some(upgrades)) = (upkeep, upgrades) {
         upkeep.slack = slack;
@@ -167,6 +188,9 @@ async fn main() -> ExitCode {
         }
     };
     let served = prompting_time_server::serve(listener, Arc::clone(&host), token, shutdown).await;
+    if let Some(sync) = sync {
+        sync.abort();
+    }
     host.shutdown().await;
     match served {
         Ok(()) => ExitCode::SUCCESS,
@@ -233,22 +257,64 @@ fn upkeep(data: &Path) -> Result<Option<Upkeep>, String> {
 
 /// Where the cloud instance's agents run when this server runs in a CoreWeave sandbox
 /// (`CW_SANDBOX_ID`, CoreWeave's own): each Claude and Codex task in a sandbox of its own, made
-/// from this sandbox's own image (`PT_IMAGE`, which holds both) by eevee's CoreWeave provider
-/// installed in the image, with the instance's Forge key (`PT_FORGE_KEY`). None elsewhere, such as
-/// a server run on a Mac, whose agents run as processes, as the app's do.
+/// from this sandbox's own image (`PT_IMAGE`, which holds both), or from its repo's dependency
+/// store, by eevee's CoreWeave provider installed in the image, with the instance's Forge key
+/// (`PT_FORGE_KEY`). eevee's config gets the stores' settings it lacks, and repos are cloned under
+/// `<data>/repos`. None elsewhere, such as a server run on a Mac, whose agents run as processes, as
+/// the app's do.
 fn sandboxes(data: &Path) -> Option<Sandboxes> {
-    let set = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
     set("CW_SANDBOX_ID")?;
     let provider = installed::list(&installed::providers_dir())
         .into_iter()
-        .find(|provider| provider.name == forge_key::PROVIDER);
+        .find(|provider| provider.name == forge_key::PROVIDER)
+        .map(|provider| provider.command);
+    let repos = eevee_sandbox::config::Config::load()
+        .map_err(|error| error.to_string())
+        .and_then(|config| configure(config.path(), provider.as_deref()))
+        .and_then(|()| Stores::open())
+        .map(|stores| Repos {
+            stores,
+            clones: data.join("repos"),
+        });
+    if let Err(error) = &repos {
+        eprintln!("prompting-time-server: tasks on a repo can't start: {error}");
+    }
     Some(Sandboxes {
-        provider: provider.map(|provider| provider.command),
+        provider,
         forge_key: set("PT_FORGE_KEY"),
         image: set("PT_IMAGE"),
         sessions: data.join("sessions"),
         idle: None,
+        repos: repos.ok(),
     })
+}
+
+/// `eevee-env …`: eevee-env's command on this machine's stores, which the sync's builds run too.
+fn eevee_env(args: &[String]) -> ExitCode {
+    let stores = match Stores::open() {
+        Ok(stores) => stores,
+        Err(error) => {
+            eprintln!("eevee-env: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let code = eevee_env::cli::run(args, &stores, &myself(&["eevee-env"]));
+    ExitCode::from(u8::try_from(code).unwrap_or(1))
+}
+
+/// This program's command line with `args`.
+fn myself(args: &[&str]) -> Vec<String> {
+    let program = std::env::current_exe()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|_| "prompting-time-server".to_owned());
+    std::iter::once(program)
+        .chain(args.iter().map(|arg| (*arg).to_owned()))
+        .collect()
+}
+
+/// The variable `name`, when set and not empty.
+fn set(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
 /// The value after `name` in `args`, unless that's another option.

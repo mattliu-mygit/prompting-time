@@ -324,6 +324,7 @@ impl ProviderAdapter for ClaudeAdapter {
                 context_budget: request.context_budget,
                 conversation_id: request.conversation_id,
                 working_directory: request.working_directory,
+                remote: request.remote,
             },
             true,
         )

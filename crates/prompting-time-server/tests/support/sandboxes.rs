@@ -1,16 +1,23 @@
 //! The cloud instance's sandboxes on eevee's fake provider (`prompting-time-fake-provider`), which
 //! makes each one a folder under `state/envs/`, its `/` at `$FAKE_PROVIDER_ROOT`. Its commands run
 //! on this machine with the stand-ins in `sandbox-bin/`: `claude`, `codex`, and `id`, `setpriv`
-//! and `chown` for eevee's switch to the agent's user, which a test can't really make.
+//! and `chown` for eevee's switch to the agent's user, which a test can't really make. A repo's
+//! origin is a local repository under `origin/`, and its dependency store is built on the same
+//! fake by `prompting-time-server eevee-env store build`, with eevee's config and state in
+//! `eevee/`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
+use eevee_env::shared::Stores;
+use eevee_sandbox::config::Config;
+
 use prompting_time_api::{Host, HostOptions};
 use prompting_time_core::providers::ProviderId;
-use prompting_time_core::providers::eevee::Sandboxes;
+use prompting_time_core::providers::eevee::{Repos, Sandboxes};
 use serde_json::Value;
 
 use super::{CLAUDE, executable};
@@ -27,7 +34,8 @@ pub const CODEX_LOGIN: &str = "{\"invented\": \"codex-login-8901\"}";
 pub const INSTANCE_VARIABLE: &str = "INVENTED_INSTANCE_VARIABLE";
 /// What each stand-in notes of its environment.
 const NOTED: &str = "['CLAUDE_CODE_OAUTH_TOKEN', 'CODEX_AUTH_JSON', 'WANDB_API_KEY', 'PT_FORGE_KEY', \
-    'PT_BEARER_TOKEN', 'INVENTED_INSTANCE_VARIABLE', 'CLAUDE_CODE_ENTRYPOINT', 'STANDIN_UID']";
+    'PT_BEARER_TOKEN', 'GH_TOKEN', 'INVENTED_INSTANCE_VARIABLE', 'CLAUDE_CODE_ENTRYPOINT', \
+    'STANDIN_UID']";
 /// The stand-in's turn: it answers INVENTED-ANSWER, in a message of its own each turn, as Claude's
 /// ids are, since eevee's bridge records a turn's message by Claude's id.
 pub const ANSWERS: &str = "assistant([{'type':'text','text':'INVENTED-ANSWER'}], mid='message-' + str(os.getpid()))\nresult()";
@@ -102,7 +110,7 @@ exec \"$@\"
             &folder.join("provider"),
             &format!(
                 "#!/bin/sh
-env | grep -E '^(WANDB_API_KEY|PT_[A-Z_]*|SLACK_[A-Z_]*)=' > '{folder}/provider-env'
+env | grep -E '^(WANDB_API_KEY|GH_TOKEN|PT_[A-Z_]*|SLACK_[A-Z_]*)=' > '{folder}/provider-env'
 export PATH='{bin}:/usr/local/bin:/usr/bin:/bin' FAKE_PROVIDER_STATE='{folder}/state'
 export FAKE_PROVIDER_SECRET_CLAUDE_CODE_OAUTH_TOKEN='{CLAUDE_LOGIN}'
 export FAKE_PROVIDER_SECRET_CODEX_AUTH_JSON='{CODEX_LOGIN}'
@@ -113,9 +121,77 @@ exec env -u WANDB_API_KEY -u {INSTANCE_VARIABLE} '{fake}' \"$@\"
                 fake = env!("CARGO_BIN_EXE_prompting-time-fake-provider"),
             ),
         );
+        fs::create_dir_all(folder.join("eevee")).unwrap();
+        fs::write(
+            folder.join("eevee/config.toml"),
+            format!(
+                "[providers.fake]\ncommand = [\"{folder}/provider\"]\n\n[stores]\nbuild = \"fake\"\nremote = \"file://{folder}/origin/{{repo}}\"\n",
+                folder = folder.display()
+            ),
+        )
+        .unwrap();
         Self {
             folder: folder.to_owned(),
         }
+    }
+
+    /// The machine's stores, as eevee keeps them in `eevee/`.
+    pub fn stores(&self) -> Stores {
+        let config = Config::load_from(&self.folder.join("eevee/config.toml")).unwrap();
+        Stores::new(&self.folder.join("eevee/state"), config).recent_use(0)
+    }
+
+    /// Writes `repo`'s environment file.
+    pub fn environment(&self, repo: &str, file: &Value) {
+        let path = self.stores().environment_path(repo).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, file.to_string()).unwrap();
+    }
+
+    /// Commits `files` to `repo`'s origin on `branch`, made from its default branch, `main`, the
+    /// first time; returns the commit.
+    pub fn commit(&self, repo: &str, branch: &str, files: &[(&str, &str)]) -> String {
+        let origin = self.folder.join("origin").join(repo);
+        if !origin.exists() {
+            fs::create_dir_all(&origin).unwrap();
+            git(&origin, &["init", "-q", "--initial-branch=main"]);
+            git(&origin, &["config", "uploadpack.allowFilter", "true"]);
+            git(
+                &origin,
+                &["config", "uploadpack.allowAnySHA1InWant", "true"],
+            );
+        }
+        let started = !git(&origin, &["branch", "--list", "main"]).is_empty();
+        if started && branch != "main" {
+            match git(&origin, &["branch", "--list", branch]).is_empty() {
+                true => git(&origin, &["checkout", "-q", "-b", branch, "main"]),
+                false => git(&origin, &["checkout", "-q", branch]),
+            };
+        }
+        for (path, text) in files {
+            fs::write(origin.join(path), text).unwrap();
+        }
+        git(&origin, &["add", "."]);
+        git(&origin, &["commit", "-qm", "invented commit"]);
+        git(&origin, &["checkout", "-q", "main"]);
+        git(&origin, &["rev-parse", branch])
+    }
+
+    /// Builds `repo`'s dependency store on the fake, as `eevee-env store build` does.
+    pub fn build(&self, repo: &str) {
+        let out = Command::new(env!("CARGO_BIN_EXE_prompting-time-server"))
+            .args(["eevee-env", "store", "build", repo])
+            .env("EEVEE_CONFIG", self.folder.join("eevee/config.toml"))
+            .env("EEVEE_STATE", self.folder.join("eevee/state"))
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     /// The instance's sandboxes on the fake, pausing after `idle` between turns.
@@ -126,6 +202,10 @@ exec env -u WANDB_API_KEY -u {INSTANCE_VARIABLE} '{fake}' \"$@\"
             image: Some(IMAGE.to_owned()),
             sessions: self.folder.join("sessions"),
             idle,
+            repos: Some(Repos {
+                stores: self.stores(),
+                clones: self.folder.join("repos"),
+            }),
         }
     }
 
@@ -187,4 +267,26 @@ pub async fn sign_in(host: &Host, provider: ProviderId) {
     let cli = provider.display_name().to_lowercase();
     core.store().save_login(&cli, now).await.unwrap();
     core.set_login_failed(provider, false);
+}
+
+/// git in `dir`, as an invented user; its output, trimmed.
+pub fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args([
+            "-c",
+            "user.name=Invented",
+            "-c",
+            "user.email=invented@example.com",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }

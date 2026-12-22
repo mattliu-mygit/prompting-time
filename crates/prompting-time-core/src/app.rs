@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use eevee_env::shared::Stores;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
@@ -10,7 +11,7 @@ use crate::ai_config::AiConfig;
 use crate::context_budget::{ContextBudget, ContextBudgetError};
 use crate::domain::{
     AgentStatus, Approval, ApprovalId, ApprovalStatus, Conversation, ConversationId, MessageRole,
-    ProviderRun, RollupStatus, RunId, Workspace, WorkspaceId,
+    ProviderRun, RemoteRepo, RollupStatus, RunId, Workspace, WorkspaceId,
 };
 use crate::handoff::{
     ChildAgentOutcome, ChildAgentStatus, DurableDecision, HandoffBuilder, HandoffCapsule,
@@ -75,6 +76,8 @@ pub enum ConversationWorkspace {
     Projectless,
     Isolated(PathBuf),
     Direct(PathBuf),
+    /// A repo on GitHub, which only the cloud instance takes (`in_the_cloud`).
+    Remote(RemoteRepo),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -254,9 +257,12 @@ pub struct PromptingTime {
     /// The CLIs whose saved login failed, such as an expired one: new turns aren't routed to them
     /// until it's set right (`set_login_failed`).
     failed_logins: std::sync::Mutex<HashSet<ProviderId>>,
-    /// Whether a new chat must have no repo, as on the cloud instance until its tasks can start
-    /// on one (`refusing_repo_tasks`).
-    repo_tasks_refused: bool,
+    /// Whether this is the cloud instance (`in_the_cloud`), which takes chats on a repo and
+    /// refuses chats on a folder.
+    in_the_cloud: bool,
+    /// The cloud instance's dependency stores, whose environment files say which repos its
+    /// tasks can start on; None when eevee's config can't be read.
+    cloud_stores: Option<Stores>,
 }
 
 impl PromptingTime {
@@ -282,15 +288,27 @@ impl PromptingTime {
             archived_worktree_ttl: AiConfig::default().archived_worktree_ttl(),
             worktree_cleanup: Mutex::new(()),
             failed_logins: std::sync::Mutex::default(),
-            repo_tasks_refused: false,
+            in_the_cloud: false,
+            cloud_stores: None,
         })
     }
 
-    /// Refuses new chats on a repo (`AppError::RepoTasksRefused`), as the cloud instance does: its
-    /// agents run in sandboxes that hold no checkout yet.
-    pub fn refusing_repo_tasks(mut self) -> Self {
-        self.repo_tasks_refused = true;
+    /// Takes new chats on a repo with an environment file among `stores`', as the cloud instance
+    /// does, whose agents run in sandboxes started from the repo's dependency store, and refuses
+    /// chats on a folder, which no sandbox holds. Without it, as on the Mac, a chat on a repo is
+    /// refused.
+    pub fn in_the_cloud(mut self, stores: Option<Stores>) -> Self {
+        self.in_the_cloud = true;
+        self.cloud_stores = stores;
         self
+    }
+
+    /// The repos the cloud instance's tasks can start on: those with an environment file.
+    pub fn cloud_repos(&self) -> Vec<String> {
+        self.cloud_stores
+            .as_ref()
+            .map(Stores::repos)
+            .unwrap_or_default()
     }
 
     /// Sets how long an archived chat keeps its app-owned worktree, as config.json says.
@@ -318,24 +336,37 @@ impl PromptingTime {
             routing_profile: request.routing_profile,
         };
         validate_conversation_settings(&settings)?;
-        if self.repo_tasks_refused && request.workspace != ConversationWorkspace::Projectless {
-            return Err(AppError::RepoTasksRefused);
-        }
         let conversation_id = ConversationId::new();
-        let workspace_request = match request.workspace {
-            ConversationWorkspace::Projectless => WorkspaceRequest::projectless(conversation_id),
-            ConversationWorkspace::Isolated(path) => {
-                WorkspaceRequest::isolated_for(conversation_id, path)
+        let (workspace_request, remote) = match (self.in_the_cloud, request.workspace) {
+            (true, ConversationWorkspace::Isolated(_) | ConversationWorkspace::Direct(_)) => {
+                return Err(AppError::FolderTasksRefused);
             }
-            ConversationWorkspace::Direct(path) => {
-                WorkspaceRequest::direct_for(conversation_id, path)
+            (false, ConversationWorkspace::Remote(_)) => return Err(AppError::RepoTasksOnCloud),
+            (true, ConversationWorkspace::Remote(remote)) => {
+                let stores = self.cloud_stores.as_ref().ok_or_else(|| {
+                    AppError::InvalidRemote("The cloud instance can't read eevee's config.".into())
+                })?;
+                check_remote(stores, &remote)?;
+                (WorkspaceRequest::projectless(conversation_id), Some(remote))
+            }
+            (_, ConversationWorkspace::Projectless) => {
+                (WorkspaceRequest::projectless(conversation_id), None)
+            }
+            (_, ConversationWorkspace::Isolated(path)) => {
+                (WorkspaceRequest::isolated_for(conversation_id, path), None)
+            }
+            (_, ConversationWorkspace::Direct(path)) => {
+                (WorkspaceRequest::direct_for(conversation_id, path), None)
             }
         };
         let prepared = self
             .workspace_manager
             .prepare_for_persistence(workspace_request)
             .await?;
-        let workspace = prepared.workspace(WorkspaceId::new());
+        let workspace = Workspace {
+            remote,
+            ..prepared.workspace(WorkspaceId::new())
+        };
         match self
             .store
             .create_configured_conversation(conversation_id, request.title, &workspace, &settings)
@@ -596,7 +627,8 @@ impl PromptingTime {
             crate::providers::TurnRequest::new(prompt)
                 .with_thinking(thinking_decision.clone())
                 .with_context_budget(context_budget),
-        );
+        )
+        .on(workspace.remote);
         if let Some(session) = native_session {
             run_request = run_request.resume(session.native_id);
         }
@@ -1258,7 +1290,8 @@ impl PromptingTime {
                     crate::providers::TurnRequest::new(intent.turn_prompt)
                         .with_context_budget(intent.context_budget)
                         .with_thinking(intent.thinking_decision),
-                );
+                )
+                .on(workspace.remote);
                 match self
                     .supervisor
                     .recover_persisted(
@@ -1591,8 +1624,53 @@ pub enum AppError {
     InvalidApprovalQuestion,
     #[error("{WORKTREE_NOT_REBUILT}: {0}.")]
     WorktreeNotRebuilt(#[source] WorkspaceError),
-    #[error("repo tasks need phase 7")]
-    RepoTasksRefused,
+    #[error("The cloud instance can't work in a folder on this Mac.")]
+    FolderTasksRefused,
+    #[error("Tasks on a repo run on the cloud instance.")]
+    RepoTasksOnCloud,
+    #[error("{0}")]
+    InvalidRemote(String),
+    #[error("{repository} needs an environment file: {}", path.display())]
+    EnvironmentFileMissing { repository: String, path: PathBuf },
+}
+
+/// Refuses `remote` unless its repo is `owner/name` with an environment file among `stores`' and
+/// its branch is a name git takes, so a task never starts on a repo no store can be built for.
+/// Matt adds the file; a proposed one is a later step.
+fn check_remote(stores: &Stores, remote: &RemoteRepo) -> Result<(), AppError> {
+    let path = stores
+        .environment_path(&remote.repository)
+        .map_err(AppError::InvalidRemote)?;
+    if let Some(branch) = &remote.git_ref
+        && !branch_name(branch)
+    {
+        return Err(AppError::InvalidRemote(format!(
+            "{branch:?} isn't a branch name"
+        )));
+    }
+    if !path.is_file() {
+        return Err(AppError::EnvironmentFileMissing {
+            repository: remote.repository.clone(),
+            path,
+        });
+    }
+    Ok(())
+}
+
+/// Whether `name` is a branch name git takes (`git check-ref-format --branch`'s rules), as far as
+/// the sandbox's commands need: never an option, a range, or a pattern.
+fn branch_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(['-', '/', '.'])
+        && !name.ends_with(['/', '.'])
+        && !name.ends_with(".lock")
+        && !["..", "//", "@{", "/."]
+            .iter()
+            .any(|part| name.contains(part))
+        && name != "@"
+        && name
+            .chars()
+            .all(|c| !c.is_ascii_control() && !" ~^:?*[\\".contains(c))
 }
 
 fn remap_approval_response(
@@ -1716,6 +1794,29 @@ mod tests {
     use crate::store::{MAX_OBJECTIVE_BYTES, NewSubmission, PreparedSubmission};
 
     use super::*;
+
+    #[test]
+    fn a_cloud_tasks_branch_is_a_name_git_takes_and_never_an_option_or_a_range() {
+        for good in ["main", "fix-login", "release/2.x", "matt's-branch"] {
+            assert!(branch_name(good), "{good}");
+        }
+        for bad in [
+            "",
+            "-b",
+            "--upload-pack=x",
+            "a..b",
+            "a b",
+            "a~1",
+            "a^",
+            "x.lock",
+            "/a",
+            "a/",
+            "@",
+            "a@{1}",
+        ] {
+            assert!(!branch_name(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn new_projectless_conversation_defaults_to_best_fit() {

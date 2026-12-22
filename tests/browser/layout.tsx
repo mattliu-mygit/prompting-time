@@ -148,7 +148,7 @@ const api: AppApi = {
       routingProfile: request.routingProfile, workspaceId: `synthetic-workspace-${conversations.length}`,
       thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
       contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null,
-      projectRoot: request.workspace.kind === "projectless" ? null : request.workspace.path,
+      projectRoot: "path" in request.workspace ? request.workspace.path : null,
       archived: false, currentRunId: null, provider: null, runStatus: null,
       rollupStatus: null,
       newestPendingApprovalId: null,

@@ -42,6 +42,7 @@ fn start(dir: &std::path::Path, budget: ContextBudget) -> StartSession {
     StartSession {
         conversation_id: ConversationId::new(),
         working_directory: dir.into(),
+        remote: None,
         context_budget: budget,
     }
 }
@@ -77,6 +78,7 @@ async fn initial_budget_and_loaded_change_reset_preserve_identity_and_other_sess
                 ResumeSession {
                     conversation_id: ConversationId::new(),
                     working_directory: dir.path().into(),
+                    remote: None,
                     context_budget: budget,
                 },
             )

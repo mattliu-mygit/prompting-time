@@ -9,6 +9,9 @@ axum = { version = "0.8.9", features = ["ws"] }
 # builds eevee's fake provider into the prompting-time-fake-provider test binary, as bins can't
 # use dev-dependencies. Same rev as prompting-time-core's.
 eevee-sandbox = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "4c3635d367365864f4eacacb6155436ef43ae9b0", features = ["fake"] }
+# `prompting-time-server eevee-env store …`, which the upkeep runs to sync the dependency stores. Same
+# rev as prompting-time-core's.
+eevee-env = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "4c3635d367365864f4eacacb6155436ef43ae9b0" }
 futures-util = { version = "0.3", features = ["sink"] }
 prompting-time-api = { path = "../prompting-time-api" }
 prompting-time-core = { path = "../prompting-time-core" }

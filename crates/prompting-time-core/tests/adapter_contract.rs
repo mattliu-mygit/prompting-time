@@ -202,6 +202,7 @@ fn start_request() -> StartSession {
         context_budget: prompting_time_core::context_budget::ContextBudget::provider_default(),
         conversation_id: ConversationId::new(),
         working_directory: PathBuf::from("/tmp/invented-project"),
+        remote: None,
     }
 }
 
@@ -1633,6 +1634,7 @@ sleep 30
                     prompting_time_core::context_budget::ContextBudget::provider_default(),
                 conversation_id: ConversationId::new(),
                 working_directory: PathBuf::from("/tmp/invented-project"),
+                remote: None,
             },
         )
         .await
@@ -4004,6 +4006,7 @@ async fn live_codex_smoke_uses_an_empty_temporary_git_repository() {
             context_budget: prompting_time_core::context_budget::ContextBudget::provider_default(),
             conversation_id: ConversationId::new(),
             working_directory: repository.path().to_owned(),
+            remote: None,
         })
         .await
         .unwrap();
@@ -4136,6 +4139,7 @@ mod claude_engines {
                     context_budget: ContextBudget::provider_default(),
                     conversation_id: self.conversation,
                     working_directory: self.path("work"),
+                    remote: None,
                 })
                 .await
                 .unwrap()
@@ -4153,6 +4157,7 @@ mod claude_engines {
                         context_budget: ContextBudget::provider_default(),
                         conversation_id: self.conversation,
                         working_directory: self.path("work"),
+                        remote: None,
                     },
                 )
                 .await
@@ -5456,6 +5461,7 @@ mod devin_engines {
                     context_budget: ContextBudget::default(),
                     conversation_id: self.conversation,
                     working_directory: self.path("work"),
+                    remote: None,
                 })
                 .await
                 .unwrap()
@@ -5473,6 +5479,7 @@ mod devin_engines {
                         context_budget: ContextBudget::provider_default(),
                         conversation_id: self.conversation,
                         working_directory: self.path("work"),
+                        remote: None,
                     },
                 )
                 .await
@@ -6568,6 +6575,7 @@ time.sleep(120)
                     context_budget: ContextBudget::default(),
                     conversation_id: ConversationId::new(),
                     working_directory: work.clone(),
+                    remote: None,
                 })
                 .await
                 .unwrap();
@@ -6712,6 +6720,7 @@ mod codex_engines {
                 context_budget: budget,
                 conversation_id: self.conversation,
                 working_directory: self.path("work"),
+                remote: None,
             }
         }
 
@@ -6734,6 +6743,7 @@ mod codex_engines {
                         context_budget: ContextBudget::provider_default(),
                         conversation_id: self.conversation,
                         working_directory: self.path("work"),
+                        remote: None,
                     },
                 )
                 .await

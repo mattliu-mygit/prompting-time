@@ -346,8 +346,18 @@ pub enum RoutingProfile {
 )]
 pub enum ConversationWorkspaceRequest {
     Projectless,
-    Isolated { path: String },
-    Direct { path: String },
+    Isolated {
+        path: String,
+    },
+    Direct {
+        path: String,
+    },
+    /// A repo on GitHub, `owner/name`, for the cloud instance, and the branch to start from, or
+    /// none for its default branch.
+    Remote {
+        repository: String,
+        git_ref: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]

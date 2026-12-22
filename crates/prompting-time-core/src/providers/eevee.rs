@@ -41,7 +41,8 @@
 //!   `CLAUDE_CODE_ENTRYPOINT`, and the session's archive is kept here while its sandbox is gone.
 //!   eevee keeps the sandbox across turns and deletes it after `Sandboxes::idle` between turns,
 //!   saving the session; the next turn resumes it in a new sandbox. A stop saves and deletes it
-//!   too. Devin's chats don't run there: eevee runs Devin's sessions on a provider only at
+//!   too. A chat on a repo starts from the repo's dependency store, in its checkout, and carries
+//!   its commits and edits across a pause with the session (`repo.rs`). Devin's chats don't run there: eevee runs Devin's sessions on a provider only at
 //!   `auto` and `full`, not at `ask`.
 //!
 //! Devin (`acp.rs` reads its events):
@@ -80,6 +81,9 @@
 
 mod acp;
 mod codex;
+mod repo;
+
+pub use repo::{CREDENTIAL_HELPER, Repos};
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -116,7 +120,7 @@ use super::{
     UserInputQuestion, child_path, withheld,
 };
 use crate::context_compaction::{CompactionObservation, CompactionPhase};
-use crate::domain::{ConversationId, MutationState};
+use crate::domain::{ConversationId, MutationState, RemoteRepo};
 use crate::thinking::{ThinkingConfiguration, ThinkingPreference};
 use crate::tool_operation::ToolOperation;
 
@@ -152,6 +156,8 @@ pub struct Sandboxes {
     /// How long a session sits between turns before its sandbox is deleted; None is eevee's
     /// 15 minutes (`eevee::spec::DEFAULT_IDLE`), the TDD's.
     pub idle: Option<Duration>,
+    /// The dependency stores a task on a repo starts from (`repo.rs`); None refuses its turns.
+    pub repos: Option<Repos>,
 }
 
 /// How long eevee's transcripts are kept: long enough to look into a turn that went wrong.
@@ -290,6 +296,8 @@ struct Binding {
     native_id: String,
     conversation: ConversationId,
     workspace: PathBuf,
+    /// The repo a cloud task's sandbox starts on.
+    remote: Option<RemoteRepo>,
     /// eevee's session; None once a stop ended it, until the next turn opens it again.
     session: Mutex<Option<Arc<Session>>>,
     /// Whether the CLI may have the session saved: it was resumed, a turn's message went to it,
@@ -712,6 +720,7 @@ impl EeveeAdapter {
         resume: Option<String>,
         conversation: ConversationId,
         working_directory: PathBuf,
+        remote: Option<RemoteRepo>,
         budget: Option<u32>,
     ) -> Result<ProviderSession, ProviderError> {
         let valid = |id: &str| match self.cli() {
@@ -725,7 +734,11 @@ impl EeveeAdapter {
             return Err(rejected());
         }
         let workspace = working_directory.canonicalize().map_err(|_| rejected())?;
-        if !workspace.is_dir() || self.inner.stopped.load(Ordering::Acquire) {
+        // A repo's task runs only in a sandbox, which starts on it.
+        if !workspace.is_dir()
+            || self.inner.stopped.load(Ordering::Acquire)
+            || (remote.is_some() && self.inner.sandboxes.is_none())
+        {
             return Err(rejected());
         }
         // Codex's thread opens in the folder as given, as `codex.rs` gives it.
@@ -737,7 +750,10 @@ impl EeveeAdapter {
         if let Some(id) = &resume
             && let Some(binding) = self.inner.sessions.lock().unwrap().get(id)
         {
-            return if binding.conversation == conversation && binding.workspace == workspace {
+            return if binding.conversation == conversation
+                && binding.workspace == workspace
+                && binding.remote == remote
+            {
                 Ok(self.session(id.clone(), binding.group.clone()))
             } else {
                 Err(rejected())
@@ -759,12 +775,20 @@ impl EeveeAdapter {
             }
             (Bridged::Claude, resume) => {
                 let dispatched = resume.is_some();
-                let session = self.open(workspace.clone(), resume, dispatched).await?;
+                let session = self
+                    .open(workspace.clone(), remote.clone(), resume, dispatched)
+                    .await?;
                 (session.id().to_owned(), Some(session), dispatched)
             }
             (Bridged::Codex, resume) => {
                 let session = self
-                    .open_codex(workspace.clone(), conversation, resume, budget)
+                    .open_codex(
+                        workspace.clone(),
+                        remote.clone(),
+                        conversation,
+                        resume,
+                        budget,
+                    )
                     .await?;
                 group = Some(codex_group(&session)?);
                 (session.id().to_owned(), Some(session), true)
@@ -776,7 +800,9 @@ impl EeveeAdapter {
         }
         match sessions.get(&id) {
             Some(binding)
-                if binding.conversation != conversation || binding.workspace != workspace =>
+                if binding.conversation != conversation
+                    || binding.workspace != workspace
+                    || binding.remote != remote =>
             {
                 return Err(rejected());
             }
@@ -789,6 +815,7 @@ impl EeveeAdapter {
                         native_id: id.clone(),
                         conversation,
                         workspace,
+                        remote,
                         session: Mutex::new(session.map(Arc::new)),
                         dispatched: AtomicBool::new(dispatched),
                         starting: AtomicBool::new(false),
@@ -819,6 +846,7 @@ impl EeveeAdapter {
     async fn open_codex(
         &self,
         workspace: PathBuf,
+        remote: Option<RemoteRepo>,
         conversation: ConversationId,
         resume: Option<String>,
         budget: Option<u32>,
@@ -830,7 +858,13 @@ impl EeveeAdapter {
                 // Codex names the thread only once it runs, so the archive is named after the
                 // chat.
                 let archive = format!("codex-{conversation}");
-                adapter.place(&mut spec, &sandboxes, &archive, resume.is_some())?;
+                adapter.place(
+                    &mut spec,
+                    &sandboxes,
+                    &archive,
+                    resume.is_some(),
+                    remote.as_ref(),
+                )?;
                 match resume {
                     Some(id) => Session::resume(&spec, &id),
                     None => Session::start(&spec),
@@ -871,6 +905,7 @@ impl EeveeAdapter {
         let session = self
             .open_codex(
                 binding.workspace.clone(),
+                binding.remote.clone(),
                 binding.conversation,
                 Some(binding.native_id.clone()),
                 budget,
@@ -906,6 +941,7 @@ impl EeveeAdapter {
     async fn open(
         &self,
         workspace: PathBuf,
+        remote: Option<RemoteRepo>,
         id: Option<String>,
         dispatched: bool,
     ) -> Result<Session, ProviderError> {
@@ -923,7 +959,7 @@ impl EeveeAdapter {
         let adapter = self.clone();
         tokio::task::spawn_blocking(move || {
             if let (Some(sandboxes), Some(id)) = (&adapter.inner.sandboxes, &id) {
-                adapter.place(&mut spec, sandboxes, id, dispatched)?;
+                adapter.place(&mut spec, sandboxes, id, dispatched, remote.as_ref())?;
             }
             match id {
                 Some(id) if dispatched => Session::resume(&spec, &id),
@@ -937,19 +973,52 @@ impl EeveeAdapter {
 
     /// Moves `spec` into a sandbox of its own on `sandboxes`' provider, session `id` carried
     /// between sandboxes in an archive in `sandboxes.sessions`, restored from it when `resuming`.
-    /// Blocks while the provider starts.
+    /// A task on `remote` starts from the repo's dependency store, in its checkout, its work
+    /// carried with the session in the folder `<sessions>/<id>` (`repo.rs`). Blocks while the
+    /// provider starts, and on git.
     fn place(
         &self,
         spec: &mut RunSpec,
         sandboxes: &Sandboxes,
         id: &str,
         resuming: bool,
+        remote: Option<&RemoteRepo>,
     ) -> Result<(), ProviderError> {
         let cli = self.cli();
         let image = (sandboxes.image.clone()).ok_or_else(|| cli.error("sandbox-no-image"))?;
         let provider = self.provider(sandboxes)?;
         std::fs::create_dir_all(&sandboxes.sessions).map_err(|_| rejected())?;
         let archive = sandboxes.sessions.join(format!("{id}.tar.gz"));
+        let carry = sandboxes.sessions.join(id);
+        let placed = match remote {
+            None => None,
+            Some(remote) => {
+                let repos = (sandboxes.repos.as_ref())
+                    .ok_or_else(|| cli.error(repo::Refusal::NoStores.code()))?;
+                let placed = repos.place(remote, &carry).map_err(|refusal| {
+                    eprintln!(
+                        "prompting-time: {}'s sandbox can't start on {}: {refusal}",
+                        cli.binary(),
+                        remote.repository
+                    );
+                    cli.error(refusal.code())
+                })?;
+                Some(placed)
+            }
+        };
+        let (mounts, outputs, from_snapshot, start_in) = match &placed {
+            Some(placed) => (
+                placed.mounts.clone(),
+                placed.outputs.clone(),
+                Some(placed.snapshot.clone()),
+                Some(PathBuf::from(repo::TASK_FOLDER)),
+            ),
+            None => (Vec::new(), Vec::new(), None, None),
+        };
+        if let Some(placed) = placed {
+            spec.before = placed.before;
+            spec.after = placed.after;
+        }
         spec.placement = Placement::Provider(ProviderPlacement {
             provider,
             image,
@@ -958,17 +1027,17 @@ impl EeveeAdapter {
             cpu: "2".into(),
             memory: "4Gi".into(),
             read_only: Vec::new(),
-            mounts: Vec::new(),
-            outputs: Vec::new(),
-            from_snapshot: None,
+            mounts,
+            from_snapshot,
             environment: None,
             setup_timeout: DEFAULT_SETUP_TIMEOUT,
-            start_in: None,
+            start_in,
             session: Some(SessionCarry {
                 restore: (resuming && archive.exists()).then(|| archive.clone()),
                 save: archive,
-                outputs: None,
+                outputs: (!outputs.is_empty()).then_some(carry),
             }),
+            outputs,
             idle: sandboxes.idle,
         });
         spec.login = Login::Secret;
@@ -1017,6 +1086,7 @@ impl EeveeAdapter {
         let session = Arc::new(
             self.open(
                 binding.workspace.clone(),
+                binding.remote.clone(),
                 Some(binding.native_id.clone()),
                 binding.dispatched.load(Ordering::Acquire),
             )
@@ -1503,6 +1573,7 @@ impl ProviderAdapter for EeveeAdapter {
             None,
             request.conversation_id,
             request.working_directory,
+            request.remote,
             budget,
         )
         .await
@@ -1517,6 +1588,7 @@ impl ProviderAdapter for EeveeAdapter {
             Some(native_id.to_owned()),
             request.conversation_id,
             request.working_directory,
+            request.remote,
             None,
         )
         .await

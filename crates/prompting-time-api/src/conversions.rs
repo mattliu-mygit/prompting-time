@@ -80,6 +80,15 @@ impl From<CreateConversationRequest> for CoreConversationRequest {
                 ConversationWorkspaceRequest::Direct { path } => {
                     ConversationWorkspace::Direct(PathBuf::from(path))
                 }
+                ConversationWorkspaceRequest::Remote {
+                    repository,
+                    git_ref,
+                } => ConversationWorkspace::Remote(RemoteRepo {
+                    repository: repository.trim().to_owned(),
+                    git_ref: git_ref
+                        .map(|name| name.trim().to_owned())
+                        .filter(|name| !name.is_empty()),
+                }),
             },
             routing_profile: value.routing_profile.into(),
         }
@@ -1216,10 +1225,27 @@ impl From<AppError> for CommandError {
                 message: error.to_string(),
                 action: None,
             },
-            AppError::RepoTasksRefused => Self {
-                code: "repo-tasks-refused".into(),
+            AppError::FolderTasksRefused => Self {
+                code: "folder-tasks-refused".into(),
                 message: error.to_string(),
-                action: Some("Start the task without a repo.".to_owned()),
+                action: Some("Start the task on a repo, or with no folder.".to_owned()),
+            },
+            AppError::RepoTasksOnCloud => Self {
+                code: "repo-tasks-on-cloud".into(),
+                message: error.to_string(),
+                action: Some("Start it on the cloud instance.".to_owned()),
+            },
+            AppError::InvalidRemote(_) => Self {
+                code: "invalid-repo".into(),
+                message: error.to_string(),
+                action: Some("Name the repo as owner/name, and a branch or none.".to_owned()),
+            },
+            AppError::EnvironmentFileMissing { .. } => Self {
+                code: "environment-file-missing".into(),
+                message: error.to_string(),
+                action: Some(
+                    "Add the repo's environment file there (eevee's README, \"Environments\"), then start the task again.".to_owned(),
+                ),
             },
             AppError::ConversationPersistence { .. } => Self {
                 code: "storage-error".into(),

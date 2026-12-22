@@ -342,7 +342,12 @@ export type ConversationSummary = {
 	restoredFrom: string | null,
 };
 
-export type ConversationWorkspaceRequest = { kind: "projectless" } | { kind: "isolated"; path: string } | { kind: "direct"; path: string };
+export type ConversationWorkspaceRequest = { kind: "projectless" } | { kind: "isolated"; path: string } | { kind: "direct"; path: string } | 
+/**
+ *  A repo on GitHub, `owner/name`, for the cloud instance, and the branch to start from, or
+ *  none for its default branch.
+ */
+{ kind: "remote"; repository: string; gitRef: string | null };
 
 /**
  *  Whether this Mac has a copy, not archived, of a backup's task: none, one with the same content,

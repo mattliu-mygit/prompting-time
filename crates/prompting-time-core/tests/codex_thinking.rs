@@ -38,6 +38,7 @@ async fn codex_thinking_bounds_session_cache_and_resume_repopulates_evicted_meta
                         prompting_time_core::context_budget::ContextBudget::provider_default(),
                     conversation_id: ConversationId::new(),
                     working_directory: "/tmp/invented-project".into(),
+                    remote: None,
                 })
                 .await
                 .unwrap(),
@@ -58,6 +59,7 @@ async fn codex_thinking_bounds_session_cache_and_resume_repopulates_evicted_meta
                     prompting_time_core::context_budget::ContextBudget::provider_default(),
                 conversation_id: ConversationId::new(),
                 working_directory: "/tmp/invented-project".into(),
+                remote: None,
             },
         )
         .await
@@ -90,6 +92,7 @@ async fn codex_thinking_restores_workspace_default_after_manual_and_resume() {
             context_budget: prompting_time_core::context_budget::ContextBudget::provider_default(),
             conversation_id: ConversationId::new(),
             working_directory: "/tmp/invented-project".into(),
+            remote: None,
         })
         .await
         .unwrap();
@@ -125,6 +128,7 @@ async fn codex_thinking_restores_workspace_default_after_manual_and_resume() {
                     prompting_time_core::context_budget::ContextBudget::provider_default(),
                 conversation_id: ConversationId::new(),
                 working_directory: "/tmp/invented-project".into(),
+                remote: None,
             },
         )
         .await
@@ -189,6 +193,7 @@ async fn codex_thinking_rejects_unsupported_or_unknown_before_prompt() {
                     prompting_time_core::context_budget::ContextBudget::provider_default(),
                 conversation_id: ConversationId::new(),
                 working_directory: "/tmp/invented-project".into(),
+                remote: None,
             })
             .await
             .unwrap();
@@ -227,6 +232,7 @@ async fn codex_thinking_null_config_uses_catalog_default() {
             context_budget: prompting_time_core::context_budget::ContextBudget::provider_default(),
             conversation_id: ConversationId::new(),
             working_directory: "/tmp/invented-project".into(),
+            remote: None,
         })
         .await
         .unwrap();
@@ -256,6 +262,7 @@ async fn codex_thinking_schema_optional_unset_effort_uses_explicit_catalog_defau
             context_budget: prompting_time_core::context_budget::ContextBudget::provider_default(),
             conversation_id: ConversationId::new(),
             working_directory: "/tmp/invented-project".into(),
+            remote: None,
         })
         .await
         .unwrap();
@@ -285,6 +292,7 @@ async fn codex_thinking_revalidates_changed_thread_model_before_manual_dispatch(
             context_budget: prompting_time_core::context_budget::ContextBudget::provider_default(),
             conversation_id: ConversationId::new(),
             working_directory: "/tmp/invented-project".into(),
+            remote: None,
         })
         .await
         .unwrap();
@@ -329,6 +337,7 @@ async fn codex_thinking_cancelled_discovery_never_dispatches_prompt_and_connecti
         context_budget: prompting_time_core::context_budget::ContextBudget::provider_default(),
         conversation_id: ConversationId::new(),
         working_directory: "/tmp/invented-project".into(),
+        remote: None,
     };
     let adapter = CodexAdapter::connect(binary).await.unwrap();
     let session = adapter.start_session(start()).await.unwrap();

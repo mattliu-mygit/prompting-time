@@ -1,7 +1,8 @@
-//! The cloud instance's tasks: each Claude or Codex task with no repo runs in a sandbox of its own
-//! that eevee's provider makes (here eevee's fake provider, `support::sandboxes`), never as a
-//! process of the instance; a task on a repo is refused, and Devin runs nowhere. The Mac's tasks
-//! run as before. Every ID, token and image here is invented.
+//! The cloud instance's tasks: each Claude or Codex task runs in a sandbox of its own that eevee's
+//! provider makes (here eevee's fake provider, `support::sandboxes`), never as a process of the
+//! instance; a task on a repo starts from the repo's dependency store with its branch checked
+//! out, a task on a folder is refused, and Devin runs nowhere. The Mac's tasks run as before.
+//! Every ID, token, repo and image here is invented.
 
 mod support;
 
@@ -25,6 +26,25 @@ use support::{WAIT, executable};
 const BEARER: &str = "invented-bearer-token-0123456789-abcdef";
 /// What the instance's variable that is no secret holds.
 const INSTANCE_VALUE: &str = "invented-instance-value";
+/// Matt's GitHub login, which the instance alone holds.
+const GITHUB_TOKEN: &str = "invented-github-token-0123456789";
+/// A repo with an environment file, and one without.
+const REPO: &str = "example-org/widgets";
+const BARE_REPO: &str = "example-org/gadgets";
+/// A turn in a repo's checkout: given `COMMIT-SOMETHING` it commits a file and leaves another
+/// uncommitted; it notes what the checkout holds, then answers.
+const REPO_TURN: &str = r#"
+import subprocess
+def git(*args):
+    return subprocess.run(['git', '-c', 'user.name=Invented', '-c', 'user.email=invented@example.com', *args], capture_output=True, text=True).stdout.strip()
+if 'COMMIT-SOMETHING' in json.dumps(prompt):
+    pathlib.Path('invented-new.txt').write_text('committed')
+    git('add', 'invented-new.txt')
+    git('commit', '-qm', 'invented task commit')
+    pathlib.Path('invented-edit.txt').write_text('uncommitted')
+append('checkouts', {'cwd': os.getcwd(), 'head': git('rev-parse', 'HEAD'), 'branch': git('branch', '--show-current'), 'log': git('log', '--format=%s', '-2').splitlines(), 'files': sorted(os.listdir('.'))})
+assistant([{'type':'text','text':'INVENTED-ANSWER'}], mid='message-' + str(os.getpid()))
+result()"#;
 
 /// Sets the instance's secrets, and a variable of its own, in this process's environment once,
 /// before any host starts.
@@ -35,6 +55,7 @@ fn instance_secrets() {
     SET.call_once(|| unsafe {
         std::env::set_var("PT_FORGE_KEY", INSTANCE_KEY);
         std::env::set_var("PT_BEARER_TOKEN", BEARER);
+        std::env::set_var("GH_TOKEN", GITHUB_TOKEN);
         std::env::set_var(INSTANCE_VARIABLE, INSTANCE_VALUE);
     });
 }
@@ -470,8 +491,9 @@ async fn only_the_provider_gets_the_instances_forge_key_and_no_sandbox_its_envir
 }
 
 #[tokio::test]
-async fn a_task_on_a_repo_is_refused_and_devin_runs_nowhere() {
-    let (folder, _sandboxes, host) = cloud(ANSWERS, None).await;
+async fn a_task_on_a_folder_or_a_repo_without_an_environment_file_is_refused_and_devin_runs_nowhere()
+ {
+    let (folder, sandboxes, host) = cloud(ANSWERS, None).await;
     let repo = folder.path().join("invented-repo");
     std::fs::create_dir(&repo).unwrap();
     let path = repo.display().to_string();
@@ -480,8 +502,18 @@ async fn a_task_on_a_repo_is_refused_and_devin_runs_nowhere() {
         ConversationWorkspaceRequest::Isolated { path },
     ] {
         let refused = create(&host, workspace).await.unwrap_err();
-        assert_eq!(refused.code, "repo-tasks-refused");
-        assert_eq!(refused.message, "repo tasks need phase 7");
+        assert_eq!(refused.code, "folder-tasks-refused");
+    }
+    let refused = create(&host, on(BARE_REPO, None)).await.unwrap_err();
+    assert_eq!(refused.code, "environment-file-missing");
+    let path = sandboxes.stores().environment_path(BARE_REPO).unwrap();
+    assert_eq!(
+        refused.message,
+        format!("{BARE_REPO} needs an environment file: {}", path.display())
+    );
+    for (repository, branch) in [("widgets", None), (REPO, Some("--upload-pack=x"))] {
+        let refused = create(&host, on(repository, branch)).await.unwrap_err();
+        assert_eq!(refused.code, "invalid-repo", "{repository} {branch:?}");
     }
     let providers = host.handler().providers();
     let available = |id: ProviderId| {
@@ -616,5 +648,150 @@ async fn the_mac_runs_its_tasks_here_as_before_repo_tasks_included() {
     create(&host, ConversationWorkspaceRequest::Direct { path })
         .await
         .unwrap();
+    let refused = create(&host, on(REPO, None)).await.unwrap_err();
+    assert_eq!(refused.code, "repo-tasks-on-cloud");
+    host.shutdown().await;
+}
+
+/// A task on `repository` at `branch`.
+fn on(repository: &str, branch: Option<&str>) -> ConversationWorkspaceRequest {
+    ConversationWorkspaceRequest::Remote {
+        repository: repository.to_owned(),
+        git_ref: branch.map(str::to_owned),
+    }
+}
+
+/// [`REPO`] with an environment file whose store's setup installs `deps/x` beside the checkout,
+/// a store built from `main`, and a branch `feature` one commit past it; returns that commit.
+fn widgets(sandboxes: &FakeSandboxes, build: bool) -> String {
+    sandboxes.commit(
+        REPO,
+        "main",
+        &[("go.sum", "invented\n"), ("README", "widgets\n")],
+    );
+    sandboxes.environment(
+        REPO,
+        &json!({"image": IMAGE, "setup": "cd head && mkdir -p deps && echo installed > deps/x",
+                "store": {"lockfiles": ["go.sum"]}}),
+    );
+    if build {
+        sandboxes.build(REPO);
+    }
+    sandboxes.commit(REPO, "feature", &[("feature.txt", "invented feature\n")])
+}
+
+/// What the stand-in noted of each checkout it ran in.
+fn checkouts(sandboxes: &FakeSandboxes) -> Vec<Value> {
+    let lines = lines(sandboxes, "checkouts").into_iter();
+    lines
+        .map(|line| serde_json::from_str(&line).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_task_on_a_repo_starts_from_its_store_with_its_branch_checked_out() {
+    let (folder, sandboxes, host) = cloud(REPO_TURN, None).await;
+    let feature = widgets(&sandboxes, true);
+    let task = create(&host, on(REPO, Some("feature"))).await.unwrap();
+    assert_eq!(
+        turn(&host, &task.id, "Invented question?").await,
+        RollupStatus::Completed
+    );
+    let checkout = &checkouts(&sandboxes)[0];
+    assert!(
+        checkout["cwd"]
+            .as_str()
+            .unwrap()
+            .ends_with("/workspace/head"),
+        "{checkout}"
+    );
+    assert_eq!(checkout["head"], feature.as_str());
+    assert_eq!(checkout["branch"], "feature");
+    // The store's dependencies, which only its snapshot holds, are there, untracked, beside the
+    // branch's files.
+    let files = checkout["files"].as_array().unwrap();
+    for file in ["deps", "feature.txt", "go.sum"] {
+        assert!(files.contains(&json!(file)), "{file}: {checkout}");
+    }
+    let live = sandboxes.live();
+    assert_eq!(live.len(), 1, "{live:?}");
+    // Nothing of the instance's own, GitHub's token included, reaches the sandbox.
+    assert_eq!(live[0]["secrets"], json!(["CLAUDE_CODE_OAUTH_TOKEN"]));
+    let env: Value = serde_json::from_str(&sandboxes.read("env")).unwrap();
+    for name in [
+        "GH_TOKEN",
+        "PT_FORGE_KEY",
+        "PT_BEARER_TOKEN",
+        "WANDB_API_KEY",
+    ] {
+        assert_eq!(env[name], Value::Null, "{name}");
+    }
+    let definition = live[0].to_string();
+    for value in [GITHUB_TOKEN, INSTANCE_KEY, BEARER] {
+        assert!(!definition.contains(value), "{definition}");
+    }
+    let provider = std::fs::read_to_string(folder.path().join("provider-env")).unwrap();
+    assert_eq!(provider.trim(), format!("WANDB_API_KEY={INSTANCE_KEY}"));
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_task_on_a_repo_with_no_store_yet_fails_its_turn_saying_one_comes_with_the_next_sync() {
+    let (_folder, sandboxes, host) = cloud(REPO_TURN, None).await;
+    widgets(&sandboxes, false);
+    let task = create(&host, on(REPO, None)).await.unwrap();
+    assert_eq!(
+        turn(&host, &task.id, "Invented question?").await,
+        RollupStatus::Failed
+    );
+    let said = timeline(&host, &task.id).await;
+    assert!(
+        said.iter()
+            .any(|text| text.contains("no dependency store of the repo fits this task yet")),
+        "{said:?}"
+    );
+    assert!(sandboxes.live().is_empty());
+    assert!(checkouts(&sandboxes).is_empty());
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_repo_tasks_commits_and_edits_survive_a_pause_and_resume_in_a_new_sandbox() {
+    let (folder, sandboxes, host) = cloud(REPO_TURN, Some(Duration::from_secs(1))).await;
+    let feature = widgets(&sandboxes, true);
+    let task = create(&host, on(REPO, Some("feature"))).await.unwrap();
+    assert_eq!(
+        turn(&host, &task.id, "Invented change: COMMIT-SOMETHING").await,
+        RollupStatus::Completed
+    );
+    timeout(WAIT, async {
+        while !sandboxes.live().is_empty() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the idle sandbox was never deleted");
+    let bundles = std::fs::read_dir(folder.path().join("sessions")).unwrap();
+    let bundles = bundles
+        .flatten()
+        .filter(|entry| entry.path().join("task.bundle").is_file());
+    assert_eq!(bundles.count(), 1, "the pause brought the task's work back");
+
+    assert_eq!(
+        turn(&host, &task.id, "Invented follow-up?").await,
+        RollupStatus::Completed
+    );
+    let checkouts = checkouts(&sandboxes);
+    assert_eq!(checkouts.len(), 2);
+    let resumed = &checkouts[1];
+    assert_ne!(checkouts[0]["cwd"], resumed["cwd"], "a new sandbox");
+    assert_eq!(resumed["branch"], "feature");
+    assert_eq!(resumed["head"], checkouts[0]["head"]);
+    assert_ne!(resumed["head"], feature.as_str());
+    assert_eq!(resumed["log"][0], "invented task commit");
+    let files = resumed["files"].as_array().unwrap();
+    for file in ["invented-new.txt", "invented-edit.txt", "deps"] {
+        assert!(files.contains(&json!(file)), "{file}: {resumed}");
+    }
     host.shutdown().await;
 }

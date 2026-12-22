@@ -91,8 +91,9 @@ pub struct HostOptions {
     /// within the check's 5 s. None, as in the app, runs the check.
     pub claude_health: Option<ProviderHealth>,
     /// Where the cloud instance's agents run: each Claude and Codex chat in a sandbox of its own,
-    /// and no agent as a process of the instance. Chats on a repo are refused, and each CLI's
-    /// turns until its login is saved. None on the Mac, whose agents run as today.
+    /// and no agent as a process of the instance: a chat on a repo starts from its dependency
+    /// store, and a chat on a folder is refused, as are each CLI's turns until its login is
+    /// saved. None on the Mac, whose agents run as today and a chat on a repo is refused.
     pub sandboxes: Option<Sandboxes>,
 }
 
@@ -490,7 +491,7 @@ async fn try_initialize(
         });
         let app = start_app(store, config, adapters, options)
             .await?
-            .refusing_repo_tasks();
+            .in_the_cloud(sandboxes.repos.as_ref().map(|repos| repos.stores.clone()));
         // The instance holds no login: each CLI's is the Forge secret a Slack sign-in saved.
         let saved = app.store().saved_logins().await.unwrap_or_default();
         for (provider, cli) in IN_SANDBOXES {

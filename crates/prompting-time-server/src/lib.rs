@@ -5,6 +5,7 @@ mod auth;
 mod client;
 pub mod logins;
 pub mod slack;
+pub mod stores;
 pub mod upkeep;
 mod web;
 
@@ -12,7 +13,8 @@ pub use auth::MIN_TOKEN_LENGTH;
 pub use web::serve;
 
 /// The server's own secrets (deploy/sandbox.args), which the plugins and agent CLIs it runs don't
-/// get in their environment. This keeps them out of what a plugin or an agent logs or hands its own
+/// get in their environment. `GH_TOKEN`, Matt's GitHub login, is what the instance clones and
+/// fetches repos with, and what eevee's stores' sync gets alone of them. This keeps them out of what a plugin or an agent logs or hands its own
 /// children. On Linux each plugin runs as a user of its own, which can't read them from /proc
 /// either. In a CoreWeave sandbox no agent CLI runs as the server's user: each runs in a sandbox of
 /// its own, which holds none of them (`main.rs`'s `sandboxes`); `PT_FORGE_KEY` reaches only the
@@ -25,6 +27,7 @@ pub const SECRET_VARIABLES: &[&str] = &[
     "SLACK_APP_TOKEN",
     "SLACK_BOT_TOKEN",
     "SLACK_USER_TOKEN",
+    "GH_TOKEN",
 ];
 
 #[cfg(test)]
