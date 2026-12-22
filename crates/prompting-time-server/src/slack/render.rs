@@ -17,6 +17,12 @@ pub(super) const STARTING: &str = "Starting…";
 const TITLE_CHARS: usize = 80;
 /// The longest text Slack shows on a button.
 const BUTTON_CHARS: usize = 75;
+/// The longest text Slack takes in a section block.
+const SECTION_CHARS: usize = 3000;
+/// The longest value Slack takes on a button.
+const VALUE_CHARS: usize = 2000;
+/// The most buttons Slack takes in an actions block.
+const BUTTONS: usize = 25;
 
 /// What a button carries: the approval or question it answers, and the answer.
 #[derive(Deserialize, Serialize)]
@@ -69,7 +75,8 @@ pub(super) fn status_list(tasks: &[(ConversationSummary, Option<String>)]) -> St
 }
 
 /// A question or approval as a thread reply: its text, for the notification, and its blocks.
-/// An approval gets Allow and Deny; a question with choices, a button per choice.
+/// An approval gets Allow and Deny; a question with choices, a button per choice, unless Slack
+/// wouldn't take them. Text past what Slack takes is cut short.
 pub(super) fn approval(
     detail: &ApprovalDetailSnapshot,
     questions: &[ApprovalQuestionPreview],
@@ -84,6 +91,15 @@ pub(super) fn approval(
             "text": { "type": "plain_text", "text": shorten(label, BUTTON_CHARS) },
             "value": serde_json::to_string(&answer).expect("an answer encodes as JSON"),
         })
+    };
+    let in_app = |questions: &[ApprovalQuestionPreview]| {
+        let mut text = questions
+            .iter()
+            .map(question_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        text.push_str("\nAnswer these in Prompting Time on the Mac.");
+        (text, Vec::new())
     };
     let (text, buttons) = match questions {
         [] => (
@@ -112,17 +128,17 @@ pub(super) fn approval(
         // Slack answers one question with choices for now; answering several, or in Matt's own
         // words, needs the answers gathered across taps or parsed from a reply. Add that once Matt
         // meets such a question away from the Mac.
-        questions => {
-            let mut text = questions
-                .iter()
-                .map(question_text)
-                .collect::<Vec<_>>()
-                .join("\n");
-            text.push_str("\nAnswer these in Prompting Time on the Mac.");
-            (text, Vec::new())
-        }
+        questions => in_app(questions),
     };
-    let text = escape(&text);
+    let fits = |button: &Value| {
+        (button["value"].as_str()).is_some_and(|value| value.chars().count() <= VALUE_CHARS)
+    };
+    let (text, buttons) = match buttons.len() <= BUTTONS && buttons.iter().all(fits) {
+        true => (text, buttons),
+        false => in_app(questions),
+    };
+    let cut = "…\n(cut short; the whole request is in Prompting Time)";
+    let text = escape_within(&text, SECTION_CHARS, cut);
     let mut blocks = vec![json!({ "type": "section", "text": { "type": "mrkdwn", "text": text } })];
     let buttons = buttons
         .into_iter()
@@ -292,6 +308,26 @@ fn shorten(text: &str, chars: usize) -> String {
     short
 }
 
+/// `text` escaped, and when that's over `chars` characters, cut to end with `cut` there, never
+/// inside an escape.
+fn escape_within(text: &str, chars: usize, cut: &str) -> String {
+    let escaped = escape(text);
+    if escaped.chars().count() <= chars {
+        return escaped;
+    }
+    let mut room = chars - cut.chars().count();
+    let mut short = String::new();
+    for c in text.chars() {
+        let piece = escape(c.encode_utf8(&mut [0; 4]));
+        let Some(left) = room.checked_sub(piece.chars().count()) else {
+            break;
+        };
+        room = left;
+        short.push_str(&piece);
+    }
+    short + cut
+}
+
 /// `text` with the characters mrkdwn reads as markup escaped.
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
@@ -311,5 +347,75 @@ mod tests {
         assert_eq!(short.chars().count(), TITLE_CHARS);
         assert!(short.ends_with('…'));
         assert_eq!(escape("a < b && c > d"), "a &lt; b &amp;&amp; c &gt; d");
+    }
+
+    fn detail(scope: String, question_count: u32) -> ApprovalDetailSnapshot {
+        ApprovalDetailSnapshot {
+            id: "invented-approval".into(),
+            status: prompting_time_api::ApprovalStatus::Pending,
+            response_pending: false,
+            agent_path: Vec::new(),
+            agent_path_truncated: false,
+            operation: "Bash".into(),
+            scope,
+            input: None,
+            details: None,
+            question_count,
+            truncated: false,
+        }
+    }
+
+    fn question(id: &str, text: String, labels: &[String]) -> ApprovalQuestionPreview {
+        let options = labels
+            .iter()
+            .map(|label| prompting_time_api::UserInputOption {
+                label: label.clone(),
+                description: String::new(),
+            });
+        ApprovalQuestionPreview {
+            id: id.into(),
+            header: String::new(),
+            question: text,
+            options: Some(options.collect()),
+            is_other: false,
+            is_secret: false,
+            truncated: false,
+        }
+    }
+
+    /// Each limit Slack refuses a message past (`invalid_blocks`): a section's text, a button's
+    /// value, and an actions block's buttons.
+    fn fits_slack(blocks: &Value) -> bool {
+        let section = blocks[0]["text"]["text"].as_str().unwrap().chars().count();
+        let buttons = blocks[1]["elements"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let value = |button: &Value| button["value"].as_str().unwrap().chars().count();
+        section <= 3000 && buttons.len() <= 25 && buttons.iter().all(|button| value(button) <= 2000)
+    }
+
+    #[test]
+    fn a_long_approval_or_question_is_cut_to_what_slack_takes() {
+        // An agent's reason escapes longer: each `&` is five characters.
+        let scope = format!("{}{}", "x".repeat(2600), "&".repeat(200));
+        let (text, blocks) = approval(&detail(scope, 0), &[]);
+        assert!(fits_slack(&blocks), "{blocks}");
+        assert!(text.ends_with("(cut short; the whole request is in Prompting Time)"));
+        assert!(!text.contains("&am…"));
+        let long = || question("q", "q".repeat(2048), &[]);
+        let (_, blocks) = approval(&detail(String::new(), 2), &[long(), long()]);
+        assert!(fits_slack(&blocks), "{blocks}");
+        // Choices whose buttons Slack wouldn't take are answered in the app.
+        let label = vec!["a".repeat(2500)];
+        let many: Vec<String> = (0..30).map(|choice| choice.to_string()).collect();
+        for labels in [label, many] {
+            let (text, blocks) = approval(
+                &detail(String::new(), 1),
+                &[question("q", "Which?".into(), &labels)],
+            );
+            assert!(fits_slack(&blocks), "{blocks}");
+            assert_eq!(text, "Which?\nAnswer these in Prompting Time on the Mac.");
+        }
     }
 }
