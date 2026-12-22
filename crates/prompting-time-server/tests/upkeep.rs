@@ -66,7 +66,8 @@ result()";
 /// finished. `replace` fails as long as `failures` holds a number above the replacements so far, and
 /// otherwise copies `data` to `snapshot-<n>`, as the snapshot the successor restores, and reports
 /// the successor in its `--successor-file`; with a `hang` file it reports it, writes its `pid`, and
-/// waits to be killed. `delete` answers as `pt-cloud` does.
+/// waits to be killed; with a `usage` file it fails as `pt-cloud` refuses its options, printing its
+/// usage after the reason. `delete` answers as `pt-cloud` does.
 const STAND_IN: &str = r#"#!/usr/bin/env python3
 import json, os, shutil, sqlite3, sys, time
 folder, args = sys.argv[1], sys.argv[2:]
@@ -88,6 +89,9 @@ if args[0] == "snapshot":
     print(json.dumps({"snapshot_id": f"snapshot-{count}"}))
 elif args[0] == "replace":
     report = args[args.index("--successor-file") + 1]
+    if os.path.exists(path("usage")):
+        sys.stderr.write("pt-cloud: --image needs a value\nusage: pt-cloud deploy --image REF\n       pt-cloud delete --sandbox ID\n")
+        sys.exit(2)
     if os.path.exists(path("hang")):
         open(report, "w").write(f"successor-{count}\n")
         open(path("pid"), "w").write(str(os.getpid()))
@@ -989,3 +993,17 @@ async fn an_image_that_cant_be_a_reference_is_refused_before_the_replacement_sto
     instance.host.shutdown().await;
 }
 
+#[tokio::test]
+async fn a_failed_pt_cloud_is_reported_by_its_reason_not_the_usage_after_it() {
+    let instance = Instance::start().await;
+    fs::write(instance.path("usage"), "").unwrap();
+    let upkeep = instance.upkeep(UNIX_EPOCH, WAIT);
+    assert_eq!(
+        upkeep
+            .replace(&instance.host, "example/server:2")
+            .await
+            .map(drop),
+        Err("pt-cloud replace failed: --image needs a value".to_owned())
+    );
+    instance.host.shutdown().await;
+}

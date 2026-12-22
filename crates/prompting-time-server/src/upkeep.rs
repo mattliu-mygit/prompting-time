@@ -276,13 +276,19 @@ impl Upkeep {
             .map_err(|error| format!("can't run pt-cloud: {error}"))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            let reason = stderr
-                .lines()
-                .rev()
-                .find(|line| !line.trim().is_empty())
-                .map_or("it said nothing", |line| {
-                    line.trim().trim_start_matches("pt-cloud: ")
-                });
+            let lines = || {
+                stderr
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .rev()
+            };
+            // pt-cloud's own reason, which its usage follows for a usage error; else what it
+            // printed last, such as the SDK's.
+            let reason = lines()
+                .find_map(|line| line.strip_prefix("pt-cloud: "))
+                .or_else(|| lines().next())
+                .unwrap_or("it said nothing");
             return Err(format!("pt-cloud {} failed: {reason}", args[0]));
         }
         serde_json::from_slice(&output.stdout)
