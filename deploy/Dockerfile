@@ -1,6 +1,7 @@
 # The cloud instance's image: prompting-time-server, Node with eevee's CoreWeave provider and
-# pt-cloud, and git, gh, claude and devin for the logins it runs. It holds no secrets: CoreWeave
-# sets them from Forge when it starts the sandbox. Build from the repository root:
+# pt-cloud, git, gh, claude and devin for the logins it runs, and claude and codex for the tasks'
+# sandboxes made from it. It holds no secrets: CoreWeave sets them from Forge when it starts the
+# sandbox. Build from the repository root:
 #   docker build -f deploy/Dockerfile .
 # deploy/deploy.sh builds it for linux/amd64, which CoreWeave runs, and pushes it. Behind a proxy
 # that re-signs TLS, add `--secret id=build-ca,src=<pem>` (see deploy/build-ca.sh).
@@ -52,13 +53,14 @@ FROM ${NODE_IMAGE}
 ARG GH_VERSION=2.102.0
 ARG CLAUDE_VERSION=2.1.314
 ARG DEVIN_VERSION=3000.11.234
+ARG CODEX_VERSION=0.162.1
 ARG TARGETARCH
 COPY deploy/build-ca.sh /usr/local/share/build-ca.sh
 # util-linux's setpriv and perl-base's Perl are how each plugin runs as a user of its own (eevee's
 # `user::as_user`); the base image has both, and naming them keeps them.
 # The image is also what each cloud task's sandbox is made from (prompting-time-server's
-# `sandboxes`): eevee's session there runs as root, switches Claude to a user of its own with
-# setpriv, id and chown, and passes Claude's output through a Perl redactor that needs `perl`'s
+# `sandboxes`): eevee's session there runs as root, switches the agent to a user of its own with
+# setpriv, id and chown, and passes its output through a Perl redactor that needs `perl`'s
 # JSON::PP, which perl-base lacks.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl git perl perl-base procps tar \
@@ -75,6 +77,7 @@ RUN --mount=type=secret,id=build-ca --mount=type=tmpfs,target=/run/build-ca \
     . /usr/local/share/build-ca.sh \
  && npm install -g --no-audit --no-fund --loglevel=error \
       "@anthropic-ai/claude-code@${CLAUDE_VERSION}" "devin@${DEVIN_VERSION}" \
+      "@openai/codex@${CODEX_VERSION}" \
  && npm cache clean --force
 COPY --from=provider /out/coreweave /opt/eevee/providers/coreweave
 COPY --from=pt-cloud /src/tools/pt-cloud/dist/pt-cloud.mjs /opt/pt-cloud/pt-cloud.mjs

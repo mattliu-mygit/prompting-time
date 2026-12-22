@@ -1,7 +1,7 @@
 //! The cloud instance's sandboxes on eevee's fake provider (`prompting-time-fake-provider`), which
 //! makes each one a folder under `state/envs/`, its `/` at `$FAKE_PROVIDER_ROOT`. Its commands run
-//! on this machine with the stand-ins in `sandbox-bin/`: `claude`, and `id`, `setpriv` and `chown`
-//! for eevee's switch to the agent's user, which a test can't really make.
+//! on this machine with the stand-ins in `sandbox-bin/`: `claude`, `codex`, and `id`, `setpriv`
+//! and `chown` for eevee's switch to the agent's user, which a test can't really make.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,10 +15,19 @@ use serde_json::Value;
 
 use super::{CLAUDE, executable};
 
+const CODEX: &str = include_str!("../../../prompting-time-core/tests/fixtures/codex_stand_in.py");
+
 /// The instance's own Forge key, which only the provider may get.
 pub const INSTANCE_KEY: &str = "invented-instance-forge-key-0123";
 /// Matt's Claude login, as the fake holds the Forge secret.
 pub const CLAUDE_LOGIN: &str = "invented-claude-login-4567";
+/// Matt's Codex login, the text of its `auth.json`, as the fake holds the Forge secret.
+pub const CODEX_LOGIN: &str = "{\"invented\": \"codex-login-8901\"}";
+/// A variable of the instance's own that is no secret, which no sandbox gets either.
+pub const INSTANCE_VARIABLE: &str = "INVENTED_INSTANCE_VARIABLE";
+/// What each stand-in notes of its environment.
+const NOTED: &str = "['CLAUDE_CODE_OAUTH_TOKEN', 'CODEX_AUTH_JSON', 'WANDB_API_KEY', 'PT_FORGE_KEY', \
+    'PT_BEARER_TOKEN', 'INVENTED_INSTANCE_VARIABLE', 'CLAUDE_CODE_ENTRYPOINT', 'STANDIN_UID']";
 /// The stand-in's turn: it answers INVENTED-ANSWER, in a message of its own each turn, as Claude's
 /// ids are, since eevee's bridge records a turn's message by Claude's id.
 pub const ANSWERS: &str = "assistant([{'type':'text','text':'INVENTED-ANSWER'}], mid='message-' + str(os.getpid()))\nresult()";
@@ -33,20 +42,42 @@ project.mkdir(parents=True, exist_ok=True)
 with open(project / (session + '.jsonl'), 'a') as file:
     file.write('{}\\n')
 append('sandboxes', os.environ['FAKE_PROVIDER_ROOT'])
-record('env', {name: os.environ.get(name) for name in ['CLAUDE_CODE_OAUTH_TOKEN', 'WANDB_API_KEY', 'PT_FORGE_KEY', 'PT_BEARER_TOKEN', 'STANDIN_UID']})";
+record('env', {name: os.environ.get(name) for name in NOTED})";
+
+/// Lines the stand-in `codex` runs as its app-server starts: it keeps a rollout where Codex does,
+/// so eevee can save the session, and notes the sandbox it runs in, its environment, and the
+/// login eevee wrote it.
+const CODEX_IN_SANDBOX: &str = "\
+if '--version' not in sys.argv:
+    home = pathlib.Path(os.environ['FAKE_PROVIDER_ROOT'] + os.environ['CODEX_HOME'])
+    (home / 'sessions').mkdir(parents=True, exist_ok=True)
+    with open(home / 'sessions/rollout-invented.jsonl', 'a') as file:
+        file.write('{}\\n')
+    with open(root / 'sandboxes', 'a') as file:
+        file.write(os.environ['FAKE_PROVIDER_ROOT'] + '\\n')
+    (root / 'env').write_text(json.dumps({name: os.environ.get(name) for name in NOTED}))
+    (root / 'login').write_text((home / 'auth.json').read_text())";
 
 pub struct FakeSandboxes {
     pub folder: PathBuf,
 }
 
 impl FakeSandboxes {
-    /// In `folder`, with the stand-in `claude` running `turn` in each sandbox.
+    /// In `folder`, with the stand-in `claude` running `turn` in each sandbox, and the stand-in
+    /// `codex` answering each turn as its fixture answers a prompt it finds no word of its own in
+    /// (Prompting Time's prompt holds some, such as "file").
     pub fn new(folder: &Path, turn: &str) -> Self {
         let bin = folder.join("sandbox-bin");
+        let noted = format!("NOTED = {NOTED}");
         executable(
             &bin.join("claude"),
-            &format!("{CLAUDE}\n{IN_SANDBOX}\n{turn}\n"),
+            &format!("{CLAUDE}\n{noted}\n{IN_SANDBOX}\n{turn}\n"),
         );
+        let root = "root = pathlib.Path(__file__).parent\n";
+        let codex = CODEX
+            .replacen(root, &format!("{root}{noted}\n{CODEX_IN_SANDBOX}\n"), 1)
+            .replacen("text = params['input'][0]['text']", "text = ''", 1);
+        executable(&bin.join("codex"), &codex);
         executable(
             &bin.join("id"),
             "#!/bin/sh\ncase \"$1\" in -u|-g|-G) echo \"${STANDIN_UID:-0}\" ;; *) exit 1 ;; esac\n",
@@ -74,7 +105,8 @@ exec \"$@\"
 env | grep -E '^(WANDB_API_KEY|PT_[A-Z_]*|SLACK_[A-Z_]*)=' > '{folder}/provider-env'
 export PATH='{bin}:/usr/local/bin:/usr/bin:/bin' FAKE_PROVIDER_STATE='{folder}/state'
 export FAKE_PROVIDER_SECRET_CLAUDE_CODE_OAUTH_TOKEN='{CLAUDE_LOGIN}'
-exec env -u WANDB_API_KEY '{fake}' \"$@\"
+export FAKE_PROVIDER_SECRET_CODEX_AUTH_JSON='{CODEX_LOGIN}'
+exec env -u WANDB_API_KEY -u {INSTANCE_VARIABLE} '{fake}' \"$@\"
 ",
                 folder = folder.display(),
                 bin = bin.display(),
@@ -146,11 +178,12 @@ pub async fn host(
     )
 }
 
-/// Records Claude's login as saved, as a Slack sign-in does once Forge holds it.
-pub async fn sign_in_to_claude(host: &Host) {
+/// Records `provider`'s login as saved, as a Slack sign-in does once Forge holds it.
+pub async fn sign_in(host: &Host, provider: ProviderId) {
     let core = host.handler().core().unwrap();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let now = now.unwrap().as_secs() as i64;
-    core.store().save_login("claude", now).await.unwrap();
-    core.set_login_failed(ProviderId::Claude, false);
+    let cli = provider.display_name().to_lowercase();
+    core.store().save_login(&cli, now).await.unwrap();
+    core.set_login_failed(provider, false);
 }

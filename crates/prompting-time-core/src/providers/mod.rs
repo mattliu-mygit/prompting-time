@@ -545,30 +545,35 @@ impl ProviderErrorCode {
     }
 }
 
-/// Why a cloud instance's Claude chat couldn't get its sandbox (`eevee::Sandboxes`), as the
-/// chat shows it.
-const SANDBOX_CODES: [(&str, &str); 5] = [
-    (
-        "claude-sandbox-no-provider",
-        "Claude's sandbox can't start: the cloud instance has no CoreWeave provider installed.",
-    ),
-    (
-        "claude-sandbox-no-forge-key",
-        "Claude's sandbox can't start: the cloud instance has no Forge key (PT_FORGE_KEY).",
-    ),
-    (
-        "claude-sandbox-no-image",
-        "Claude's sandbox can't start: the cloud instance doesn't know its image (PT_IMAGE).",
-    ),
-    (
-        "claude-sandbox-provider-failed",
-        "Claude's sandbox can't start: CoreWeave's provider didn't start. Check the cloud instance's Forge key.",
-    ),
-    (
-        "claude-sandbox-refused",
-        "CoreWeave refused or lost Claude's sandbox. Try again.",
-    ),
-];
+/// Each code of [`SANDBOX_CODES`] for the CLIs named, as `cli` and `Title`.
+macro_rules! sandbox_codes {
+    ($($cli:literal $title:literal),+) => {[$(
+        (
+            concat!($cli, "-sandbox-no-provider"),
+            concat!($title, "'s sandbox can't start: the cloud instance has no CoreWeave provider installed."),
+        ),
+        (
+            concat!($cli, "-sandbox-no-forge-key"),
+            concat!($title, "'s sandbox can't start: the cloud instance has no Forge key (PT_FORGE_KEY)."),
+        ),
+        (
+            concat!($cli, "-sandbox-no-image"),
+            concat!($title, "'s sandbox can't start: the cloud instance doesn't know its image (PT_IMAGE)."),
+        ),
+        (
+            concat!($cli, "-sandbox-provider-failed"),
+            concat!($title, "'s sandbox can't start: CoreWeave's provider didn't start. Check the cloud instance's Forge key."),
+        ),
+        (
+            concat!($cli, "-sandbox-refused"),
+            concat!("CoreWeave refused or lost ", $title, "'s sandbox. Try again."),
+        ),
+    )+]};
+}
+
+/// Why a cloud instance's Claude or Codex chat couldn't get its sandbox (`eevee::Sandboxes`), as
+/// the chat shows it.
+const SANDBOX_CODES: [(&str, &str); 10] = sandbox_codes!("claude" "Claude", "codex" "Codex");
 
 impl ProviderError {
     pub fn diagnostic_code(&self) -> Option<ProviderErrorCode> {

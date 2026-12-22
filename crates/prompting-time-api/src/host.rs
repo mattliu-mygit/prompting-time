@@ -86,15 +86,19 @@ pub struct HostOptions {
     /// The folder holding the `claude`, `codex` and `devin` the host runs, such as a test's
     /// stand-ins; None finds them on PATH.
     pub cli_dir: Option<PathBuf>,
-    /// Where the cloud instance's agents run: each Claude chat in a sandbox of its own, and no
-    /// agent as a process of the instance. Chats on a repo are refused, and Claude's turns until a
-    /// Claude login is saved. None on the Mac, whose agents run as today.
+    /// Where the cloud instance's agents run: each Claude and Codex chat in a sandbox of its own,
+    /// and no agent as a process of the instance. Chats on a repo are refused, and each CLI's
+    /// turns until its login is saved. None on the Mac, whose agents run as today.
     pub sandboxes: Option<Sandboxes>,
 }
 
-/// Why Codex and Devin don't run on the cloud instance: they wait on eevee's sessions
-/// (chats-on-eevee), and nothing runs there but in a sandbox.
-const ONLY_CLAUDE_IN_SANDBOXES: &str = "only-claude-runs-in-the-cloud-for-now";
+/// Why Devin doesn't run on the cloud instance, where nothing runs but in a sandbox: eevee runs
+/// Devin's sessions there only at `auto` and `full`, and Prompting Time's chats run at `ask`.
+const DEVIN_ASKS_ONLY_HERE: &str = "devin-asks-before-commands-only-on-the-mac";
+/// The CLIs whose chats run in the cloud instance's sandboxes, by the name a saved login has, in
+/// the order the Mac lists them.
+const IN_SANDBOXES: [(ProviderId, &str); 2] =
+    [(ProviderId::Codex, "codex"), (ProviderId::Claude, "claude")];
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "event", content = "change", rename_all = "snake_case")]
@@ -447,51 +451,45 @@ async fn try_initialize(
     let transcripts = app_data_dir.join(EEVEE_TRANSCRIPTS_DIR);
     if let Some(sandboxes) = &options.sandboxes {
         remove_old_transcripts(&transcripts, TRANSCRIPT_RETENTION);
-        let (claude_adapter, claude) = provider_with(Arc::new(EeveeAdapter::in_sandboxes(
-            claude_model,
-            transcripts,
-            sandboxes.clone(),
-        )))
-        .await;
-        adapters.extend([
-            claude_adapter,
-            Arc::new(UnavailableAdapter::new(
-                ProviderId::Codex,
-                ONLY_CLAUDE_IN_SANDBOXES,
-            )),
-            Arc::new(UnavailableAdapter::new(
-                ProviderId::Devin,
-                ONLY_CLAUDE_IN_SANDBOXES,
-            )),
-        ]);
-        let only_claude = |id| ProviderDiagnostic {
-            id,
+        let mut diagnostics = Vec::new();
+        for (provider, _) in IN_SANDBOXES {
+            let (adapter, diagnostic) = provider_with(Arc::new(EeveeAdapter::in_sandboxes(
+                provider,
+                config.model(provider).map(str::to_owned),
+                transcripts.clone(),
+                sandboxes.clone(),
+            )))
+            .await;
+            adapters.push(adapter);
+            diagnostics.push(diagnostic);
+        }
+        adapters.push(Arc::new(UnavailableAdapter::new(
+            ProviderId::Devin,
+            DEVIN_ASKS_ONLY_HERE,
+        )));
+        diagnostics.push(ProviderDiagnostic {
+            id: ProviderId::Devin,
             installed: false,
             available: false,
             version: None,
             diagnostic: Some(
-                "Only Claude runs in the cloud for now, each task in a sandbox of its own."
+                "Devin doesn't run in the cloud yet: there it can't ask before running a command."
                     .to_owned(),
             ),
             action: Some("Run this task on the Mac.".to_owned()),
             capabilities: ProviderCapabilities::default(),
-        };
+        });
         let app = start_app(store, config, adapters, options)
             .await?
             .refusing_repo_tasks();
-        // The instance holds no login: Claude's is the Forge secret a Slack sign-in saved.
-        let saved = app.store().saved_logins().await;
-        if !saved.is_ok_and(|saved| saved.iter().any(|login| login.cli == "claude")) {
-            app.set_login_failed(ProviderId::Claude, true);
+        // The instance holds no login: each CLI's is the Forge secret a Slack sign-in saved.
+        let saved = app.store().saved_logins().await.unwrap_or_default();
+        for (provider, cli) in IN_SANDBOXES {
+            if !saved.iter().any(|login| login.cli == cli) {
+                app.set_login_failed(provider, true);
+            }
         }
-        return Ok((
-            app,
-            vec![
-                only_claude(ProviderId::Codex),
-                claude,
-                only_claude(ProviderId::Devin),
-            ],
-        ));
+        return Ok((app, diagnostics));
     }
     if [ProviderId::Claude, ProviderId::Devin, ProviderId::Codex]
         .into_iter()
@@ -789,7 +787,7 @@ async fn provider_with(
     if let Ok(ProviderHealth::Healthy { version }) = &health {
         let diagnostic = available_diagnostic(
             &ProviderInstallation {
-                id: ProviderId::Claude,
+                id: adapter.id(),
                 installed: true,
                 version: Some(version.clone()),
                 diagnostic: None,

@@ -33,12 +33,16 @@
 //!   `claude-initialize-timeout` and the session stops, killing Claude. eevee's own wait for
 //!   each answer (180 s) is for the user's MCP servers, which `settings: none` doesn't load.
 //!   A stopped session's next turn resumes it once a message reached Claude.
-//! - On the cloud instance ([`EeveeAdapter::in_sandboxes`]) each session runs in a sandbox
-//!   of its own that eevee's provider makes ([`Sandboxes`]), never as a process of the instance:
-//!   Claude signs in there from the Forge secret `CLAUDE_CODE_OAUTH_TOKEN`, which the provider
-//!   resolves, and the session's archive is kept here while its sandbox is gone. eevee keeps the
-//!   sandbox across turns and deletes it after `Sandboxes::idle` between turns, saving the
-//!   session; the next turn resumes it in a new sandbox. A stop saves and deletes it too.
+//! - On the cloud instance ([`EeveeAdapter::in_sandboxes`]) each session, Claude's or Codex's,
+//!   runs in a sandbox of its own that eevee's provider makes ([`Sandboxes`]), never as a
+//!   process of the instance: the CLI signs in there from the Forge secret eevee names for it
+//!   (`CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_AUTH_JSON`), which the provider resolves, with
+//!   `settings: none` and nothing of the instance's environment but Claude's
+//!   `CLAUDE_CODE_ENTRYPOINT`, and the session's archive is kept here while its sandbox is gone.
+//!   eevee keeps the sandbox across turns and deletes it after `Sandboxes::idle` between turns,
+//!   saving the session; the next turn resumes it in a new sandbox. A stop saves and deletes it
+//!   too. Devin's chats don't run there: eevee runs Devin's sessions on a provider only at
+//!   `auto` and `full`, not at `ask`.
 //!
 //! Devin (`acp.rs` reads its events):
 //! - `settings: user`, the user's own Devin config, rules, and MCP servers, and the native
@@ -64,6 +68,10 @@
 //!   efforts and default from `model/list`, and Codex's configured effort (`config/read`) for
 //!   Provider default; every turn sends its effort. A context budget is taken only on the Codex
 //!   version `codex.rs` takes it on (0.153.4); changing it reopens the thread with it.
+//! - In a sandbox each session runs its own app-server there, as eevee shares none on a
+//!   provider, and eevee answers no `model/list` or `config/read` there: a turn sends the effort
+//!   Auto or Manual picked, unchecked against the model's, or none on Provider default, so
+//!   Codex's own applies; it reports no thinking settings, and takes no context budget.
 //! - A turn's start waits as long as `codex.rs`'s `turn/start` (30 s), and an interrupt as long
 //!   as its `turn/interrupt`.
 //!
@@ -125,8 +133,8 @@ const WORKSPACE_SCOPE: &str = "Current Claude session workspace";
 /// a chat's turn has none. Raise it if a cloud turn ever needs longer.
 const SANDBOX_TURN_LIMIT: Duration = Duration::from_secs(6 * 60 * 60);
 
-/// Where a cloud instance's Claude chats run: each chat's session in a sandbox of its own, which
-/// eevee's provider makes from `image`.
+/// Where a cloud instance's Claude and Codex chats run: each chat's session in a sandbox of its
+/// own, which eevee's provider makes from `image`.
 #[derive(Clone)]
 pub struct Sandboxes {
     /// The provider's command (eevee adds `serve`), such as eevee's CoreWeave provider's; None
@@ -136,7 +144,8 @@ pub struct Sandboxes {
     /// withheld from providers (`withhold_from_providers`) stay out of the provider, and the
     /// sandboxes get only the login secret it names. None when the instance has none.
     pub forge_key: Option<String>,
-    /// The image each sandbox is made from, holding `claude`; None when it isn't known.
+    /// The image each sandbox is made from, holding `claude` and `codex`; None when it isn't
+    /// known.
     pub image: Option<String>,
     /// Where each session's archive is kept while its sandbox is gone.
     pub sessions: PathBuf,
@@ -197,16 +206,19 @@ impl Bridged {
         }
     }
 
-    /// A protocol error named as the CLI's native adapter names it, such as
-    /// `devin-setup-timeout`.
-    fn error(self, category: &str) -> ProviderError {
-        let cli = match self {
+    fn binary(self) -> &'static str {
+        match self {
             Bridged::Claude => "claude",
             Bridged::Devin => "devin",
             Bridged::Codex => "codex",
-        };
+        }
+    }
+
+    /// A protocol error named as the CLI's native adapter names it, such as
+    /// `devin-setup-timeout`.
+    fn error(self, category: &str) -> ProviderError {
         ProviderError::Protocol {
-            category: format!("{cli}-{category}"),
+            category: format!("{}-{category}", self.binary()),
         }
     }
 
@@ -530,10 +542,21 @@ impl EeveeAdapter {
         }
     }
 
-    /// Claude's chats each in a sandbox of its own (`sandboxes`), as on the cloud instance,
-    /// where no `claude` runs as a process of the instance.
-    pub fn in_sandboxes(model: Option<String>, transcripts: PathBuf, sandboxes: Sandboxes) -> Self {
-        let mut adapter = Self::claude(PathBuf::from("claude"), model, transcripts);
+    /// `provider`'s chats each in a sandbox of its own (`sandboxes`), as on the cloud instance,
+    /// where no agent CLI runs as a process of the instance. eevee refuses Devin's there, at
+    /// level `ask`.
+    pub fn in_sandboxes(
+        provider: ProviderId,
+        model: Option<String>,
+        transcripts: PathBuf,
+        sandboxes: Sandboxes,
+    ) -> Self {
+        let cli = match provider {
+            ProviderId::Claude => Bridged::Claude,
+            ProviderId::Devin => Bridged::Devin,
+            ProviderId::Codex => Bridged::Codex,
+        };
+        let mut adapter = Self::new(cli, PathBuf::from(cli.binary()), model, transcripts);
         Arc::get_mut(&mut adapter.inner)
             .expect("the adapter isn't shared yet")
             .sandboxes = Some(sandboxes);
@@ -740,7 +763,9 @@ impl EeveeAdapter {
                 (session.id().to_owned(), Some(session), dispatched)
             }
             (Bridged::Codex, resume) => {
-                let session = self.open_codex(workspace.clone(), resume, budget).await?;
+                let session = self
+                    .open_codex(workspace.clone(), conversation, resume, budget)
+                    .await?;
                 group = Some(codex_group(&session)?);
                 (session.id().to_owned(), Some(session), true)
             }
@@ -789,15 +814,33 @@ impl EeveeAdapter {
 
     /// Opens a Codex thread on the app-server in `workspace` with the context budget `budget`:
     /// resuming `resume`, else a new one. Waits as long as `codex.rs`'s `thread/start` (30 s);
-    /// a session eevee opens after that is let go.
+    /// a session eevee opens after that is let go. In sandboxes it opens `conversation`'s
+    /// session in a sandbox of its own instead, waiting as long as eevee's setup does.
     async fn open_codex(
         &self,
         workspace: PathBuf,
+        conversation: ConversationId,
         resume: Option<String>,
         budget: Option<u32>,
     ) -> Result<Session, ProviderError> {
+        let mut spec = self.codex_spec(workspace, budget);
+        if let Some(sandboxes) = self.inner.sandboxes.clone() {
+            let adapter = self.clone();
+            return tokio::task::spawn_blocking(move || {
+                // Codex names the thread only once it runs, so the archive is named after the
+                // chat.
+                let archive = format!("codex-{conversation}");
+                adapter.place(&mut spec, &sandboxes, &archive, resume.is_some())?;
+                match resume {
+                    Some(id) => Session::resume(&spec, &id),
+                    None => Session::start(&spec),
+                }
+                .map_err(|error| start_error(Bridged::Codex, &error))
+            })
+            .await
+            .map_err(|_| Bridged::Codex.error("session-start-stopped"))?;
+        }
         let server = self.server()?;
-        let spec = self.codex_spec(workspace, budget);
         let opened = tokio::task::spawn_blocking(move || match resume {
             Some(id) => Session::resume_on(&server, &spec, &id),
             None => Session::start_on(&server, &spec),
@@ -828,6 +871,7 @@ impl EeveeAdapter {
         let session = self
             .open_codex(
                 binding.workspace.clone(),
+                binding.conversation,
                 Some(binding.native_id.clone()),
                 budget,
             )
@@ -850,7 +894,9 @@ impl EeveeAdapter {
             .map_err(|_| self.cli().error("setup-timeout"))?
             .map_err(|_| self.cli().error("session-start-stopped"))?
             .map_err(|error| match error.kind {
-                Kind::CliMissing | Kind::CliVersion | Kind::Refused => start_error(&error),
+                Kind::CliMissing | Kind::CliVersion | Kind::Refused => {
+                    start_error(Bridged::Devin, &error)
+                }
                 _ => self.cli().error("session-new-rejected"),
             })
     }
@@ -883,7 +929,7 @@ impl EeveeAdapter {
                 Some(id) if dispatched => Session::resume(&spec, &id),
                 _ => Session::start(&spec),
             }
-            .map_err(|error| start_error(&error))
+            .map_err(|error| start_error(Bridged::Claude, &error))
         })
         .await
         .map_err(|_| protocol_error("session-start-stopped"))?
@@ -899,7 +945,8 @@ impl EeveeAdapter {
         id: &str,
         resuming: bool,
     ) -> Result<(), ProviderError> {
-        let image = (sandboxes.image.clone()).ok_or_else(|| protocol_error("sandbox-no-image"))?;
+        let cli = self.cli();
+        let image = (sandboxes.image.clone()).ok_or_else(|| cli.error("sandbox-no-image"))?;
         let provider = self.provider(sandboxes)?;
         std::fs::create_dir_all(&sandboxes.sessions).map_err(|_| rejected())?;
         let archive = sandboxes.sessions.join(format!("{id}.tar.gz"));
@@ -925,7 +972,10 @@ impl EeveeAdapter {
             idle: sandboxes.idle,
         });
         spec.login = Login::Secret;
+        // Nothing of the user's is there, and eevee refuses `settings: user` on a provider.
+        spec.profile.settings = Settings::None;
         // The instance's own environment stays here; the image's, PATH included, applies there.
+        // Only the entrypoint name Prompting Time gives Claude goes; Codex gets nothing.
         spec.additions
             .env
             .retain(|name, _| name == "CLAUDE_CODE_ENTRYPOINT");
@@ -941,10 +991,10 @@ impl EeveeAdapter {
         if let Some(running) = provider.as_ref().filter(|running| !running.is_closed()) {
             return Ok(Arc::clone(running));
         }
+        let cli = self.cli();
         let program =
-            (sandboxes.provider.as_ref()).ok_or_else(|| protocol_error("sandbox-no-provider"))?;
-        let key =
-            (sandboxes.forge_key.clone()).ok_or_else(|| protocol_error("sandbox-no-forge-key"))?;
+            (sandboxes.provider.as_ref()).ok_or_else(|| cli.error("sandbox-no-provider"))?;
+        let key = (sandboxes.forge_key.clone()).ok_or_else(|| cli.error("sandbox-no-forge-key"))?;
         let mut command = vec!["/usr/bin/env".to_owned()];
         for name in withheld() {
             command.extend(["-u".to_owned(), name.to_owned()]);
@@ -955,7 +1005,7 @@ impl EeveeAdapter {
             &json!({}),
             &[(crate::forge_key::VARIABLE.to_owned(), key)],
         )
-        .map_err(|_| protocol_error("sandbox-provider-failed"))?;
+        .map_err(|_| cli.error("sandbox-provider-failed"))?;
         Ok(Arc::clone(provider.insert(Arc::new(started))))
     }
 
@@ -1168,17 +1218,15 @@ impl EeveeAdapter {
                     .clone()
                     .ok_or_else(rejected)?;
                 let options = TurnOptions {
-                    effort: Some(effort),
+                    effort,
                     context_budget: *binding.budget.lock().unwrap(),
                 };
                 let lock = Arc::clone(&binding.start_lock);
                 let cancelled = Arc::clone(&starting.cancelled);
                 tokio::task::spawn_blocking(move || {
                     let _one = lock.lock().unwrap();
-                    codex_start(&session, &prompt, &options, &cancelled).map(|begun| Begun {
-                        thinking: Some(thinking),
-                        ..begun
-                    })
+                    codex_start(&session, &prompt, &options, &cancelled)
+                        .map(|begun| Begun { thinking, ..begun })
                 })
             }
             Bridged::Devin => {
@@ -1288,12 +1336,13 @@ impl EeveeAdapter {
 
     /// Before a Codex turn: its thread reopened with the turn's context budget when that is
     /// another (as `codex.rs` reloads it, on the version it sets one on), then the turn's model
-    /// and effort, picked within `codex.rs`'s 30 s. All refused before anything is sent.
+    /// and effort, picked within `codex.rs`'s 30 s; in a sandbox, only the effort asked for, or
+    /// none on Provider default. All refused before anything is sent.
     async fn codex_prepare(
         &self,
         binding: &Arc<Binding>,
         request: &TurnRequest,
-    ) -> Result<(ThinkingConfiguration, Effort), ProviderError> {
+    ) -> Result<(Option<ThinkingConfiguration>, Option<Effort>), ProviderError> {
         let budget = request.context_budget.requested_tokens();
         if budget != *binding.budget.lock().unwrap() {
             if !self.codex_takes_budget() {
@@ -1303,6 +1352,14 @@ impl EeveeAdapter {
                 .await
                 .map_err(|_| unsupported_context_budget())?
                 .map_err(|_| unsupported_context_budget())?;
+        }
+        if self.inner.sandboxes.is_some() {
+            let decision = &request.thinking;
+            return match (&decision.preference, &decision.requested_effort) {
+                (ThinkingPreference::ProviderDefault, _) => Ok((None, None)),
+                (_, Some(effort)) => Ok((None, Some(codex::effort_named(effort)?))),
+                (_, None) => Err(unsupported_thinking()),
+            };
         }
         let server = self
             .server()
@@ -1321,14 +1378,15 @@ impl EeveeAdapter {
         let picked = tokio::task::spawn_blocking(move || {
             codex::thinking(&server, &opened, &folder, &decision)
         });
-        timeout(CODEX_REQUEST_TIMEOUT, picked)
+        let (thinking, effort) = timeout(CODEX_REQUEST_TIMEOUT, picked)
             .await
             .map_err(|_| ProviderError::NotDispatched {
                 category: ProviderErrorCategory::TimedOut,
             })?
             .map_err(|_| ProviderError::NotDispatched {
                 category: ProviderErrorCategory::Protocol,
-            })?
+            })??;
+        Ok((Some(thinking), Some(effort)))
     }
 
     fn bindings(&self) -> Vec<Arc<Binding>> {
@@ -1734,15 +1792,18 @@ fn codex_start(
     }
     let raw = session.transcript().raw.clone();
     let tail = codex::Tail::at_end(raw.clone());
-    let turn =
-        session
-            .turn_with(prompt, options)
-            .map_err(|error| ProviderError::NotDispatched {
-                category: match error.kind {
+    let turn = session
+        .turn_with(prompt, options)
+        .map_err(|error| match error.kind {
+            // A paused session's new sandbox, refused or lost as it resumed.
+            Kind::Sandbox(_) => Bridged::Codex.error("sandbox-refused"),
+            kind => ProviderError::NotDispatched {
+                category: match kind {
                     Kind::Refused => ProviderErrorCategory::Rejected,
                     _ => ProviderErrorCategory::Transport,
                 },
-            })?;
+            },
+        })?;
     if cancelled.load(Ordering::Acquire) {
         return Err(ProviderError::StreamClosed);
     }
@@ -1867,13 +1928,13 @@ fn thinking(session: &Session) -> Option<ThinkingConfiguration> {
     configuration.validate().ok().map(|()| configuration)
 }
 
-/// An error opening a session, before any turn: nothing was sent to Claude.
-fn start_error(error: &EeveeError) -> ProviderError {
+/// An error opening `cli`'s session, before any turn: nothing was sent to the CLI.
+fn start_error(cli: Bridged, error: &EeveeError) -> ProviderError {
     match error.kind {
         Kind::CliMissing => ProviderError::NotDispatched {
             category: ProviderErrorCategory::NotInstalled,
         },
-        Kind::Sandbox(_) => protocol_error("sandbox-refused"),
+        Kind::Sandbox(_) => cli.error("sandbox-refused"),
         _ => rejected(),
     }
 }

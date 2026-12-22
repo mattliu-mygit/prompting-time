@@ -160,7 +160,7 @@ pub(super) fn thinking(
 }
 
 /// eevee's effort for Codex's name `name`; one eevee doesn't name, such as `none`, is refused.
-fn effort_named(name: &str) -> Result<Effort, ProviderError> {
+pub(super) fn effort_named(name: &str) -> Result<Effort, ProviderError> {
     Ok(match name {
         "minimal" => Effort::Minimal,
         "low" => Effort::Low,
@@ -719,6 +719,8 @@ pub(super) fn end(result: Result<EndReason, EeveeError>) -> Result<ProviderEvent
         Err(error) => Err(match error.kind {
             Kind::Cancelled => ProviderError::StreamClosed,
             Kind::Failed if error.message.contains("exited") => ProviderError::ProcessExited,
+            // The sandbox the session ran in, lost.
+            Kind::Sandbox(_) => protocol("sandbox-refused"),
             kind => protocol(&format!("eevee-{kind}")),
         }),
     }

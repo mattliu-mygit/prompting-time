@@ -238,7 +238,9 @@ pub(super) fn end(
 /// `session/load`: Devin answering it with an error means it no longer has the session.
 pub(super) fn open_error(error: &EeveeError) -> ProviderError {
     match error.kind {
-        Kind::CliMissing | Kind::CliVersion | Kind::Refused => super::start_error(error),
+        Kind::CliMissing | Kind::CliVersion | Kind::Refused => {
+            super::start_error(super::Bridged::Devin, error)
+        }
         Kind::Timeout => Bridged::Devin.error("setup-timeout"),
         _ if error.message.contains("session/load failed") => {
             Bridged::Devin.error("native-session-missing-start-new-conversation")

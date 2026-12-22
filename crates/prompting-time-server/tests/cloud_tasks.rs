@@ -1,7 +1,7 @@
-//! The cloud instance's tasks: each Claude task with no repo runs in a sandbox of its own that
-//! eevee's provider makes (here eevee's fake provider, `support::sandboxes`), never as a process
-//! of the instance, and a task on a repo is refused. The Mac's tasks run as before. Every ID,
-//! token and image here is invented.
+//! The cloud instance's tasks: each Claude or Codex task with no repo runs in a sandbox of its own
+//! that eevee's provider makes (here eevee's fake provider, `support::sandboxes`), never as a
+//! process of the instance; a task on a repo is refused, and Devin runs nowhere. The Mac's tasks
+//! run as before. Every ID, token and image here is invented.
 
 mod support;
 
@@ -12,7 +12,7 @@ use std::time::Duration;
 use prompting_time_api::{
     CommandError, ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest,
     Host, LoadConversationRequest, LoadTimelineRequest, ProviderId, Request, Response,
-    RollupStatus, RoutingProfile, SubmitMessageRequest, TimelinePage,
+    RollupStatus, RoutingProfile, SubmitMessageRequest, ThinkingPreference, TimelinePage,
 };
 use prompting_time_server::SECRET_VARIABLES;
 use serde_json::{Value, json};
@@ -23,8 +23,11 @@ use support::{WAIT, executable};
 
 /// What the instance's own secrets hold in this test process, as `deploy/sandbox.args` gives them.
 const BEARER: &str = "invented-bearer-token-0123456789-abcdef";
+/// What the instance's variable that is no secret holds.
+const INSTANCE_VALUE: &str = "invented-instance-value";
 
-/// Sets the instance's secrets in this process's environment once, before any host starts.
+/// Sets the instance's secrets, and a variable of its own, in this process's environment once,
+/// before any host starts.
 fn instance_secrets() {
     static SET: Once = Once::new();
     // SAFETY: every test calls this before it starts a thread or a process that reads the
@@ -32,6 +35,7 @@ fn instance_secrets() {
     SET.call_once(|| unsafe {
         std::env::set_var("PT_FORGE_KEY", INSTANCE_KEY);
         std::env::set_var("PT_BEARER_TOKEN", BEARER);
+        std::env::set_var(INSTANCE_VARIABLE, INSTANCE_VALUE);
     });
 }
 
@@ -65,21 +69,41 @@ async fn create(
     call(host, create).await
 }
 
-async fn submit(host: &Host, conversation_id: &str, text: &str) -> Result<(), CommandError> {
+async fn submit(
+    host: &Host,
+    conversation_id: &str,
+    provider: ProviderId,
+    text: &str,
+) -> Result<(), CommandError> {
     let submit = Request::SubmitMessage(SubmitMessageRequest {
         context_budget: None,
         thinking: None,
         conversation_id: conversation_id.to_owned(),
         text: text.to_owned(),
-        provider_override: Some(ProviderId::Claude),
+        provider_override: Some(provider),
         command_id: command_id(),
     });
     host.handler().handle(submit, &|_| {}).await.map(|_| ())
 }
 
-/// Sends `text` and waits until the task's turn has ended, as `Completed` or `Failed`.
+/// Sends `text` to Claude and waits until the task's turn has ended, as `Completed` or `Failed`.
 async fn turn(host: &Host, conversation_id: &str, text: &str) -> RollupStatus {
-    submit(host, conversation_id, text).await.unwrap();
+    turn_on(host, conversation_id, ProviderId::Claude, text).await
+}
+
+/// Sends `text` to `provider` and waits until the task's turn has ended.
+async fn turn_on(
+    host: &Host,
+    conversation_id: &str,
+    provider: ProviderId,
+    text: &str,
+) -> RollupStatus {
+    submit(host, conversation_id, provider, text).await.unwrap();
+    ended(host, conversation_id).await
+}
+
+/// Waits until the task's turn has ended, as `Completed` or `Failed`.
+async fn ended(host: &Host, conversation_id: &str) -> RollupStatus {
     timeout(WAIT * 2, async {
         loop {
             let request = LoadConversationRequest {
@@ -98,6 +122,21 @@ async fn turn(host: &Host, conversation_id: &str, text: &str) -> RollupStatus {
     .expect("the turn never ended")
 }
 
+/// The lines of what the stand-ins in the sandboxes wrote as `name`.
+fn lines(sandboxes: &FakeSandboxes, name: &str) -> Vec<String> {
+    sandboxes.read(name).lines().map(str::to_owned).collect()
+}
+
+/// The thread each `thread/resume` the stand-in `codex` read named.
+fn codex_resumes(sandboxes: &FakeSandboxes) -> Vec<String> {
+    let messages = lines(sandboxes, "log.jsonl").into_iter();
+    let messages = messages.map(|line| serde_json::from_str::<Value>(&line).unwrap());
+    messages
+        .filter(|message| message["method"] == "thread/resume")
+        .map(|message| message["params"]["threadId"].as_str().unwrap().to_owned())
+        .collect()
+}
+
 /// The texts of the task's timeline.
 async fn timeline(host: &Host, conversation_id: &str) -> Vec<String> {
     let request = LoadTimelineRequest {
@@ -109,7 +148,8 @@ async fn timeline(host: &Host, conversation_id: &str) -> Vec<String> {
     page.items.into_iter().map(|item| item.content).collect()
 }
 
-/// A signed-in cloud instance in a new folder whose sandboxes run `turn` and pause after `idle`.
+/// A cloud instance signed in to Claude and Codex, in a new folder whose sandboxes run `turn`
+/// (Claude's) and pause after `idle`.
 async fn cloud(
     turn: &str,
     idle: Option<Duration>,
@@ -124,7 +164,8 @@ async fn cloud(
         SECRET_VARIABLES,
     )
     .await;
-    sign_in_to_claude(&host).await;
+    sign_in(&host, ProviderId::Claude.into()).await;
+    sign_in(&host, ProviderId::Codex.into()).await;
     (folder, sandboxes, host)
 }
 
@@ -207,7 +248,7 @@ async fn a_task_with_no_repo_answers_from_a_sandbox_of_its_own_and_its_next_turn
         SECRET_VARIABLES,
     )
     .await;
-    sign_in_to_claude(&host).await;
+    sign_in(&host, ProviderId::Claude.into()).await;
     assert_eq!(
         turn(&host, &task.id, "Invented return?").await,
         RollupStatus::Completed
@@ -274,32 +315,162 @@ async fn an_idle_task_gives_up_its_sandbox_and_its_next_turn_resumes_in_a_new_on
 }
 
 #[tokio::test]
-async fn only_the_provider_gets_the_instances_forge_key() {
+async fn a_codex_task_answers_from_a_sandbox_of_its_own_and_resumes_there_after_a_restart() {
     let (folder, sandboxes, host) = cloud(ANSWERS, None).await;
     let task = create(&host, ConversationWorkspaceRequest::Projectless)
         .await
         .unwrap();
+    for text in ["Invented question?", "Invented follow-up?"] {
+        let ended = turn_on(&host, &task.id, ProviderId::Codex, text).await;
+        assert_eq!(ended, RollupStatus::Completed, "{text}");
+    }
+    let said = timeline(&host, &task.id).await;
+    assert_eq!(said.iter().filter(|text| *text == "Hello.").count(), 2);
+    // Both turns ran on one app-server in one sandbox, made from the image, given only Codex's
+    // login, which eevee wrote as its auth.json for Codex there, run as eevee's agent user.
+    let live = sandboxes.live();
+    assert_eq!(live.len(), 1, "{live:?}");
+    assert_eq!(live[0]["image"], IMAGE);
+    assert_eq!(live[0]["secrets"], json!(["CODEX_AUTH_JSON"]));
     assert_eq!(
-        turn(&host, &task.id, "Invented question?").await,
-        RollupStatus::Completed
+        live[0]["network"]["hosts"],
+        json!(["api.openai.com", "chatgpt.com"])
     );
-    let provider = std::fs::read_to_string(folder.path().join("provider-env")).unwrap();
-    assert_eq!(provider.trim(), format!("WANDB_API_KEY={INSTANCE_KEY}"));
-    // The sandbox's definition names no key, and Claude there had none of the instance's secrets.
-    let live = sandboxes.live().remove(0).to_string();
-    assert!(
-        !live.contains(INSTANCE_KEY) && !live.contains(BEARER),
-        "{live}"
-    );
+    assert_eq!(lines(&sandboxes, "sandboxes").len(), 1);
+    assert_eq!(sandboxes.read("login"), CODEX_LOGIN);
     let env: Value = serde_json::from_str(&sandboxes.read("env")).unwrap();
-    for name in ["WANDB_API_KEY", "PT_FORGE_KEY", "PT_BEARER_TOKEN"] {
-        assert_eq!(env[name], Value::Null, "{name}");
+    assert_eq!(env["STANDIN_UID"], "10001");
+
+    host.shutdown().await;
+    // Stopping the instance saves the session, under the task's name, and deletes its sandbox.
+    assert!(sandboxes.live().is_empty());
+    let archive = format!("sessions/codex-{}.tar.gz", task.id);
+    assert!(folder.path().join(archive).exists());
+
+    // Started again, the instance resumes the thread from that archive in a new sandbox.
+    let host = support::sandboxes::host(
+        folder.path(),
+        ANSWERS,
+        Some(sandboxes.sandboxes(None)),
+        SECRET_VARIABLES,
+    )
+    .await;
+    sign_in(&host, ProviderId::Codex.into()).await;
+    let ended = turn_on(&host, &task.id, ProviderId::Codex, "Invented return?").await;
+    assert_eq!(ended, RollupStatus::Completed);
+    let roots = lines(&sandboxes, "sandboxes");
+    assert_eq!(roots.len(), 2);
+    assert_ne!(roots[0], roots[1]);
+    assert_eq!(codex_resumes(&sandboxes), ["thread-1"]);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_idle_codex_task_gives_up_its_sandbox_and_its_next_turn_resumes_in_a_new_one() {
+    let (folder, sandboxes, host) = cloud(ANSWERS, Some(Duration::from_secs(1))).await;
+    let task = create(&host, ConversationWorkspaceRequest::Projectless)
+        .await
+        .unwrap();
+    let ended = turn_on(&host, &task.id, ProviderId::Codex, "Invented question?").await;
+    assert_eq!(ended, RollupStatus::Completed);
+    timeout(WAIT, async {
+        while !sandboxes.live().is_empty() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the idle sandbox was never deleted");
+    let archive = format!("sessions/codex-{}.tar.gz", task.id);
+    assert!(folder.path().join(archive).exists());
+
+    let ended = turn_on(&host, &task.id, ProviderId::Codex, "Invented follow-up?").await;
+    assert_eq!(ended, RollupStatus::Completed);
+    let roots = lines(&sandboxes, "sandboxes");
+    assert_eq!(roots.len(), 2);
+    assert_ne!(
+        roots[0], roots[1],
+        "the second turn resumed in a new sandbox"
+    );
+    assert_eq!(codex_resumes(&sandboxes), ["thread-1"]);
+    let said = timeline(&host, &task.id).await;
+    assert_eq!(said.iter().filter(|text| *text == "Hello.").count(), 2);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_codex_turn_in_a_sandbox_sends_the_effort_asked_for_and_none_on_provider_default() {
+    let (_folder, sandboxes, host) = cloud(ANSWERS, None).await;
+    let task = create(&host, ConversationWorkspaceRequest::Projectless)
+        .await
+        .unwrap();
+    let low = ThinkingPreference::Manual {
+        level: "low".to_owned(),
+    };
+    for (thinking, effort) in [
+        (ThinkingPreference::ProviderDefault, Value::Null),
+        (low, json!("low")),
+    ] {
+        let submit = Request::SubmitMessage(SubmitMessageRequest {
+            context_budget: None,
+            thinking: Some(thinking),
+            conversation_id: task.id.clone(),
+            text: "Invented question?".to_owned(),
+            provider_override: Some(ProviderId::Codex),
+            command_id: command_id(),
+        });
+        host.handler().handle(submit, &|_| {}).await.unwrap();
+        assert_eq!(ended(&host, &task.id).await, RollupStatus::Completed);
+        let log = lines(&sandboxes, "log.jsonl").into_iter();
+        let start = log
+            .map(|line| serde_json::from_str::<Value>(&line).unwrap())
+            .rfind(|message| message["method"] == "turn/start")
+            .unwrap();
+        assert_eq!(start["params"]["effort"], effort, "{start}");
     }
     host.shutdown().await;
 }
 
 #[tokio::test]
-async fn a_task_on_a_repo_is_refused_and_codex_and_devin_run_nowhere() {
+async fn only_the_provider_gets_the_instances_forge_key_and_no_sandbox_its_environment() {
+    let (folder, sandboxes, host) = cloud(ANSWERS, None).await;
+    for (provider, entrypoint) in [
+        (ProviderId::Claude, json!("prompting-time")),
+        (ProviderId::Codex, Value::Null),
+    ] {
+        let task = create(&host, ConversationWorkspaceRequest::Projectless)
+            .await
+            .unwrap();
+        let ended = turn_on(&host, &task.id, provider, "Invented question?").await;
+        assert_eq!(ended, RollupStatus::Completed, "{provider:?}");
+        // The CLI there had none of the instance's environment, secret or not, nor Codex its
+        // login's variable; Claude has only the entrypoint name it has on the Mac.
+        let env: Value = serde_json::from_str(&sandboxes.read("env")).unwrap();
+        for name in [
+            "WANDB_API_KEY",
+            "PT_FORGE_KEY",
+            "PT_BEARER_TOKEN",
+            INSTANCE_VARIABLE,
+            "CODEX_AUTH_JSON",
+        ] {
+            assert_eq!(env[name], Value::Null, "{provider:?}: {name}");
+        }
+        assert_eq!(env["CLAUDE_CODE_ENTRYPOINT"], entrypoint, "{provider:?}");
+    }
+    let provider = std::fs::read_to_string(folder.path().join("provider-env")).unwrap();
+    assert_eq!(provider.trim(), format!("WANDB_API_KEY={INSTANCE_KEY}"));
+    // The sandboxes' definitions name no key nor anything of the instance's.
+    let live = sandboxes.live();
+    assert_eq!(live.len(), 2);
+    for definition in live.iter().map(Value::to_string) {
+        for value in [INSTANCE_KEY, BEARER, INSTANCE_VALUE] {
+            assert!(!definition.contains(value), "{definition}");
+        }
+    }
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_task_on_a_repo_is_refused_and_devin_runs_nowhere() {
     let (folder, _sandboxes, host) = cloud(ANSWERS, None).await;
     let repo = folder.path().join("invented-repo");
     std::fs::create_dir(&repo).unwrap();
@@ -313,12 +484,12 @@ async fn a_task_on_a_repo_is_refused_and_codex_and_devin_run_nowhere() {
         assert_eq!(refused.message, "repo tasks need phase 7");
     }
     let providers = host.handler().providers();
-    for provider in providers
-        .iter()
-        .filter(|p| p.id != ProviderId::Claude.into())
-    {
-        assert!(!provider.available, "{:?}", provider.id);
-    }
+    let available = |id: ProviderId| {
+        let id = id.into();
+        providers.iter().find(|p| p.id == id).unwrap().available
+    };
+    assert!(available(ProviderId::Claude) && available(ProviderId::Codex));
+    assert!(!available(ProviderId::Devin));
     let task = create(&host, ConversationWorkspaceRequest::Projectless)
         .await
         .unwrap();
@@ -335,7 +506,7 @@ async fn a_task_on_a_repo_is_refused_and_codex_and_devin_run_nowhere() {
 }
 
 #[tokio::test]
-async fn without_a_saved_claude_login_a_turn_says_to_sign_in() {
+async fn without_a_saved_login_a_turn_says_to_sign_in() {
     instance_secrets();
     let folder = tempfile::tempdir().unwrap();
     let sandboxes = FakeSandboxes::new(folder.path(), ANSWERS);
@@ -349,10 +520,15 @@ async fn without_a_saved_claude_login_a_turn_says_to_sign_in() {
     let task = create(&host, ConversationWorkspaceRequest::Projectless)
         .await
         .unwrap();
-    let refused = submit(&host, &task.id, "Invented question?")
-        .await
-        .unwrap_err();
-    assert_eq!(refused.message, "Sign in to claude, then try again.");
+    for (provider, cli) in [(ProviderId::Claude, "claude"), (ProviderId::Codex, "codex")] {
+        let refused = submit(&host, &task.id, provider, "Invented question?")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused.message,
+            format!("Sign in to {cli}, then try again.")
+        );
+    }
     assert!(
         !folder.path().join("provider-env").exists(),
         "no provider started"
@@ -368,7 +544,7 @@ async fn a_sandbox_that_cant_start_fails_the_turn_saying_why_and_nothing_runs_he
     let mut sandboxes = fake.sandboxes(None);
     sandboxes.forge_key = None;
     let host = host(folder.path(), ANSWERS, Some(sandboxes), SECRET_VARIABLES).await;
-    sign_in_to_claude(&host).await;
+    sign_in(&host, ProviderId::Claude.into()).await;
     let task = create(&host, ConversationWorkspaceRequest::Projectless)
         .await
         .unwrap();

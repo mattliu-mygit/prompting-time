@@ -102,7 +102,7 @@ async fn on_the_cloud_instance_a_dms_task_answers_from_its_sandbox() {
         &[],
     )
     .await;
-    sandboxes::sign_in_to_claude(&host).await;
+    sandboxes::sign_in(&host, prompting_time_core::providers::ProviderId::Claude).await;
     let bot = Bot::start_with((folder, host), None).await;
     let slack = &bot.slack_stand_in;
     let thread = slack.message(MATT, "Invented task", None);

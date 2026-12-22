@@ -231,10 +231,10 @@ fn upkeep(data: &Path) -> Result<Option<Upkeep>, String> {
 }
 
 /// Where the cloud instance's agents run when this server runs in a CoreWeave sandbox
-/// (`CW_SANDBOX_ID`, CoreWeave's own): each Claude task in a sandbox of its own, made from this
-/// sandbox's own image (`PT_IMAGE`, which holds `claude`) by eevee's CoreWeave provider installed
-/// in the image, with the instance's Forge key (`PT_FORGE_KEY`). None elsewhere, such as a server
-/// run on a Mac, whose agents run as processes, as the app's do.
+/// (`CW_SANDBOX_ID`, CoreWeave's own): each Claude and Codex task in a sandbox of its own, made
+/// from this sandbox's own image (`PT_IMAGE`, which holds both) by eevee's CoreWeave provider
+/// installed in the image, with the instance's Forge key (`PT_FORGE_KEY`). None elsewhere, such as
+/// a server run on a Mac, whose agents run as processes, as the app's do.
 fn sandboxes(data: &Path) -> Option<Sandboxes> {
     let set = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
     set("CW_SANDBOX_ID")?;
