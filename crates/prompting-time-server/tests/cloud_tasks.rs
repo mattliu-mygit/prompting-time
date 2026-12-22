@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use tokio::time::timeout;
 
 use support::sandboxes::*;
-use support::{WAIT, executable};
+use support::{HUNG, executable};
 
 /// What the instance's own secrets hold in this test process, as `deploy/sandbox.args` gives them:
 /// no sandbox may get a value of theirs. `GH_TOKEN` is Matt's GitHub login as the instance holds
@@ -171,7 +171,7 @@ async fn turn_on(
 
 /// Waits until the task's turn has ended, as `Completed` or `Failed`.
 async fn ended(host: &Host, conversation_id: &str) -> RollupStatus {
-    timeout(WAIT * 2, async {
+    timeout(HUNG, async {
         loop {
             let request = LoadConversationRequest {
                 conversation_id: conversation_id.to_owned(),
@@ -342,7 +342,7 @@ async fn an_idle_task_gives_up_its_sandbox_and_its_next_turn_resumes_in_a_new_on
         turn(&host, &task.id, "Invented question?").await,
         RollupStatus::Completed
     );
-    timeout(WAIT, async {
+    timeout(HUNG, async {
         while !sandboxes.live().is_empty() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -441,7 +441,7 @@ async fn an_idle_codex_task_gives_up_its_sandbox_and_its_next_turn_resumes_in_a_
         .unwrap();
     let ended = turn_on(&host, &task.id, ProviderId::Codex, "Invented question?").await;
     assert_eq!(ended, RollupStatus::Completed);
-    timeout(WAIT, async {
+    timeout(HUNG, async {
         while !sandboxes.live().is_empty() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -821,7 +821,7 @@ async fn a_repo_tasks_commits_and_edits_survive_a_pause_and_resume_in_a_new_sand
         turn(&host, &task.id, "Invented change: COMMIT-SOMETHING").await,
         RollupStatus::Completed
     );
-    timeout(WAIT, async {
+    timeout(HUNG, async {
         while !sandboxes.live().is_empty() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -916,7 +916,7 @@ async fn task_now(host: &Host, conversation_id: &str) -> ConversationSummary {
 
 /// Waits until the task shows the environment file proposed for its repo, and returns it.
 async fn proposed(host: &Host, conversation_id: &str) -> EnvironmentProposal {
-    timeout(WAIT, async {
+    timeout(HUNG, async {
         loop {
             match task_now(host, conversation_id).await.environment_proposal {
                 Some(proposal) => return proposal,
@@ -1168,7 +1168,7 @@ fn kept(sandboxes: &FakeSandboxes) -> Vec<(String, bool)> {
 
 /// Waits until `done` holds.
 async fn until(what: &str, done: impl Fn() -> bool) {
-    timeout(WAIT, async {
+    timeout(HUNG, async {
         while !done() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -1289,7 +1289,7 @@ async fn the_store_sync_reports_again_the_stores_the_tasks_use_before_it_evicts(
         }
         .run(),
     );
-    timeout(WAIT, async {
+    timeout(HUNG, async {
         while !seen.exists() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

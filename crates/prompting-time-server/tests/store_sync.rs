@@ -10,7 +10,7 @@ use prompting_time_core::providers::eevee::CREDENTIAL_HELPER;
 use prompting_time_server::stores::{StoreSync, configure};
 use tokio::time::timeout;
 
-use support::{WAIT, executable};
+use support::{HUNG, executable};
 
 #[tokio::test]
 async fn the_stores_sync_on_their_schedule_with_githubs_token_and_the_forge_key_alone() {
@@ -40,7 +40,7 @@ async fn the_stores_sync_on_their_schedule_with_githubs_token_and_the_forge_key_
         .run(),
     );
     let read = || std::fs::read_to_string(&runs).unwrap_or_default();
-    timeout(WAIT, async {
+    timeout(HUNG, async {
         while read().lines().count() < 3 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
