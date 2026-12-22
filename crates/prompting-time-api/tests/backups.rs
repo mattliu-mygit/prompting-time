@@ -1188,16 +1188,22 @@ async fn sync_altered(
     let mut content: serde_json::Value = serde_json::from_slice(&content).unwrap();
     alter(&mut content["rows"]);
     let content = serde_json::to_vec(&content).unwrap();
-    let compressed = zstd::encode_all(content.as_slice(), 3).unwrap();
+    sync_task(pair, BACKUP_FORMAT_VERSION, task_id, &content).await
+}
+
+/// Syncs the Mac with a cloud whose backup, in format `version`, holds the task `task_id` whose
+/// file's content is `content`.
+async fn sync_task(pair: &Pair, version: u32, task_id: &str, content: &[u8]) -> BackupSummary {
+    let compressed = zstd::encode_all(content, 3).unwrap();
     let manifest = BackupManifest {
-        format_version: 1,
+        format_version: version,
         id: uuid::Uuid::new_v4().to_string(),
         created_at: 1,
         tasks: vec![BackupTask {
             conversation_id: task_id.to_owned(),
             title: "Invented altered task".to_owned(),
             updated_at: 1,
-            content_hash: transfer::sha256(&content),
+            content_hash: transfer::sha256(content),
             file: FileManifest {
                 name: format!("{task_id}.zst"),
                 size: compressed.len() as u64,
@@ -1218,6 +1224,40 @@ async fn sync_altered(
     .await
     .unwrap()
     .expect("a backup")
+}
+
+/// A task of each earlier backup format, as that format's export wrote it, restores into this
+/// schema from a cloud on that Prompting Time, and continues from its messages.
+#[tokio::test]
+async fn a_task_of_each_earlier_format_restores() {
+    let pair = Pair::start().await;
+    for version in 1..BACKUP_FORMAT_VERSION {
+        let path = format!(
+            "{}/tests/fixtures/backup-format-{version}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let fixture = fs::read(&path).unwrap_or_else(|_| {
+            panic!("{path} is missing: add a task as format {version}'s export wrote it")
+        });
+        let file: serde_json::Value = serde_json::from_slice(&fixture).unwrap();
+        let task_id = file["rows"]["conversations"][0]["id"].as_str().unwrap();
+        let content = serde_json::to_vec(&file).unwrap();
+        let backup = sync_task(&pair, version, task_id, &content).await;
+        let restored = restore(&pair.mac, &backup.id, task_id, OnChanged::KeepBoth)
+            .await
+            .unwrap_or_else(|error| panic!("format {version}: {error:?}"));
+        let copy = restored.tasks[0].local_id.clone().unwrap();
+        let said = timeline(&pair.mac, &copy).await;
+        assert!(
+            answered(&said, "INVENTED-ANSWER [redacted] [redacted]"),
+            "format {version}: {said:?}"
+        );
+        finish_turn(&pair.mac, &copy, "INVENTED-FOLLOW-UP").await;
+        let prompts = fs::read_to_string(pair.folder.path().join("mac/cli/prompts")).unwrap();
+        let prompt = prompts.lines().last().unwrap();
+        assert!(prompt.contains("INVENTED-ANSWER [redacted]"), "{prompt}");
+    }
+    pair.shutdown().await;
 }
 
 #[tokio::test]

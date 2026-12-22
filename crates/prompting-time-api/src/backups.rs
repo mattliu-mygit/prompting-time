@@ -16,7 +16,7 @@ use prompting_time_core::app::{AppError, PromptingTime};
 use prompting_time_core::domain::ConversationId;
 use prompting_time_core::providers::{ProviderId as CoreProviderId, withheld};
 use prompting_time_core::store::{
-    BackupRows, RestoredOrigin, StoreError, StoredBackup, backup_session,
+    BackupRows, RestoredOrigin, StoreError, StoredBackup, backup_session, upgrade_backup,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -27,10 +27,7 @@ use crate::moving::{cli, cli_version};
 use crate::transfer::{self, FileManifest, TransferError};
 use crate::{CommandError, Handler, Request, Response};
 
-/// The backup format this Prompting Time writes, and the newest it reads. Bump it when a table a
-/// backup carries changes in a way an older restore can't insert, and teach the restore to read
-/// the older ones. Format 2 adds the CLI's saved session; a format 1 task restores without one.
-pub const BACKUP_FORMAT_VERSION: u32 = 2;
+pub use prompting_time_core::store::BACKUP_FORMAT_VERSION;
 /// Where the cloud instance keeps its newest export until the Mac has downloaded it.
 const EXPORTS_DIR: &str = "backup-exports";
 const BACKUPS_DIR: &str = "backups";
@@ -919,7 +916,7 @@ pub(crate) async fn restore(
         let local_id = if state == CopyState::Same {
             None
         } else {
-            let TaskFile { rows, session } = read_task(&folder, task)?;
+            let TaskFile { rows, session } = read_task(&folder, task, manifest.format_version)?;
             let replaced = if replace {
                 core.store()
                     .restored_copies(&task.conversation_id)
@@ -1014,8 +1011,9 @@ fn damaged_task(task: &BackupTask) -> CommandError {
     )
 }
 
-/// A task's file, once it and its content match the manifest's SHA-256s.
-fn read_task(folder: &Path, task: &BackupTask) -> Result<TaskFile, CommandError> {
+/// A task's file of backup format `version`, once it and its content match the manifest's
+/// SHA-256s, its rows as the current format holds them.
+fn read_task(folder: &Path, task: &BackupTask, version: u32) -> Result<TaskFile, CommandError> {
     let compressed = fs::read(folder.join(&task.file.name)).map_err(io_error)?;
     if transfer::sha256(&compressed) != task.file.sha256 {
         return Err(damaged_task(task));
@@ -1024,7 +1022,9 @@ fn read_task(folder: &Path, task: &BackupTask) -> Result<TaskFile, CommandError>
     if transfer::sha256(&content) != task.content_hash {
         return Err(damaged_task(task));
     }
-    serde_json::from_slice(&content).map_err(|_| damaged_task(task))
+    let mut file: TaskFile = serde_json::from_slice(&content).map_err(|_| damaged_task(task))?;
+    upgrade_backup(&mut file.rows, version);
+    Ok(file)
 }
 
 /// `compressed` decompressed, or None when it isn't zstd or decompresses past `limit` bytes.

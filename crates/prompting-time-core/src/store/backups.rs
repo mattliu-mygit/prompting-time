@@ -9,6 +9,35 @@ use super::*;
 /// A task's rows as a backup carries them, by table: each row its columns' values by name.
 pub type BackupRows = BTreeMap<String, Vec<Map<String, Value>>>;
 
+/// The backup format this Prompting Time writes, and the newest it reads; an older one's rows go
+/// through `UPGRADES`. A migration that changes a table a backup carries (`TABLES`) fails the test
+/// `the_tables_a_backup_carries_are_as_backup_schema_sql_holds` until it:
+/// 1. bumps this, so an earlier Prompting Time refuses the new format rather than failing to
+///    insert it;
+/// 2. adds the step from the previous format to `UPGRADES`, which the array's length asks for:
+///    it renames or drops the columns the migration renamed or dropped, and fills a new column the
+///    migration filled other than by its default, as the migration's `UPDATE` does. A new column
+///    with a default needs nothing, as a restore inserts only the columns a row has;
+/// 3. adds a task of the previous format, as an export wrote it, as the api crate's
+///    `tests/fixtures/backup-format-<version>.json`, which its backups test restores;
+/// 4. regenerates `backup-schema.sql`.
+///
+/// Format 2 adds the newest CLI's saved session and its provider session.
+pub const BACKUP_FORMAT_VERSION: u32 = 2;
+
+/// The steps that bring an older backup's rows to the current format: the first takes format 1
+/// to 2, the next 2 to 3, and so on.
+const UPGRADES: [fn(&mut BackupRows); BACKUP_FORMAT_VERSION as usize - 1] = [
+    // Format 1 holds no provider session, so its copy continues from the chat's messages.
+    |_| {},
+];
+
+/// `rows`, a task of backup format `version`, as the current format holds them.
+pub fn upgrade_backup(rows: &mut BackupRows, version: u32) {
+    let from = version.saturating_sub(1) as usize;
+    UPGRADES.iter().skip(from).for_each(|upgrade| upgrade(rows));
+}
+
 /// A table a copy carries: its name, the query for its rows (`?1` is the chat), and the columns
 /// left out.
 pub(super) type Table = (&'static str, &'static str, &'static [&'static str]);
@@ -785,6 +814,41 @@ mod tests {
         assert_eq!(
             exported["provider_sessions"],
             Vec::<Map<String, Value>>::new()
+        );
+    }
+
+    /// Each table a backup carries, as the migrations leave it: its statement, and its indexes'
+    /// and triggers'.
+    #[tokio::test]
+    async fn the_tables_a_backup_carries_are_as_backup_schema_sql_holds() {
+        let store = Store::open_in_memory().await.unwrap();
+        let mut generated = format!("-- BACKUP_FORMAT_VERSION {BACKUP_FORMAT_VERSION}\n");
+        for (table, ..) in TABLES {
+            let statements: Vec<String> = sqlx::query_scalar(
+                "SELECT sql FROM sqlite_master WHERE tbl_name = ? AND sql IS NOT NULL \
+                 ORDER BY type <> 'table', type, name",
+            )
+            .bind(table)
+            .fetch_all(&store.pool)
+            .await
+            .unwrap();
+            statements
+                .iter()
+                .for_each(|statement| generated.push_str(&format!("\n{statement};\n")));
+        }
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("backup-schema.sql");
+        if std::env::var_os("PROMPTING_TIME_UPDATE_BINDINGS").is_some() {
+            std::fs::write(&path, generated).unwrap();
+            return;
+        }
+        let committed = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            generated == committed,
+            "A migration changed a table a backup carries. Do what BACKUP_FORMAT_VERSION's doc \
+             says: bump it, add the step from the previous format to UPGRADES and that format's \
+             fixture, then regenerate crates/prompting-time-core/backup-schema.sql with \
+             PROMPTING_TIME_UPDATE_BINDINGS=1 cargo test -p prompting-time-core --lib \
+             backup_schema. An index that changes no row a backup holds needs only the last."
         );
     }
 
