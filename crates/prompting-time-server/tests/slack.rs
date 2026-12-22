@@ -176,7 +176,7 @@ async fn on_the_cloud_instance_a_dm_naming_two_repos_asks_which_and_the_answer_s
         .await;
     slack.message(MATT, "example-org/gadgets@invented-branch", Some(&thread));
     let core = bot.host.handler().core().unwrap();
-    let task = tokio::time::timeout(WAIT, async {
+    let task = tokio::time::timeout(HUNG, async {
         loop {
             if let Some(task) = core.store().slack_thread(&thread).await.unwrap() {
                 return task;
@@ -518,7 +518,7 @@ async fn close_returns_while_a_socket_hangs_in_its_upgrade() {
     let slack = &bot.slack_stand_in;
     slack.seen.send_modify(|seen| seen.socket_url = Some(url));
     bot.slack.reopen();
-    let (_held, _) = tokio::time::timeout(WAIT, hanging.accept())
+    let (_held, _) = tokio::time::timeout(HUNG, hanging.accept())
         .await
         .expect("the bot never tried the socket")
         .unwrap();

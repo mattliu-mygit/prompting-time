@@ -257,7 +257,8 @@ pub(super) fn open_error(error: &EeveeError) -> ProviderError {
 
 /// The model and thought level the session runs, as `session/load`'s result says them: from
 /// the session's transcript (`transcript`, every line both ways), whose latest
-/// answer with `configOptions` is the session's `session/new` or `session/load` result. eevee
+/// answer with `configOptions` is the session's `session/new` or `session/load` result, or the
+/// `session/set_config_option` answer when eevee switched a loaded session's model. eevee
 /// keeps the session's configuration to itself. `model` (the configured one) stands in when
 /// Devin names none.
 pub(super) fn thinking(transcript: &Path, model: Option<String>) -> Option<ThinkingConfiguration> {

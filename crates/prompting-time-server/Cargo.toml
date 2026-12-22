@@ -11,10 +11,10 @@ eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "370873ca34
 # Finds eevee's installed CoreWeave provider, which makes each cloud task's sandbox. Feature `fake`
 # builds eevee's fake provider into the prompting-time-fake-provider test binary, as bins can't
 # use dev-dependencies. Same rev as prompting-time-core's.
-eevee-sandbox = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "370873ca3475ec9a35f6652c815502acd51c2f5a", features = ["fake"] }
+eevee-sandbox = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "6b5d7644fd0f9ca97952951d5f280dc36435c09a", features = ["fake"] }
 # `prompting-time-server eevee-env store …`, which the upkeep runs to sync the dependency stores. Same
 # rev as prompting-time-core's.
-eevee-env = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "370873ca3475ec9a35f6652c815502acd51c2f5a" }
+eevee-env = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "6b5d7644fd0f9ca97952951d5f280dc36435c09a" }
 futures-util = { version = "0.3", features = ["sink"] }
 prompting-time-api = { path = "../prompting-time-api" }
 prompting-time-core = { path = "../prompting-time-core" }

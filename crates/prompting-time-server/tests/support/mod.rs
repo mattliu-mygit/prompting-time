@@ -37,6 +37,10 @@ pub const APP_TOKEN: &str = "xapp-invented";
 pub const BOT_TOKEN: &str = "xoxb-invented";
 pub const USER_TOKEN: &str = "xoxp-invented";
 pub const WAIT: Duration = Duration::from_secs(20);
+/// How long a test waits for something it expects before calling it hung. It only ends a test
+/// that would otherwise wait forever, so it is long: on a machine busy with other builds and
+/// tests, a cloud task's turn on the fake provider has taken over a minute.
+pub const HUNG: Duration = Duration::from_secs(180);
 
 /// What the stand-in Slack saw, and what it serves.
 #[derive(Default)]
@@ -131,7 +135,7 @@ impl StandIn {
     /// Waits until what the stand-in saw passes `check`.
     pub async fn until(&self, what: &str, check: impl FnMut(&Seen) -> bool) {
         let mut seen = self.seen.subscribe();
-        if timeout(WAIT, seen.wait_for(check)).await.is_err() {
+        if timeout(HUNG, seen.wait_for(check)).await.is_err() {
             panic!("never saw {what}");
         }
     }
@@ -498,7 +502,7 @@ impl Bot {
 
 /// Waits until `done` holds.
 pub async fn until(what: &str, done: impl Fn() -> bool) {
-    until_within(WAIT, what, done).await
+    until_within(HUNG, what, done).await
 }
 
 /// Waits until `done` holds, at most `limit`.

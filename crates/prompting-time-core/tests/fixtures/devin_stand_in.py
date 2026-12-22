@@ -3,7 +3,8 @@
 # over stdio, invented data only. It answers requests until the prompt; a test appends the turn's
 # body, which runs once the prompt is read, with `prompt` set. Files beside the script steer it:
 # `version`, `auth`, `missing` (a session/load Devin doesn't have), `hold-load` and `hold-prompt`
-# (barriers: `<name>.ready`, then wait for `<name>.release`).
+# (barriers: `<name>.ready`, then wait for `<name>.release`), and `offered` (the models its `model`
+# config option offers, one per line, which session/set_config_option switches between).
 import json, os, pathlib, sys, time
 root = pathlib.Path(__file__).parent
 SESSION = 'invented-session'
@@ -50,6 +51,8 @@ record('env', {key: os.environ.get(key) for key in ['INVENTED_VARIABLE', 'DEVIN_
 record('pid', os.getpid())
 modes = {'currentModeId':'accept-edits','availableModes':[{'id':'accept-edits','name':'Code'},{'id':'smart','name':'Smart'}]}
 config = [{'id':'model','currentValue':'invented-model'},{'id':'thought_level','currentValue':'high'}]
+if (root / 'offered').exists():
+    config[0]['options'] = [{'value':value} for value in (root / 'offered').read_text().split()]
 while True:
     request = receive()
     method = request.get('method')
@@ -60,6 +63,7 @@ while True:
         answer(request, {'protocolVersion':1,'agentCapabilities':{'loadSession':True}})
     elif method == 'session/new':
         record('new', request['params'])
+        append('news', request['params'])
         answer(request, {'sessionId':SESSION,'modes':modes,'configOptions':config})
     elif method == 'session/load':
         record('load', request['params'])
@@ -72,6 +76,14 @@ while True:
         update('user_message_chunk', content={'type':'text','text':'REPLAYED-USER'})
         text('REPLAYED-ANSWER')
         answer(request, {'modes':modes,'configOptions':config})
+    elif method == 'session/set_config_option':
+        record('config', request['params'])
+        offered = [option['value'] for option in config[0].get('options', [])]
+        if request['params']['value'] not in offered:
+            emit({'jsonrpc':'2.0','id':request['id'],'error':{'code':-32602,'message':'Invalid params'}})
+            continue
+        config[0]['currentValue'] = request['params']['value']
+        answer(request, {'configOptions':config})
     elif method == 'session/prompt':
         prompt = request
         record('prompt', request['params'])

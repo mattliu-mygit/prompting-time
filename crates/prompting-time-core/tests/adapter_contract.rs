@@ -1763,9 +1763,37 @@ stop()
         // of its own, which loads the session.
         assert_eq!(
             devin.lines("argvs"),
-            vec![json!(["acp", "--model", "invented-fast"]); 2]
+            vec![json!(["acp", "--model=invented-fast"]); 2]
         );
         assert_eq!(devin.lines("loads").len(), 1);
+        // The load opens no other session, and leaves the loaded one on its own model, which
+        // offers no model named `invented-fast`.
+        assert_eq!(devin.lines("news").len(), 1);
+        assert!(!devin.path("config").exists());
+    }
+
+    /// A loaded session that offers the configured model by that exact name but runs another,
+    /// as one created before the configured model changed does, is switched to it, and the
+    /// turn reports the model it switched to.
+    #[tokio::test]
+    async fn a_loaded_session_offering_the_configured_model_switches_to_it() {
+        let devin = Devin::with_model("text('Hi')\nstop()\n", Some("invented-other"));
+        // The stand-in's sessions run `invented-model` whatever `--model` says.
+        devin.write("offered", "invented-model\ninvented-other\n");
+        let session = devin.session().await;
+        let mut models = Vec::new();
+        for prompt in ["Say hello", "Again"] {
+            let mut turn = devin.turn(&session, prompt).await;
+            models.push(turn.thinking().unwrap().model.clone());
+            collect(&mut turn).await;
+        }
+        assert_eq!(models, ["invented-model", "invented-other"]);
+        assert_eq!(devin.lines("loads").len(), 1);
+        assert_eq!(devin.lines("news").len(), 1);
+        assert_eq!(
+            devin.read("config"),
+            json!({"sessionId": "invented-session", "configId": "model", "value": "invented-other"})
+        );
     }
 
     #[tokio::test]

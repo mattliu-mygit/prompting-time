@@ -46,10 +46,12 @@
 //!
 //! Devin (`acp.rs` reads its events):
 //! - `settings: user`, the user's own Devin config, rules, and MCP servers, and the command line
-//!   `devin acp [--model <name>]`. `start_session` creates the session, which Devin keeps
+//!   `devin acp [--model=<name>]`. `start_session` creates the session, which Devin keeps
 //!   (`keep_session`); the first turn runs on that `devin acp`.
 //! - One `devin acp` per turn: each turn ends by stopping the session, and the next opens it
-//!   again by loading it (`Session::resume`). A turn's start (opening the session and sending
+//!   again by loading it (`Session::resume`). `--model` sets only a new session's model: eevee
+//!   switches a loaded session to the configured model only when Devin offers that exact name
+//!   and the session runs another, else the session keeps its own. A turn's start (opening the session and sending
 //!   the message) waits 60 s; past it the start fails `devin-setup-timeout`. The model and
 //!   thought level a turn reports are Devin's session's, read from the session's transcript.
 //! - Only Auto and Provider default thinking are taken, neither changing anything, and a
@@ -504,8 +506,8 @@ impl EeveeAdapter {
     }
 
     /// Devin's chats. `binary` is the `devin` eevee runs, found as Claude's is. `model` is a
-    /// name `devin models` lists, such as `claude-opus-5-5-high-fast`, for new sessions; None
-    /// keeps Devin's default. `transcripts` is where eevee writes each session's transcript.
+    /// name `devin models` lists, such as `claude-opus-5-5-high-fast`, for new sessions, and for a
+    /// loaded session that offers it by that exact name; None keeps Devin's default. `transcripts` is where eevee writes each session's transcript.
     pub fn devin(binary: PathBuf, model: Option<String>, transcripts: PathBuf) -> Self {
         Self::new(Bridged::Devin, binary, model, transcripts)
     }
@@ -670,21 +672,10 @@ impl EeveeAdapter {
                 Settings::None,
                 native_env(&self.inner.binary, &["CLAUDECODE"]),
             ),
-            // `devin acp --model <name>`: eevee puts the model after `acp` too (as `--model=`),
-            // but on a load it opens a second session to switch the loaded one to it; a loaded
-            // session keeps its own model, so the bridge gives the model itself, after `acp`.
             Bridged::Devin => (
                 Agent::Devin {
-                    model: None,
-                    options: DevinOptions {
-                        extra_args_unchecked: self
-                            .inner
-                            .model
-                            .iter()
-                            .flat_map(|model| ["--model".to_owned(), model.clone()])
-                            .collect(),
-                        ..DevinOptions::default()
-                    },
+                    model: self.inner.model.clone(),
+                    options: DevinOptions::default(),
                 },
                 Settings::User,
                 // Devin Desktop's terminals set ACP_BACKEND, which makes the CLI report no login.
