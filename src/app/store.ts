@@ -3,6 +3,7 @@ import { PLUGIN_ACTION_OUTPUT_LIMIT } from "../bridge/types";
 import type { Routed } from "../bridge/api";
 import { readRunInCloud, saveRunInCloud } from "./preferences";
 import type {
+  EnvironmentProposal,
   ArchivedConversationPage,
   BackupContents,
   BackupSummary,
@@ -99,6 +100,7 @@ export type AppApi = {
   listArchivedConversations(request: Routed<{ cursor: string | null; limit: number }>): Promise<ArchivedConversationPage>;
   restoreConversation(request: Routed<{ conversationId: string }>): Promise<RestoredConversation>;
   rebuildWorktree(request: Routed<{ conversationId: string }>): Promise<RestoredWorktree>;
+  answerEnvironmentProposal(request: Routed<{ repository: string; sha256: string; approve: boolean }>): Promise<void>;
   listRunAudits(request: Routed<{ conversationId: string; cursor: string | null; limit: number }>): Promise<RunAuditPage>;
   loadRunAudit(request: Routed<{ conversationId: string; runId: string }>): Promise<RunAuditDetailSnapshot>;
   listPlugins(request: { instance: Instance }): Promise<PluginSnapshot[]>;
@@ -255,6 +257,8 @@ export type AppStore = {
   cancelMove(conversationId: string): Promise<void>;
   /** Tries again to rebuild a restored chat's worktree, as the read-only composer's Try again does, then reads the chat again. */
   rebuildWorktree(conversationId: string): Promise<RestoredWorktree>;
+  /** Approves or cancels the environment file proposed for a cloud task's repo, as the task shows it, then reads the task again. */
+  answerEnvironmentProposal(conversationId: string, proposal: EnvironmentProposal, approve: boolean): Promise<void>;
   inspectProject(path: string): Promise<ProjectPathSnapshot>;
   pickProjectDirectory(): Promise<string | null>;
   selectConversation(conversationId: string): Promise<void>;
@@ -878,6 +882,15 @@ export function createAppStore(api: AppApi): AppStore {
     return worktree;
   }
 
+  async function answerEnvironmentProposal(conversationId: string, proposal: EnvironmentProposal, approve: boolean) {
+    const instance = instanceOf(conversationId);
+    try {
+      await api.answerEnvironmentProposal({ instance, repository: proposal.repository, sha256: proposal.sha256, approve });
+    } finally {
+      if (!disposed) mergeConversation(await api.loadConversation({ instance, conversationId }));
+    }
+  }
+
   function receiveEvent(event: AppEvent) {
     if (disposed) return;
     const nextSequence = parseSequence(event.sequence);
@@ -1218,6 +1231,7 @@ export function createAppStore(api: AppApi): AppStore {
     restoreConversation,
     setInstance,
     rebuildWorktree,
+    answerEnvironmentProposal,
     moveConversation,
     cancelMove,
     inspectProject: (path) => api.inspectProject({ path }),
@@ -1391,9 +1405,11 @@ function freezeSnapshot(snapshot: AppSnapshot): AppSnapshot {
   });
 }
 
+/** A chat's status as the list shows it; a cloud task waiting on Matt to approve its repo's proposed environment file waits for him. */
 export function effectiveConversationStatus(
-  conversation: Pick<ConversationSummary, "runStatus" | "rollupStatus">,
+  conversation: Pick<ConversationSummary, "runStatus" | "rollupStatus" | "environmentProposal">,
 ): EffectiveStatus {
+  if (conversation.environmentProposal) return "waiting";
   if (conversation.runStatus === "queued") return "queued";
   switch (conversation.rollupStatus) {
     case "needsAttention": return "waiting";

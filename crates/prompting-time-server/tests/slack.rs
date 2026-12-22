@@ -201,6 +201,135 @@ async fn on_the_cloud_instance_a_dm_naming_two_repos_asks_which_and_the_answer_s
     bot.host.shutdown().await;
 }
 
+/// A bot on the cloud instance, signed in to Claude, whose DMs name `example-org/gadgets`, which
+/// has a Go module on its default branch and no environment file.
+async fn on_gadgets() -> (Bot, sandboxes::FakeSandboxes, String) {
+    let folder = tempfile::tempdir().unwrap();
+    let sandboxes = sandboxes::FakeSandboxes::new(folder.path(), sandboxes::ANSWERS);
+    sandboxes.commit(
+        "example-org/gadgets",
+        "main",
+        &[
+            ("go.mod", "module example.org/gadgets\n\ngo 1.13\n"),
+            ("go.sum", ""),
+        ],
+    );
+    let host = sandboxes::host(
+        folder.path(),
+        sandboxes::ANSWERS,
+        Some(sandboxes.sandboxes(None)),
+        &[],
+    )
+    .await;
+    sandboxes::sign_in(&host, prompting_time_core::providers::ProviderId::Claude).await;
+    let bot = Bot::start_with((folder, host), None).await;
+    let thread = (bot.slack_stand_in).message(
+        MATT,
+        "Fix the build in github.com/example-org/gadgets",
+        None,
+    );
+    (bot, sandboxes, thread)
+}
+
+/// Waits for the environment file proposed in `thread`, and returns its post.
+async fn proposal_in(slack: &StandIn, thread: &str) -> Value {
+    slack
+        .until("the proposed file", |seen| {
+            seen.posts
+                .iter()
+                .any(|post| post["thread_ts"] == thread && !buttons(post).is_empty())
+        })
+        .await;
+    let posts = slack.posts_in(thread).into_iter();
+    posts
+        .into_iter()
+        .find(|post| !buttons(post).is_empty())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_task_on_a_repo_with_no_environment_file_posts_the_proposed_one_and_starts_once_matt_approves()
+ {
+    let (bot, sandboxes, thread) = on_gadgets().await;
+    let slack = &bot.slack_stand_in;
+    let proposal = proposal_in(slack, &thread).await;
+    assert_eq!(
+        proposal["text"],
+        "example-org/gadgets has no environment file. Prompting Time proposes this one:"
+    );
+    let shown = proposal["blocks"][0]["text"]["text"].as_str().unwrap();
+    assert!(
+        shown.contains("```\n{") && shown.contains("\"uses\": \"go\""),
+        "{shown}"
+    );
+    let labels: Vec<Value> = (buttons(&proposal).iter())
+        .map(|button| button["text"]["text"].clone())
+        .collect();
+    assert_eq!(labels, ["Approve", "Cancel"]);
+    let waiting = "Waiting for you to approve the repo's environment file";
+    assert!(
+        slack
+            .seen
+            .borrow()
+            .updates
+            .iter()
+            .any(|update| update["text"] == waiting)
+    );
+    // Only Matt's tap answers it; nothing ran meanwhile.
+    let path = sandboxes
+        .stores()
+        .environment_path("example-org/gadgets")
+        .unwrap();
+    slack.tap(SOMEONE_ELSE, &proposal, 0);
+    slack.status().await;
+    assert!(!path.exists() && sandboxes.live().is_empty());
+
+    slack.tap(MATT, &proposal, 0);
+    slack
+        .until("the answer", |seen| {
+            seen.posts.iter().any(|post| {
+                post["thread_ts"] == thread.as_str() && post["text"] == "Finished:\nINVENTED-ANSWER"
+            })
+        })
+        .await;
+    assert!(path.exists());
+    let answered = slack.seen.borrow().updates.clone();
+    let answered = answered
+        .iter()
+        .find(|update| update["ts"] == proposal["ts"])
+        .unwrap();
+    assert_eq!(
+        answered["text"],
+        format!("{}\nAnswered: Approve", proposal["text"].as_str().unwrap())
+    );
+    bot.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn cancelling_the_proposed_environment_file_in_slack_writes_none_and_fails_the_task() {
+    let (bot, sandboxes, thread) = on_gadgets().await;
+    let slack = &bot.slack_stand_in;
+    let proposal = proposal_in(slack, &thread).await;
+    slack.tap(MATT, &proposal, 1);
+    slack
+        .until("the failure", |seen| {
+            seen.posts.iter().any(|post| {
+                post["thread_ts"] == thread.as_str()
+                    && post["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("proposed for the repo was cancelled")
+            })
+        })
+        .await;
+    let path = sandboxes
+        .stores()
+        .environment_path("example-org/gadgets")
+        .unwrap();
+    assert!(!path.exists() && sandboxes.live().is_empty());
+    bot.host.shutdown().await;
+}
+
 #[tokio::test]
 async fn progress_edits_one_message_and_only_the_result_posts_a_new_reply() {
     let bot = Bot::start(ANSWERS).await;

@@ -2,8 +2,9 @@
 //! results, and the "status" list. Text is Slack's mrkdwn, so what an agent or Matt wrote is escaped.
 
 use prompting_time_api::{
-    ApprovalDetailSnapshot, ApprovalQuestionPreview, ApprovalResponse, ConversationSummary,
-    RollupStatus, RunStatus, TimelineItem,
+    AnswerEnvironmentProposalRequest, ApprovalDetailSnapshot, ApprovalQuestionPreview,
+    ApprovalResponse, ConversationSummary, EnvironmentProposal, RollupStatus, RunStatus,
+    TimelineItem,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -31,6 +32,12 @@ pub(super) struct Answer {
     pub response: ApprovalResponse,
 }
 
+/// What a proposed environment file's button carries: Matt's answer to it.
+#[derive(Deserialize, Serialize)]
+pub(super) struct ProposalAnswer {
+    pub proposal: AnswerEnvironmentProposalRequest,
+}
+
 /// A task's title: the first line of the message that started it.
 pub(super) fn title(text: &str) -> String {
     let line = text
@@ -42,6 +49,9 @@ pub(super) fn title(text: &str) -> String {
 
 /// The task's state, as the app's list reads it from the rollup and the current turn.
 pub(super) fn status_line(task: &ConversationSummary) -> &'static str {
+    if task.environment_proposal.is_some() {
+        return "Waiting for you to approve the repo's environment file";
+    }
     if task.preparing_dependencies {
         return "Preparing the repo's dependencies…";
     }
@@ -155,6 +165,39 @@ pub(super) fn approval(
         blocks.push(json!({ "type": "actions", "elements": buttons }));
     }
     (text, Value::Array(blocks))
+}
+
+/// An environment file proposed for the task's repo, as a thread reply: its text, for the
+/// notification, and its blocks, the file and Approve and Cancel. The file past what Slack takes
+/// is cut short; the buttons still answer the whole file, which Prompting Time shows.
+pub(super) fn proposal(proposal: &EnvironmentProposal) -> (String, Value) {
+    let text = format!(
+        "{} has no environment file. Prompting Time proposes this one:",
+        escape(&proposal.repository)
+    );
+    let cut = "…\n(cut short; the whole file is in Prompting Time)";
+    let room = SECTION_CHARS - text.chars().count() - "\n```\n\n```".len();
+    let file = escape_within(proposal.text.trim_end(), room, cut);
+    let button = |label: &str, approve: bool| {
+        let answer = ProposalAnswer {
+            proposal: AnswerEnvironmentProposalRequest {
+                repository: proposal.repository.clone(),
+                sha256: proposal.sha256.clone(),
+                approve,
+            },
+        };
+        json!({
+            "type": "button",
+            "text": { "type": "plain_text", "text": label },
+            "action_id": format!("environment-{approve}"),
+            "value": serde_json::to_string(&answer).expect("an answer encodes as JSON"),
+        })
+    };
+    let blocks = json!([
+        { "type": "section", "text": { "type": "mrkdwn", "text": format!("{text}\n```\n{file}\n```") } },
+        { "type": "actions", "elements": [button("Approve", true), button("Cancel", false)] },
+    ]);
+    (text, blocks)
 }
 
 fn question_text(question: &ApprovalQuestionPreview) -> String {

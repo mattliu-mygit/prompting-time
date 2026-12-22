@@ -83,7 +83,7 @@ mod codex_operations;
 mod health;
 mod repo;
 
-pub use repo::{CREDENTIAL_HELPER, Repos};
+pub use repo::{Builder, CREDENTIAL_HELPER, EnvironmentProposal, Repos};
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -1015,7 +1015,7 @@ impl EeveeAdapter {
                 let repos = (sandboxes.repos.as_ref())
                     .ok_or_else(|| cli.error(repo::Refusal::NoStores.code()))?;
                 let placed = repos
-                    .place(remote, &carry, conversation, &provider, given_up)
+                    .place(remote, &carry, conversation, &provider, &image, given_up)
                     .map_err(|refusal| {
                         eprintln!(
                             "prompting-time: {}'s sandbox can't start on {}: {refusal}",

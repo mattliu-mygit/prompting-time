@@ -154,6 +154,13 @@ impl From<ConversationOverview> for ConversationSummary {
                 },
             }),
             preparing_dependencies: value.preparing_dependencies,
+            environment_proposal: value
+                .environment_proposal
+                .map(|proposal| EnvironmentProposal {
+                    repository: proposal.repository,
+                    text: proposal.text,
+                    sha256: proposal.sha256,
+                }),
         }
     }
 }
@@ -1261,12 +1268,10 @@ impl From<AppError> for CommandError {
                 message: error.to_string(),
                 action: Some("Name the repo as owner/name, and a branch or none.".to_owned()),
             },
-            AppError::EnvironmentFileMissing { .. } => Self {
-                code: "environment-file-missing".into(),
+            AppError::EnvironmentProposal(_) => Self {
+                code: "environment-proposal".into(),
                 message: error.to_string(),
-                action: Some(
-                    "Add the repo's environment file there (eevee's README, \"Environments\"), then start the task again.".to_owned(),
-                ),
+                action: Some("Look at the task again.".to_owned()),
             },
             AppError::ConversationPersistence { .. } => Self {
                 code: "storage-error".into(),

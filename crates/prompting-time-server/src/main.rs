@@ -11,7 +11,7 @@ use prompting_time_core::plugins::PluginHostConfig;
 use prompting_time_core::providers::eevee::{Repos, Sandboxes};
 use prompting_time_core::providers::provider_command;
 use prompting_time_server::slack::{Slack, SlackConfig};
-use prompting_time_server::stores::{SYNC_EVERY, StoreSync, configure};
+use prompting_time_server::stores::{SYNC_EVERY, StoreSync, builder, configure};
 use prompting_time_server::upkeep::{
     REPLACE_AFTER, Replaced, TURNS_WAIT, Upkeep, listen_for_upgrades, request_upgrade,
     sandbox_started,
@@ -264,8 +264,8 @@ fn upkeep(data: &Path) -> Result<Option<Upkeep>, String> {
 /// (`CW_SANDBOX_ID`, CoreWeave's own): each Claude and Codex task in a sandbox of its own, made
 /// from this sandbox's own image (`PT_IMAGE`, which holds both), or from its repo's dependency
 /// store, by eevee's CoreWeave provider installed in the image, with the instance's Forge key
-/// (`PT_FORGE_KEY`). eevee's config gets the stores' settings it lacks, and repos are cloned under
-/// `<data>/repos`. None elsewhere, such as a server run on a Mac, whose agents run as processes, as
+/// (`PT_FORGE_KEY`). eevee's config gets the stores' settings it lacks, repos are cloned under
+/// `<data>/repos`, and a repo's first store is built as the sync builds stores. None elsewhere, such as a server run on a Mac, whose agents run as processes, as
 /// the app's do.
 fn sandboxes(data: &Path) -> Option<Sandboxes> {
     set("CW_SANDBOX_ID")?;
@@ -277,7 +277,15 @@ fn sandboxes(data: &Path) -> Option<Sandboxes> {
         .map_err(|error| error.to_string())
         .and_then(|config| configure(config.path(), provider.as_deref()))
         .and_then(|()| Stores::open())
-        .map(|stores| Repos::new(stores, data.join("repos")));
+        .map(|stores| {
+            let build = builder(
+                myself(&["eevee-env"]),
+                SECRET_VARIABLES,
+                set("PT_FORGE_KEY"),
+                set("GH_TOKEN"),
+            );
+            Repos::new(stores, data.join("repos"), Some(build))
+        });
     if let Err(error) = &repos {
         eprintln!("prompting-time-server: tasks on a repo can't start: {error}");
     }

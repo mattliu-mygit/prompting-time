@@ -12,8 +12,9 @@ use std::time::Duration;
 
 use eevee_env::shared::Report;
 use prompting_time_api::{
-    ArchiveConversationRequest, CommandError, ConversationSummary, ConversationWorkspaceRequest,
-    CreateConversationRequest, Host, LoadConversationRequest, LoadTimelineRequest, MoveDirection,
+    AnswerEnvironmentProposalRequest, ArchiveConversationRequest, CommandError,
+    ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest,
+    EnvironmentProposal, Host, LoadConversationRequest, LoadTimelineRequest, MoveDirection,
     ProviderId, Request, Response, RollupStatus, RoutingProfile, SubmitMessageRequest,
     ThinkingPreference, TimelinePage,
 };
@@ -38,7 +39,7 @@ const INSTANCE_SECRETS: [(&str, &str); 6] = [
 ];
 /// What the instance's variable that is no secret holds.
 const INSTANCE_VALUE: &str = "invented-instance-value";
-/// Two repos with an environment file, and one without.
+/// Two repos with an environment file, and one without, whose file Prompting Time proposes.
 const REPO: &str = "example-org/widgets";
 const OTHER_REPO: &str = "example-org/gizmos";
 const BARE_REPO: &str = "example-org/gadgets";
@@ -538,9 +539,8 @@ async fn only_the_provider_gets_the_instances_forge_key_and_no_sandbox_its_envir
 }
 
 #[tokio::test]
-async fn a_task_on_a_folder_or_a_repo_without_an_environment_file_is_refused_and_devin_runs_nowhere()
- {
-    let (folder, sandboxes, host) = cloud(ANSWERS, None).await;
+async fn a_task_on_a_folder_or_a_repo_not_named_owner_name_is_refused_and_devin_runs_nowhere() {
+    let (folder, _sandboxes, host) = cloud(ANSWERS, None).await;
     let repo = folder.path().join("invented-repo");
     std::fs::create_dir(&repo).unwrap();
     let path = repo.display().to_string();
@@ -551,13 +551,6 @@ async fn a_task_on_a_folder_or_a_repo_without_an_environment_file_is_refused_and
         let refused = create(&host, workspace).await.unwrap_err();
         assert_eq!(refused.code, "folder-tasks-refused");
     }
-    let refused = create(&host, on(BARE_REPO, None)).await.unwrap_err();
-    assert_eq!(refused.code, "environment-file-missing");
-    let path = sandboxes.stores().environment_path(BARE_REPO).unwrap();
-    assert_eq!(
-        refused.message,
-        format!("{BARE_REPO} needs an environment file: {}", path.display())
-    );
     for (repository, branch) in [("widgets", None), (REPO, Some("--upload-pack=x"))] {
         let refused = create(&host, on(repository, branch)).await.unwrap_err();
         assert_eq!(refused.code, "invalid-repo", "{repository} {branch:?}");
@@ -896,6 +889,142 @@ async fn a_repo_tasks_agent_pushes_its_branch_with_githubs_forge_secret_kept_in_
         "{said:?}"
     );
     assert_no_instance_secret(&sandboxes);
+    host.shutdown().await;
+}
+
+/// [`BARE_REPO`], which has no environment file, with a Go module on its default branch.
+fn gadgets(sandboxes: &FakeSandboxes) {
+    sandboxes.commit(
+        BARE_REPO,
+        "main",
+        &[
+            ("go.mod", "module example.org/gadgets\n\ngo 1.13\n"),
+            ("go.sum", ""),
+        ],
+    );
+}
+
+/// The task as the instance shows it.
+async fn task_now(host: &Host, conversation_id: &str) -> ConversationSummary {
+    let request = LoadConversationRequest {
+        conversation_id: conversation_id.to_owned(),
+    };
+    call(host, Request::LoadConversation(request))
+        .await
+        .unwrap()
+}
+
+/// Waits until the task shows the environment file proposed for its repo, and returns it.
+async fn proposed(host: &Host, conversation_id: &str) -> EnvironmentProposal {
+    timeout(WAIT, async {
+        loop {
+            match task_now(host, conversation_id).await.environment_proposal {
+                Some(proposal) => return proposal,
+                None => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        }
+    })
+    .await
+    .expect("no environment file was proposed")
+}
+
+async fn answer(
+    host: &Host,
+    proposal: &EnvironmentProposal,
+    sha256: &str,
+    approve: bool,
+) -> Result<(), CommandError> {
+    let request = AnswerEnvironmentProposalRequest {
+        repository: proposal.repository.clone(),
+        sha256: sha256.to_owned(),
+        approve,
+    };
+    call(host, Request::AnswerEnvironmentProposal(request)).await
+}
+
+#[tokio::test]
+async fn a_repo_with_no_environment_file_gets_one_proposed_and_its_tasks_start_once_matt_approves_it()
+ {
+    let (_folder, sandboxes, host) = cloud(REPO_TURN, None).await;
+    gadgets(&sandboxes);
+    let path = sandboxes.stores().environment_path(BARE_REPO).unwrap();
+    let first = create(&host, on(BARE_REPO, None)).await.unwrap();
+    let second = create(&host, on(BARE_REPO, None)).await.unwrap();
+    for task in [&first, &second] {
+        submit(&host, &task.id, ProviderId::Claude, "Invented question?")
+            .await
+            .unwrap();
+    }
+    // Both tasks show the one file proposed: a starter from the default branch's lockfiles,
+    // naming the instance's own image.
+    let proposal = proposed(&host, &first.id).await;
+    assert_eq!(proposed(&host, &second.id).await, proposal);
+    assert_eq!(proposal.repository, BARE_REPO);
+    let file: Value = serde_json::from_str(&proposal.text).unwrap();
+    assert_eq!(file["image"], IMAGE);
+    assert_eq!(file["setup"], json!({"steps": [{"uses": "go"}]}));
+    assert!(
+        file["generated"]["note"]
+            .as_str()
+            .unwrap()
+            .starts_with("Prompting Time wrote")
+    );
+    // Nothing runs from it before Matt approves it: no file, no store, no sandbox.
+    assert!(!path.exists());
+    assert!(stores_of(&sandboxes, BARE_REPO).is_empty());
+    assert!(sandboxes.live().is_empty() && checkouts(&sandboxes).is_empty());
+    assert_eq!(
+        task_now(&host, &first.id).await.rollup_status,
+        Some(RollupStatus::Active)
+    );
+    let refused = answer(&host, &proposal, "invented-other-hash", true).await;
+    assert_eq!(refused.unwrap_err().code, "environment-proposal");
+    assert!(!path.exists());
+
+    answer(&host, &proposal, &proposal.sha256, true)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), proposal.text);
+    for task in [&first, &second] {
+        assert_eq!(ended(&host, &task.id).await, RollupStatus::Completed);
+        assert_eq!(task_now(&host, &task.id).await.environment_proposal, None);
+    }
+    // The repo's first store was built once, and both tasks started from it.
+    assert_eq!(stores_of(&sandboxes, BARE_REPO).len(), 1);
+    assert_eq!(checkouts(&sandboxes).len(), 2);
+    let answered = answer(&host, &proposal, &proposal.sha256, true).await;
+    assert_eq!(answered.unwrap_err().code, "environment-proposal");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn cancelling_a_proposed_environment_file_writes_none_and_fails_the_waiting_turn() {
+    let (_folder, sandboxes, host) = cloud(REPO_TURN, None).await;
+    gadgets(&sandboxes);
+    let task = create(&host, on(BARE_REPO, None)).await.unwrap();
+    submit(&host, &task.id, ProviderId::Claude, "Invented question?")
+        .await
+        .unwrap();
+    let proposal = proposed(&host, &task.id).await;
+    answer(&host, &proposal, &proposal.sha256, false)
+        .await
+        .unwrap();
+    assert_eq!(ended(&host, &task.id).await, RollupStatus::Failed);
+    let said = timeline(&host, &task.id).await;
+    assert!(
+        said.iter()
+            .any(|text| text.contains("proposed for the repo was cancelled")),
+        "{said:?}"
+    );
+    assert!(
+        !sandboxes
+            .stores()
+            .environment_path(BARE_REPO)
+            .unwrap()
+            .exists()
+    );
+    assert!(stores_of(&sandboxes, BARE_REPO).is_empty() && sandboxes.live().is_empty());
+    assert_eq!(task_now(&host, &task.id).await.environment_proposal, None);
     host.shutdown().await;
 }
 

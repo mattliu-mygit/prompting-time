@@ -202,30 +202,23 @@ exec env -u WANDB_API_KEY -u {INSTANCE_VARIABLE} '{fake}' \"$@\"
 
     /// Builds `repo`'s dependency store on the fake, as `eevee-env store build` does.
     pub fn build(&self, repo: &str) {
-        let out = Command::new(env!("CARGO_BIN_EXE_prompting-time-server"))
-            .args(["eevee-env", "store", "build", repo])
-            .env("EEVEE_CONFIG", self.folder.join("eevee/config.toml"))
-            .env("EEVEE_STATE", self.folder.join("eevee/state"))
-            .env("PATH", "/usr/bin:/bin")
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
+        build(&self.folder, repo).unwrap();
     }
 
     /// The instance's sandboxes on the fake, pausing after `idle` between turns.
     pub fn sandboxes(&self, idle: Option<Duration>) -> Sandboxes {
+        let folder = self.folder.clone();
         Sandboxes {
             provider: Some(vec![self.folder.join("provider").display().to_string()]),
             forge_key: Some(INSTANCE_KEY.to_owned()),
             image: Some(IMAGE.to_owned()),
             sessions: self.folder.join("sessions"),
             idle,
-            repos: Some(Repos::new(self.stores(), self.folder.join("repos"))),
+            repos: Some(Repos::new(
+                self.stores(),
+                self.folder.join("repos"),
+                Some(Arc::new(move |repo: &str| build(&folder, repo))),
+            )),
         }
     }
 
@@ -242,6 +235,25 @@ exec env -u WANDB_API_KEY -u {INSTANCE_VARIABLE} '{fake}' \"$@\"
     /// What the stand-in `claude` in the sandboxes wrote as `name`.
     pub fn read(&self, name: &str) -> String {
         fs::read_to_string(self.folder.join("sandbox-bin").join(name)).unwrap_or_default()
+    }
+}
+
+/// Builds `repo`'s dependency store on the fake in `folder`, as `eevee-env store build` does.
+fn build(folder: &Path, repo: &str) -> Result<(), String> {
+    let out = Command::new(env!("CARGO_BIN_EXE_prompting-time-server"))
+        .args(["eevee-env", "store", "build", repo])
+        .env("EEVEE_CONFIG", folder.join("eevee/config.toml"))
+        .env("EEVEE_STATE", folder.join("eevee/state"))
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+    match out.status.success() {
+        true => Ok(()),
+        false => Err(format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )),
     }
 }
 

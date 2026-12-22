@@ -312,6 +312,24 @@ pub async fn rebuild_worktree(
         .try_into()
 }
 
+/// Matt's answer to the environment file proposed for a cloud task's repo.
+#[tauri::command]
+#[specta::specta]
+pub async fn answer_environment_proposal(
+    state: State<'_, Arc<AppState>>,
+    instance: Instance,
+    request: AnswerEnvironmentProposalRequest,
+) -> Result<(), CommandError> {
+    state
+        .route(
+            instance,
+            Request::AnswerEnvironmentProposal(request),
+            &|_| {},
+        )
+        .await?
+        .try_into()
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn inspect_workspace(
@@ -734,6 +752,7 @@ pub fn binding_builder() -> tauri_specta::Builder<tauri::Wry> {
             list_archived_conversations,
             restore_conversation,
             rebuild_worktree,
+            answer_environment_proposal,
             inspect_workspace,
             inspect_project,
             list_run_audits,

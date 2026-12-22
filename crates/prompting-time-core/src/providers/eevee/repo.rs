@@ -5,6 +5,13 @@
 //! - The instance keeps a blob-less clone of each repo under `Repos::clones`, fetched from eevee's
 //!   `[stores] remote` with `GH_TOKEN`, which git's credential helper reads from the instance's
 //!   environment; the token never goes on a command line or into a file.
+//! - A repo with no environment file gets one proposed (`eevee_env::starter`, from the lockfiles on
+//!   its default branch, naming the instance's own image), which the task shows Matt, and its
+//!   session waits: nothing runs from the file, whose setup gets the repo's setup secrets, until
+//!   he approves it ([`Repos::answer`]), which writes it where eevee reads it. The tasks on the
+//!   repo meanwhile share the one proposal. Then the repo's first store is built, as
+//!   `eevee-env store build` does, and the session starts from it. Cancelling writes nothing and
+//!   fails the waiting turns.
 //! - A hit (`Stores::find`) starts the sandbox from the store's snapshot. A near miss is topped
 //!   up first (`Stores::prepare`): a setup environment from the store installs what the task's
 //!   branch changed, minutes meanwhile, which the task's status says, and the session starts
@@ -41,18 +48,22 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eevee::spec::Mount;
 use eevee_env::runner::{Hooks, Labels, PUT_PART, Role, Runner};
-use eevee_env::shared::{self, FromStore, Report, SessionPlacement, Stores, TopUp, Topped};
+use eevee_env::shared::{
+    self, Environment, FromStore, Report, SessionPlacement, Stores, TopUp, Topped,
+};
+use eevee_env::starter::{self, Starter};
 use eevee_env::stores::{Git, Kept, Lookup, ROOT, Target};
 use eevee_env::{Format, Minted};
 use eevee_sandbox::client::Provider;
 use eevee_sandbox::error::Error as SandboxError;
 use eevee_sandbox::types::{EnvironmentId, SnapshotId};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::domain::{ConversationId, RemoteRepo};
@@ -128,6 +139,11 @@ pub struct Repos {
     preparing: Arc<Mutex<HashSet<ConversationId>>>,
     /// The store a task's status is read from, told when it changes (`Repos::tell`).
     told: Arc<OnceLock<Store>>,
+    /// The environment files proposed for repos with none, and the condition their answers wake
+    /// the waiting sessions with.
+    proposals: Arc<(Mutex<Proposals>, Condvar)>,
+    /// Builds a repo's first store once Matt approved its file; None leaves it to the next sync.
+    build: Option<Builder>,
 }
 
 /// The snapshot a task's session starts from.
@@ -166,6 +182,14 @@ pub(super) enum Refusal {
     NoStore(String),
     /// Topping up a near miss's dependencies failed, and why.
     TopUpFailed(String),
+    /// The repo has no environment file, and its default branch no lockfile to propose one from.
+    NoLockfile,
+    /// Matt cancelled the environment file proposed for the repo.
+    Cancelled,
+    /// The task's start was given up while it waited on Matt's answer.
+    GivenUp,
+    /// The repo's first store's build failed, and why.
+    BuildFailed(String),
 }
 
 impl std::fmt::Display for Refusal {
@@ -176,6 +200,12 @@ impl std::fmt::Display for Refusal {
             Refusal::Unreadable(why) => f.write_str(why),
             Refusal::NoStore(why) => write!(f, "no store fits: {why}"),
             Refusal::TopUpFailed(why) => write!(f, "topping up its store failed: {why}"),
+            Refusal::NoLockfile => {
+                f.write_str("it has no environment file, nor a lockfile to propose one from")
+            }
+            Refusal::Cancelled => f.write_str("its proposed environment file was cancelled"),
+            Refusal::GivenUp => f.write_str("the start was given up"),
+            Refusal::BuildFailed(why) => write!(f, "building its first store failed: {why}"),
         }
     }
 }
@@ -189,8 +219,41 @@ impl Refusal {
             Refusal::Unreadable(_) => "sandbox-repo-unreadable",
             Refusal::NoStore(_) => "sandbox-no-store",
             Refusal::TopUpFailed(_) => "sandbox-top-up-failed",
+            Refusal::NoLockfile => "sandbox-no-lockfile",
+            Refusal::Cancelled => "sandbox-environment-cancelled",
+            Refusal::GivenUp => "session-start-stopped",
+            Refusal::BuildFailed(_) => "sandbox-build-failed",
         }
     }
+}
+
+/// A repo's proposed environment file, as the tasks waiting on it show it: its text, and the
+/// hash an answer names, so only the file Matt saw is written.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EnvironmentProposal {
+    pub repository: String,
+    pub text: String,
+    pub sha256: String,
+}
+
+/// Builds a repo's store now, waiting for it, as `eevee-env store build <repo>` does.
+pub type Builder = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
+/// The environment files proposed and not answered yet, by repo.
+#[derive(Default)]
+struct Proposals {
+    pending: HashMap<String, Pending>,
+    /// The number the next proposal gets, so a task waiting on one that was answered tells it
+    /// from a new one of the same repo.
+    next: u64,
+}
+
+/// A proposed environment file, and the tasks whose sessions wait on Matt's answer.
+struct Pending {
+    number: u64,
+    starter: Starter,
+    sha256: String,
+    waiting: HashSet<ConversationId>,
 }
 
 /// What a task's sandbox on a repo starts with.
@@ -205,16 +268,64 @@ pub(super) struct Placed {
 /// One clone, fetch, or lookup at a time, so two tasks on one repo don't make its clone at once.
 /// Each takes seconds; key it by repo if tasks wait on each other.
 static GIT: Mutex<()> = Mutex::new(());
+/// One first build at a time, so the tasks waiting on one repo's proposal build its store once.
+/// Each takes minutes; key it by repo if Matt approves several repos' files at once.
+static FIRST_BUILD: Mutex<()> = Mutex::new(());
+/// How often a session waiting on Matt's answer checks whether its start was given up.
+const ANSWER_POLL: Duration = Duration::from_millis(250);
 
 impl Repos {
-    pub fn new(stores: Stores, clones: PathBuf) -> Repos {
+    /// The repos of `stores`, cloned under `clones`; `build` builds a repo's first store once
+    /// Matt approves its proposed environment file.
+    pub fn new(stores: Stores, clones: PathBuf, build: Option<Builder>) -> Repos {
         Repos {
             stores,
             clones,
             uses: Arc::default(),
             preparing: Arc::default(),
             told: Arc::default(),
+            proposals: Arc::default(),
+            build,
         }
+    }
+
+    /// The environment file proposed for `conversation`'s repo, while its session waits on it.
+    pub fn proposal(&self, conversation: ConversationId) -> Option<EnvironmentProposal> {
+        let proposals = self.proposals.0.lock().unwrap();
+        let (repository, pending) = (proposals.pending.iter())
+            .find(|(_, pending)| pending.waiting.contains(&conversation))?;
+        Some(EnvironmentProposal {
+            repository: repository.clone(),
+            text: pending.starter.text(),
+            sha256: pending.sha256.clone(),
+        })
+    }
+
+    /// Matt's answer to the environment file proposed for `repository`, whose hash is `sha256`:
+    /// approved, it's written where eevee reads it, never over a file there; either way the
+    /// sessions waiting on it go on. Refused when no such proposal waits, as when it was
+    /// answered already or a new one replaced it.
+    pub fn answer(&self, repository: &str, sha256: &str, approve: bool) -> Result<(), String> {
+        let (lock, answered) = &*self.proposals;
+        let mut proposals = lock.lock().unwrap();
+        let Some(pending) = (proposals.pending.get(repository)).filter(|p| p.sha256 == sha256)
+        else {
+            return Err(format!(
+                "No environment file proposed for {repository} waits on an answer: it was answered, or another was proposed since."
+            ));
+        };
+        if approve {
+            pending
+                .starter
+                .write_new(&self.stores.environment_path(repository)?)?;
+        }
+        let pending = proposals.pending.remove(repository).expect("it was there");
+        answered.notify_all();
+        drop(proposals);
+        for conversation in pending.waiting {
+            self.changed(conversation);
+        }
+        Ok(())
     }
 
     /// Tells `store` of each change to a task's status here, so the app and Slack read it again.
@@ -240,15 +351,20 @@ impl Repos {
         carry: &Path,
         conversation: ConversationId,
         provider: &Arc<Provider>,
+        image: &str,
         stopped: &Arc<AtomicBool>,
     ) -> Result<Placed, Refusal> {
         let repo = &remote.repository;
-        let environment = (self.stores.environment(repo, &Format::default()))
-            .ok()
-            .flatten()
-            .ok_or(Refusal::NoEnvironment)?;
         let named = (self.stores.provider().ok().flatten()).ok_or(Refusal::NoStores)?;
         let url = self.url(repo)?;
+        let environment = match self.environment(repo) {
+            Some(environment) => environment,
+            None => {
+                self.propose(repo, &url, image, conversation, stopped)?;
+                self.first_build(repo, conversation)?;
+                self.environment(repo).ok_or(Refusal::NoEnvironment)?
+            }
+        };
         let recorded = |name: &str| fs::read_to_string(carry.join(name)).ok();
         let git_lock = GIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let git = self.clone(repo, &url).map_err(Refusal::Unreadable)?;
@@ -398,6 +514,103 @@ impl Repos {
             after: vec![AFTER.to_owned()],
         })
     }
+
+    /// `repo`'s environment file, when it has one eevee reads.
+    fn environment(&self, repo: &str) -> Option<Environment> {
+        self.stores
+            .environment(repo, &Format::default())
+            .ok()
+            .flatten()
+    }
+
+    /// Proposes an environment file for `repo`, fetched from `url`, unless one is proposed
+    /// already, which `conversation`'s task then shares: a starter from the lockfiles on the
+    /// default branch, naming `image`. Waits until Matt answers it, or until `stopped` says the
+    /// start was given up. Ok once he approved it, which wrote it.
+    fn propose(
+        &self,
+        repo: &str,
+        url: &str,
+        image: &str,
+        conversation: ConversationId,
+        stopped: &AtomicBool,
+    ) -> Result<(), Refusal> {
+        let (lock, answered) = &*self.proposals;
+        let mut proposals = lock.lock().unwrap();
+        if !proposals.pending.contains_key(repo) {
+            drop(proposals);
+            let starter = {
+                let _git = GIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                let git = self.clone(repo, url).map_err(Refusal::Unreadable)?;
+                let head = git.default_head().map_err(Refusal::Unreadable)?;
+                let files = starter::files_at(&git, &head).map_err(Refusal::Unreadable)?;
+                starter::starter(&files, image, repo, "Prompting Time")
+            };
+            if starter.tools.is_empty() {
+                return Err(Refusal::NoLockfile);
+            }
+            proposals = lock.lock().unwrap();
+            let number = proposals.next;
+            proposals.next += 1;
+            let sha256 = format!("{:x}", Sha256::digest(starter.text()));
+            (proposals.pending.entry(repo.to_owned())).or_insert(Pending {
+                number,
+                starter,
+                sha256,
+                waiting: HashSet::new(),
+            });
+        }
+        let pending = proposals.pending.get_mut(repo).expect("it was proposed");
+        let number = pending.number;
+        pending.waiting.insert(conversation);
+        drop(proposals);
+        self.changed(conversation);
+        let mut proposals = lock.lock().unwrap();
+        loop {
+            match proposals.pending.get_mut(repo) {
+                Some(pending) if pending.number == number => {
+                    if stopped.load(Ordering::Acquire) {
+                        pending.waiting.remove(&conversation);
+                        // Shown by no task now, so it goes; the next task proposes it again.
+                        if pending.waiting.is_empty() {
+                            proposals.pending.remove(repo);
+                        }
+                        drop(proposals);
+                        self.changed(conversation);
+                        return Err(Refusal::GivenUp);
+                    }
+                }
+                _ => break,
+            }
+            proposals = answered.wait_timeout(proposals, ANSWER_POLL).unwrap().0;
+        }
+        match self.environment(repo) {
+            Some(_) => Ok(()),
+            None => Err(Refusal::Cancelled),
+        }
+    }
+
+    /// Builds `repo`'s first store, once Matt approved its file, unless it has one already, as
+    /// when another task waiting on the same file built it: `conversation`'s task says its
+    /// dependencies are prepared meanwhile.
+    fn first_build(&self, repo: &str, conversation: ConversationId) -> Result<(), Refusal> {
+        let Some(build) = &self.build else {
+            return Ok(());
+        };
+        self.set_preparing(conversation, true);
+        let built = {
+            let _one = FIRST_BUILD
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match self.stores.read().iter().any(|store| store.repo == repo) {
+                true => Ok(()),
+                false => build(repo),
+            }
+        };
+        self.set_preparing(conversation, false);
+        built.map_err(Refusal::BuildFailed)
+    }
+
     /// Tops up `from`, a near miss of `conversation`'s task branched from `base` in `git`, with
     /// `runner`, the session's own provider: the task's status says its dependencies are being
     /// prepared meanwhile. The setup's secrets are the provider's, which the environment file
@@ -439,6 +652,11 @@ impl Repos {
             false => waiting.remove(&conversation),
         };
         drop(waiting);
+        self.changed(conversation);
+    }
+
+    /// Tells the store `conversation`'s status changed, so the app and Slack read it again.
+    fn changed(&self, conversation: ConversationId) {
         if let Some(store) = self.told.get() {
             store.notify_conversation_change(conversation);
         }

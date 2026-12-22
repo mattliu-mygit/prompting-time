@@ -156,6 +156,8 @@ pub enum Request {
     /// Either end of a move: calls it off, refused once the chat moved.
     AbortHandoff(HandoffRequest),
     HandoffStatus(HandoffRequest),
+    /// The cloud instance: Matt's answer to an environment file proposed for a repo.
+    AnswerEnvironmentProposal(AnswerEnvironmentProposalRequest),
 }
 
 impl Request {
@@ -172,6 +174,7 @@ impl Request {
                     | Request::ExportBackup(_)
                     | Request::ReceiveHandoff(_)
                     | Request::WriteHandoffPart(_)
+                    | Request::AnswerEnvironmentProposal(_)
             )
     }
 

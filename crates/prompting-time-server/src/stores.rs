@@ -4,13 +4,14 @@
 //! after the instance reports again the stores its tasks use.
 
 use std::path::Path;
+use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 
 use eevee_env::shared;
 use eevee_sandbox::config::{Config, Document};
 use prompting_time_core::forge_key;
-use prompting_time_core::providers::eevee::{CREDENTIAL_HELPER, Repos};
-use tokio::process::Command;
+use prompting_time_core::providers::eevee::{Builder, CREDENTIAL_HELPER, Repos};
 
 /// How often the stores sync: the 15 minutes eevee-env suggests.
 pub const SYNC_EVERY: Duration = Duration::from_secs(15 * 60);
@@ -84,27 +85,10 @@ impl StoreSync {
     }
 
     async fn sync(&self) -> Result<(), String> {
-        let (program, args) = (self.command.split_first()).ok_or("no sync command")?;
-        let mut command = Command::new(program);
-        command.args(args).kill_on_drop(true);
-        for name in self.withheld {
-            command.env_remove(name);
-        }
-        let secrets = [
-            (forge_key::VARIABLE, self.forge_key.as_ref()),
-            ("GH_TOKEN", self.github_token.as_ref()),
-        ];
-        for (name, value) in secrets {
-            if let Some(value) = value {
-                command.env(name, value);
-            }
-        }
-        command.envs([
-            ("GIT_CONFIG_COUNT", "1"),
-            ("GIT_CONFIG_KEY_0", "credential.helper"),
-            ("GIT_CONFIG_VALUE_0", CREDENTIAL_HELPER),
-            ("GIT_TERMINAL_PROMPT", "0"),
-        ]);
+        let (forge, github) = (self.forge_key.as_deref(), self.github_token.as_deref());
+        let command = eevee_env(&self.command, &[], self.withheld, forge, github)?;
+        let mut command = tokio::process::Command::from(command);
+        command.kill_on_drop(true);
         let output = tokio::time::timeout(SYNC_TIMEOUT, command.output())
             .await
             .map_err(|_| format!("it ran past {} minutes", SYNC_TIMEOUT.as_secs() / 60))?
@@ -115,4 +99,55 @@ impl StoreSync {
         let said = String::from_utf8_lossy(&output.stderr);
         Err(format!("{}: {}", output.status, said.trim()))
     }
+}
+
+/// Builds a repo's store now and waits for it, as `<command> store build <repo>`, where `command`
+/// is this server's `eevee-env`, with the sync's environment: this process's less `withheld`,
+/// plus the Forge key and GitHub's token. What builds a repo's first store once Matt approved
+/// its proposed environment file.
+pub fn builder(
+    command: Vec<String>,
+    withheld: &'static [&'static str],
+    forge_key: Option<String>,
+    github_token: Option<String>,
+) -> Builder {
+    Arc::new(move |repo| {
+        let (forge, github) = (forge_key.as_deref(), github_token.as_deref());
+        let mut build = eevee_env(&command, &["store", "build", repo], withheld, forge, github)?;
+        let output = (build.output()).map_err(|error| format!("can't run the build: {error}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let said = String::from_utf8_lossy(&output.stderr);
+        Err(format!("{}: {}", output.status, said.trim()))
+    })
+}
+
+/// `command` with `args`, with the environment eevee-env's commands get: this process's less
+/// `withheld`, plus the Forge key, GitHub's token, and git's credential helper.
+fn eevee_env(
+    command: &[String],
+    args: &[&str],
+    withheld: &[&str],
+    forge_key: Option<&str>,
+    github_token: Option<&str>,
+) -> Result<Command, String> {
+    let (program, before) = command.split_first().ok_or("no eevee-env command")?;
+    let mut command = Command::new(program);
+    command.args(before).args(args);
+    for name in withheld {
+        command.env_remove(name);
+    }
+    for (name, value) in [(forge_key::VARIABLE, forge_key), ("GH_TOKEN", github_token)] {
+        if let Some(value) = value {
+            command.env(name, value);
+        }
+    }
+    command.envs([
+        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_CONFIG_KEY_0", "credential.helper"),
+        ("GIT_CONFIG_VALUE_0", CREDENTIAL_HELPER),
+        ("GIT_TERMINAL_PROMPT", "0"),
+    ]);
+    Ok(command)
 }

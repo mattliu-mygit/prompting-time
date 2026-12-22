@@ -112,7 +112,7 @@ const statusDots: Record<EffectiveStatus, Status> = {
  * rest with no dot. A cloud task whose repo's dependencies are being prepared, which takes
  * minutes, says so, with the dot "working" has.
  */
-export function conversationState(conversation: Pick<ConversationSummary, "runStatus" | "rollupStatus" | "preparingDependencies">): { words: string; status: Status } {
+export function conversationState(conversation: Pick<ConversationSummary, "runStatus" | "rollupStatus" | "preparingDependencies" | "environmentProposal">): { words: string; status: Status } {
   if (conversation.preparingDependencies) return { words: "preparing the repo's dependencies", status: "running" };
   const status = effectiveConversationStatus(conversation);
   return { words: statusText[status], status: statusDots[status] };

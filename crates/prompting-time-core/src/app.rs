@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use eevee_env::shared::Stores;
 
-use crate::providers::eevee::Repos;
+use crate::providers::eevee::{EnvironmentProposal, Repos};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
@@ -148,6 +148,9 @@ pub struct ConversationOverview {
     pub handoff: Option<ConversationMove>,
     /// Whether the cloud task's session waits while its repo's dependencies are prepared.
     pub preparing_dependencies: bool,
+    /// The environment file proposed for the cloud task's repo, which its session waits on Matt
+    /// to approve.
+    pub environment_proposal: Option<EnvironmentProposal>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -268,8 +271,8 @@ pub struct PromptingTime {
     /// Whether this is the cloud instance (`in_the_cloud`), which takes chats on a repo and
     /// refuses chats on a folder.
     in_the_cloud: bool,
-    /// The cloud instance's repos and their dependency stores, whose environment files say which
-    /// repos its tasks can start on; None when eevee's config can't be read.
+    /// The cloud instance's repos and their dependency stores, which its tasks on a repo start
+    /// from; None when eevee's config can't be read.
     cloud_repos: Option<Repos>,
 }
 
@@ -301,10 +304,10 @@ impl PromptingTime {
         })
     }
 
-    /// Takes new chats on a repo with an environment file among `stores`', as the cloud instance
-    /// does, whose agents run in sandboxes started from the repo's dependency store, and refuses
-    /// chats on a folder, which no sandbox holds. Without it, as on the Mac, a chat on a repo is
-    /// refused.
+    /// Takes new chats on a repo among `repos`, as the cloud instance does, whose agents run in
+    /// sandboxes started from the repo's dependency store, one with no environment file once Matt
+    /// approves the one proposed, and refuses chats on a folder, which no sandbox holds. Without
+    /// it, as on the Mac, a chat on a repo is refused.
     pub fn in_the_cloud(mut self, repos: Option<Repos>) -> Self {
         self.in_the_cloud = true;
         if let Some(repos) = &repos {
@@ -421,6 +424,7 @@ impl PromptingTime {
             restored_from: None,
             handoff: None,
             preparing_dependencies: false,
+            environment_proposal: None,
         })
     }
 
@@ -1099,12 +1103,31 @@ impl PromptingTime {
         details: SidebarDetails,
     ) -> ConversationOverview {
         let overview = overview(conversation, details);
-        let repos = self.cloud_repos.as_ref();
+        let Some(repos) = &self.cloud_repos else {
+            return overview;
+        };
+        let id = overview.conversation.id;
         ConversationOverview {
-            preparing_dependencies: repos
-                .is_some_and(|repos| repos.preparing(overview.conversation.id)),
+            preparing_dependencies: repos.preparing(id),
+            environment_proposal: repos.proposal(id),
             ..overview
         }
+    }
+
+    /// Matt's answer to the environment file proposed for `repository`, whose hash is `sha256`:
+    /// approved, eevee gets it and the tasks waiting on it start; cancelled, they fail.
+    pub fn answer_environment_proposal(
+        &self,
+        repository: &str,
+        sha256: &str,
+        approve: bool,
+    ) -> Result<(), AppError> {
+        let repos = self.cloud_repos.as_ref().ok_or_else(|| {
+            AppError::EnvironmentProposal(
+                "Only the cloud instance proposes environment files.".into(),
+            )
+        })?;
+        (repos.answer(repository, sha256, approve)).map_err(AppError::EnvironmentProposal)
     }
 
     pub async fn load_conversation_overview(
@@ -1723,6 +1746,7 @@ fn overview(conversation: Conversation, details: SidebarDetails) -> Conversation
         restored_from: details.restored_from,
         handoff: details.handoff,
         preparing_dependencies: false,
+        environment_proposal: None,
     }
 }
 
@@ -1800,15 +1824,15 @@ pub enum AppError {
     RepoTasksOnCloud,
     #[error("{0}")]
     InvalidRemote(String),
-    #[error("{repository} needs an environment file: {}", path.display())]
-    EnvironmentFileMissing { repository: String, path: PathBuf },
+    #[error("{0}")]
+    EnvironmentProposal(String),
 }
 
-/// Refuses `remote` unless its repo is `owner/name` with an environment file among `stores`' and
-/// its branch is a name git takes, so a task never starts on a repo no store can be built for.
-/// Matt adds the file; a proposed one is a later step.
+/// Refuses `remote` unless its repo is `owner/name`, as `stores` name environment files, and its
+/// branch is a name git takes. A repo with no environment file gets one proposed as its task's
+/// session starts.
 fn check_remote(stores: &Stores, remote: &RemoteRepo) -> Result<(), AppError> {
-    let path = stores
+    stores
         .environment_path(&remote.repository)
         .map_err(AppError::InvalidRemote)?;
     if let Some(branch) = &remote.git_ref
@@ -1817,12 +1841,6 @@ fn check_remote(stores: &Stores, remote: &RemoteRepo) -> Result<(), AppError> {
         return Err(AppError::InvalidRemote(format!(
             "{branch:?} isn't a branch name"
         )));
-    }
-    if !path.is_file() {
-        return Err(AppError::EnvironmentFileMissing {
-            repository: remote.repository.clone(),
-            path,
-        });
     }
     Ok(())
 }

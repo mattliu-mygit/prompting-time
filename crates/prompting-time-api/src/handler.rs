@@ -363,6 +363,14 @@ impl Handler {
                     .await?;
                 Response::Unit(())
             }
+            Request::AnswerEnvironmentProposal(request) => {
+                self.core()?.answer_environment_proposal(
+                    &request.repository,
+                    &request.sha256,
+                    request.approve,
+                )?;
+                Response::Unit(())
+            }
             Request::ArchiveConversation(request) => {
                 self.core()?
                     .archive(parse_conversation_id(&request.conversation_id)?)

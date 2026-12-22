@@ -39,7 +39,7 @@ use tokio::time::{Instant, timeout};
 
 use crate::logins::{self, Cli, Login, Logins};
 use api::{Api, Message};
-use render::Answer;
+use render::{Answer, ProposalAnswer};
 use repos::Named;
 use socket::{Incoming, Session};
 
@@ -169,6 +169,8 @@ struct Shown {
     approval: Option<String>,
     /// The turn whose result it posted.
     finished_run: Option<String>,
+    /// The hash of the environment file proposed for the task's repo it posted.
+    proposal: Option<String>,
 }
 
 struct Bot {
@@ -666,9 +668,13 @@ impl Bot {
             return Ok(());
         }
         let action = &payload["actions"][0];
-        let Ok(answer) =
-            serde_json::from_str::<Answer>(action["value"].as_str().unwrap_or_default())
-        else {
+        let value = action["value"].as_str().unwrap_or_default();
+        if let Ok(answer) = serde_json::from_str::<ProposalAnswer>(value) {
+            self.call::<()>(Request::AnswerEnvironmentProposal(answer.proposal))
+                .await?;
+            return self.answered(payload).await;
+        }
+        let Ok(answer) = serde_json::from_str::<Answer>(value) else {
             return Ok(());
         };
         let detail: ApprovalDetailSnapshot = self
@@ -684,6 +690,11 @@ impl Bot {
             response: answer.response,
         }))
         .await?;
+        self.answered(payload).await
+    }
+
+    /// Says on the message whose button `payload` tapped which it was, in place of its buttons.
+    async fn answered(&self, payload: &Value) -> Result<(), String> {
         let (Some(channel), Some(ts)) = (
             payload["container"]["channel_id"].as_str(),
             payload["container"]["message_ts"].as_str(),
@@ -691,7 +702,9 @@ impl Bot {
             return Ok(());
         };
         let posted = payload["message"]["text"].as_str().unwrap_or_default();
-        let choice = action["text"]["text"].as_str().unwrap_or_default();
+        let choice = payload["actions"][0]["text"]["text"]
+            .as_str()
+            .unwrap_or_default();
         self.api
             .update_message(channel, ts, &render::answered(posted, choice))
             .await
@@ -712,6 +725,7 @@ impl Bot {
                     line: None,
                     approval: task.newest_pending_approval_id,
                     finished_run: task.current_run_id.filter(|_| finished),
+                    proposal: task.environment_proposal.map(|proposal| proposal.sha256),
                 };
                 self.shown.insert(thread.conversation_id, shown);
             }
@@ -771,6 +785,15 @@ impl Bot {
             self.post_approval(&channel, &thread.thread_ts, approval)
                 .await?;
             self.shown.entry(conversation_id).or_default().approval = Some(approval.clone());
+        }
+        if let Some(proposal) = &task.environment_proposal
+            && shown.proposal.as_ref() != Some(&proposal.sha256)
+        {
+            let (text, blocks) = render::proposal(proposal);
+            self.api
+                .post_message(&channel, Some(&thread.thread_ts), &text, Some(blocks))
+                .await?;
+            self.shown.entry(conversation_id).or_default().proposal = Some(proposal.sha256.clone());
         }
         let finished = matches!(
             task.rollup_status,

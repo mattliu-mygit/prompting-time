@@ -42,7 +42,7 @@ it("navigates a known descendant from the palette to its parent and root without
     submitMessage: vi.fn(), steerRun: vi.fn(), interruptRun: vi.fn(), respondToApproval: vi.fn(),
     inspectWorkspace: vi.fn(), inspectProject: vi.fn(), pickProjectDirectory: vi.fn(),
     createConversation: vi.fn(), archiveConversation: vi.fn(),
-    listArchivedConversations: vi.fn().mockResolvedValue({ items: [], nextCursor: null }), restoreConversation: vi.fn(), rebuildWorktree: vi.fn(), listRunAudits: vi.fn(), loadRunAudit: vi.fn(),
+    listArchivedConversations: vi.fn().mockResolvedValue({ items: [], nextCursor: null }), restoreConversation: vi.fn(), rebuildWorktree: vi.fn(), answerEnvironmentProposal: vi.fn(), listRunAudits: vi.fn(), loadRunAudit: vi.fn(),
   };
   const store = createAppStore(api);
   render(() => <App store={store} />);

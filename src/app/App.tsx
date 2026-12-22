@@ -18,6 +18,7 @@ import { ConversationNavigation } from "../features/conversations/ConversationNa
 import { PluginPage } from "../features/plugins/PluginPage";
 import { Inspector } from "../features/inspector/Inspector";
 import { Composer } from "../features/timeline/Composer";
+import { EnvironmentProposalPanel } from "../features/timeline/EnvironmentProposal";
 import { Timeline, type TimelineViewState } from "../features/timeline/Timeline";
 import { AllWork, conversationState, searchWork, waitingRoots } from "../features/work/AllWork";
 import { bulkSummary, inFilter, isHidden, keepHidden, narrowWork, needsYouEntries, readFilter, readHidden, saveFilter, saveHidden, sharedActions, type HiddenEntry, type NeedsYouEntry, type NeedsYouFilter } from "../features/work/needsYou";
@@ -629,6 +630,10 @@ export function App(props: { store: AppStore }) {
             }}
           />
           <SelectedTimeline store={store} snapshot={snapshot} conversationId={id} views={timelineViews} />
+          {/* A cloud task on a repo with no environment file waits on Matt to approve the one proposed. */}
+          <Show when={snapshot().conversationsById[id]?.environmentProposal}>
+            {(proposal) => <EnvironmentProposalPanel proposal={proposal()} onAnswer={(approve) => store.answerEnvironmentProposal(id, proposal(), approve)} />}
+          </Show>
           <Show when={snapshot().conversationsById[id]}>
             {(conversation) => (
               <Composer

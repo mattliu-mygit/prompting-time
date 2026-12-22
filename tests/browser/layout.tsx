@@ -164,6 +164,7 @@ const api: AppApi = {
   archiveConversation: unsupported,
   listArchivedConversations: async () => ({ items: archivedChats, nextCursor: null }),
   rebuildWorktree: async () => ({ kind: "kept" }),
+  answerEnvironmentProposal: unsupported,
   restoreConversation: async ({ conversationId }) => {
     const index = archivedChats.findIndex(({ id }) => id === conversationId);
     if (index === -1) return unsupported();

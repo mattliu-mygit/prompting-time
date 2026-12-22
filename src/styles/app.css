@@ -946,6 +946,26 @@ button.queue-count:hover {
   font-size: var(--s-size-xs);
 }
 
+.environment-proposal {
+  display: grid;
+  gap: var(--s-space-8);
+  inline-size: 100%;
+  max-inline-size: 48rem;
+  margin: 0 auto;
+  padding: var(--s-space-8) var(--s-space-12) 0;
+}
+
+.environment-proposal-file {
+  max-block-size: 20rem;
+  margin: 0;
+  padding: var(--s-code-padding);
+  overflow: auto;
+  border: var(--s-code-border);
+  background: var(--s-code-bg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .composer-retry {
   display: flex;
   flex-wrap: wrap;

@@ -452,6 +452,56 @@ describe("archived chats", () => {
   });
 });
 
+describe("a cloud task on a repo with no environment file", () => {
+  const proposal = { repository: "example-org/gadgets", text: '{\n  "image": "registry.example.com/invented:1",\n  "setup": {"steps": [{"uses": "go"}]}\n}\n', sha256: "invented-sha256" };
+  const waiting = createdConversation({ id: "gadgets", title: "Fix the build", instance: "cloud", projectRoot: null, remote: { repository: proposal.repository, gitRef: null },
+    currentRunId: "run-1", provider: "claude", runStatus: "running", rollupStatus: "active", environmentProposal: proposal });
+  /** An app whose one chat waits on the proposal until `answered` reads it again as `after`. */
+  function proposalApp(after: ConversationSummary) {
+    const answerEnvironmentProposal = vi.fn().mockResolvedValue(undefined);
+    const submitMessage = vi.fn();
+    let answered = false;
+    const api = createApi({
+      listConversations: vi.fn(async () => ({ items: [answered ? after : waiting], nextCursor: null, cloud: "connected" as const })),
+      loadConversation: vi.fn(async () => (answered ? after : waiting)),
+      loadConversationPath: vi.fn(async () => ({ items: [answered ? after : waiting], truncated: false, ownerConversationId: "gadgets" })),
+      answerEnvironmentProposal: vi.fn(async (request) => {
+        answered = true;
+        await answerEnvironmentProposal(request);
+      }),
+      submitMessage,
+    });
+    renderApp(api);
+    return { answerEnvironmentProposal, submitMessage };
+  }
+
+  it("shows the proposed file read-only, waits for Matt, and Approve sends that file's answer, then the task prepares its dependencies", async () => {
+    const { answerEnvironmentProposal, submitMessage } = proposalApp({ ...waiting, environmentProposal: null, preparingDependencies: true });
+    const panel = within(await screen.findByRole("region", { name: "Proposed environment file" }));
+    expect(panel.getByText("This repo has no environment file. Prompting Time proposes this one:")).toBeVisible();
+    const file = panel.getByLabelText("Environment file for example-org/gadgets");
+    expect(file.tagName).toBe("PRE");
+    expect(file).toHaveTextContent('"uses": "go"');
+    expect(panel.queryByRole("textbox")).toBeNull();
+    expect(document.querySelector(".shell-meta")).toHaveTextContent(/waiting for you/);
+    click(panel.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(answerEnvironmentProposal).toHaveBeenCalledWith({ instance: "cloud", repository: "example-org/gadgets", sha256: "invented-sha256", approve: true }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Proposed environment file" })).toBeNull());
+    expect(document.querySelector(".shell-meta")).toHaveTextContent(/preparing the repo's dependencies/);
+    // Approving sends only the answer; the task's waiting turn goes on on the cloud instance.
+    expect(submitMessage).not.toHaveBeenCalled();
+  });
+
+  it("sends Cancel's answer, and the task reads as failed with no file proposed", async () => {
+    const { answerEnvironmentProposal } = proposalApp({ ...waiting, environmentProposal: null, runStatus: "failed", rollupStatus: "failed" });
+    const panel = within(await screen.findByRole("region", { name: "Proposed environment file" }));
+    click(panel.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(answerEnvironmentProposal).toHaveBeenCalledWith({ instance: "cloud", repository: "example-org/gadgets", sha256: "invented-sha256", approve: false }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Proposed environment file" })).toBeNull());
+    expect(document.querySelector(".shell-meta")).toHaveTextContent(/failed/);
+  });
+});
+
 describe("the Plugins section", () => {
   const nextPoll = () => {
     const next = new Date();
@@ -2652,7 +2702,7 @@ function createApi(overrides: Partial<AppApi> = {}): AppApi {
     createConversation: vi.fn().mockResolvedValue(createdConversation()),
     archiveConversation: vi.fn(),
     listArchivedConversations: vi.fn().mockResolvedValue({ items: [], nextCursor: null }),
-    restoreConversation: vi.fn(), rebuildWorktree: vi.fn(),
+    restoreConversation: vi.fn(), rebuildWorktree: vi.fn(), answerEnvironmentProposal: vi.fn(),
     listenToAppEvents: vi.fn().mockResolvedValue(() => {}),
     ...overrides,
   };

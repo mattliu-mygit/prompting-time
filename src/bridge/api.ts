@@ -34,6 +34,7 @@ import type {
   RespondToApprovalRequest,
   RestoreConversationRequest,
   RebuildWorktreeRequest,
+  AnswerEnvironmentProposalRequest,
   RestoredConversation,
   RestoredWorktree,
   SteerRunRequest,
@@ -260,6 +261,10 @@ export function restoreConversation(request: Routed<RestoreConversationRequest>)
 
 export function rebuildWorktree(request: Routed<RebuildWorktreeRequest>): Promise<RestoredWorktree> {
   return routedCall("rebuild_worktree", request);
+}
+
+export function answerEnvironmentProposal(request: Routed<AnswerEnvironmentProposalRequest>): Promise<void> {
+  return routedCall("answer_environment_proposal", request);
 }
 
 export function inspectWorkspace(request: Routed<InspectWorkspaceRequest>): Promise<InspectorSnapshot> {

@@ -40,6 +40,8 @@ export const commands = {
 	 *  failed, and says what happened.
 	 */
 	rebuildWorktree: (instance: Instance, request: RebuildWorktreeRequest) => typedError<RestoredWorktree, CommandError>(__TAURI_INVOKE("rebuild_worktree", { instance, request })),
+	/**  Matt's answer to the environment file proposed for a cloud task's repo. */
+	answerEnvironmentProposal: (instance: Instance, request: AnswerEnvironmentProposalRequest) => typedError<null, CommandError>(__TAURI_INVOKE("answer_environment_proposal", { instance, request })),
 	inspectWorkspace: (instance: Instance, request: InspectWorkspaceRequest) => typedError<InspectorSnapshot, CommandError>(__TAURI_INVOKE("inspect_workspace", { instance, request })),
 	inspectProject: (request: InspectProjectRequest) => typedError<ProjectPathSnapshot, CommandError>(__TAURI_INVOKE("inspect_project", { request })),
 	listRunAudits: (instance: Instance, request: ListRunAuditsRequest) => typedError<RunAuditPage, CommandError>(__TAURI_INVOKE("list_run_audits", { instance, request })),
@@ -139,6 +141,17 @@ export const commands = {
 export const PLUGIN_ACTION_OUTPUT_LIMIT = 8388608 as const;
 
 /* Types */
+/**
+ *  Matt's answer to an environment file proposed for `repository`: `approve` writes the file,
+ *  whose text hashes to `sha256`, where eevee reads it, and starts the tasks waiting on it;
+ *  otherwise nothing is written and they fail.
+ */
+export type AnswerEnvironmentProposalRequest = {
+	repository: string,
+	sha256: string,
+	approve: boolean,
+};
+
 export type AppEvent = { kind: "conversationChanged"; sequence: string; instance: Instance; conversationId: string } | { kind: "runChanged"; sequence: string; instance: Instance; conversationId: string; runId: string } | { kind: "reloadRequired"; sequence: string } | { kind: "pluginChanged"; sequence: string; instance: Instance; plugin: string; 
 /**
  *  Paths relative to the plugin's state folder of the files that changed there, such as
@@ -363,6 +376,11 @@ export type ConversationSummary = {
 	 *  takes minutes.
 	 */
 	preparingDependencies?: boolean,
+	/**
+	 *  The environment file proposed for the cloud task's repo, which has none: the task's agent
+	 *  waits until Matt approves it, and nothing runs from it before.
+	 */
+	environmentProposal?: EnvironmentProposal | null,
 };
 
 export type ConversationWorkspaceRequest = { kind: "projectless" } | { kind: "isolated"; path: string } | { kind: "direct"; path: string } | 
@@ -395,6 +413,16 @@ export type CurrentRunSnapshot = {
 export type DiagnosticsPage = {
 	items: TimelineItem[],
 	nextCursor: string | null,
+};
+
+/**
+ *  An environment file proposed for a repo, as eevee would read it, and the hash of its text,
+ *  which an answer names.
+ */
+export type EnvironmentProposal = {
+	repository: string,
+	text: string,
+	sha256: string,
 };
 
 export type EventDetailSnapshot = {

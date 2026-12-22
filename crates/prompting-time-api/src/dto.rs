@@ -163,6 +163,31 @@ pub struct ConversationSummary {
     /// takes minutes.
     #[serde(default)]
     pub preparing_dependencies: bool,
+    /// The environment file proposed for the cloud task's repo, which has none: the task's agent
+    /// waits until Matt approves it, and nothing runs from it before.
+    #[serde(default)]
+    pub environment_proposal: Option<EnvironmentProposal>,
+}
+
+/// An environment file proposed for a repo, as eevee would read it, and the hash of its text,
+/// which an answer names.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentProposal {
+    pub repository: String,
+    pub text: String,
+    pub sha256: String,
+}
+
+/// Matt's answer to an environment file proposed for `repository`: `approve` writes the file,
+/// whose text hashes to `sha256`, where eevee reads it, and starts the tasks waiting on it;
+/// otherwise nothing is written and they fail.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AnswerEnvironmentProposalRequest {
+    pub repository: String,
+    pub sha256: String,
+    pub approve: bool,
 }
 
 /// The repo a cloud task works on, `owner/name`, and the branch it starts from: null is the
