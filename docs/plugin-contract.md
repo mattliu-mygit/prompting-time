@@ -100,7 +100,7 @@ Each request is one JSON line, and each reply one JSON line, on a connection tha
 
 | Request | Reply |
 | --- | --- |
-| `{"verb": "sizes", "path": "/data/state"}` | `{"ok": true, "path": …, "entries": [{"id", "path", "kind", "bytes", "files", "mtime", "dev", "ino", "protected", "other_mount"}]}`: each entry in the folder, or the file itself |
+| `{"verb": "sizes", "path": "/data/state"}` | `{"ok": true, "path": …, "entries": [{"id", "path", "kind", "bytes", "files", "mtime", "dev", "ino", "protected", "other_mount", "too_deep"}]}`: each entry in the folder, or the file itself |
 | `{"verb": "holders", "id": "<id>"}` | `{"ok": true, "holders": [{"pid", "uid", "name", "how"}]}`: processes working in the entry (`cwd`) or holding a file in it open (`file`) |
 | `{"verb": "remove", "id": "<id>", "expect": "<fingerprint>"}` | `{"ok": true, "removed": {"bytes", "files"}}` |
 | anything refused | `{"ok": false, "refused": "<code>", "message": "<words for the user>"}` |
@@ -120,6 +120,10 @@ Each request is one JSON line, and each reply one JSON line, on a connection tha
   (`protected`, "Prompting Time keeps this."), and `sizes` marks them `protected` and lists no
   name in them.
 - **Sizes.** `bytes` is the blocks an entry and everything below it use, each hard link once.
+- **Depth.** The helper walks at most 256 folders deep below an entry, one level at a time on a
+  stack of its own: `sizes` counts no further and marks the entry `too_deep`, and `remove` refuses
+  it (`too_deep`), since anyone who can write `/tmp` can make a tree as deep as they like. One
+  `sizes` or `remove` runs at a time.
 - **Holders.** Process ID, user, and name only, never a command line, which can hold secrets.
 - **Remove.** `id` is one `sizes` listed: its device, inode, and path. `expect` is the fingerprint
   of a request of the plugin's that the user confirmed in Prompting Time's dialog (a confirm

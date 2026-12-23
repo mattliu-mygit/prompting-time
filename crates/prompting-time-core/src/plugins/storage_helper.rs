@@ -98,6 +98,11 @@ mod linux {
     const MAX_LINE: usize = 64 * 1024;
     /// Past this, the log moves to `<log>.1` as the helper starts, replacing the one before.
     const LOG_LIMIT: u64 = 16 * 1024 * 1024;
+    /// How many folders deep below an entry the helper walks, holding one descriptor per level:
+    /// deeper than any build or cache folder goes, and far below what a 2 MiB thread or the
+    /// server's descriptors allow, since anyone who can write /tmp can make a tree as deep as they
+    /// like. `sizes` marks an entry deeper than this, and `remove` refuses it (`too_deep`).
+    const MAX_DEPTH: usize = 256;
     /// How every path is resolved: beneath the folder it starts from, through no link of any kind,
     /// and onto no other mount.
     const RESOLVE: ResolveFlags = ResolveFlags::BENEATH
@@ -140,6 +145,15 @@ mod linux {
 
     fn changed() -> Refusal {
         refuse("changed", "It changed since it was listed; list it again.")
+    }
+
+    fn too_deep() -> Refusal {
+        refuse(
+            "too_deep",
+            format!(
+                "Folders inside it go more than {MAX_DEPTH} deep, further than the helper walks."
+            ),
+        )
     }
 
     fn failed(error: impl std::fmt::Display) -> Refusal {
@@ -239,6 +253,9 @@ mod linux {
         protected: Vec<PathBuf>,
         log: Mutex<File>,
         grants: Arc<dyn Grants>,
+        /// Held by each walk, `sizes` and `remove`, so one at a time holds descriptors, at most
+        /// `MAX_DEPTH` of them.
+        walks: Mutex<()>,
     }
 
     /// A folder the helper works beneath, opened for this request.
@@ -265,6 +282,8 @@ mod linux {
         seen: HashSet<(u64, u64)>,
         holds_protected: bool,
         holds_mount: bool,
+        /// A folder below lies deeper than `MAX_DEPTH`, which wasn't walked.
+        too_deep: bool,
     }
 
     /// A `sizes` entry's id: its device, inode, and path, which `holders` and `remove` find and
@@ -395,6 +414,7 @@ mod linux {
                 protected,
                 log: Mutex::new(log),
                 grants,
+                walks: Mutex::new(()),
             })
         }
 
@@ -447,6 +467,12 @@ mod linux {
             request: Request,
             before_unlink: &dyn Fn(),
         ) -> Result<Value, Refusal> {
+            let _walk =
+                matches!(request, Request::Sizes { .. } | Request::Remove { .. }).then(|| {
+                    self.walks
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                });
             match request {
                 Request::Sizes { path } => self.sizes(&path),
                 Request::Holders { id } => self.holders(&Id::parse(&id)?),
@@ -688,6 +714,7 @@ mod linux {
                 "ino": identity(stat).1,
                 "protected": protected.contains(&identity(stat)) || own.holds_protected,
                 "other_mount": own.holds_mount,
+                "too_deep": own.too_deep,
             })
         }
 
@@ -762,6 +789,9 @@ mod linux {
                         "Another mount is inside it, which the helper never crosses.",
                     ));
                 }
+                if tally.too_deep {
+                    return Err(too_deep());
+                }
                 Some(folder)
             } else {
                 None
@@ -798,46 +828,111 @@ mod linux {
         Ok(names)
     }
 
-    /// Adds everything below `folder` to `tally`. Recursive: a tree deeper than the stack allows
-    /// would end the server, which no folder PT or an agent makes comes near.
+    /// A folder being walked: its descriptor, its names as read before the walk changed anything,
+    /// how far through them the walk is, and, below the walk's top, its name in the folder above
+    /// and its device and inode.
+    struct Level {
+        fd: OwnedFd,
+        names: Vec<CString>,
+        next: usize,
+        own: Option<(CString, (u64, u64))>,
+    }
+
+    impl Level {
+        fn open(fd: OwnedFd, own: Option<(CString, (u64, u64))>) -> io::Result<Self> {
+            Ok(Self {
+                names: names(&fd)?,
+                fd,
+                next: 0,
+                own,
+            })
+        }
+
+        /// The next name to visit, if any is left.
+        fn next(&mut self) -> Option<CString> {
+            let name = self.names.get(self.next).cloned();
+            self.next += 1;
+            name
+        }
+    }
+
+    /// Adds everything below `folder` to `tally`, depth first with a stack of its own, holding at
+    /// most `MAX_DEPTH` descriptors; a folder deeper than that sets `tally.too_deep` and is
+    /// skipped.
     fn measure(
         folder: &OwnedFd,
         protected: &HashSet<(u64, u64)>,
         tally: &mut Tally,
     ) -> io::Result<()> {
-        for name in names(folder)? {
-            let Ok(stat) = statat(folder, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW) else {
+        let top = rustix::io::fcntl_dupfd_cloexec(folder, 0)?;
+        let mut stack = vec![Level::open(top, None)?];
+        loop {
+            let depth = stack.len();
+            let Some(level) = stack.last_mut() else {
+                break;
+            };
+            let Some(name) = level.next() else {
+                stack.pop();
+                continue;
+            };
+            let Ok(stat) = statat(&level.fd, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW) else {
                 continue;
             };
             tally.count(&stat, protected);
-            if is_folder(&stat) {
-                match openat2(folder, name.as_c_str(), FOLDER, Mode::empty(), RESOLVE) {
-                    Ok(inner) => measure(&inner, protected, tally)?,
-                    Err(Errno::XDEV) => tally.holds_mount = true,
-                    Err(_) => {}
-                }
+            if !is_folder(&stat) {
+                continue;
+            }
+            if depth >= MAX_DEPTH {
+                tally.too_deep = true;
+                continue;
+            }
+            match openat2(&level.fd, name.as_c_str(), FOLDER, Mode::empty(), RESOLVE) {
+                Ok(inner) => stack.push(Level::open(inner, None)?),
+                Err(Errno::XDEV) => tally.holds_mount = true,
+                Err(_) => {}
             }
         }
         Ok(())
     }
 
-    /// Removes everything in `folder`, depth first, each entry through the folder that holds it.
+    /// Removes everything in `folder`, depth first with a stack of its own, each entry through the
+    /// folder that holds it and each folder once it's empty, holding at most `MAX_DEPTH`
+    /// descriptors.
     fn empty(folder: &OwnedFd, protected: &HashSet<(u64, u64)>) -> Result<(), Refusal> {
-        for name in names(folder).map_err(failed)? {
-            let stat = match statat(folder, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW) {
+        let top = rustix::io::fcntl_dupfd_cloexec(folder, 0).map_err(failed)?;
+        let mut stack = vec![Level::open(top, None).map_err(failed)?];
+        loop {
+            let depth = stack.len();
+            let Some(level) = stack.last_mut() else {
+                break;
+            };
+            let Some(name) = level.next() else {
+                let done = stack.pop().expect("the loop holds a level");
+                if let (Some((name, expected)), Some(above)) = (done.own, stack.last()) {
+                    drop(done.fd);
+                    unlink_checked(&above.fd, &name, expected, protected)?;
+                }
+                continue;
+            };
+            let stat = match statat(&level.fd, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW) {
                 Ok(stat) => stat,
                 Err(Errno::NOENT) => continue,
                 Err(errno) => return Err(failed(io::Error::from(errno))),
             };
-            if is_folder(&stat) {
-                let inner = openat2(folder, name.as_c_str(), FOLDER, Mode::empty(), RESOLVE)
-                    .map_err(resolve_refusal)?;
-                if identity(&fstat(&inner).map_err(failed)?) != identity(&stat) {
-                    return Err(changed());
-                }
-                empty(&inner, protected)?;
+            if !is_folder(&stat) {
+                unlink_checked(&level.fd, &name, identity(&stat), protected)?;
+                continue;
             }
-            unlink_checked(folder, &name, identity(&stat), protected)?;
+            if depth >= MAX_DEPTH {
+                return Err(too_deep());
+            }
+            let inner = openat2(&level.fd, name.as_c_str(), FOLDER, Mode::empty(), RESOLVE)
+                .map_err(resolve_refusal)?;
+            if identity(&fstat(&inner).map_err(failed)?) != identity(&stat) {
+                return Err(changed());
+            }
+            let below = Level::open(inner, Some((name, identity(&stat)))).map_err(failed)?;
+            stack.push(below);
         }
         Ok(())
     }
@@ -1194,6 +1289,53 @@ mod linux {
             assert_eq!(refused(&world.ask(climbing)), "outside");
             let unknown = json!({ "verb": "chmod", "path": world.tmp });
             assert_eq!(refused(&world.ask(unknown)), "bad_request");
+        }
+
+        /// Makes `depth` nested folders named `d` under `top`, each through the one above, so no
+        /// path is ever longer than PATH_MAX, as any user who can write /tmp can.
+        fn deep_tree(top: &Path, depth: usize) {
+            fs::create_dir(top).unwrap();
+            let mut folder = rustix::fs::open(top, FOLDER, Mode::empty()).unwrap();
+            for _ in 0..depth {
+                rustix::fs::mkdirat(&folder, "d", Mode::from_raw_mode(0o755)).unwrap();
+                folder = rustix::fs::openat(&folder, "d", FOLDER, Mode::empty()).unwrap();
+            }
+        }
+
+        #[test]
+        fn a_tree_deeper_than_the_walk_goes_is_marked_and_refused_not_a_crash() {
+            let world = Arc::new(world());
+            deep_tree(&world.tmp.join("deep"), 3000);
+            deep_tree(&world.tmp.join("shallow"), MAX_DEPTH - 2);
+            // On a thread with the stack of tokio's blocking threads, where `serve` answers: a
+            // walk that recursed per level overflowed it at this depth and aborted the server.
+            let asking = Arc::clone(&world);
+            let listed = std::thread::Builder::new()
+                .stack_size(2 * 1024 * 1024)
+                .spawn(move || asking.ask(json!({ "verb": "sizes", "path": asking.tmp })))
+                .unwrap()
+                .join()
+                .unwrap();
+            let entry = |name: &str| {
+                listed["entries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|entry| entry["path"] == world.tmp.join(name).to_str().unwrap())
+                    .unwrap()
+                    .clone()
+            };
+            assert_eq!(entry("deep")["too_deep"], true, "{listed}");
+            assert_eq!(entry("deep")["files"], MAX_DEPTH + 1);
+            assert_eq!(entry("shallow")["too_deep"], false);
+            assert_eq!(entry("shallow")["files"], MAX_DEPTH - 1);
+
+            let deep = world.id(&world.tmp.join("deep"));
+            assert_eq!(refused(&world.remove(&deep)), "too_deep");
+            assert!(world.tmp.join("deep/d/d").exists());
+            let shallow = world.id(&world.tmp.join("shallow"));
+            assert_eq!(world.remove(&shallow)["ok"], true);
+            assert!(!world.tmp.join("shallow").exists());
         }
 
         #[test]
