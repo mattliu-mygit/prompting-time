@@ -236,13 +236,16 @@ mod linux {
                 Ok(0) | Err(_) => return,
                 Ok(_) => {}
             }
+            // A line without its newline is the last before the caller closed its side, unless
+            // it filled `MAX_LINE`, which cut it off.
             let whole = line.last() == Some(&b'\n');
+            let cut = !whole && line.len() >= MAX_LINE;
             let helper = Arc::clone(&helper);
             let reply = tokio::task::spawn_blocking(move || {
-                if whole {
-                    helper.answer(uid, pid, &line, &|| {})
-                } else {
+                if cut {
                     helper.answer_unreadable(uid, pid)
+                } else {
+                    helper.answer(uid, pid, &line, &|| {})
                 }
             })
             .await
@@ -1486,6 +1489,39 @@ mod linux {
             let shallow = world.id(&world.tmp.join("shallow"));
             assert_eq!(world.remove(&shallow)["ok"], true);
             assert!(!world.tmp.join("shallow").exists());
+        }
+
+        /// Sends `bytes` over a socket the helper serves, closes the sending side, and returns the
+        /// reply lines.
+        async fn over_a_socket(world: World, bytes: Vec<u8>) -> Vec<Value> {
+            let (client, server) = UnixStream::pair().unwrap();
+            tokio::spawn(serve(server, Arc::new(world.helper)));
+            let (mut read, mut write) = client.into_split();
+            write.write_all(&bytes).await.unwrap();
+            write.shutdown().await.unwrap();
+            let mut replies = String::new();
+            read.read_to_string(&mut replies).await.unwrap();
+            replies
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn a_last_line_without_its_newline_is_answered_and_only_a_cut_one_is_refused() {
+            let short = world();
+            let sizes = json!({ "verb": "sizes", "path": short.tmp }).to_string();
+            let replies = over_a_socket(short, format!("{sizes}\n{sizes}").into_bytes()).await;
+            assert_eq!(replies.len(), 2, "{replies:?}");
+            assert!(
+                replies.iter().all(|reply| reply["ok"] == true),
+                "{replies:?}"
+            );
+
+            let replies = over_a_socket(world(), vec![b'x'; MAX_LINE]).await;
+            assert_eq!(replies.len(), 1, "{replies:?}");
+            assert_eq!(refused(&replies[0]), "bad_request");
+            assert!(replies[0]["message"].as_str().unwrap().contains("at most"));
         }
 
         #[test]

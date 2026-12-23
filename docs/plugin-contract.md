@@ -96,7 +96,10 @@ Unix socket `PROMPTING_TIME_STORAGE_HELPER` names (`/tmp/prompting-time-storage/
 folder of root's (0711) made before any plugin starts. There is no helper on the Mac, where a
 plugin runs as the user and reads and deletes the user's files itself.
 
-Each request is one JSON line, and each reply one JSON line, on a connection that may carry several:
+Each request is one JSON line of at most 64 KiB, and each reply one JSON line, on a connection that
+may carry several. A last request without its newline, before the caller closes its side, is
+answered too; a line that reaches 64 KiB without one is refused (`bad_request`) and ends the
+connection:
 
 | Request | Reply |
 | --- | --- |
