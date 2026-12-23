@@ -618,8 +618,6 @@ export type PluginSnapshot = {
 	actions: PluginAction[],
 	prerequisites: PluginPrerequisite[],
 	settingsError: string | null,
-	usesForgeKey?: boolean,
-	forgeKeyMissing?: boolean,
 	process: PluginProcess,
 	status: PluginStatusConfig | null,
 };

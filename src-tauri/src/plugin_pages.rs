@@ -174,7 +174,6 @@ mod tests {
             downloader: root.join("no-curl"),
             withheld_variables: &[],
             plugin_users: false,
-            forge_key_file: None,
             readable: Vec::new(),
         })
         .unwrap();

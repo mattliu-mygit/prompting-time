@@ -30,8 +30,6 @@ export const v2Plugin: PluginSnapshot = {
   ],
   prerequisites: [],
   settingsError: null,
-  usesForgeKey: false,
-  forgeKeyMissing: false,
   process: { kind: "started", pid: 5151 },
   status: {
     format: 2,

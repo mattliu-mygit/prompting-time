@@ -110,10 +110,6 @@
       }
     },
     "settings": { "description": "The path of the JSON Schema of the settings, from which Prompting Time draws its settings form.", "type": "string" },
-    "needs_forge_key": {
-      "description": "Whether the plugin's commands need the user's Forge key, as WANDB_API_KEY, such as to run jobs on eevee's CoreWeave provider. The cloud instance passes the key the user sets for plugins in its Settings → Execution only to the commands of a plugin that sets this, and the plugin's page says it uses the key. On the Mac nothing is passed, since the provider reads its key from the Keychain. False when left out.",
-      "type": "boolean"
-    },
     "execution": {
       "description": "Where the plugin reads, in eevee's config (~/.config/eevee/config.toml), which provider runs each of its jobs, so Prompting Time's Settings screen can list them under the plugin's title and write the plugin's table. Leave it out for a plugin that runs everything on this Mac.",
       "type": "object",

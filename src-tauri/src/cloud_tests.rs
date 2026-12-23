@@ -949,7 +949,6 @@ async fn plugin_host_downloading(
         downloader,
         withheld_variables: &[],
         plugin_users: false,
-        forge_key_file: forge_key_file.clone(),
         readable: Vec::new(),
     })
     .unwrap();

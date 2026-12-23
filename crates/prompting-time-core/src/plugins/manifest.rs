@@ -76,12 +76,6 @@ pub struct Manifest {
     /// Settings screen to list. None for a plugin that runs everything on this Mac.
     #[serde(default)]
     pub execution: Option<ExecutionConfig>,
-    /// Whether the plugin's commands need the user's Forge key, as `WANDB_API_KEY`, such as to
-    /// run jobs on eevee's CoreWeave provider. The cloud instance passes the key it keeps for
-    /// plugins only to the commands of a plugin that sets this; the Mac passes none, since the
-    /// provider there reads its key from the Keychain.
-    #[serde(default)]
-    pub needs_forge_key: bool,
 }
 
 /// The plugin's part of eevee's config (`~/.config/eevee/config.toml`): its table, the jobs whose
@@ -409,7 +403,6 @@ impl Manifest {
             actions: Vec::new(),
             status: None,
             execution: None,
-            needs_forge_key: false,
         })
     }
 

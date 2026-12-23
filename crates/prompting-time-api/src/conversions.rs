@@ -1041,8 +1041,6 @@ impl From<CorePluginSnapshot> for PluginSnapshot {
                 })
                 .collect(),
             settings_error: snapshot.settings_error,
-            uses_forge_key: manifest.needs_forge_key,
-            forge_key_missing: snapshot.forge_key_missing,
             process: match snapshot.process {
                 CorePluginProcess::Started { pid } => PluginProcess::Started { pid },
                 CorePluginProcess::RunningElsewhere { pid } => {

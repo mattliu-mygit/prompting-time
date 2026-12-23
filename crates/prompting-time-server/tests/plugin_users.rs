@@ -1,10 +1,9 @@
 //! On Linux, as root, as the cloud instance runs: each plugin's commands run as a user of its own,
 //! which can't reach the server's process, files, the Forge key file, or upgrade socket, or another
 //! plugin's state, but reads eevee's config and the providers installed for it without changing
-//! them, and gets the Forge key only when its manifest asks; no process of a plugin outlives the
-//! last command the server runs as its user; and a server that can't keep that user apart starts
-//! no plugin and says why. Needs root and
-//! Linux, so it's ignored elsewhere; CI's `linux` job runs it with sudo. Every name and value is
+//! them; no process of a plugin outlives the last command the server runs as its user; and a
+//! server that can't keep that user apart starts no plugin and says why. Needs root and Linux, so
+//! it's ignored elsewhere; CI's `linux` job runs it with sudo. Every name and value is
 //! invented.
 
 mod support;
@@ -32,15 +31,14 @@ const CHILD: &str = "PT_PLUGIN_USERS_CHILD";
 /// The user the child runs as: nobody.
 const NOBODY: u32 = 65534;
 
-/// The Forge key the instance keeps for plugins, invented.
-const FORGE_KEY: &str = "invented-forge-key-for-plugins";
+/// The Forge key the instance keeps for its CoreWeave provider, invented.
+const FORGE_KEY: &str = "invented-forge-key";
 
 /// A plugin `name` whose start command and `probe` action write what they can reach to
-/// `<state folder>/<what>`, trying each of `targets` for one byte, and the Forge key they got, and
-/// whose start command then leaves `secret` in its state folder, starts a process in a session of
-/// its own that takes the run lock and writes its pid to `escaped`, and runs on. It asks for the
-/// Forge key when `asks`.
-fn write_plugin(folder: &Path, name: &str, server: u32, targets: &[PathBuf], asks: bool) {
+/// `<state folder>/<what>`, trying each of `targets` for one byte, and whose start command then
+/// leaves `secret` in its state folder, starts a process in a session of its own that takes the
+/// run lock and writes its pid to `escaped`, and runs on.
+fn write_plugin(folder: &Path, name: &str, server: u32, targets: &[PathBuf]) {
     fs::create_dir_all(folder.join("page")).unwrap();
     fs::write(
         folder.join("prompting-time-plugin.json"),
@@ -55,8 +53,7 @@ fn write_plugin(folder: &Path, name: &str, server: u32, targets: &[PathBuf], ask
             "page": { "entry": "page/index.html", "protocol": 2 },
             "settings": "settings.json",
             "actions": [{ "name": "probe", "title": "Probe", "description": "Probes.",
-                          "command": ["bin/probe", "action"], "confirm": false }],
-            "needs_forge_key": asks
+                          "command": ["bin/probe", "action"], "confirm": false }]
         })
         .to_string(),
     )
@@ -73,7 +70,6 @@ state="$XDG_STATE_HOME/{name}"
 {{
   echo "ids $(id -u) $(id -g) $(id -G)"
   echo "home $HOME"
-  echo "forge key ${{WANDB_API_KEY:-none}}"
   for target in /proc/{server}/environ{targets}; do
     if head -c 1 "$target" >/dev/null 2>&1; then echo "read $target"; else echo "refused $target"; fi
   done
@@ -316,8 +312,8 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
         eevee.join("other"),
         socket.clone(),
     ];
-    write_plugin(&a_folder, "probe-a", server, &targets, true);
-    write_plugin(&b_folder, "probe-b", server, &[], false);
+    write_plugin(&a_folder, "probe-a", server, &targets);
+    write_plugin(&b_folder, "probe-b", server, &[]);
     write_exiting_plugin(&c_folder, "probe-c");
     prompting_time_core::forge_key::write(&data.join("secrets/forge-key"), FORGE_KEY).unwrap();
 
@@ -364,12 +360,6 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
         );
         let b_start = report(&data.join("state/probe-b/start")).await;
         assert!(b_start.contains("ids 20002 20002 20002\n"), "{b_start}");
-        // Only the plugin that asks gets the key, as its own user.
-        assert!(
-            start.contains(&format!("forge key {FORGE_KEY}\n")),
-            "{start}"
-        );
-        assert!(b_start.contains("forge key none\n"), "{b_start}");
         report(&data.join("state/probe-b/secret")).await;
 
         // An action runs as the plugin's user too, and writes its progress.

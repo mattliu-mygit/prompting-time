@@ -79,8 +79,8 @@ pub struct HostOptions {
     /// Whether each plugin runs as a user of its own (`PluginHostConfig::plugin_users`), as on the
     /// cloud instance; false on the Mac.
     pub plugin_users: bool,
-    /// The file the cloud instance keeps the Forge key in for its CoreWeave provider and the
-    /// plugins that ask for it (`prompting_time_core::forge_key`); None on the Mac.
+    /// The file the cloud instance keeps the Forge key in for its CoreWeave provider
+    /// (`prompting_time_core::forge_key`); None on the Mac.
     pub forge_key_file: Option<PathBuf>,
     pub max_root_runs: usize,
     /// What `codex login status` said: whether Codex is signed in, or None when it couldn't tell.
@@ -164,7 +164,6 @@ impl Host {
             PluginHost::new(PluginHostConfig {
                 withheld_variables: options.withheld_variables,
                 plugin_users: options.plugin_users,
-                forge_key_file: options.forge_key_file.clone(),
                 readable: eevee_paths.into_iter().flatten().collect(),
                 ..PluginHostConfig::new(options.data_dir.join(PLUGINS_DIR), state_home)
             })
@@ -1422,7 +1421,6 @@ mod tests {
             downloader: PathBuf::from("/usr/bin/false"),
             withheld_variables: &[],
             plugin_users: false,
-            forge_key_file: None,
             readable: Vec::new(),
         };
         // Installing starts the plugin; stopping this host leaves it installed and not running.

@@ -320,12 +320,12 @@ describe("the Settings screen", () => {
     expect(document.body.innerHTML).not.toContain("fixture-key-123");
   });
 
-  it("in the cloud, says the instance keeps the key for plugins too, and only whether one is set", async () => {
+  it("in the cloud, says the instance keeps the key, and only whether one is set", async () => {
     const settings = fixtureExecution();
     settings.providers[0] = { ...settings.providers[0]!, forgeKeySet: false };
     renderScreen(settings, "connected", "cloud");
     const providers = await screen.findByRole("region", { name: "Providers" });
-    expect(within(providers).getByText("This instance keeps the key and gives it to plugins that use your Forge key. No key is set.")).toBeInTheDocument();
+    expect(within(providers).getByText("This instance keeps the key. No key is set.")).toBeInTheDocument();
     cleanup();
     settings.providers[0] = { ...settings.providers[0]!, forgeKeySet: true };
     renderScreen(settings, "connected", "cloud");

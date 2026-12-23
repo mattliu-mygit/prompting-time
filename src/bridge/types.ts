@@ -110,7 +110,7 @@ export const commands = {
 	/**
 	 *  Sends the key once, on its stdin, to the `set-key` of the program jobs on the provider run.
 	 *  Prompting Time keeps no copy, but the cloud instance keeps its CoreWeave provider's key in a
-	 *  file of its own, which the plugins that ask for the Forge key get too.
+	 *  file of its own.
 	 */
 	setExecutionProviderKey: (instance: Instance, request: SetExecutionProviderKeyRequest) => typedError<null, CommandError>(__TAURI_INVOKE("set_execution_provider_key", { instance, request })),
 	/**
@@ -571,8 +571,8 @@ export type ExecutionProvider = {
 	 */
 	runsOtherProgram: boolean,
 	/**
-	 *  For the provider whose key the cloud instance keeps itself, and gives to the plugins that
-	 *  use the Forge key, whether a key is set; null for a provider that keeps its own key.
+	 *  For the provider whose key the cloud instance keeps itself, whether a key is set; null for a
+	 *  provider that keeps its own key.
 	 */
 	forgeKeySet: boolean | null,
 };
@@ -933,13 +933,6 @@ export type PluginSnapshot = {
 	 *  does not start until they can be.
 	 */
 	settingsError: string | null,
-	/**  The manifest's `needs_forge_key`: the plugin's commands use the user's Forge key. */
-	usesForgeKey?: boolean,
-	/**
-	 *  The plugin asks for the Forge key, and this instance, the cloud one, has none set for
-	 *  plugins yet; it runs without one.
-	 */
-	forgeKeyMissing?: boolean,
 	process: PluginProcess,
 	/**  The manifest's `status` key: null unless the status action prints status format 2. */
 	status: PluginStatusConfig | null,

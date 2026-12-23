@@ -3,7 +3,7 @@ import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { PluginActionRequest, PluginActionResult, PluginSnapshot, SavePluginSettingsRequest } from "../../bridge/types";
 import { actionResult, fixturePlugin, fixtureSettings } from "../../test/plugins";
-import { axeViolations, cleanup, render } from "../../test/render";
+import { axeViolations, render } from "../../test/render";
 import { PluginSettings } from "./PluginSettings";
 
 /** Renders the settings screen over a fake bridge whose get-settings prints `settings`. */
@@ -190,23 +190,6 @@ describe("a background agent's settings", () => {
       "slackdumpmissing. Reads the review asks.",
       "claudenot needed with these settings",
     ]);
-  });
-
-  it("says quietly that a plugin uses your Forge key, and where to set one when the instance has none", async () => {
-    renderSettings(fixturePlugin({ usesForgeKey: true, forgeKeyMissing: true }));
-    await screen.findByRole("spinbutton", { name: "Poll every" });
-    const about = screen.getByRole("region", { name: "About" });
-    expect(within(about).getByText("Uses your Forge key.")).toHaveClass("plugin-note");
-    expect(within(about).getByText("Set a Forge key for plugins in Settings → Execution.")).toHaveClass("plugin-note");
-    cleanup();
-    renderSettings(fixturePlugin({ usesForgeKey: true }));
-    await screen.findByRole("spinbutton", { name: "Poll every" });
-    expect(screen.getByText("Uses your Forge key.")).toBeInTheDocument();
-    expect(screen.queryByText(/Set a Forge key/)).toBeNull();
-    cleanup();
-    renderSettings(fixturePlugin());
-    await screen.findByRole("spinbutton", { name: "Poll every" });
-    expect(screen.queryByText(/Forge key/)).toBeNull();
   });
 
   it("says who started a running plugin", async () => {

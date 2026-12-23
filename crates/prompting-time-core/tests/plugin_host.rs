@@ -171,7 +171,6 @@ impl Fixture {
             downloader: self.path("fake-curl"),
             withheld_variables: &[],
             plugin_users: false,
-            forge_key_file: None,
             readable: Vec::new(),
         }
     }
@@ -1213,7 +1212,6 @@ async fn with_plugin_users_a_host_that_isnt_root_runs_nothing_and_says_why() {
     .unwrap();
     let host = PluginHost::new(PluginHostConfig {
         plugin_users: true,
-        forge_key_file: None,
         ..fixture.config()
     })
     .unwrap();

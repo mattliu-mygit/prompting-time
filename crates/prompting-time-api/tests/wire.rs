@@ -56,7 +56,7 @@ fn an_earlier_builds_answers_read_without_the_fields_added_since() {
     .unwrap();
     assert_eq!(archived.remote, None);
 
-    let plugin: PluginSnapshot = serde_json::from_value(json!({
+    let _: PluginSnapshot = serde_json::from_value(json!({
         "name": "invented", "title": "Invented", "version": "1.0.0", "description": "",
         "source": {"kind": "folder", "path": "/invented"}, "folder": "/invented",
         "stateFolder": "/state", "settingsSchema": "{}", "pageUrl": "", "openUrls": [],
@@ -64,7 +64,6 @@ fn an_earlier_builds_answers_read_without_the_fields_added_since() {
         "process": {"kind": "notRunning", "exit": null}, "status": null
     }))
     .unwrap();
-    assert!(!plugin.uses_forge_key && !plugin.forge_key_missing);
 
     let provider: ExecutionProvider = serde_json::from_value(json!({
         "name": "fake", "title": "Fake", "version": null, "needsKey": false, "installed": true,
