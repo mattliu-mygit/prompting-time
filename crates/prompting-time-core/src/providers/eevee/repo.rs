@@ -644,7 +644,10 @@ impl Repos {
                         let _git = GIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                         let git = self.clone(repo, url).map_err(Refusal::Unreadable)?;
                         let head = git.default_head().map_err(Refusal::Unreadable)?;
-                        let files = starter::files_at(&git, &head).map_err(Refusal::Unreadable)?;
+                        let mut files =
+                            starter::files_at(&git, &head).map_err(Refusal::Unreadable)?;
+                        // No file a store keeps may have a control character in its path.
+                        files.retain(|file| !file.contains(char::is_control));
                         starter::starter(&files, image, repo, "Prompting Time")
                     };
                     if starter.tools.is_empty() {
@@ -947,11 +950,14 @@ impl Repos {
         Ok(template.replace("{repo}", repo))
     }
 
-    /// The instance's blob-less clone of `repo` from `url`, made the first time.
+    /// The instance's blob-less clone of `repo` from `url`, made the first time, at
+    /// `<clones>/<owner>/<name>.git`, once `repo` is checked to be `owner/name`.
     fn clone(&self, repo: &str, url: &str) -> Result<Git, String> {
-        let path = self.clones.join(format!("{}.git", repo.replace('/', "-")));
+        self.stores.environment_path(repo)?;
+        let path = self.clones.join(format!("{repo}.git"));
         if !path.join("HEAD").is_file() {
-            fs::create_dir_all(&self.clones).map_err(|error| error.to_string())?;
+            let owner = path.parent().unwrap_or(&self.clones);
+            fs::create_dir_all(owner).map_err(|error| error.to_string())?;
             let _ = fs::remove_dir_all(&path);
             let cloned = Command::new("git")
                 .args(["-c", &format!("credential.helper={CREDENTIAL_HELPER}")])

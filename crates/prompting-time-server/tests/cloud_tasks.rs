@@ -932,7 +932,7 @@ async fn a_repo_task_resumes_after_a_restore_that_lost_the_instances_clones() {
     assert_eq!(checkouts.len(), 2);
     assert_eq!(checkouts[1]["head"], feature.as_str());
     assert_eq!(checkouts[1]["branch"], "feature");
-    assert!(clones.join("example-org-widgets.git/HEAD").is_file());
+    assert!(clones.join("example-org/widgets.git/HEAD").is_file());
     host.shutdown().await;
 }
 
@@ -1521,6 +1521,48 @@ async fn a_task_started_while_the_approved_files_first_store_builds_waits_for_it
         );
     }
     assert_eq!(stores_of(&sandboxes, BARE_REPO).len(), 1);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn two_repos_whose_names_differ_only_at_the_slash_each_have_a_clone_of_their_own() {
+    let (_folder, sandboxes, host) = cloud(REPO_TURN, None).await;
+    widgets(&sandboxes, true);
+    let task = create(&host, on(REPO, None)).await.unwrap();
+    assert_eq!(
+        turn(&host, &task.id, "Invented question?").await,
+        RollupStatus::Completed
+    );
+    // The other repo's file is proposed from its own default branch, an npm project's, not from
+    // the Go one of the repo cloned first.
+    let other = "example/org-widgets";
+    sandboxes.commit(other, "main", &[("package-lock.json", "{}\n")]);
+    let task = create(&host, on(other, None)).await.unwrap();
+    submit(&host, &task.id, ProviderId::Claude, "Invented question?")
+        .await
+        .unwrap();
+    let proposal = proposed(&host, &task.id).await;
+    let file: Value = serde_json::from_str(&proposal.text).unwrap();
+    assert_eq!(file["setup"], json!({"steps": [{"uses": "npm"}]}));
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_lockfile_in_a_folder_whose_name_has_a_control_character_is_left_out_of_the_proposal() {
+    let (_folder, sandboxes, host) = cloud(REPO_TURN, None).await;
+    let odd = "example-org/odd";
+    sandboxes.commit(odd, "main", &[("package-lock.json", "{}\n")]);
+    std::fs::create_dir_all(sandboxes.folder.join("origin").join(odd).join("a\nb")).unwrap();
+    sandboxes.commit(odd, "main", &[("a\nb/package-lock.json", "{}\n")]);
+    let task = create(&host, on(odd, None)).await.unwrap();
+    submit(&host, &task.id, ProviderId::Claude, "Invented question?")
+        .await
+        .unwrap();
+    let file: Value = serde_json::from_str(&proposed(&host, &task.id).await.text).unwrap();
+    assert_eq!(
+        file["store"]["archive"],
+        json!([".cache", "head/node_modules"])
+    );
     host.shutdown().await;
 }
 
