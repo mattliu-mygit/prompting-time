@@ -626,49 +626,52 @@ assistant([{'type':'text','text':'INVENTED-ANSWER'}], mid='message-4')
 result()";
 
 #[tokio::test]
-async fn the_status_line_shows_the_newest_step_at_most_every_few_seconds() {
+async fn working_threads_share_one_status_edit_a_second_and_each_line_ends_on_its_newest_step() {
     let bot = Bot::start(STEPS).await;
     let slack = &bot.slack_stand_in;
-    let thread = slack.message(MATT, "Invented steps", None);
-    // The newest step shows though it came within a few seconds of an edit: the bot holds the
-    // line back, then shows the newest, escaped and cut short.
+    let threads: Vec<String> = (1..=3)
+        .map(|task| slack.message(MATT, &format!("Invented steps {task}"), None))
+        .collect();
+    // Each thread's newest step shows though the threads' steps came at once: the bot holds the
+    // lines back, then shows each thread's newest, escaped and cut short.
     let newest = format!("Working: Read src/&amp;{}…", "x".repeat(76));
     assert_eq!(newest.chars().count(), 100);
+    let all_at = |line: &str, seen: &Seen| {
+        (threads.iter())
+            .all(|thread| status_lines(seen, thread).last().map(String::as_str) == Some(line))
+    };
     slack
-        .until("the newest step", |seen| {
-            seen.updates
-                .iter()
-                .any(|update| update["text"] == newest.as_str())
-        })
+        .until("each thread's newest step", |seen| all_at(&newest, seen))
         .await;
     fs::write(bot.path("cli/steps.release"), "").unwrap();
     slack
-        .until("the status line at Finished", |seen| {
-            seen.updates
-                .last()
-                .is_some_and(|update| update["text"] == "Finished")
+        .until("each status line at Finished", |seen| {
+            all_at("Finished", seen)
         })
         .await;
-    let status = &slack.posts_in(&thread)[0];
     let seen = slack.seen.borrow();
-    assert!(
-        seen.updates
-            .iter()
-            .all(|update| update["ts"] == status["ts"])
-    );
-    let lines: Vec<&str> = (seen.updates.iter())
-        .map(|update| update["text"].as_str().unwrap())
-        .collect();
-    assert!(lines.windows(2).all(|pair| pair[0] != pair[1]), "{lines:?}");
-    // 3 s apart as the bot sends them, less what the requests' timing moves them.
+    for thread in &threads {
+        let lines = status_lines(&seen, thread);
+        assert!(lines.windows(2).all(|pair| pair[0] != pair[1]), "{lines:?}");
+    }
+    // 1 s apart across the DM as the bot sends them, less what the requests' timing moves them.
     let gaps = seen.updated_at.windows(2).map(|pair| pair[1] - pair[0]);
     assert!(
-        gaps.clone().all(|gap| gap >= Duration::from_millis(2500)),
-        "{lines:?} {:?}",
+        gaps.clone().all(|gap| gap >= Duration::from_millis(800)),
+        "{:?}",
         gaps.collect::<Vec<_>>()
     );
     drop(seen);
     bot.host.shutdown().await;
+}
+
+/// The lines the bot edited the status line of `thread` to, in order: none before it's posted.
+fn status_lines(seen: &Seen, thread: &str) -> Vec<String> {
+    let status = seen.posts.iter().find(|post| post["thread_ts"] == thread);
+    (seen.updates.iter())
+        .filter(|update| status.is_some_and(|status| update["ts"] == status["ts"]))
+        .map(|update| update["text"].as_str().unwrap().to_owned())
+        .collect()
 }
 
 #[tokio::test]

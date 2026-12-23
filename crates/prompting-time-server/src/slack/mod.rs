@@ -17,7 +17,7 @@ mod repos;
 mod socket;
 mod threads;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -59,11 +59,9 @@ const RESULT_ITEMS: u32 = 50;
 const MAX_QUESTIONS: u32 = 50;
 /// How much of a working task's timeline the bot reads for its newest step.
 const STEP_ITEMS: u32 = 20;
-/// How often a thread's status line may change. Slack allows chat.update about once a second per
-/// channel, and every thread is in the one DM, so this keeps three tasks working at once within
-/// it; with more, edits fail as rate-limited until the next change. Throttle per DM, not per
-/// thread, if Matt runs more at once.
-const STATUS_EVERY: Duration = Duration::from_secs(3);
+/// How often the bot may edit a status line. Slack allows chat.update about once a second per
+/// channel, and every thread is in the one DM, so the threads whose line changed take turns.
+const STATUS_EVERY: Duration = Duration::from_secs(1);
 
 /// What the bot signs in with.
 pub struct SlackConfig {
@@ -141,6 +139,8 @@ impl Slack {
             session: None,
             last_handled,
             shown: HashMap::new(),
+            edited: None,
+            waiting: VecDeque::new(),
             logins: config.logins.map(Arc::new),
             sign_ins: HashMap::new(),
             signing_in: JoinSet::new(),
@@ -184,10 +184,6 @@ impl Slack {
 #[derive(Clone, Default)]
 struct Shown {
     line: Option<String>,
-    /// When the bot last edited the status line.
-    edited: Option<Instant>,
-    /// When the status line, held back by `STATUS_EVERY`, may change next.
-    due: Option<Instant>,
     /// The newest pending question or approval it posted.
     approval: Option<String>,
     /// The turn whose result it posted.
@@ -208,6 +204,11 @@ struct Bot {
     /// The newest of Matt's messages handled, as the store keeps it.
     last_handled: String,
     shown: HashMap<ConversationId, Shown>,
+    /// When the bot last edited a status line.
+    edited: Option<Instant>,
+    /// The threads whose status line changed while `STATUS_EVERY` held edits back, in the order
+    /// they changed: each takes its turn showing its newest line.
+    waiting: VecDeque<ConversationId>,
     logins: Option<Arc<Logins>>,
     /// Each sign-in's thread, the CLI it signs in, and where Matt's replies in it go.
     sign_ins: HashMap<String, (Cli, mpsc::UnboundedSender<String>)>,
@@ -224,7 +225,9 @@ impl Bot {
     async fn run(mut self, mut incoming: mpsc::UnboundedReceiver<Incoming>, every: Duration) {
         let mut checks = tokio::time::interval_at(Instant::now() + every, every);
         loop {
-            let due = self.shown.values().filter_map(|shown| shown.due).min();
+            let due = (self.waiting.front())
+                .and(self.edited)
+                .map(|edited| edited + STATUS_EVERY);
             tokio::select! {
                 _ = tokio::time::sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
                     self.refresh_due().await;
@@ -280,7 +283,7 @@ impl Bot {
                     Ok(HostEvent::Changed(
                         AppInvalidation::Conversation { conversation_id }
                         | AppInvalidation::Run { conversation_id, .. },
-                    )) => self.refresh(conversation_id).await,
+                    )) => self.refresh(conversation_id, false).await,
                     Ok(HostEvent::Changed(AppInvalidation::Plugin { .. })) => {}
                     Ok(HostEvent::Lagged) | Err(broadcast::error::RecvError::Lagged(_)) => {
                         self.refresh_all().await;
@@ -861,35 +864,27 @@ impl Bot {
             return;
         };
         for thread in threads {
-            self.refresh(thread.conversation_id).await;
+            self.refresh(thread.conversation_id, false).await;
         }
     }
 
-    /// Refreshes the threads whose status line was held back and may change now.
+    /// Refreshes the thread whose status line has waited longest, now that it may change.
     async fn refresh_due(&mut self) {
-        let now = Instant::now();
-        let due: Vec<ConversationId> = (self.shown.iter_mut())
-            .filter(|(_, shown)| shown.due.is_some_and(|due| due <= now))
-            .map(|(conversation_id, shown)| {
-                shown.due = None;
-                *conversation_id
-            })
-            .collect();
-        for conversation_id in due {
-            self.refresh(conversation_id).await;
+        if let Some(conversation_id) = self.waiting.pop_front() {
+            self.refresh(conversation_id, true).await;
         }
     }
 
-    async fn refresh(&mut self, conversation_id: ConversationId) {
-        if let Err(error) = self.show(conversation_id).await {
+    async fn refresh(&mut self, conversation_id: ConversationId, turn: bool) {
+        if let Err(error) = self.show(conversation_id, turn).await {
             eprintln!("prompting-time-server: Slack: can't update a task's thread: {error}");
         }
     }
 
     /// Brings the task's thread up to date: the status line is edited in place, which notifies no
-    /// one, at most once every `STATUS_EVERY`; a new question or approval, and the result, are
-    /// new replies, which notify Matt.
-    async fn show(&mut self, conversation_id: ConversationId) -> Result<(), String> {
+    /// one, at most once every `STATUS_EVERY` across the DM, and only on the thread's `turn` while
+    /// others wait; a new question or approval, and the result, are new replies, which notify Matt.
+    async fn show(&mut self, conversation_id: ConversationId, turn: bool) -> Result<(), String> {
         let Some(session) = &self.session else {
             return Ok(());
         };
@@ -917,13 +912,15 @@ impl Bot {
             && shown.line.as_ref() != Some(&line)
         {
             let now = Instant::now();
-            match (shown.edited.map(|edited| edited + STATUS_EVERY)).filter(|due| *due > now) {
-                Some(due) => self.shown.entry(conversation_id).or_default().due = Some(due),
-                None => {
-                    self.api.update_message(&channel, status_ts, &line).await?;
-                    let shown = self.shown.entry(conversation_id).or_default();
-                    (shown.line, shown.edited) = (Some(line), Some(now));
-                }
+            let free = self
+                .edited
+                .is_none_or(|edited| edited + STATUS_EVERY <= now);
+            if free && (turn || self.waiting.is_empty()) {
+                self.edited = Some(now);
+                self.api.update_message(&channel, status_ts, &line).await?;
+                self.shown.entry(conversation_id).or_default().line = Some(line);
+            } else if !self.waiting.contains(&conversation_id) {
+                self.waiting.push_back(conversation_id);
             }
         }
         if let Some(approval) = &task.newest_pending_approval_id
