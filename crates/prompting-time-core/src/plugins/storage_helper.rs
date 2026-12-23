@@ -53,7 +53,8 @@ pub(crate) trait Grants: Send + Sync + 'static {
     fn allowed(&self, uid: u32) -> Option<String>;
     /// The text of a request of `plugin`'s the user confirmed, whose SHA-256 is `fingerprint`.
     fn confirmed(&self, plugin: &str, fingerprint: &str) -> Option<String>;
-    /// Notes that `plugin` used the helper at `at`, in milliseconds since 1970, for its Access list.
+    /// Notes that `plugin` used the helper at `at`, in milliseconds since 1970, for its Access
+    /// list, which keeps it in the plugin's record.
     fn used(&self, plugin: &str, at: i64);
 }
 
@@ -73,7 +74,7 @@ pub(crate) fn listen(
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::collections::{BTreeMap, HashSet};
+    use std::collections::HashSet;
     use std::ffi::{CStr, CString, OsStr};
     use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
     use std::io::{self, ErrorKind, Write};
@@ -103,9 +104,6 @@ mod linux {
     const LOG_LIMIT: u64 = 16 * 1024 * 1024;
     /// The same for the log of refused requests, which any local user can fill.
     const REFUSED_LIMIT: u64 = 4 * 1024 * 1024;
-    /// How much of the end of each log file the helper reads as it starts, for when each plugin
-    /// last used it.
-    const LOG_TAIL: u64 = 1024 * 1024;
     /// The most characters of a caller's `path`, `id`, or `expect`, or of a refusal's words, a log
     /// line keeps.
     const LOGGED_TEXT: usize = 512;
@@ -335,28 +333,6 @@ mod linux {
         }
     }
 
-    /// The end of the file at `path`, at most `LOG_TAIL` bytes, from its first whole line.
-    fn tail(path: &Path) -> Vec<u8> {
-        use std::io::{Read, Seek, SeekFrom};
-        let Ok(mut file) = File::open(path) else {
-            return Vec::new();
-        };
-        let size = file.metadata().map_or(0, |metadata| metadata.len());
-        let start = size.saturating_sub(LOG_TAIL);
-        let mut text = Vec::new();
-        if file.seek(SeekFrom::Start(start)).is_err() || file.read_to_end(&mut text).is_err() {
-            return Vec::new();
-        }
-        if start > 0 {
-            let first = text
-                .iter()
-                .position(|byte| *byte == b'\n')
-                .map_or(text.len(), |at| at + 1);
-            text.drain(..first);
-        }
-        text
-    }
-
     /// At most `LOGGED_TEXT` characters of `text`, for a log line.
     fn clip(text: &str) -> String {
         match text.char_indices().nth(LOGGED_TEXT) {
@@ -495,26 +471,6 @@ mod linux {
             config: &StorageHelperConfig,
             grants: Arc<dyn Grants>,
         ) -> io::Result<Self> {
-            let rotated = config.log.with_extension("jsonl.1");
-            // Only the end of each file, older first: a log can be as large as `LOG_LIMIT`.
-            let mut last = BTreeMap::new();
-            for text in [tail(&rotated), tail(&config.log)] {
-                for line in text.split(|byte| *byte == b'\n') {
-                    let Ok(entry) = serde_json::from_slice::<Value>(line) else {
-                        continue;
-                    };
-                    if let (Some(plugin), Some(at), Some("allowed")) = (
-                        entry["plugin"].as_str(),
-                        entry["t"].as_i64(),
-                        entry["result"].as_str(),
-                    ) {
-                        last.insert(plugin.to_owned(), at);
-                    }
-                }
-            }
-            for (plugin, at) in last {
-                grants.used(&plugin, at);
-            }
             let log = Log::new(&config.log, LOG_LIMIT)?;
             let refused = Log::new(&config.log.with_extension("refused.jsonl"), REFUSED_LIMIT)?;
             let mut protected = config.protected.clone();
@@ -1558,7 +1514,7 @@ mod linux {
         }
 
         #[test]
-        fn the_log_moves_aside_while_running_and_starts_from_its_end() {
+        fn the_log_moves_aside_while_running() {
             let world = world();
             world.helper.log.lock().unwrap().limit = 4096;
             for _ in 0..200 {
@@ -1567,21 +1523,6 @@ mod linux {
             let rotated = world.log.with_extension("jsonl.1");
             assert!(fs::metadata(&world.log).unwrap().len() <= 4096);
             assert!(fs::metadata(&rotated).unwrap().len() <= 4096);
-
-            // A log far past what the helper reads as it starts: only its end is read.
-            let mut big = "not a log line\n".repeat(200_000);
-            big.push_str(&json!({ "t": 42, "plugin": "cleaner", "result": "allowed" }).to_string());
-            big.push('\n');
-            fs::write(&world.log, big).unwrap();
-            let grants = Arc::new(Fake::default());
-            let config = StorageHelperConfig {
-                socket: world.data.join("sockets/helper.sock"),
-                log: world.log.clone(),
-                roots: vec![world.tmp.clone()],
-                protected: Vec::new(),
-            };
-            Helper::new(&config, Arc::clone(&grants) as Arc<dyn Grants>).unwrap();
-            assert_eq!(*grants.used.lock().unwrap(), ["cleaner"]);
         }
 
         /// Makes `depth` nested folders named `d` under `top`, each through the one above, so no

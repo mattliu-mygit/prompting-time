@@ -165,8 +165,6 @@ pub struct PluginSnapshot {
     pub process: PluginProcess,
     /// What the user allowed of the plugin's needs, for where it now comes from.
     pub grants: Vec<Grant>,
-    /// When the plugin last used the storage helper, in milliseconds since 1970, from its log.
-    pub storage_last_used: Option<i64>,
     /// Whether the plugin runs as a user of its own, as on the cloud instance, so what it's allowed
     /// matters; on the Mac it runs as the user and can already do what any need would allow.
     pub own_user: bool,
@@ -365,8 +363,6 @@ struct Inner {
     commands: Arc<user::Commands>,
     /// The storage helper's socket, once it listens.
     storage_socket: OnceLock<PathBuf>,
-    /// When each plugin last used the storage helper, in milliseconds since 1970.
-    storage_used: Mutex<BTreeMap<String, i64>>,
     confirmations: Mutex<Confirmations>,
 }
 
@@ -446,7 +442,6 @@ impl PluginHost {
             ready_users: Mutex::new(BTreeSet::new()),
             commands: user::Commands::new(),
             storage_socket: OnceLock::new(),
-            storage_used: Mutex::new(BTreeMap::new()),
             confirmations: Mutex::new(Confirmations::default()),
         });
         for installed in installed {
@@ -619,6 +614,7 @@ impl PluginHost {
                     need,
                     origin: install::origin(&installed.source),
                     granted_at: Some(install::now()),
+                    last_used: None,
                 });
             }
             Ok(())
@@ -1028,12 +1024,6 @@ impl Inner {
         Ok(Some(PluginUser { uid, home }))
     }
 
-    fn storage_used(&self) -> MutexGuard<'_, BTreeMap<String, i64>> {
-        self.storage_used
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
     fn confirmations(&self) -> MutexGuard<'_, Confirmations> {
         self.confirmations
             .lock()
@@ -1428,7 +1418,6 @@ impl Inner {
                             .is_some_and(|file| forge_key::read(file).is_none()),
                     process: PluginProcess::NotRunning { exit: None },
                     grants: plugin.installed.grants.clone(),
-                    storage_last_used: self.storage_used().get(name).copied(),
                     own_user: self.config.plugin_users,
                 },
                 plugin.started.as_ref().map(|started| started.pid),
@@ -1452,6 +1441,9 @@ impl Inner {
         Some(snapshot)
     }
 }
+
+/// How often, in milliseconds, a plugin's record takes its last use of the storage helper.
+const USED_EVERY: i64 = 60_000;
 
 /// The plugin host as the storage helper sees it, which it outlives at quit.
 impl storage_helper::Grants for Weak<Inner> {
@@ -1478,12 +1470,38 @@ impl storage_helper::Grants for Weak<Inner> {
             .map(|(_, _, text)| text.clone())
     }
 
+    /// Records `at` as the plugin's last use of `machine_storage` in its record, at most once a
+    /// minute (`USED_EVERY`), so Access shows it after a restart. It writes under the lock installs
+    /// and access changes hold, so it never writes over theirs; while one runs, it leaves this use
+    /// to the next.
     fn used(&self, plugin: &str, at: i64) {
-        if let Some(inner) = self.upgrade() {
-            let mut used = inner.storage_used();
-            let last = used.entry(plugin.to_owned()).or_insert(at);
-            *last = (*last).max(at);
+        let Some(inner) = self.upgrade() else {
+            return;
+        };
+        let Ok(_operations) = inner.operations.try_lock() else {
+            return;
+        };
+        let installed = {
+            let mut plugins = inner.plugins();
+            let Some(grant) = plugins.get_mut(plugin).and_then(|plugin| {
+                plugin
+                    .installed
+                    .grants
+                    .iter_mut()
+                    .find(|grant| grant.need == Need::MachineStorage)
+            }) else {
+                return;
+            };
+            if grant.last_used.is_some_and(|last| at < last + USED_EVERY) {
+                return;
+            }
+            grant.last_used = Some(at);
+            plugins[plugin].installed.clone()
+        };
+        if let Err(error) = install::write_record(&inner.config.plugins_dir, &installed) {
+            eprintln!("prompting-time: {error}");
         }
+        inner.notify(plugin);
     }
 }
 
@@ -1795,6 +1813,7 @@ mod tests {
                 need: Need::MachineStorage,
                 origin: install::origin(&source),
                 granted_at: Some(1),
+                last_used: None,
             }],
             source,
             folder,
@@ -1824,11 +1843,41 @@ mod tests {
         );
         assert_eq!(grants.confirmed("other", &fingerprint), None);
 
-        grants.used("cleaner", 7);
+        // Its last use goes to its record, at most once a minute, so a restart keeps it however
+        // much another plugin used the helper since.
+        let record = || {
+            let text = fs::read_to_string(root.path().join("plugins/cleaner.json")).unwrap();
+            serde_json::from_str::<serde_json::Value>(&text).unwrap()["grants"][0]["lastUsed"]
+                .as_i64()
+        };
+        grants.used("cleaner", 100_000);
+        assert_eq!(record(), Some(100_000));
+        grants.used("cleaner", 130_000);
         grants.used("cleaner", 5);
+        assert_eq!(record(), Some(100_000));
+        let busy = PluginSource::Folder {
+            path: root.path().join("busy"),
+        };
+        let mut other = host.inner.plugins()["cleaner"].installed.clone();
+        other.manifest.name = "busy".to_owned();
+        other.uid = Some(20002);
+        other.source = busy.clone();
+        other.grants[0].origin = install::origin(&busy);
+        host.inner.insert(other);
+        for minute in 0..4000 {
+            grants.used("busy", 200_000 + minute * USED_EVERY);
+        }
+        assert_eq!(record(), Some(100_000));
         let snapshot = host.inner.snapshot("cleaner").await.unwrap();
-        assert_eq!(snapshot.storage_last_used, Some(7));
-        assert_eq!(snapshot.grants.len(), 1);
+        assert_eq!(snapshot.grants[0].last_used, Some(100_000));
+        let restarted = install::load_records(&root.path().join("plugins"));
+        let cleaner = restarted
+            .iter()
+            .find(|plugin| plugin.manifest.name == "cleaner")
+            .unwrap();
+        assert_eq!(cleaner.grants[0].last_used, Some(100_000));
+        grants.used("cleaner", 161_000);
+        assert_eq!(record(), Some(161_000));
 
         let removed = host
             .remove_access("cleaner", Need::MachineStorage)

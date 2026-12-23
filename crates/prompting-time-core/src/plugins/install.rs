@@ -73,6 +73,11 @@ pub struct Grant {
     /// When the user allowed it, in milliseconds since 1970; None for the Forge key of a plugin
     /// installed before PT asked.
     pub granted_at: Option<i64>,
+    /// When the plugin last used it, in milliseconds since 1970, to the minute: for
+    /// `machine_storage`, its last request the storage helper allowed. Kept in the record, so a
+    /// restart keeps it whatever the helper's log holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used: Option<i64>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -153,6 +158,7 @@ pub(crate) fn grants(
                     need,
                     origin: origin.clone(),
                     granted_at: Some(now),
+                    last_used: None,
                 });
             }
         }
@@ -176,6 +182,7 @@ fn legacy_grants(manifest: &Manifest, source: &PluginSource) -> Vec<Grant> {
             need: Need::ForgeKey,
             origin: origin(source),
             granted_at: None,
+            last_used: None,
         })
         .into_iter()
         .collect()

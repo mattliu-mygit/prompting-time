@@ -1052,7 +1052,6 @@ impl From<CoreAccessQuestion> for PluginAccessQuestion {
 impl From<CorePluginSnapshot> for PluginSnapshot {
     fn from(snapshot: CorePluginSnapshot) -> Self {
         let manifest = snapshot.manifest;
-        let storage_last_used = snapshot.storage_last_used;
         let needs = manifest.needs();
         let grants = snapshot
             .grants
@@ -1060,10 +1059,7 @@ impl From<CorePluginSnapshot> for PluginSnapshot {
             .map(|grant| PluginGrant {
                 need: grant.need.into(),
                 granted_at: grant.granted_at.map(|at| at.to_string()),
-                last_used: (grant.need == CoreNeed::MachineStorage)
-                    .then_some(storage_last_used)
-                    .flatten()
-                    .map(|at| at.to_string()),
+                last_used: grant.last_used.map(|at| at.to_string()),
             })
             .collect();
         Self {

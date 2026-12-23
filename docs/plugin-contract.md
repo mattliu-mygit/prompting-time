@@ -81,7 +81,8 @@ Prompting Time gives a need only once the user allows it:
   Prompting Time refuses a release URL whose path holds `.` or `..` folders, a backslash, or a
   character that needs escaping, so the path it fetches is the one its origin names.
 - **Access.** Settings → the plugin → Access lists each need allowed, when, and, for
-  `machine_storage`, when the plugin last used the helper, from the helper's log, with Remove
+  `machine_storage`, when the plugin last used the helper, to the minute, kept in the plugin's
+  record so a restart keeps it, with Remove
   access, and each need the manifest declares but the user refused or took back as not allowed,
   with Allow…, which shows the install dialog's risk again and gives the need on confirm
   (`allow_plugin_access`, the counterpart of `remove_plugin_access`). Either takes effect at the
@@ -156,8 +157,7 @@ connection:
   of what each plugin did: its allowed requests and every `remove` the user confirmed, whatever its
   result. Every other refusal goes to `/data/storage-helper.refused.jsonl`, so no flood of refused
   requests can push the record's lines out. Each moves to `<file>.1`, replacing the one before,
-  past 16 MiB for the record and 4 MiB for refusals, and the helper reads only the last MiB of the
-  record as it starts, for Access's last-used times.
+  past 16 MiB for the record and 4 MiB for refusals.
 
 ## State folder
 
