@@ -1446,10 +1446,8 @@ impl storage_helper::Grants for Weak<Inner> {
             .map(|(_, _, text)| text.clone())
     }
 
-    /// Records `at` as the plugin's last use of `machine_storage` in its record, at most once a
-    /// minute (`USED_EVERY`), so Access shows it after a restart. It writes under the lock installs
-    /// and access changes hold, so it never writes over theirs; while one runs, it leaves this use
-    /// to the next.
+    /// Uses `id` of the confirmed request `fingerprint` up, as [`storage_helper::Grants::spend`]
+    /// says, first forgetting the uses of requests no longer confirmed.
     fn spend(&self, plugin: &str, fingerprint: &str, id: &str) -> bool {
         let Some(inner) = self.upgrade() else {
             return false;
@@ -1466,6 +1464,10 @@ impl storage_helper::Grants for Weak<Inner> {
         spent.insert((plugin.to_owned(), fingerprint.to_owned(), id.to_owned()))
     }
 
+    /// Records `at` as the plugin's last use of `machine_storage` in its record, at most once a
+    /// minute (`USED_EVERY`), so Access shows it after a restart. It writes under the lock installs
+    /// and access changes hold, so it never writes over theirs; while one runs, it leaves this use
+    /// to the next.
     fn used(&self, plugin: &str, at: i64) {
         let Some(inner) = self.upgrade() else {
             return;
