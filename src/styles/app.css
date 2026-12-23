@@ -1481,6 +1481,28 @@ button.queue-count:hover {
   color: var(--s-text-muted);
 }
 
+/* An install's needs, each a risk in bold and what keeps it in bounds after. */
+.install-access-list {
+  display: grid;
+  gap: var(--s-space-8);
+  margin: 0;
+  padding-inline-start: var(--s-space-16);
+}
+
+.plugin-access {
+  display: grid;
+  gap: var(--s-space-12);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plugin-access li {
+  display: grid;
+  gap: var(--s-space-4);
+  justify-items: start;
+}
+
 /* Small windows: All work covers the conversation while it is open. */
 @media (max-width: 46rem) {
   .sidebar-pane {

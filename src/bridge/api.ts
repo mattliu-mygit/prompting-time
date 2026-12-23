@@ -47,6 +47,8 @@ import type {
   RunAuditPage,
   RunAuditDetailSnapshot,
   InstallPluginRequest,
+  PluginInstall,
+  RemovePluginAccessRequest,
   UploadPluginRequest,
   MenuBarCommand,
   OpenPluginFileRequest,
@@ -290,12 +292,18 @@ export function listPlugins({ instance }: { instance: Instance }): Promise<Plugi
   return call("list_plugins", { instance });
 }
 
-export function installPlugin(request: Routed<InstallPluginRequest>): Promise<PluginSnapshot> {
+/** Installs a plugin, or, with `ask` and no `access`, returns the question about its needs the user answers first. */
+export function installPlugin(request: Routed<InstallPluginRequest>): Promise<PluginInstall> {
   return routedCall("install_plugin", request);
 }
 
-/** Uploads a release archive on this Mac to the cloud instance and installs it there; `onProgress` gets each step, such as "Sent 2 of 5 parts". */
-export function uploadPlugin(request: UploadPluginRequest, onProgress?: (step: string) => void): Promise<PluginSnapshot> {
+/** Takes back one of a plugin's needs the user allowed. */
+export function removePluginAccess(request: Routed<RemovePluginAccessRequest>): Promise<PluginSnapshot> {
+  return routedCall("remove_plugin_access", request);
+}
+
+/** Uploads a release archive on this Mac to the cloud instance and installs it there, or returns its question as `installPlugin` does; `onProgress` gets each step, such as "Sent 2 of 5 parts". */
+export function uploadPlugin(request: UploadPluginRequest, onProgress?: (step: string) => void): Promise<PluginInstall> {
   return call("upload_plugin", { request, progress: new Channel<string>(onProgress) });
 }
 

@@ -856,15 +856,34 @@ describe("app store", () => {
     await store.initialize();
     await waitFor(() => expect(fake.api.listPlugins).toHaveBeenCalledTimes(1));
     const installed = fixturePlugin({ source: { kind: "folder", path: "/synthetic/whooper" }, process: { kind: "notRunning", exit: null } });
-    fake.api.installPlugin = vi.fn().mockResolvedValue(installed);
+    fake.api.installPlugin = vi.fn().mockResolvedValue({ kind: "installed", plugin: installed });
     const listed = vi.fn().mockResolvedValue([installed]);
     fake.api.listPlugins = listed;
 
-    const install = store.installPlugin({ kind: "folder", path: "/synthetic/whooper" });
-    expect(fake.api.installPlugin).toHaveBeenCalledWith({ instance: "local", source: { kind: "folder", path: "/synthetic/whooper" } });
-    await expect(install).resolves.toBe(installed);
+    const install = store.installPlugin({ kind: "folder", path: "/synthetic/whooper" }, ["forge_key"]);
+    expect(fake.api.installPlugin).toHaveBeenCalledWith({ instance: "local", source: { kind: "folder", path: "/synthetic/whooper" }, access: ["forge_key"], ask: false });
+    await expect(install).resolves.toEqual({ kind: "installed", plugin: installed });
     expect(store.getSnapshot().plugins.items).toEqual([installed]);
     await waitFor(() => expect(listed).toHaveBeenCalledTimes(1));
+  });
+
+  it("adds nothing while an install asks about the plugin's needs, and puts back a plugin whose access was removed", async () => {
+    const fake = createFakeApi();
+    const store = createAppStore(fake.api);
+    await store.initialize();
+    const question = { name: "cleaner", title: "Cleaner", version: "0.3.0", replaces: null, asks: ["machine_storage" as const], ownUser: true };
+    fake.api.installPlugin = vi.fn().mockResolvedValue({ kind: "asks", question });
+
+    await expect(store.installPlugin({ kind: "folder", path: "/synthetic/cleaner" }, null)).resolves.toEqual({ kind: "asks", question });
+    expect(fake.api.installPlugin).toHaveBeenCalledWith({ instance: "local", source: { kind: "folder", path: "/synthetic/cleaner" }, access: null, ask: true });
+    expect(store.getSnapshot().plugins.items).toEqual([]);
+
+    const changed = fixturePlugin({ name: "cleaner", grants: [] });
+    fake.api.removePluginAccess = vi.fn().mockResolvedValue(changed);
+    fake.api.listPlugins = vi.fn().mockResolvedValue([changed]);
+    await store.removePluginAccess("cleaner", "machine_storage");
+    expect(fake.api.removePluginAccess).toHaveBeenCalledWith({ instance: "local", plugin: "cleaner", need: "machine_storage" });
+    expect(store.getSnapshot().plugins.items).toEqual([changed]);
   });
 
   it("derives queued chats, selection, and status-filtered conversations", async () => {

@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, Match, onSettled, Show, Switch, untrack } from "solid-js";
 import { applyTheme, Button, Checkbox, CloseIcon, CommandPalette, ConfirmDialog, ContrastIcon, EllipsisIcon, FilterIcon, IconButton, Menu, PanelRightIcon, PlusIcon, SearchIcon, StatusDot, type Status, type ThemeMode } from "solid-ditto";
-import type { ArchivedConversation, Instance, MenuBarCommand, PluginSnapshot, PluginSource } from "../bridge/types";
+import type { ArchivedConversation, Instance, MenuBarCommand, PluginNeed, PluginSnapshot, PluginSource } from "../bridge/types";
 import { ACTIONS, messageOf, runPluginAction } from "../features/agents/actions";
 import { AgentScreen } from "../features/agents/AgentScreen";
 import { agentMenuItems, itemsInProgress, type AgentAction, type AgentTab } from "../features/agents/agentMenu";
@@ -471,13 +471,18 @@ export function App(props: { store: AppStore }) {
     }
   }
 
-  /** Installs `source`, or uploads it to the cloud instance first for "Upload an archive…". */
-  async function install(kind: InstallKind, source: PluginSource, onProgress: (step: string) => void) {
+  /**
+   * Installs `source` with `access`, or uploads it to the cloud instance first for "Upload an
+   * archive…", and opens it; returns the question about its needs when it asks one instead.
+   */
+  async function install(kind: InstallKind, source: PluginSource, access: PluginNeed[] | null, onProgress: (step: string) => void) {
     const installed = kind === "upload" && source.kind === "archive"
-      ? await store.uploadPlugin({ path: source.path, sha256: source.sha256 }, onProgress)
-      : await store.installPlugin(source);
+      ? await store.uploadPlugin({ path: source.path, sha256: source.sha256, access, ask: access === null }, onProgress)
+      : await store.installPlugin(source, access);
+    if (installed.kind === "asks") return installed.question;
     setInstallTarget(null);
-    openPlugin(installed.name);
+    openPlugin(installed.plugin.name);
+    return null;
   }
 
   /** ⌘J: the next item waiting on you after the selected one, in list order, wrapping around. */
@@ -1024,7 +1029,7 @@ export function App(props: { store: AppStore }) {
           )}
         </Show>
         <Show when={installTarget()} keyed>
-          {(target) => <InstallPluginDialog kind={target.kind} path={target.path} instance={snapshot().instance} onInstall={(source, onProgress) => install(target.kind, source, onProgress)} onCancel={() => setInstallTarget(null)} />}
+          {(target) => <InstallPluginDialog kind={target.kind} path={target.path} instance={snapshot().instance} onInstall={(source, access, onProgress) => install(target.kind, source, access, onProgress)} onCancel={() => setInstallTarget(null)} />}
         </Show>
         <Show when={entryConfirmation()} keyed>
           {(confirmation: EntryConfirmation) => (

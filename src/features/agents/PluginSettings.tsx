@@ -1,7 +1,8 @@
 import { createMemo, createSignal, createUniqueId, flush, For, onSettled, Show, untrack } from "solid-js";
 import { Button, changedSettings, Checkbox, fieldKey, formValue, Highlight, leafFields, NumberField, rangeError, searchSettingFields, Select, settingFields, SettingsSearch, SettingsSearchNotes, StatusDot, Textarea, TextField, valueAt, type FormValue, type LeafField, type SettingField } from "solid-ditto";
-import type { PluginSnapshot, PluginSource } from "../../bridge/types";
+import type { PluginGrant, PluginNeed, PluginSnapshot, PluginSource } from "../../bridge/types";
 import type { PluginActions, PluginStatusRead } from "../../app/store";
+import { needRisk } from "./needs";
 import { describeAgent, missingPrograms } from "./status";
 
 /** Prints the settings as one JSON object; the host's convention, as Whooper's whooper-settings get. */
@@ -13,12 +14,14 @@ type Props = {
   plugin: PluginSnapshot;
   status: PluginStatusRead | undefined;
   actions: PluginActions;
+  /** Takes back one of the plugin's needs the user allowed; a refusal is thrown. */
+  onRemoveAccess(need: PluginNeed): Promise<void>;
 };
 
 /**
  * A background agent's Settings tab: first its settings in a form drawn from its settings schema,
- * then what it is and where it came from, whether its process runs and who started it, and the
- * programs it needs. The form refuses a number outside its schema's range; the plugin checks the rest and
+ * then what it is and where it came from, what the user allowed it beyond its own folders, whether
+ * its process runs and who started it, and the programs it needs. The form refuses a number outside its schema's range; the plugin checks the rest and
  * saves the settings, and a refusal shows the plugin's own words. A search box above the fields
  * narrows them; fields it hides keep their edits, and Save sends them. A number out of range that the
  * search hides shows its title and reason under the search, with a Show button that clears the search
@@ -177,6 +180,7 @@ export function PluginSettings(props: Props) {
               </Show>
             </Show>
           </section>
+          <Access plugin={props.plugin} onRemove={(need) => props.onRemoveAccess(need)} />
           <ProcessState plugin={props.plugin} status={props.status} />
           <Programs plugin={props.plugin} />
         </div>
@@ -314,6 +318,74 @@ function FieldView(props: FieldProps & { field: SettingField }) {
 }
 
 /** Who runs the plugin's start command, and how its last run ended. */
+/** A time the host sends, in milliseconds since 1970, as the reader's date and time. */
+function when(millis: string): string {
+  return new Date(Number(millis)).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+/**
+ * Access: for a plugin that asks for more than its own folders, each need the user allowed, as its
+ * risk, when it was allowed, and, for files on the machine, when the plugin last used them, with
+ * Remove access, which takes effect at its next command or request. A need the user refused is
+ * listed as not allowed; installing the plugin again asks again. On the Mac, where the plugin runs
+ * as the user, one line says so instead.
+ */
+function Access(props: { plugin: PluginSnapshot; onRemove(need: PluginNeed): Promise<void> }) {
+  const [removing, setRemoving] = createSignal<PluginNeed | null>(null);
+  const [error, setError] = createSignal<string | null>(null);
+  const needs = () => props.plugin.needs ?? [];
+  const grant = (need: PluginNeed): PluginGrant | undefined => (props.plugin.grants ?? []).find((grant) => grant.need === need);
+  async function remove(need: PluginNeed) {
+    setRemoving(need);
+    setError(null);
+    try {
+      await props.onRemove(need);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Prompting Time could not remove the access.");
+    } finally {
+      setRemoving(null);
+    }
+  }
+  return (
+    <Show when={needs().length > 0}>
+      <section class="plugin-section" aria-labelledby="plugin-access-heading">
+        <h3 id="plugin-access-heading" class="section-heading">Access</h3>
+        <Show
+          when={props.plugin.ownUser}
+          fallback={<p class="plugin-note">On this Mac, plugins run as you and can already read and delete your files; what {props.plugin.title} asks for applies only on a cloud machine.</p>}
+        >
+          <ul class="plugin-access" aria-label={`What ${props.plugin.title} may do`}>
+            <For each={needs()}>
+              {(need) => (
+                <li>
+                  <p>{needRisk(need, props.plugin.title).risk}</p>
+                  <Show when={grant(need)} fallback={<p class="plugin-meta">Not allowed. Installing {props.plugin.title} again asks again.</p>}>
+                    {(allowed) => (
+                      <>
+                        <p class="plugin-meta">
+                          {allowed().grantedAt === null ? "Allowed before Prompting Time asked" : `Allowed ${when(allowed().grantedAt!)}`}
+                          <Show when={need === "machine_storage"}>
+                            {" · "}
+                            {allowed().lastUsed === null ? "Not used yet" : `Last used ${when(allowed().lastUsed!)}`}
+                          </Show>
+                        </p>
+                        <Button disabled={removing() !== null} onClick={() => void remove(need)}>
+                          {removing() === need ? "Removing…" : "Remove access"}
+                        </Button>
+                      </>
+                    )}
+                  </Show>
+                </li>
+              )}
+            </For>
+          </ul>
+          <Show when={error()}>{(message) => <p role="alert" class="inline-error">{message()}</p>}</Show>
+        </Show>
+      </section>
+    </Show>
+  );
+}
+
 function ProcessState(props: { plugin: PluginSnapshot; status: PluginStatusRead | undefined }) {
   const row = () => describeAgent(props.plugin, props.status);
   const process = () => props.plugin.process;

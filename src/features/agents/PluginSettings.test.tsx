@@ -7,15 +7,15 @@ import { axeViolations, cleanup, render } from "../../test/render";
 import { PluginSettings } from "./PluginSettings";
 
 /** Renders the settings screen over a fake bridge whose get-settings prints `settings`. */
-function renderSettings(plugin: PluginSnapshot = fixturePlugin(), settings: unknown = fixtureSettings) {
+function renderSettings(plugin: PluginSnapshot = fixturePlugin(), settings: unknown = fixtureSettings, onRemoveAccess = vi.fn(async () => {})) {
   let printed = settings;
   const pluginRequest = vi.fn(async (request: PluginActionRequest): Promise<PluginActionResult> => {
     expect(request.action).toBe("get-settings");
     return actionResult({ stdout: JSON.stringify(printed) });
   });
   const savePluginSettings = vi.fn<(request: SavePluginSettingsRequest) => Promise<PluginActionResult>>();
-  render(() => <PluginSettings plugin={plugin} status={undefined} actions={{ pluginRequest, savePluginSettings, openUrl: vi.fn(), openPluginFile: vi.fn(), startPlugin: vi.fn() }} />);
-  return { pluginRequest, savePluginSettings, print: (next: unknown) => { printed = next; } };
+  render(() => <PluginSettings plugin={plugin} status={undefined} actions={{ pluginRequest, savePluginSettings, openUrl: vi.fn(), openPluginFile: vi.fn(), startPlugin: vi.fn() }} onRemoveAccess={onRemoveAccess} />);
+  return { pluginRequest, savePluginSettings, onRemoveAccess, print: (next: unknown) => { printed = next; } };
 }
 
 const input = (element: HTMLElement, value: string) => {
@@ -207,6 +207,49 @@ describe("a background agent's settings", () => {
     renderSettings(fixturePlugin());
     await screen.findByRole("spinbutton", { name: "Poll every" });
     expect(screen.queryByText(/Forge key/)).toBeNull();
+  });
+
+  it("lists what the user allowed a plugin with its own user, and takes it back", async () => {
+    const allowedAt = String(Date.UTC(2026, 11, 22, 10, 0));
+    const lastUsed = String(Date.UTC(2026, 11, 23, 8, 30));
+    let resolve: () => void = () => {};
+    const onRemoveAccess = vi.fn(() => new Promise<void>((done) => { resolve = done; }));
+    const plugin = fixturePlugin({
+      title: "Cleaner",
+      ownUser: true,
+      needs: ["machine_storage", "forge_key"],
+      grants: [{ need: "machine_storage", grantedAt: allowedAt, lastUsed }],
+    });
+    renderSettings(plugin, fixtureSettings, onRemoveAccess);
+    await screen.findByRole("spinbutton", { name: "Poll every" });
+    const access = screen.getByRole("region", { name: "Access" });
+    const [storage, key] = within(access).getAllByRole("listitem");
+    expect(storage).toHaveTextContent("Cleaner can see and remove files anywhere on this cloud machine, except Prompting Time's secrets and database.");
+    const date = (millis: string) => new Date(Number(millis)).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+    expect(storage).toHaveTextContent(`Allowed ${date(allowedAt)} · Last used ${date(lastUsed)}`);
+    expect(key).toHaveTextContent("Cleaner can use your Forge key.");
+    expect(key).toHaveTextContent("Not allowed. Installing Cleaner again asks again.");
+    expect(within(key).queryByRole("button")).toBeNull();
+
+    fireEvent.click(within(storage).getByRole("button", { name: "Remove access" }));
+    flush();
+    expect(onRemoveAccess).toHaveBeenCalledExactlyOnceWith("machine_storage");
+    expect(within(storage).getByRole("button", { name: "Removing…" })).toBeDisabled();
+    resolve();
+    await waitFor(() => expect(within(storage).getByRole("button", { name: "Remove access" })).toBeEnabled());
+    expect(await axeViolations()).toEqual([]);
+  });
+
+  it("says in one line that a plugin on the Mac runs as you, and lists nothing for one that asks for nothing", async () => {
+    renderSettings(fixturePlugin({ title: "Cleaner", ownUser: false, needs: ["machine_storage"], grants: [] }));
+    await screen.findByRole("spinbutton", { name: "Poll every" });
+    const access = screen.getByRole("region", { name: "Access" });
+    expect(access).toHaveTextContent("On this Mac, plugins run as you and can already read and delete your files; what Cleaner asks for applies only on a cloud machine.");
+    expect(within(access).queryByRole("button")).toBeNull();
+    cleanup();
+    renderSettings(fixturePlugin());
+    await screen.findByRole("spinbutton", { name: "Poll every" });
+    expect(screen.queryByRole("region", { name: "Access" })).toBeNull();
   });
 
   it("says who started a running plugin", async () => {

@@ -1,7 +1,8 @@
-import { createSignal, Show, untrack } from "solid-js";
-import { ConfirmDialog, TextField } from "solid-ditto";
-import type { Instance, PluginSource } from "../../bridge/types";
+import { createSignal, For, Show, untrack } from "solid-js";
+import { Button, ConfirmDialog, TextField } from "solid-ditto";
+import type { Instance, PluginAccessQuestion, PluginNeed, PluginSource } from "../../bridge/types";
 import type { InstallKind } from "./PluginsSection";
+import { needRisk } from "./needs";
 
 type Props = {
   kind: InstallKind;
@@ -9,8 +10,13 @@ type Props = {
   path: string | null;
   /** The instance the plugin goes to, which downloads a release itself. */
   instance: Instance;
-  /** Installs the plugin, telling `onProgress` each step of an upload; a refused install throws with the reason. */
-  onInstall(source: PluginSource, onProgress: (step: string) => void): Promise<void>;
+  /**
+   * Installs the plugin with `access`, the needs the user allowed, or null before the user is asked,
+   * telling `onProgress` each step of an upload. Resolves with the question about the plugin's needs
+   * when it asks one, which installed nothing, else null once installed; a refused install throws
+   * with the reason.
+   */
+  onInstall(source: PluginSource, access: PluginNeed[] | null, onProgress: (step: string) => void): Promise<PluginAccessQuestion | null>;
   onCancel(): void;
 };
 
@@ -26,7 +32,10 @@ const TITLES: Record<InstallKind, string> = {
  * against the SHA-256 the user gives, or, for development, from a plugin folder that runs in place.
  * An archive on this Mac goes to the cloud instance in parts, which the dialog counts as they go.
  * The host checks the manifest and the programs the plugin needs, then starts it; a refusal stays
- * in the dialog.
+ * in the dialog. A plugin that asks for more than its own folders, such as files anywhere on the
+ * cloud machine, installs nothing at first: the dialog then names each thing it asks for as a risk,
+ * and installs it with access or without. An update asks only about what it adds, and declining
+ * keeps the installed version. On the Mac, where plugins run as the user, one line says so instead.
  */
 export function InstallPluginDialog(props: Props) {
   const kind = untrack(() => props.kind);
@@ -35,6 +44,7 @@ export function InstallPluginDialog(props: Props) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [step, setStep] = createSignal<string | null>(null);
+  const [question, setQuestion] = createSignal<PluginAccessQuestion | null>(null);
   const checksum = () => sha256().trim().toLowerCase();
   const source = (): PluginSource | null => {
     if (kind === "folder") return props.path === null ? null : { kind, path: props.path };
@@ -45,13 +55,18 @@ export function InstallPluginDialog(props: Props) {
   };
   const downloader = () => (props.instance === "cloud" ? "The cloud instance downloads" : "Prompting Time downloads");
 
-  async function install() {
+  async function install(access: PluginNeed[] | null) {
     const chosen = source();
     if (!chosen) return;
     setBusy(true);
     setError(null);
     try {
-      await props.onInstall(chosen, setStep);
+      const asked = await props.onInstall(chosen, access, setStep);
+      if (asked) {
+        setQuestion(asked);
+        setBusy(false);
+        setStep(null);
+      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Prompting Time could not install the plugin.");
       setBusy(false);
@@ -60,13 +75,29 @@ export function InstallPluginDialog(props: Props) {
   }
 
   return (
+    <Show when={question()} fallback={form()}>
+      {(asked) => (
+        <AccessStep
+          question={asked()}
+          busy={busy()}
+          step={step()}
+          error={error()}
+          onAnswer={(access) => void install(access)}
+          onCancel={() => props.onCancel()}
+        />
+      )}
+    </Show>
+  );
+
+  function form() {
+    return (
     <ConfirmDialog
       open
       title={TITLES[kind]}
       confirmLabel={kind === "upload" ? (busy() ? "Uploading…" : "Upload and install") : busy() ? "Installing…" : "Install"}
       busy={busy()}
       confirmDisabled={source() === null}
-      onConfirm={() => void install()}
+      onConfirm={() => void install(null)}
       onCancel={() => props.onCancel()}
     >
       <p>
@@ -103,6 +134,67 @@ export function InstallPluginDialog(props: Props) {
       </Show>
       <Show when={step()}>{(text) => <p class="install-progress" aria-live="polite">{text()}</p>}</Show>
       <Show when={error()}>{(message) => <p role="alert" class="inline-error">{message()}</p>}</Show>
+    </ConfirmDialog>
+    );
+  }
+}
+
+type AccessProps = {
+  question: PluginAccessQuestion;
+  busy: boolean;
+  step: string | null;
+  error: string | null;
+  /** Installs with the needs the user allows. */
+  onAnswer(access: PluginNeed[]): void;
+  onCancel(): void;
+};
+
+/**
+ * The install's second step, for a plugin that asks for something: each need as the risk it brings,
+ * with Cancel, Install without access, and Install and allow; for an update, only what it adds, with
+ * Keep <installed version> and Update and allow. On the Mac it says in one line that the plugin runs
+ * as the user, with Cancel and Install, since allowing would change nothing there.
+ */
+function AccessStep(props: AccessProps) {
+  const question = untrack(() => props.question);
+  const update = question.replaces !== null;
+  const title = update ? `Update ${question.title} ${question.replaces} → ${question.version}?` : `Install ${question.title} ${question.version}?`;
+  const allow = question.ownUser ? (update ? "Update and allow" : "Install and allow") : update ? "Update" : "Install";
+  return (
+    <ConfirmDialog
+      open
+      title={title}
+      confirmLabel={props.busy ? (update ? "Updating…" : "Installing…") : allow}
+      cancelLabel={update ? `Keep ${question.replaces}` : "Cancel"}
+      busy={props.busy}
+      onConfirm={() => props.onAnswer(question.asks)}
+      onCancel={() => props.onCancel()}
+    >
+      <Show
+        when={question.ownUser}
+        fallback={<p class="install-access-note">On this Mac, plugins run as you and can already read and delete your files; what {question.title} asks for applies only on a cloud machine.</p>}
+      >
+        <p>{update ? `New in this version, ${question.title} asks to:` : `${question.title} asks to:`}</p>
+        <ul class="install-access-list" aria-label="What it asks for">
+          <For each={question.asks}>
+            {(need) => {
+              const risk = needRisk(need, question.title);
+              return (
+                <li>
+                  <strong>{risk.risk}</strong> {risk.detail}
+                </li>
+              );
+            }}
+          </For>
+        </ul>
+        <Show when={!update}>
+          <p class="install-access-without">
+            <Button disabled={props.busy} onClick={() => props.onAnswer([])}>Install without access</Button>
+          </p>
+        </Show>
+      </Show>
+      <Show when={props.step}>{(text) => <p class="install-progress" aria-live="polite">{text()}</p>}</Show>
+      <Show when={props.error}>{(message) => <p role="alert" class="inline-error">{message()}</p>}</Show>
     </ConfirmDialog>
   );
 }

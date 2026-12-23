@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/dom";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgeError, type Routed } from "../bridge/api";
-import type { AppEvent, ConversationPage, ConversationSummary, ListChildConversationsRequest, LoadConversationRequest, MenuBarCommand, PluginActionRequest, TimelineItem } from "../bridge/types";
+import type { AppEvent, ConversationPage, ConversationSummary, ListChildConversationsRequest, LoadConversationRequest, MenuBarCommand, PluginActionRequest, PluginInstall, TimelineItem } from "../bridge/types";
 import { axeViolations, render, settle } from "../test/render";
 import { App } from "./App";
 import { createAppStore, type AppApi, type AppStore } from "./store";
@@ -649,7 +649,7 @@ describe("the Plugins section", () => {
     api.pickPluginArchive = vi.fn().mockResolvedValue("/synthetic/release/whooper-0.1.0.tar.gz");
     api.installPlugin = vi.fn(async () => {
       api.listPlugins = vi.fn().mockResolvedValue([installed]);
-      return installed;
+      return { kind: "installed" as const, plugin: installed };
     });
     renderApp(api);
     const plugins = await screen.findByRole("region", { name: "Plugins" });
@@ -666,7 +666,7 @@ describe("the Plugins section", () => {
     click(install);
 
     expect(await screen.findByRole("heading", { name: "Whooper", level: 1 })).toBeInTheDocument();
-    expect(api.installPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", source: { kind: "archive", path: "/synthetic/release/whooper-0.1.0.tar.gz", sha256: "c".repeat(64) } });
+    expect(api.installPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", source: { kind: "archive", path: "/synthetic/release/whooper-0.1.0.tar.gz", sha256: "c".repeat(64) }, access: null, ask: true });
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
   });
 
@@ -687,7 +687,7 @@ describe("the Plugins section", () => {
     click(within(dialog).getByRole("button", { name: "Install" }));
 
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("The plugin's manifest is invalid: fixture reason");
-    expect(api.installPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", source: { kind: "folder", path: "/synthetic/whooper" } });
+    expect(api.installPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", source: { kind: "folder", path: "/synthetic/whooper" }, access: null, ask: true });
     click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
   });
@@ -1750,7 +1750,7 @@ describe("the cloud switch", () => {
   it("in the cloud, installs a plugin from a release URL there, and offers no folder on this Mac", async () => {
     window.localStorage.setItem("prompting-time.run-in-cloud", "true");
     const installed = fixturePlugin({ title: "Cloud Whooper", source: { kind: "release", url: "https://releases.example.test/whooper-0.1.0.tar.gz", sha256: "d".repeat(64) } });
-    const api = cloudApi({ installPlugin: vi.fn().mockResolvedValue(installed) });
+    const api = cloudApi({ installPlugin: vi.fn().mockResolvedValue({ kind: "installed", plugin: installed }) });
     renderApp(api);
     const plugins = await screen.findByRole("region", { name: "Plugins" });
     click(within(plugins).getByRole("button", { name: "Add plugin…" }));
@@ -1774,6 +1774,8 @@ describe("the cloud switch", () => {
     await waitFor(() => expect(api.installPlugin).toHaveBeenCalledExactlyOnceWith({
       instance: "cloud",
       source: { kind: "release", url: "https://releases.example.test/whooper-0.1.0.tar.gz", sha256: "d".repeat(64) },
+      access: null,
+      ask: true,
     }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
     expect(api.pickPluginArchive).not.toHaveBeenCalled();
@@ -1784,13 +1786,13 @@ describe("the cloud switch", () => {
     window.localStorage.setItem("prompting-time.run-in-cloud", "true");
     const path = "/synthetic/release/whooper-0.1.0.tar.gz";
     const installed = fixturePlugin({ title: "Cloud Whooper", source: { kind: "archive", path: "/data/plugins/.staging/upload-e/whooper-0.1.0.tar.gz", sha256: "e".repeat(64) } });
-    let finish: (plugin: typeof installed) => void = () => {};
+    let finish: (plugin: PluginInstall) => void = () => {};
     let report: (step: string) => void = () => {};
     const api = cloudApi({
       pickPluginArchive: vi.fn().mockResolvedValue(path),
       uploadPlugin: vi.fn((_request: unknown, onProgress?: (step: string) => void) => {
         report = onProgress!;
-        return new Promise<typeof installed>((resolve) => { finish = resolve; });
+        return new Promise<PluginInstall>((resolve) => { finish = resolve; });
       }),
     });
     renderApp(api);
@@ -1807,7 +1809,7 @@ describe("the cloud switch", () => {
     flush();
     click(upload);
 
-    await waitFor(() => expect(api.uploadPlugin).toHaveBeenCalledExactlyOnceWith({ path, sha256: "e".repeat(64) }, expect.any(Function)));
+    await waitFor(() => expect(api.uploadPlugin).toHaveBeenCalledExactlyOnceWith({ path, sha256: "e".repeat(64), access: null, ask: true }, expect.any(Function)));
     expect(within(dialog).getByRole("button", { name: "Uploading…" })).toBeDisabled();
     report("Sent 1 of 2 parts");
     flush();
@@ -1816,7 +1818,7 @@ describe("the cloud switch", () => {
     flush();
     expect(dialog).toHaveTextContent("Installing the plugin");
     expect(dialog).not.toHaveTextContent("Sent 1 of 2 parts");
-    finish(installed);
+    finish({ kind: "installed", plugin: installed });
 
     expect(await screen.findByRole("heading", { name: "Cloud Whooper", level: 1 })).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());

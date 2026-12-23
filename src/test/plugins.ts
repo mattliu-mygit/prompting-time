@@ -3,10 +3,11 @@ import type { AppApi } from "../app/store";
 import type { PluginActionResult, PluginSnapshot } from "../bridge/types";
 
 /** The plugin half of a fake bridge with no plugins installed, and no backups, for tests about other things. */
-export function noPlugins(): Pick<AppApi, "listPlugins" | "installPlugin" | "uploadPlugin" | "pluginRequest" | "savePluginSettings" | "openUrl" | "openPluginFile" | "pickPluginFolder" | "pickPluginArchive" | "stopPlugin" | "startPlugin" | "readPluginLog" | "updateMenuBar" | "listenToMenuBar" | "loadExecutionSettings" | "saveExecutionSettings" | "installExecutionProvider" | "checkExecutionProvider" | "setExecutionProviderKey" | "pickProviderArchive" | "syncWithCloud" | "syncEnvironmentFiles" | "replaceEnvironmentFiles" | "listBackups" | "loadBackup" | "restoreBackup" | "moveConversation" | "cancelMove"> {
+export function noPlugins(): Pick<AppApi, "listPlugins" | "installPlugin" | "removePluginAccess" | "uploadPlugin" | "pluginRequest" | "savePluginSettings" | "openUrl" | "openPluginFile" | "pickPluginFolder" | "pickPluginArchive" | "stopPlugin" | "startPlugin" | "readPluginLog" | "updateMenuBar" | "listenToMenuBar" | "loadExecutionSettings" | "saveExecutionSettings" | "installExecutionProvider" | "checkExecutionProvider" | "setExecutionProviderKey" | "pickProviderArchive" | "syncWithCloud" | "syncEnvironmentFiles" | "replaceEnvironmentFiles" | "listBackups" | "loadBackup" | "restoreBackup" | "moveConversation" | "cancelMove"> {
   return {
     listPlugins: vi.fn().mockResolvedValue([]),
     installPlugin: vi.fn(),
+    removePluginAccess: vi.fn(),
     uploadPlugin: vi.fn(),
     pluginRequest: vi.fn(),
     savePluginSettings: vi.fn(),

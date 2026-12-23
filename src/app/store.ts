@@ -40,6 +40,8 @@ import type {
   ThinkingPreference,
   ContextBudget,
   InstallPluginRequest,
+  PluginInstall,
+  PluginNeed,
   UploadPluginRequest,
   PluginActionRequest,
   PluginActionResult,
@@ -107,9 +109,12 @@ export type AppApi = {
   listRunAudits(request: Routed<{ conversationId: string; cursor: string | null; limit: number }>): Promise<RunAuditPage>;
   loadRunAudit(request: Routed<{ conversationId: string; runId: string }>): Promise<RunAuditDetailSnapshot>;
   listPlugins(request: { instance: Instance }): Promise<PluginSnapshot[]>;
-  installPlugin(request: Routed<InstallPluginRequest>): Promise<PluginSnapshot>;
-  /** Uploads an archive on this Mac to the cloud instance and installs it there; `onProgress` gets each step, such as "Sent 2 of 5 parts". */
-  uploadPlugin(request: UploadPluginRequest, onProgress?: (step: string) => void): Promise<PluginSnapshot>;
+  /** Installs a plugin, or, with `ask` and no `access`, returns the question about its needs the user answers first. */
+  installPlugin(request: Routed<InstallPluginRequest>): Promise<PluginInstall>;
+  /** Takes back one of a plugin's needs the user allowed. */
+  removePluginAccess(request: Routed<{ plugin: string; need: PluginNeed }>): Promise<PluginSnapshot>;
+  /** Uploads an archive on this Mac to the cloud instance and installs it there, or returns its question as `installPlugin` does; `onProgress` gets each step, such as "Sent 2 of 5 parts". */
+  uploadPlugin(request: UploadPluginRequest, onProgress?: (step: string) => void): Promise<PluginInstall>;
   /** Runs a plugin's action; `onProgress` gets each step the action reports while it runs, such as "Committing fix 2 of 4". */
   pluginRequest(request: Routed<PluginActionRequest>, onProgress?: (step: string) => void): Promise<PluginActionResult>;
   savePluginSettings(request: Routed<SavePluginSettingsRequest>): Promise<PluginActionResult>;
@@ -175,7 +180,7 @@ export type BackupActions = Pick<AppApi, "syncWithCloud" | "listBackups" | "load
 export type EnvironmentActions = Pick<AppApi, "syncEnvironmentFiles" | "replaceEnvironmentFiles">;
 
 /** What a background agent's controls run besides its actions: stop, start, its log, and reading its status again. */
-export type AgentControls = Pick<AppStore, "stopPlugin" | "startPlugin" | "readPluginLog" | "refreshPlugins">;
+export type AgentControls = Pick<AppStore, "stopPlugin" | "startPlugin" | "readPluginLog" | "refreshPlugins" | "removePluginAccess">;
 
 /** Files changed in a plugin's state folder: their paths relative to it, or null for any of them. */
 export type PluginFilesChange = Readonly<{ plugin: string; files: readonly string[] | null }>;
@@ -280,10 +285,14 @@ export type AppStore = {
   setThinkingPreference(conversationId: string, preference: ThinkingPreference): Promise<void>;
   setContextBudget(conversationId: string, preference: ContextBudget): Promise<void>;
   submitDraft(conversationId: string, providerOverride: ProviderId | null, runId: string | null): Promise<boolean>;
-  /** Installs a plugin and adds it to the list; the error of a refused install is thrown. */
-  installPlugin(source: PluginSource): Promise<PluginSnapshot>;
-  /** Uploads an archive on this Mac to the cloud instance, installs it there, and adds it to the list; the error of a refused upload is thrown. */
-  uploadPlugin(request: UploadPluginRequest, onProgress: (step: string) => void): Promise<PluginSnapshot>;
+  /**
+   * Installs a plugin and adds it to the list, with `access`, the needs the user allowed; null, before
+   * the user is asked, returns the question about the plugin's needs instead when it has one. The
+   * error of a refused install is thrown.
+   */
+  installPlugin(source: PluginSource, access: PluginNeed[] | null): Promise<PluginInstall>;
+  /** Uploads an archive on this Mac to the cloud instance and installs it there, as `installPlugin` does; the error of a refused upload is thrown. */
+  uploadPlugin(request: UploadPluginRequest, onProgress: (step: string) => void): Promise<PluginInstall>;
   pickPluginFolder(): Promise<string | null>;
   pickPluginArchive(): Promise<string | null>;
   /** Calls the listener with each change to a plugin's state folder, until the returned function is called. */
@@ -294,6 +303,8 @@ export type AppStore = {
   startPlugin(name: string): Promise<void>;
   /** The end of what a plugin's start command printed since Prompting Time last started it. */
   readPluginLog(name: string): Promise<PluginLog>;
+  /** Takes back one of a plugin's needs the user allowed, from its Access list; a refusal is thrown. */
+  removePluginAccess(name: string, need: PluginNeed): Promise<void>;
   /** Reads the plugins again, as after a change in their state folders, and then each status, which shows once its own read ends. */
   refreshPlugins(): Promise<void>;
   /** Shows the request in the menu bar extra once a listener hears its choices (`onMenuBarCommand`); until then the latest request waits. An unchanged request sends nothing, and a failure leaves the extra as it was. */
@@ -650,17 +661,19 @@ export function createAppStore(api: AppApi): AppStore {
     return started;
   }
 
-  async function installPlugin(source: PluginSource): Promise<PluginSnapshot> {
-    const installed = await api.installPlugin({ instance: snapshot.instance, source });
-    replacePlugin(installed);
+  async function installPlugin(source: PluginSource, access: PluginNeed[] | null): Promise<PluginInstall> {
+    const installed = await api.installPlugin({ instance: snapshot.instance, source, access, ask: access === null });
+    if (installed.kind === "installed") replacePlugin(installed.plugin);
     return installed;
   }
 
-  async function uploadPlugin(request: UploadPluginRequest, onProgress: (step: string) => void): Promise<PluginSnapshot> {
+  async function uploadPlugin(request: UploadPluginRequest, onProgress: (step: string) => void): Promise<PluginInstall> {
     const installed = await api.uploadPlugin(request, onProgress);
-    replacePlugin(installed);
+    if (installed.kind === "installed") replacePlugin(installed.plugin);
     return installed;
   }
+
+
 
   async function synchronize() {
     void requestPluginRefresh();
@@ -1268,6 +1281,7 @@ export function createAppStore(api: AppApi): AppStore {
       await startPlugin({ plugin });
     },
     readPluginLog: (plugin) => api.readPluginLog({ instance: snapshot.instance, plugin }),
+    removePluginAccess: async (plugin, need) => replacePlugin(await api.removePluginAccess({ instance: snapshot.instance, plugin, need })),
     refreshPlugins: () => requestPluginRefresh(),
     updateMenuBar,
     onMenuBarCommand,
