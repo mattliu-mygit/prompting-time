@@ -64,7 +64,7 @@ pub fn confirm(
     }
     match mode {
         Mode::Print => {
-            crate::write_atomic(request_file, text)?;
+            eevee_os::fs::write_atomic(request_file, text.as_bytes())?;
             writeln!(out, "{}", request_file.display())?;
             writeln!(out, "fingerprint: {}", fingerprint(text))?;
             Ok(Outcome::Printed)

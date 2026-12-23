@@ -258,15 +258,22 @@ older pages.
 
 The crate `prompting-time-plugin`, in this repository's `crates/prompting-time-plugin`, holds the
 plugin side of this contract, so a Rust plugin need not write its own. Prompting Time applies its
-run lock rule too, so both sides share one definition. It blocks and starts no async runtime.
+run lock rule too, so both sides share one definition. It blocks and starts no async runtime. What
+a plugin needs from the operating system besides, such as its state folder, stopping on a signal,
+and writing a file whole, comes from `eevee-os` in [rust-eevee](https://github.com/mattliu-mygit/rust-eevee),
+which the crate builds on.
 
-- `state_dir(name)` finds the state folder as [State folder](#state-folder) says.
+- `eevee_os::dirs::state_dir(name, None)` finds the state folder as [State folder](#state-folder)
+  says, and fails rather than guess when `HOME` is unset.
 - `confirm::confirm` saves the request and prints its fingerprint for `--print`, and refuses a
   changed request for `--expect` with `Refusal::Changed`, on which the action exits with
   `confirm::CHANGED_EXIT` (13). The plugin parses the two flags itself and passes them as
   `confirm::Mode`.
-- `run_lock::take` takes `run.lock` for the start command, takes a stale one over by the rule in
-  [Start command and run lock](#start-command-and-run-lock), and releases it when dropped.
+- `run_lock::take(&state, RUN_LOCK, program, fill)`, eevee-os's run lock, takes `run.lock` for the
+  start command, takes a stale one over by the rule in
+  [Start command and run lock](#start-command-and-run-lock), and releases it when dropped. Two
+  copies that start together on one stale lock leave one holder: each makes or takes over the lock
+  while holding a lock on `<state folder>/locks`.
 - `progress::report` writes the action's step to `PROMPTING_TIME_PROGRESS`, whole.
 - `status::Status` is status format 2; it keeps the first 50 items and sets `truncated`.
 - `schemas::MANIFEST` and `schemas::STATUS_V2` are this folder's schemas, for a plugin's tests.

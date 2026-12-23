@@ -1,14 +1,15 @@
 // The plugin side of docs/plugin-contract.md as a plugin uses it.
 
-use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
-use std::process::{Child, Command};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+use std::{env, fs};
 
 use prompting_time_plugin::confirm::{self, Mode, Outcome, REQUEST_LIMIT_BYTES, Refusal};
-use prompting_time_plugin::run_lock::{self, TakeError};
-use prompting_time_plugin::schemas;
+use prompting_time_plugin::run_lock::{self, Taken};
 use prompting_time_plugin::status::{Agent, Blocker, Dot, Item, MAX_ITEMS, Status};
+use prompting_time_plugin::{RUN_LOCK, schemas};
 use serde_json::Value;
 
 const REQUEST: &str = "{\"method\": \"chat.update\", \"text\": \"PR is ready\"}\n";
@@ -84,46 +85,40 @@ fn fake_start(root: &Path) -> Killed {
     Killed(Command::new(&script).spawn().unwrap())
 }
 
+/// A lock as a start command written in another language leaves it.
 fn lock(state: &Path, pid: &str) {
-    fs::create_dir_all(state.join("run.lock")).unwrap();
-    fs::write(state.join("run.lock/pid"), pid).unwrap();
+    fs::create_dir_all(state.join(RUN_LOCK)).unwrap();
+    fs::write(state.join(RUN_LOCK).join("pid"), pid).unwrap();
 }
 
+/// The pid Prompting Time reads.
 fn lock_pid(state: &Path) -> String {
-    fs::read_to_string(state.join("run.lock/pid"))
+    fs::read_to_string(state.join(RUN_LOCK).join("pid"))
         .unwrap()
         .trim()
         .to_owned()
 }
 
 #[test]
-fn a_run_lock_is_taken_on_an_empty_folder_and_released_on_drop() {
+fn a_run_lock_is_taken_where_prompting_time_reads_it_and_released_on_drop() {
     let root = tempfile::tempdir().unwrap();
     let state = root.path().join("state");
-    let taken = run_lock::take(&state, "fake-run").unwrap();
+    let taken = run_lock::take(&state, RUN_LOCK, "fake-run", |_| Ok(())).unwrap();
     assert_eq!(lock_pid(&state), std::process::id().to_string());
     drop(taken);
-    assert!(!state.join("run.lock").exists());
+    assert!(!state.join(RUN_LOCK).exists());
 }
 
 #[test]
-fn a_stale_run_lock_is_taken_over() {
+fn a_run_lock_whose_process_ended_is_taken_over() {
     let root = tempfile::tempdir().unwrap();
     let state = root.path();
-
     let mut ended = Command::new("/usr/bin/true").spawn().unwrap();
     ended.wait().unwrap();
     lock(state, &ended.id().to_string());
-    drop(run_lock::take(state, "fake-run").expect("a lock naming an ended process"));
-
-    let other = Killed(Command::new("/bin/sleep").arg("30").spawn().unwrap());
-    lock(state, &other.0.id().to_string());
-    let taken = run_lock::take(state, "fake-run").expect("a lock naming another program");
+    let taken = run_lock::take(state, RUN_LOCK, "fake-run", |_| Ok(())).unwrap();
     assert_eq!(lock_pid(state), std::process::id().to_string());
     drop(taken);
-
-    fs::create_dir(state.join("run.lock")).unwrap();
-    drop(run_lock::take(state, "fake-run").expect("a lock left without a pid"));
 }
 
 #[test]
@@ -133,24 +128,101 @@ fn a_run_lock_held_by_the_live_start_program_is_refused() {
     let start = fake_start(root.path());
     let pid = start.0.id();
     lock(&state, &pid.to_string());
-    assert_eq!(run_lock::holder(&state, "fake-run"), Some(pid));
-    assert_eq!(run_lock::holder(&state, "other-run"), None);
-    let refusal = run_lock::take(&state, "fake-run");
+    assert_eq!(run_lock::holder(&state, RUN_LOCK, "fake-run"), Some(pid));
+    assert_eq!(run_lock::holder(&state, RUN_LOCK, "other-run"), None);
+    let refusal = run_lock::take(&state, RUN_LOCK, "fake-run", |_| Ok(()));
     assert!(
-        matches!(refusal, Err(TakeError::Held(held)) if held == pid),
+        matches!(refusal, Err(Taken::Held { pid: held }) if held == pid),
         "{refusal:?}"
     );
     assert_eq!(lock_pid(&state), pid.to_string());
 }
 
+/// The variable naming a child taker's folder, where it is told to go on and writes its result
+/// ([`start_command_in_a_child_process`]).
+const TAKER: &str = "PROMPTING_TIME_PLUGIN_TAKER";
+/// The variable naming a child taker's state folder.
+const TAKER_STATE: &str = "PROMPTING_TIME_PLUGIN_TAKER_STATE";
+
+/// The start program the child takers run: this test binary, as `ps` shows it.
+fn this_program() -> String {
+    let exe = std::env::current_exe().unwrap();
+    exe.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+/// Waits for `path`, failing after 30 s.
+fn wait_for(path: &Path) {
+    let until = Instant::now() + Duration::from_secs(30);
+    while !path.exists() {
+        assert!(Instant::now() < until, "{} never came", path.display());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A start command in a child process of this test binary, taking the run lock in `state`; told
+/// what to do through files in `control`. It says `filling` once it has made the lock's folder,
+/// waits there for `go`, writes `result`, and holds the lock until `done`.
+fn start_taker(state: &Path, control: &Path) -> Killed {
+    fs::create_dir_all(control).unwrap();
+    Killed(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "start_command_in_a_child_process", "--nocapture"])
+            .env_clear()
+            .env(TAKER, control)
+            .env(TAKER_STATE, state)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    )
+}
+
 #[test]
-fn dropping_a_run_lock_another_process_took_leaves_it() {
+fn start_command_in_a_child_process() {
+    let (Some(control), Some(state)) = (env::var_os(TAKER), env::var_os(TAKER_STATE)) else {
+        return;
+    };
+    let (control, state) = (PathBuf::from(control), PathBuf::from(state));
+    let taken = run_lock::take(&state, RUN_LOCK, &this_program(), |_| {
+        fs::write(control.join("filling"), "")?;
+        wait_for(&control.join("go"));
+        Ok(())
+    });
+    let result = match &taken {
+        Ok(_) => "taken".to_owned(),
+        Err(Taken::Held { pid }) => format!("held {pid}"),
+        Err(Taken::Io(error)) => error.to_string(),
+    };
+    fs::write(control.join("result"), result).unwrap();
+    wait_for(&control.join("done"));
+}
+
+#[test]
+fn two_start_commands_on_one_stale_lock_leave_one_holder() {
+    // A lock a start command was killed while making: its folder, but no pid. The first copy takes
+    // it over and, while it makes the new lock, a second copy finds a lock without a pid too.
     let root = tempfile::tempdir().unwrap();
-    let state = root.path();
-    let taken = run_lock::take(state, "fake-run").unwrap();
-    fs::write(state.join("run.lock/pid"), "4242\n").unwrap();
-    drop(taken);
-    assert_eq!(lock_pid(state), "4242");
+    let state = root.path().join("state");
+    fs::create_dir_all(state.join(RUN_LOCK)).unwrap();
+    let (first, second) = (root.path().join("first"), root.path().join("second"));
+    let first_taker = start_taker(&state, &first);
+    wait_for(&first.join("filling"));
+    let second_taker = start_taker(&state, &second);
+    // Longer than the second copy needs to take a lock it found without a pid, were nothing to stop it.
+    std::thread::sleep(Duration::from_millis(1500));
+    for control in [&first, &second] {
+        fs::write(control.join("go"), "").unwrap();
+    }
+    let result = |control: &Path| {
+        wait_for(&control.join("result"));
+        fs::read_to_string(control.join("result")).unwrap()
+    };
+    assert_eq!(result(&first), "taken");
+    assert_eq!(result(&second), format!("held {}", first_taker.0.id()));
+    assert_eq!(lock_pid(&state), first_taker.0.id().to_string());
+    for control in [&first, &second] {
+        fs::write(control.join("done"), "").unwrap();
+    }
+    drop((first_taker, second_taker));
 }
 
 fn item(n: usize) -> Item {
