@@ -78,6 +78,8 @@ Prompting Time gives a need only once the user allows it:
 - **Origin.** A grant holds for the plugin's name and where it came from: a release's site and the
   first two folders of its URL's path, such as `https://github.com/example-org/widgets`; any
   uploaded or local archive; or a folder by its path. The same name from another origin asks again.
+  Prompting Time refuses a release URL whose path holds `.` or `..` folders, a backslash, or a
+  character that needs escaping, so the path it fetches is the one its origin names.
 - **Access.** Settings → the plugin → Access lists each need allowed, when, and, for
   `machine_storage`, when the plugin last used the helper, from the helper's log, with Remove
   access. Removing it takes effect at the plugin's next command for the Forge key and at its next

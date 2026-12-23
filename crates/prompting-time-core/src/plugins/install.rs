@@ -88,21 +88,28 @@ struct Record {
 }
 
 /// Where a plugin comes from, for its grants: a release's site and the first two folders of its
-/// URL's path, such as `https://github.com/example-org/widgets` for a GitHub release asset, so each
-/// version of a repository's releases shares it; any archive, which names no source; and a folder
-/// by its path.
+/// URL's path, read as a URL with `.` and `..` resolved, as curl resolves them, such as
+/// `https://github.com/example-org/widgets` for a GitHub release asset, so each version of a
+/// repository's releases shares it; any archive, which names no source; and a folder by its path.
 pub(crate) fn origin(source: &PluginSource) -> String {
     match source {
         PluginSource::Release { url, .. } => {
-            let rest = url.strip_prefix("https://").unwrap_or(url);
-            let rest = rest.split(['?', '#']).next().unwrap_or_default();
-            let mut parts: Vec<&str> = rest.split('/').collect();
+            let Ok(parsed) = url::Url::parse(url) else {
+                return format!("the URL {url}");
+            };
+            let mut folders: Vec<&str> = parsed
+                .path_segments()
+                .map(Iterator::collect)
+                .unwrap_or_default();
             // The file's own name, which changes with each version.
-            if parts.len() > 1 {
-                parts.pop();
+            folders.pop();
+            folders.truncate(2);
+            let site = &parsed[..url::Position::BeforePath];
+            if folders.is_empty() {
+                site.to_owned()
+            } else {
+                format!("{site}/{}", folders.join("/"))
             }
-            parts.truncate(3);
-            format!("https://{}", parts.join("/"))
         }
         PluginSource::Archive { .. } => "an archive".to_owned(),
         PluginSource::Folder { path } => format!("the folder {}", path.display()),
@@ -431,6 +438,7 @@ pub(crate) async fn fetch_and_unpack(
                     "A release archive's URL must start with https://.".to_owned(),
                 ));
             }
+            check_release_path(&url)?;
             let work = work_folder(staging)?;
             let archive = work.0.join("archive");
             download(downloader, &url, &archive, staging, quitting.clone()).await?;
@@ -456,6 +464,27 @@ pub(crate) async fn fetch_and_unpack(
             "Install from a release URL or an archive file, each with its SHA-256.".to_owned(),
         )),
     }
+}
+
+/// Refuses a release URL whose path reading it as a URL changes, such as one with `.` or `..`
+/// segments, a backslash, or a character that needs escaping: the grants a release keeps go by its
+/// origin (`origin`), so the path curl fetches and the one the origin names must be the same.
+fn check_release_path(url: &str) -> Result<(), PluginError> {
+    let refused = || {
+        PluginError::InvalidRequest(
+            "A release archive's URL must be a plain https URL, without . or .. folders, backslashes, or characters that need escaping.".to_owned(),
+        )
+    };
+    let parsed = url::Url::parse(url).map_err(|_| refused())?;
+    let after_scheme = url.strip_prefix("https://").ok_or_else(refused)?;
+    let path_and_rest = after_scheme
+        .find(['/', '\\'])
+        .map_or("", |at| &after_scheme[at..]);
+    let path = path_and_rest.split(['?', '#']).next().unwrap_or_default();
+    if path != parsed.path() {
+        return Err(refused());
+    }
+    Ok(())
 }
 
 fn checked_sha256(sha256: &str) -> Result<String, PluginError> {
@@ -784,6 +813,60 @@ mod tests {
             origin("https://github.com/someone-else/cleaner/releases/download/v1/c.tar.gz"),
             "https://github.com/example-org/cleaner"
         );
+        // `..` resolved as curl resolves it, which fetches the other repository's asset.
+        assert_eq!(
+            origin(
+                "https://github.com/example-org/cleaner/../../someone-else/cleaner/releases/download/v1/c.tar.gz"
+            ),
+            "https://github.com/someone-else/cleaner"
+        );
+        assert_eq!(
+            origin("https://GitHub.com/example-org/cleaner/releases/download/v1/c.tar.gz"),
+            "https://github.com/example-org/cleaner"
+        );
+    }
+
+    #[test]
+    fn a_release_url_whose_path_a_url_reader_changes_is_refused() {
+        for url in [
+            "https://github.com/example-org/cleaner/../../someone-else/cleaner/v1/c.tar.gz",
+            "https://github.com/example-org/cleaner/%2e%2e/%2e%2e/someone-else/v1/c.tar.gz",
+            "https://github.com/example-org/cleaner/./v1/c.tar.gz",
+            "https://github.com/example-org\\cleaner/v1/c.tar.gz",
+            "https://github.com/example-org/cleaner/v1/c d.tar.gz",
+        ] {
+            assert!(
+                matches!(check_release_path(url), Err(PluginError::InvalidRequest(_))),
+                "{url}"
+            );
+        }
+        check_release_path(&format!(
+            "{RELEASES}/v0.3.0/cleaner-0.3.0.tar.gz?download=1"
+        ))
+        .unwrap();
+        check_release_path("https://example.test/cleaner.tar.gz").unwrap();
+    }
+
+    #[test]
+    fn a_release_from_another_repository_through_dot_segments_asks_again() {
+        let v3 = format!("{RELEASES}/v0.3.0/cleaner-0.3.0.tar.gz");
+        let all: BTreeSet<Need> = Need::ALL.into();
+        let (_, allowed) = grants(
+            &plugin(&v3, "0.3.0", &["machine_storage"], Vec::new()),
+            None,
+            Some(&all),
+        );
+        let installed = plugin(&v3, "0.3.0", &["machine_storage"], allowed);
+        let other = "https://github.com/example-org/cleaner/../../someone-else/cleaner/releases/download/v1/cleaner.tar.gz";
+        let new = plugin(
+            other,
+            "0.4.0",
+            &["machine_storage", "forge_key"],
+            Vec::new(),
+        );
+        let (asks, kept) = grants(&new, Some(&installed), None);
+        assert_eq!(asks, [Need::MachineStorage, Need::ForgeKey]);
+        assert!(kept.is_empty());
     }
 
     #[test]

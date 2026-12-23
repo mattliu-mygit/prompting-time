@@ -29,6 +29,8 @@ thiserror.workspace = true
 time = "0.3"
 # `net`: the storage helper's Unix socket.
 tokio = { workspace = true, features = ["net"] }
+# Reads a release URL as curl does, for the origin its grants go by.
+url = "2"
 uuid.workspace = true
 
 [dev-dependencies]
