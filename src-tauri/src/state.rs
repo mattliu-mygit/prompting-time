@@ -5,9 +5,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use prompting_time_api::{
-    AppInvalidation, CloudStatus, CommandError, ConversationPage, ConversationSummary, Handler,
-    Host, HostEvent, HostOptions, Instance, ListConversationsRequest, MoveConversationRequest,
-    Request, Response, StartupDiagnostic, parse_conversation_id,
+    AppInvalidation, CloudStatus, CommandError, ConversationCapabilities, ConversationPage,
+    ConversationSummary, Handler, Host, HostEvent, HostOptions, Instance, ListConversationsRequest,
+    MoveConversationRequest, Request, Response, StartupDiagnostic, parse_conversation_id,
 };
 use prompting_time_core::ai_config::AiConfig;
 use prompting_time_core::app::{ConversationOverview, PromptingTime};
@@ -42,6 +42,10 @@ pub struct AppState {
     event_task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     focused: AtomicBool,
     notifications: Mutex<NotificationTracker>,
+    /// The cloud instance's last answer to each read of its chats this run, by the request: what
+    /// the Mac shows of them, read-only, while the cloud is unreachable. Kept in memory for every
+    /// chat Matt opened, which a long run with many cloud chats would grow; cap it if that shows.
+    last_reads: Mutex<HashMap<String, Response>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -209,6 +213,7 @@ impl AppState {
             event_task: Mutex::new(None),
             focused: AtomicBool::new(true),
             notifications: Mutex::new(NotificationTracker::new(notifier)),
+            last_reads: Mutex::default(),
         })
     }
 
@@ -218,7 +223,8 @@ impl AppState {
 
     /// Runs `request` on `instance`, passing `progress` each line a plugin action reports. The
     /// cloud instance's tasks in its response are named Cloud, and its plugins' pages get URLs
-    /// this Mac makes the tokens of.
+    /// this Mac makes the tokens of. A read of the cloud's chats it can't reach answers what the
+    /// same read last did this run, its chats read-only (`last_read`).
     pub async fn route(
         &self,
         instance: Instance,
@@ -231,7 +237,14 @@ impl AppState {
                 cloud::cloud_unreachable("No cloud instance is set up in config.json.")
             })?,
         };
-        let mut response = cloud.call(request, progress).await?;
+        let read = reads_chats(&request).then(|| request_key(&request));
+        let mut response = match cloud.call(request, progress).await {
+            Ok(response) => response,
+            Err(error) if matches!(&*error.code, "cloud-unreachable" | "outcome-unknown") => {
+                return read.and_then(|key| self.last_read(&key)).ok_or(error);
+            }
+            Err(error) => return Err(error),
+        };
         match &mut response {
             Response::ConversationSummary(summary) => summary.instance = Instance::Cloud,
             Response::ConversationPage(page) => {
@@ -257,7 +270,38 @@ impl AppState {
             }),
             _ => {}
         }
+        if let Some(key) = read {
+            let mut last_reads = self.last_reads.lock().unwrap_or_else(|e| e.into_inner());
+            last_reads.insert(key, response.clone());
+        }
         Ok(response)
+    }
+
+    /// What the read `key` of the cloud's chats last answered this run, its chats read-only, as
+    /// the cloud is unreachable; a list says so.
+    fn last_read(&self, key: &str) -> Option<Response> {
+        let last_reads = self.last_reads.lock().unwrap_or_else(|e| e.into_inner());
+        let mut response = last_reads.get(key)?.clone();
+        let offline = |summary: &mut ConversationSummary| {
+            summary.capabilities = ConversationCapabilities {
+                can_send: false,
+                can_interrupt: false,
+                can_archive: false,
+                can_route: false,
+                can_rebuild_worktree: false,
+                unavailable_reason: Some("The cloud instance is unreachable.".to_owned()),
+            };
+        };
+        match &mut response {
+            Response::ConversationSummary(summary) => offline(summary),
+            Response::ConversationPage(page) => {
+                page.items.iter_mut().for_each(offline);
+                page.cloud = CloudStatus::Unreachable;
+            }
+            Response::ConversationPath(path) => path.items.iter_mut().for_each(offline),
+            _ => {}
+        }
+        Some(response)
     }
 
     /// Moves a chat to the other instance, this Mac driving (`prompting_time_api::move_conversation`).
@@ -285,9 +329,11 @@ impl AppState {
 
     /// One list of both instances' root chats, newest change first, ties by id as each store
     /// orders them. The cursor keeps each instance's own cursor after the last row this page took
-    /// from it. A cloud instance that doesn't answer within 5 s, or answers only rows the list can't
-    /// place, leaves the Mac's rows, with `cloud: "unreachable"`, and the rest of this listing skips
-    /// it. With `instance` Cloud, the app is in the cloud, and the list leaves the Mac's chats out.
+    /// from it. A cloud instance that doesn't answer within 5 s leaves the Mac's rows and the
+    /// cloud's rows the same page last listed this run, read-only; one that answers only rows the
+    /// list can't place leaves the Mac's rows; either with `cloud: "unreachable"`, and the rest of
+    /// this listing skips it. With `instance` Cloud, the app is in the cloud, and the list leaves
+    /// the Mac's chats out.
     pub async fn list_conversations(
         &self,
         instance: Instance,
@@ -323,20 +369,32 @@ impl AppState {
             (Some(connection), Ok(Ok(None))) if !connection.is_connected() => {
                 (None, CloudStatus::Unreachable)
             }
+            // The rows it last listed from there, read-only.
+            (Some(_), Ok(Ok(Some(page)))) if page.cloud == CloudStatus::Unreachable => {
+                (placeable(page), CloudStatus::Unreachable)
+            }
             (Some(_), Ok(Ok(Some(page)))) => match placeable(page) {
                 Some(page) => (Some(page), CloudStatus::Connected),
                 None => (None, CloudStatus::Unreachable),
             },
             (Some(_), Ok(Ok(None))) => (None, CloudStatus::Connected),
+            // A cloud too slow to answer lists the rows it last listed from there, read-only.
+            (Some(_), Err(_)) => {
+                let request = list_request(cloud_from, request.limit);
+                let last = request.and_then(|request| self.last_read(&request_key(&request)));
+                let page = last.and_then(|response| ConversationPage::try_from(response).ok());
+                (page.and_then(placeable), CloudStatus::Unreachable)
+            }
             (Some(_), _) => (None, CloudStatus::Unreachable),
         };
+        // With both instances listed, a chat that moved shows once, where it is now: its marker
+        // where it was is left out.
+        let merged =
+            instance == Instance::Local && (status == CloudStatus::Connected || cloud.is_some());
         let mut sources = [
             Source::new(local, &cursor.local),
             Source::new(cloud, &cursor.cloud),
         ];
-        // With both instances listed, a chat that moved shows once, where it is now: its marker
-        // where it was is left out.
-        let merged = instance == Instance::Local && status == CloudStatus::Connected;
         let mut items = Vec::new();
         while items.len() < request.limit as usize {
             let [local, cloud] = &sources;
@@ -377,12 +435,9 @@ impl AppState {
         position: &ListPosition,
         limit: u32,
     ) -> Result<Option<ConversationPage>, CommandError> {
-        let cursor = match position {
-            ListPosition::Start => None,
-            ListPosition::After(cursor) => Some(cursor.clone()),
-            ListPosition::End => return Ok(None),
+        let Some(request) = list_request(position, limit) else {
+            return Ok(None);
         };
-        let request = Request::ListConversations(ListConversationsRequest { cursor, limit });
         self.route(instance, request, &|_| {})
             .await?
             .try_into()
@@ -670,6 +725,41 @@ fn placeable(mut page: ConversationPage) -> Option<ConversationPage> {
         placed
     });
     (!had_rows || !page.items.is_empty()).then_some(page)
+}
+
+/// The request for an instance's page of root chats from `position`; None once it gave them all.
+fn list_request(position: &ListPosition, limit: u32) -> Option<Request> {
+    let cursor = match position {
+        ListPosition::Start => None,
+        ListPosition::After(cursor) => Some(cursor.clone()),
+        ListPosition::End => return None,
+    };
+    Some(Request::ListConversations(ListConversationsRequest {
+        cursor,
+        limit,
+    }))
+}
+
+/// Whether `request` reads what the app shows of chats, which the cloud's last answer stands in for
+/// while it's unreachable.
+fn reads_chats(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::ListConversations(_)
+            | Request::ListChildConversations(_)
+            | Request::LoadConversation(_)
+            | Request::LoadConversationPath(_)
+            | Request::LoadTimeline(_)
+            | Request::LoadApprovals(_)
+            | Request::LoadApprovalDetail(_)
+            | Request::LoadApprovalQuestions(_)
+            | Request::LoadDiagnostics(_)
+            | Request::LoadEventDetail(_)
+    )
+}
+
+fn request_key(request: &Request) -> String {
+    serde_json::to_string(request).expect("requests encode as JSON")
 }
 
 /// A row's place in its store's order: its `updated_at`, then its id.

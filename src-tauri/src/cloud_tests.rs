@@ -312,7 +312,7 @@ async fn a_merged_list_has_every_row_of_both_instances_once_in_order() {
 }
 
 #[tokio::test]
-async fn a_stopped_cloud_leaves_the_macs_rows_and_a_restarted_one_returns() {
+async fn a_stopped_cloud_leaves_its_last_rows_and_chats_read_only_and_a_restarted_one_returns() {
     let folder = tempfile::tempdir().unwrap();
     let server = CloudServer::start(folder.path()).await;
     let url = Arc::new(Mutex::new(server.url()));
@@ -322,26 +322,63 @@ async fn a_stopped_cloud_leaves_the_macs_rows_and_a_restarted_one_returns() {
     next_reload(&mut events).await;
     let local = create(&state, Instance::Local, "Mac chat").await;
     let cloud = create(&state, Instance::Cloud, "Cloud chat").await;
-    assert_eq!(list(&state, None, 20).await.items.len(), 2);
+    let unopened = create(&state, Instance::Cloud, "Unopened cloud chat").await;
+    assert_eq!(list(&state, None, 20).await.items.len(), 3);
+    let opened = load(&state, Instance::Cloud, &cloud.id).await.unwrap();
+    assert!(opened.capabilities.can_send);
+    let timeline = Request::LoadTimeline(LoadTimelineRequest {
+        conversation_id: cloud.id.clone(),
+        cursor: None,
+        limit: 100,
+    });
+    let shown: TimelinePage = (state.route(Instance::Cloud, timeline.clone(), &|_| {}))
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap();
 
+    // The list keeps the cloud's rows it last listed, and an opened chat its last copy, each
+    // read-only while the cloud is unreachable.
     server.stop().await;
     next_reload(&mut events).await;
     let page = list(&state, None, 20).await;
     assert_eq!(page.cloud, CloudStatus::Unreachable);
     assert_eq!(page.next_cursor, None);
+    let mut rows: Vec<_> = (page.items.iter())
+        .map(|row| (row.id.as_str(), row.instance, row.capabilities.can_send))
+        .collect();
+    rows.sort_by_key(|row| row.0);
+    let mut expected = [
+        (local.id.as_str(), Instance::Local, true),
+        (cloud.id.as_str(), Instance::Cloud, false),
+        (unopened.id.as_str(), Instance::Cloud, false),
+    ];
+    expected.sort_by_key(|row| row.0);
+    assert_eq!(rows, expected);
+    let offline = load(&state, Instance::Cloud, &cloud.id).await.unwrap();
     assert_eq!(
-        page.items
-            .iter()
-            .map(|row| row.id.as_str())
-            .collect::<Vec<_>>(),
-        [local.id.as_str()]
+        (offline.id.as_str(), offline.title.as_str()),
+        (cloud.id.as_str(), "Cloud chat")
     );
+    let capabilities = &offline.capabilities;
+    assert!(!capabilities.can_send && !capabilities.can_interrupt && !capabilities.can_archive);
     assert_eq!(
-        load(&state, Instance::Cloud, &cloud.id)
+        capabilities.unavailable_reason.as_deref(),
+        Some("The cloud instance is unreachable.")
+    );
+    let kept: TimelinePage = (state.route(Instance::Cloud, timeline, &|_| {}))
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!(kept, shown);
+    assert_eq!(
+        load(&state, Instance::Cloud, &unopened.id)
             .await
             .unwrap_err()
             .code,
-        "cloud-unreachable"
+        "cloud-unreachable",
+        "a chat the Mac never opened has no copy to show"
     );
 
     // The cloud instance comes back on the same data, at a new address the next find returns.
@@ -350,11 +387,9 @@ async fn a_stopped_cloud_leaves_the_macs_rows_and_a_restarted_one_returns() {
     next_reload(&mut events).await;
     let page = list(&state, None, 20).await;
     assert_eq!(page.cloud, CloudStatus::Connected);
-    assert!(
-        page.items
-            .iter()
-            .any(|row| row.id == cloud.id && row.instance == Instance::Cloud)
-    );
+    assert!(page.items.iter().any(|row| row.id == cloud.id
+        && row.instance == Instance::Cloud
+        && row.capabilities.can_send));
 
     state.shutdown().await;
     server.stop().await;
@@ -1634,7 +1669,11 @@ async fn in_the_cloud_the_list_has_only_the_cloud_instances_chats() {
         .await
         .unwrap();
     assert_eq!(page.cloud, CloudStatus::Unreachable);
-    assert!(page.items.is_empty(), "the Mac's chats came back");
+    assert_eq!(
+        page.items.iter().map(|row| &row.id).collect::<Vec<_>>(),
+        [&cloud.id],
+        "the cloud's last rows alone, without the Mac's chats"
+    );
     state.shutdown().await;
 }
 

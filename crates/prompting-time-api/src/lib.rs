@@ -244,7 +244,7 @@ impl Request {
 
 macro_rules! responses {
     ($($variant:ident($value:ty)),* $(,)?) => {
-        #[derive(Debug, Deserialize, Serialize, Type)]
+        #[derive(Clone, Debug, Deserialize, Serialize, Type)]
         #[serde(tag = "response", content = "value", rename_all = "snake_case")]
         pub enum Response {
             $($variant($value)),*

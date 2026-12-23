@@ -881,6 +881,29 @@ describe("menu bar", () => {
     await waitFor(() => expect(lastRequest()?.chats.map(({ id, cloud, offline }) => [id, cloud, offline])).toEqual([["remote", true, true]]));
   });
 
+  it("opens a cloud chat's last copy read-only, grayed in the list, while the cloud is unreachable", async () => {
+    const remote = createdConversation({ id: "remote", title: "Deploy", instance: "cloud", projectRoot: null, workspaceId: null,
+      capabilities: { canSend: false, canInterrupt: false, canArchive: false, canRoute: false, canRebuildWorktree: false,
+        unavailableReason: "The cloud instance is unreachable." } });
+    const item: TimelineItem = { id: "event-remote", conversationId: "remote", runId: "run-remote", agentId: "agent-remote",
+      sequence: "1", kind: "message", presentation: "normal", role: "assistant", content: "Deployed the invented service",
+      contentBytes: "29", truncated: false, provider: "claude", operation: null };
+    const api = createApi({
+      listConversations: vi.fn().mockResolvedValue({ items: [remote], nextCursor: null, cloud: "unreachable" as const }),
+      loadConversation: vi.fn(async () => remote),
+      loadTimeline: vi.fn().mockResolvedValue({ items: [item], nextCursor: null, approvals: [], approvalsTruncated: false,
+        activeCompaction: null, approvalsNextCursor: null }),
+    });
+    renderApp(api);
+    const row = await screen.findByRole("treeitem", { name: /^Deploy/ });
+    expect(row).toHaveClass("work-row-unreachable");
+    click(row);
+    await screen.findByText("Deployed the invented service");
+    const composer = screen.getByRole("region", { name: "Message composer" });
+    expect(composer).toHaveTextContent("The cloud instance is unreachable.");
+    expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull();
+  });
+
   it("opens the Settings screen from the app menu's Settings… and leaves it for a chat", async () => {
     const { api, choose } = menuBarApi();
     vi.mocked(api.loadExecutionSettings).mockResolvedValue({
