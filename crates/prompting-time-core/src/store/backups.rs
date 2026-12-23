@@ -210,13 +210,22 @@ impl Store {
         Ok(rows)
     }
 
-    /// Whether a chat here, archived and moved ones included, has the CLI session `native_id`.
-    pub async fn native_session_held(&self, native_id: &str) -> Result<bool, StoreError> {
+    /// Whether a chat here, archived and moved ones included, has the CLI session `native_id`,
+    /// leaving out the copies of the cloud task `taken_from` when given, which a replacing copy
+    /// takes the session from.
+    pub async fn native_session_held(
+        &self,
+        native_id: &str,
+        taken_from: Option<&str>,
+    ) -> Result<bool, StoreError> {
         Ok(sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM provider_sessions WHERE native_session_id = ?1) \
-             OR EXISTS(SELECT 1 FROM provider_runs WHERE native_session_id = ?1)",
+            "SELECT EXISTS(SELECT 1 FROM (SELECT conversation_id FROM provider_sessions \
+             WHERE native_session_id = ?1 UNION ALL SELECT conversation_id FROM provider_runs \
+             WHERE native_session_id = ?1) WHERE conversation_id NOT IN \
+             (SELECT conversation_id FROM restored_conversations WHERE source_id = ?2))",
         )
         .bind(native_id)
+        .bind(taken_from)
         .fetch_one(&self.pool)
         .await?)
     }
@@ -279,7 +288,8 @@ impl Store {
     /// Inserts `rows`, a backup's copy of a chat, as the new active chat `conversation_id` in
     /// `workspace`, every ID in them replaced with a new one, and records where it came from. It
     /// keeps the provider session `rows` hold when `resumes`, as the CLI's saved session is in
-    /// place, else it continues with the chat's messages as context, as after a provider switch.
+    /// place, taking it from the task's other copies here, which then continue from their messages;
+    /// else it continues with the chat's messages as context, as after a provider switch.
     pub async fn restore_copy(
         &self,
         conversation_id: ConversationId,
@@ -320,6 +330,17 @@ impl Store {
                     .unwrap_or(0),
             )
             .bind(session.get("provider").and_then(Value::as_str))
+            .execute(&mut *transaction)
+            .await?;
+        }
+        if let Some((_, native)) = backup_session(rows) {
+            sqlx::query(
+                "UPDATE provider_sessions SET native_session_id = NULL, native_group_id = NULL, \
+                 context_through_sequence = 0 WHERE native_session_id = ? AND conversation_id IN \
+                 (SELECT conversation_id FROM restored_conversations WHERE source_id = ?)",
+            )
+            .bind(native)
+            .bind(&origin.source_id)
             .execute(&mut *transaction)
             .await?;
         }
@@ -716,7 +737,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_restored_session_has_seen_the_messages_it_had_seen_by_their_sequences_here() {
+    async fn a_restored_session_counts_seen_messages_here_and_is_taken_from_other_copies() {
         let store = Store::open_in_memory().await.unwrap();
         let source = "019b0000-0000-7000-8000-00000000000a";
         let message = |id: &str, content: &str| {
@@ -760,7 +781,7 @@ mod tests {
         };
         store.record_backup(&backup).await.unwrap();
         let mut copies = Vec::new();
-        for resumes in [false, true] {
+        for resumes in [false, true, true] {
             let conversation_id = ConversationId::new();
             let workspace = Workspace {
                 id: WorkspaceId::new(),
@@ -776,7 +797,7 @@ mod tests {
                 .unwrap();
             copies.push(conversation_id);
         }
-        // The first copy's messages took the first sequences, so the second's seen one is the third.
+        // The earlier copies' messages took the first sequences: the third's seen one is the fifth.
         let store = &store;
         let unseen = |conversation_id| async move {
             let through = (store.provider_context_boundary(conversation_id, ProviderId::Claude))
@@ -794,7 +815,7 @@ mod tests {
                     .collect::<Vec<_>>(),
             )
         };
-        assert_eq!(unseen(copies[1]).await, (3, vec!["UNSEEN".to_owned()]));
+        assert_eq!(unseen(copies[2]).await, (5, vec!["UNSEEN".to_owned()]));
         let first = store
             .load_provider_session(copies[0], ProviderId::Claude)
             .await;
@@ -803,14 +824,20 @@ mod tests {
             None,
             "a copy that doesn't resume keeps no session"
         );
-        assert!(store.native_session_held("invented-native").await.unwrap());
-        assert!(!store.native_session_held("invented-other").await.unwrap());
+        // The third copy took the session from the second, which continues from every message.
+        let second = store.load_provider_session(copies[1], ProviderId::Claude);
+        assert_eq!(second.await.unwrap(), None);
+        assert_eq!(unseen(copies[1]).await.0, 0);
+        let held = |native, taken_from| store.native_session_held(native, taken_from);
+        assert!(held("invented-native", None).await.unwrap());
+        assert!(!held("invented-other", None).await.unwrap());
+        assert!(!held("invented-native", Some(source)).await.unwrap());
 
         // Exported again, the session counts the messages it had seen, and only with its CLI's.
-        let exported = store.export_conversation(copies[1], Some(ProviderId::Claude));
+        let exported = store.export_conversation(copies[2], Some(ProviderId::Claude));
         let sessions = &exported.await.unwrap()["provider_sessions"];
         assert_eq!(sessions[0]["context_through_sequence"], 1);
-        let exported = store.export_conversation(copies[1], None).await.unwrap();
+        let exported = store.export_conversation(copies[2], None).await.unwrap();
         assert_eq!(
             exported["provider_sessions"],
             Vec::<Map<String, Value>>::new()

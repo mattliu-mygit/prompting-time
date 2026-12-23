@@ -526,6 +526,40 @@ async fn a_restored_claude_chat_resumes_its_session_and_a_second_copy_continues_
 }
 
 #[tokio::test]
+async fn a_replacing_copy_takes_the_session_from_the_copies_it_archives() {
+    let pair = Pair::start_with(remembering).await;
+    let task = finished_task(&pair.cloud, "Invented replaced task").await;
+    let session = last_args(&pair, "cloud")
+        .iter()
+        .find_map(|arg| arg.strip_prefix("--session-id=").map(str::to_owned))
+        .expect("the turn started a session");
+    let first = pair.sync().await;
+    let restored = restore(&pair.mac, &first.id, &task.id, OnChanged::KeepBoth)
+        .await
+        .unwrap();
+    let first_copy = restored.tasks[0].local_id.clone().unwrap();
+    finish_turn(&pair.mac, &first_copy, "INVENTED-FOLLOW-UP").await;
+
+    // Each replacing copy resumes the cloud's session, though the copies it archives had it,
+    // the first one twice over once the second took it.
+    for (turn, earlier) in [("second", 2), ("third", 3)] {
+        finish_turn(&pair.cloud, &task.id, &format!("Invented {turn} question?")).await;
+        let backup = pair.sync().await;
+        let replaced = restore(&pair.mac, &backup.id, &task.id, OnChanged::Replace)
+            .await
+            .unwrap();
+        assert_eq!(replaced.tasks[0].result, RestoreResult::Replaced);
+        let copy = replaced.tasks[0].local_id.clone().unwrap();
+        finish_turn(&pair.mac, &copy, &format!("INVENTED-{turn}-FOLLOW-UP")).await;
+        assert!(last_args(&pair, "mac").contains(&format!("--resume={session}")));
+        let said = timeline(&pair.mac, &copy).await;
+        assert!(answered(&said, &format!("EARLIER {earlier}")), "{said:?}");
+    }
+    assert!(load(&pair.mac, &first_copy).await.archived);
+    pair.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_backup_in_a_newer_format_is_refused_with_update_prompting_time() {
     let pair = Pair::start().await;
     let task = finished_task(&pair.cloud, "Invented task").await;

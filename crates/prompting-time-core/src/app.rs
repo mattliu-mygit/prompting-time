@@ -468,11 +468,13 @@ impl PromptingTime {
     /// returns its ID. The copy resumes the CLI session `rows` keep once `place` has put the CLI's
     /// saved session where the copy, given its ID and folder, resumes it; `place` isn't asked when
     /// a chat here has that session, as two chats on one session would each continue the other's,
-    /// and the copy then continues with the chat's messages as context.
+    /// and the copy then continues with the chat's messages as context. A copy that `replaces`
+    /// the task's copies here takes the session from them, as they're archived once it's made.
     pub async fn restore_copy(
         &self,
         rows: BackupRows,
         origin: &RestoredOrigin,
+        replaces: bool,
         place: impl FnOnce(ConversationId, &std::path::Path) -> bool,
     ) -> Result<ConversationId, AppError> {
         let conversation_id = ConversationId::new();
@@ -483,9 +485,15 @@ impl PromptingTime {
         let workspace = prepared.workspace(WorkspaceId::new());
         let restored = async {
             let resumes = match backup_session(&rows) {
-                Some((_, native)) => {
-                    !self.store.native_session_held(native).await?
-                        && place(conversation_id, &workspace.execution_path)
+                Some((provider, native)) => {
+                    let taken_from = replaces.then_some(origin.source_id.as_str());
+                    if self.store.native_session_held(native, taken_from).await? {
+                        false
+                    } else {
+                        // What a replaced copy opened of the session here lets go of it.
+                        self.release_session(provider, native).await;
+                        place(conversation_id, &workspace.execution_path)
+                    }
                 }
                 None => false,
             };

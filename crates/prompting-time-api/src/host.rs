@@ -809,6 +809,17 @@ impl ProviderAdapter for KnownHealth {
         self.adapter.interrupt(session, active_turn).await
     }
 
+    async fn release_session(&self, native_id: &str) {
+        self.adapter.release_session(native_id).await;
+    }
+
+    async fn release_conversation(
+        &self,
+        conversation: prompting_time_core::domain::ConversationId,
+    ) {
+        self.adapter.release_conversation(conversation).await;
+    }
+
     async fn shutdown(&self) -> Result<(), ProviderError> {
         self.adapter.shutdown().await
     }

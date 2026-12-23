@@ -938,7 +938,7 @@ pub(crate) async fn restore(
                 content_hash: task.content_hash.clone(),
             };
             let place = placing(handler, core, &rows, session).await;
-            let restored = match core.restore_copy(rows, &origin, place).await {
+            let restored = match core.restore_copy(rows, &origin, replace, place).await {
                 Err(AppError::ConversationPersistence {
                     source:
                         StoreError::InvalidData {
