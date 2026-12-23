@@ -99,7 +99,6 @@ pub(crate) const MAX_OBJECTIVE_BYTES: usize = 8 * 1024;
 pub(crate) const MAX_CONSTRAINTS: usize = 32;
 pub(crate) const MAX_CONSTRAINT_BYTES: usize = 2 * 1024;
 pub(crate) const MAX_CONSTRAINT_BYTES_TOTAL: usize = 16 * 1024;
-const MAX_CONSTRAINTS_JSON_BYTES: usize = 24 * 1024;
 static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
 /// Pauses one `create_conversation` on this store inside its transaction, so a test can
@@ -1418,16 +1417,11 @@ impl Store {
         &self,
         conversation_id: ConversationId,
     ) -> Result<ConversationSettings, StoreError> {
-        let (objective, constraints_json, routing_profile): (Option<String>, Option<String>, String) =
+        let (objective, constraints_json, routing_profile): (String, String, String) =
             sqlx::query_as(
-                "SELECT \
-                    CASE WHEN length(CAST(objective AS BLOB)) <= ? THEN objective END, \
-                    CASE WHEN length(CAST(constraints_json AS BLOB)) <= ? THEN constraints_json END, \
-                    routing_profile \
+                "SELECT objective, constraints_json, routing_profile \
                  FROM conversation_settings WHERE conversation_id = ?",
             )
-            .bind(i64::try_from(MAX_OBJECTIVE_BYTES).unwrap())
-            .bind(i64::try_from(MAX_CONSTRAINTS_JSON_BYTES).unwrap())
             .bind(conversation_id.to_string())
             .fetch_optional(&self.pool)
             .await?
@@ -1436,19 +1430,12 @@ impl Store {
                 id: conversation_id.to_string(),
             })?;
         let settings = ConversationSettings {
-            objective: objective.ok_or_else(|| StoreError::InvalidData {
-                entity: "conversation settings",
-                detail: "objective exceeds the durable byte bound".to_owned(),
-            })?,
-            constraints: serde_json::from_str(&constraints_json.ok_or_else(|| {
-                StoreError::InvalidData {
-                    entity: "conversation settings",
-                    detail: "constraints exceed the durable byte bound".to_owned(),
-                }
-            })?)
-            .map_err(invalid_data("conversation constraints"))?,
+            objective,
+            constraints: serde_json::from_str(&constraints_json)
+                .map_err(invalid_data("conversation constraints"))?,
             routing_profile: parse_routing_profile(&routing_profile)?,
         };
+        // A restore inserts a backup's rows as they are, so a read checks the bounds a write does.
         validate_conversation_settings(&settings)?;
         Ok(settings)
     }
@@ -4764,14 +4751,14 @@ impl Store {
         let binding = self.conversation_binding(conversation_id).await?;
         let cursor = cursor.map(|value| decode_cursor(&value)).transpose()?;
         // Classify once in SQL so visibility and returned presentation cannot disagree.
-        // Only structured evidence distinguishes terminal failures from raw notifications;
-        // malformed or legacy payloads remain visible notices. No payload crosses this read.
+        // Only structured evidence distinguishes terminal failures from raw notifications; a
+        // diagnostic without it, such as plain text, stays a visible notice. No payload crosses
+        // this read.
         let mut query = QueryBuilder::<Sqlite>::new(
             "WITH projected AS (SELECT events.*, \
                 CASE WHEN operation_json IS NOT NULL AND json_extract(operation_json, '$.conflicted') = 1 THEN 'notice' \
                      WHEN operation_json IS NOT NULL AND json_extract(operation_json, '$.status') = 'failed' THEN 'failure' \
                      WHEN kind <> 'diagnostic' THEN 'normal' \
-                     WHEN NOT json_valid(payload_json) THEN 'notice' \
                      WHEN json_type(payload_json, '$.failure') = 'true' \
                        OR (json_type(payload_json, '$.errorCategory') = 'text' \
                            AND substr(json_extract(payload_json, '$.errorCategory'), 1, 1) <> '') THEN 'failure' \
@@ -9492,7 +9479,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn chat_projection_structured_failures_override_method_and_legacy_notices_stay_visible() {
+    async fn chat_projection_structured_failures_override_method_and_plain_notices_stay_visible() {
         let store = Store::open_in_memory().await.unwrap();
         let conversation = store
             .create_conversation(NewConversation::projectless("classification"))
@@ -9541,7 +9528,7 @@ mod tests {
             .append_run_event(run.id, root.id, ProviderEventRecord::started())
             .await
             .unwrap();
-        for content in ["legacy failure text", "item/unknown/notification"] {
+        for content in ["plain failure text", "item/unknown/notification"] {
             let event = store
                 .append_run_event(run.id, root.id, ProviderEventRecord::diagnostic(content))
                 .await
@@ -10399,7 +10386,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn conversation_settings_are_bounded_on_write_and_legacy_read() {
+    async fn conversation_settings_are_bounded_on_write_and_read() {
         let store = Store::open_in_memory().await.unwrap();
         let conversation_id = ConversationId::new();
         let workspace = Workspace {
@@ -10428,8 +10415,9 @@ mod tests {
             .unwrap_err();
         assert!(matches!(write_error, StoreError::InvalidData { .. }));
 
-        let legacy = store
-            .create_conversation(NewConversation::projectless("legacy settings"))
+        // As a restore inserts a backup's row, unchecked.
+        let restored = store
+            .create_conversation(NewConversation::projectless("restored settings"))
             .await
             .unwrap();
         sqlx::query(
@@ -10437,14 +10425,13 @@ mod tests {
              (conversation_id, objective, constraints_json, routing_profile) \
              VALUES (?, ?, '[]', 'balanced')",
         )
-        .bind(legacy.id.to_string())
+        .bind(restored.id.to_string())
         .bind("x".repeat(MAX_OBJECTIVE_BYTES + 1))
         .execute(&store.pool)
         .await
         .unwrap();
-
         let read_error = store
-            .load_conversation_settings(legacy.id)
+            .load_conversation_settings(restored.id)
             .await
             .unwrap_err();
         assert!(matches!(read_error, StoreError::InvalidData { .. }));
