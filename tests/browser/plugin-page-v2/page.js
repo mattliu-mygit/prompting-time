@@ -1,5 +1,5 @@
 // The ?agents=v2 fixture's plugin page, which speaks page protocol 2
-// (src/features/plugins/protocol.ts): it says ready, shows the route Prompting Time opens, reads
+// (solid-ditto/plugin-page's protocol.ts): it says ready, shows the route Prompting Time opens, reads
 // the status with `call`, reads again when files change, and offers Rerun, Delete (which asks to
 // confirm first), and a call to an action the manifest does not declare, which Prompting Time
 // refuses. It shows light or dark as each `theme` message says, as solid-ditto's

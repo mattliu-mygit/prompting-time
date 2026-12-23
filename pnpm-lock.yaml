@@ -22,8 +22,8 @@ importers:
         specifier: ^2.9.0
         version: 2.9.0
       solid-ditto:
-        specifier: 0.8.1
-        version: 0.8.1(@shikijs/themes@4.6.0)(@solidjs/web@2.0.1(solid-js@2.0.1))(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(solid-js@2.0.1)(supports-color@7.2.0)
+        specifier: 0.12.0
+        version: 0.12.0(@shikijs/themes@4.6.0)(@solidjs/web@2.0.1(solid-js@2.0.1))(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(solid-js@2.0.1)(supports-color@7.2.0)
       solid-js:
         specifier: 2.0.1
         version: 2.0.1
@@ -1906,8 +1906,8 @@ packages:
   siginfo@2.0.0:
     resolution: {integrity: sha512-ybx0WO1/8bSBLEWXZvEd7gMW3Sn3JFlW3TvX1nREbDLRNQNaeNN8WK0meBwPdAaOI7TtRRRJn/Es1zhrrCHu7g==}
 
-  solid-ditto@0.8.1:
-    resolution: {integrity: sha512-3LNHVe3MG2wUiQew5zWaPBCAgzWZDfa5HUSbdj56ppwWntNejoJb8VIztQewQrAkn77q80EF2a8CdYVzFm+cQg==}
+  solid-ditto@0.12.0:
+    resolution: {integrity: sha512-AajrR/XobiMRyqb58ZCxFfBT3HMYAkgfjlRcy1WcWKJDFNosGFfpKC4kqYN9x+zgQhrLA/U2FBUQuuGSiHUv0g==}
     peerDependencies:
       '@solidjs/web': ^2.0.1
       solid-js: ^2.0.1
@@ -4199,7 +4199,7 @@ snapshots:
 
   siginfo@2.0.0: {}
 
-  solid-ditto@0.8.1(@shikijs/themes@4.6.0)(@solidjs/web@2.0.1(solid-js@2.0.1))(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(solid-js@2.0.1)(supports-color@7.2.0):
+  solid-ditto@0.12.0(@shikijs/themes@4.6.0)(@solidjs/web@2.0.1(solid-js@2.0.1))(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(solid-js@2.0.1)(supports-color@7.2.0):
     dependencies:
       '@pierre/diffs': 1.6.4(@shikijs/themes@4.6.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       '@solidjs/web': 2.0.1(solid-js@2.0.1)

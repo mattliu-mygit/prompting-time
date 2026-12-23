@@ -733,9 +733,12 @@ button.queue-count:hover {
 }
 
 /* The conversation (solid-chat's Thread) scrolls in the region; grouped activity keeps full-strength text. */
-.timeline-region {
-  --sc-thread-padding: var(--s-space-16);
-  --sc-steps-color: var(--s-text);
+.timeline-region .sc-thread-scroll {
+  padding: var(--s-space-16);
+}
+
+.timeline-region .sc-steps {
+  color: var(--s-text);
 }
 
 .timeline-list,
@@ -907,13 +910,16 @@ button.queue-count:hover {
 
 /* Composer */
 .composer {
-  --sc-composer-font-size: var(--s-size-lg);
   display: grid;
   gap: var(--s-space-8);
   inline-size: 100%;
   max-inline-size: 48rem;
   margin: 0 auto;
   padding: var(--s-space-8) var(--s-space-12) var(--s-space-12);
+}
+
+.composer .sc-composer-field {
+  font-size: var(--s-size-lg);
 }
 
 .composer-preview {

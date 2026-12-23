@@ -3,7 +3,7 @@ import type { PluginActionRequest, PluginActionResult, PluginSnapshot } from "..
 import { actionResult, fixtureV2Plugin, fixtureV2Status } from "../../test/plugins";
 import type { ConfirmOutcome } from "../agents/ConfirmActionDialog";
 import { createPageHost } from "./pageHost";
-import { callArgsRefusal, MAX_CALL_ARGS, MAX_CALL_ARGS_LENGTH, MAX_CALLS_IN_FLIGHT, MAX_CALLS_QUEUED, readPageMessage } from "./protocol";
+import { callArgsRefusal, MAX_CALL_ARGS, MAX_CALL_ARGS_LENGTH, MAX_CALLS_IN_FLIGHT, MAX_CALLS_QUEUED, readPageMessage } from "solid-ditto/plugin-page";
 
 const call = (id: number, action: string, args: string[] = []) => ({ version: 2, type: "call", id, action, args });
 const openUrl = (id: number, url: string) => ({ version: 2, type: "open_url", id, url });

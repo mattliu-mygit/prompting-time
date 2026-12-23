@@ -1,9 +1,8 @@
-import type { ThemeMode } from "solid-ditto";
 import type { PluginActions } from "../../app/store";
 import { PLUGIN_ACTION_OUTPUT_LIMIT, type PluginActionResult, type PluginSnapshot } from "../../bridge/types";
 import type { ConfirmOutcome } from "../agents/ConfirmActionDialog";
 import { describeAgent } from "../agents/status";
-import { callArgsRefusal, MAX_CALLS_IN_FLIGHT, MAX_CALLS_QUEUED, PROTOCOL_VERSION, readPageMessage, type ActionFailure, type ActionStage, type HostMessage, type HostUpdate } from "./protocol";
+import { CallError, callArgsRefusal, confirmFlagsRefusal, MAX_CALLS_IN_FLIGHT, MAX_CALLS_QUEUED, PROTOCOL_VERSION, readPageMessage, type ActionStage, type HostMessage, type HostUpdate, type ThemeMode } from "solid-ditto/plugin-page";
 
 export type PageHostOptions = {
   /** The plugin's latest snapshot: its name, title, declared actions, each with its confirm flag, and the origins its page may open. */
@@ -26,21 +25,6 @@ export type PageHost = {
   theme(mode: ThemeMode): void;
   dispose(): void;
 };
-
-/**
- * The flags with which Prompting Time previews a confirm action and then runs what the user
- * confirmed. A page never passes them itself, so it cannot run a confirm action unconfirmed. The
- * plugin host refuses them for every caller; this copy of its check refuses before a confirmation
- * opens, which the host's refusal would otherwise leave showing an error.
- */
-const CONFIRM_FLAGS = ["--print", "--expect"];
-
-/** A call that failed, with what the page's `error` adds to its message. */
-class CallError extends Error {
-  constructor(message: string, readonly failure: ActionFailure = {}) {
-    super(message);
-  }
-}
 
 function messageFor(reason: unknown): string {
   return reason instanceof Error ? reason.message : "Prompting Time could not run the action.";
@@ -112,9 +96,8 @@ export function createPageHost(options: PageHostOptions): PageHost {
     let result: PluginActionResult;
     let stage: Exclude<ActionStage, "cancelled"> = "run";
     if (action.confirm) {
-      if (args.some((arg) => CONFIRM_FLAGS.some((flag) => arg === flag || arg.startsWith(`${flag}=`)))) {
-        throw new Error(`${name} asks to confirm first, so Prompting Time adds ${CONFIRM_FLAGS.join(" and ")} itself.`);
-      }
+      const refusal = confirmFlagsRefusal(name, args);
+      if (refusal) throw new Error(refusal);
       const outcome = await options.confirm(name, args);
       if (outcome.stage === "cancelled") throw new CallError("Nothing ran: the confirmation was cancelled.", { stage: "cancelled" });
       if ("error" in outcome) throw new CallError(outcome.error, { stage: outcome.stage });

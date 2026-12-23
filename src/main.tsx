@@ -2,7 +2,6 @@
 import { render } from "@solidjs/web";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import "solid-ditto/styles.css";
-import "solid-ditto/themes/prompting-time.css";
 import { App } from "./app/App";
 import { createAppStore } from "./app/store";
 import { installAppZoom } from "./app/zoom";

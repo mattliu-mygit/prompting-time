@@ -31,9 +31,9 @@ export function checkReadability({ inspectorOpen = false } = {}) {
     .map((element) => ({ tag: element.tagName, className: element.className, size: px(element) }));
   const offSizeFields = [...document.querySelectorAll<HTMLElement>(".pt-button, .pt-input")].filter((element) => visible(element) && px(element) !== 14)
     .map((element) => ({ tag: element.tagName, className: element.className, size: px(element) }));
-  // The composer keeps solid-ditto's own chat values: its text colour (--sc-text) and its 1.5 line height.
+  // The composer keeps solid-ditto's own chat values: its text colour (--s-text) and its 1.625 line height (--s-leading-relaxed).
   const probe = input.parentElement!.appendChild(document.createElement("span"));
-  probe.style.color = "var(--sc-text)";
+  probe.style.color = "var(--s-text)";
   const chatTextColor = getComputedStyle(probe).color;
   probe.remove();
   const measurements = {
@@ -53,7 +53,7 @@ export function checkReadability({ inspectorOpen = false } = {}) {
   if (labelWidths.some((width) => width < 120)) failures.push("sidebar names are crowded by metadata");
   if (measurements.inspectorOverflow) failures.push("inspector content overflows horizontally");
   if (measurements.replyLineHeight !== "26px") failures.push("chat line height must be 1.625");
-  if (measurements.inputLineHeight !== "24px") failures.push("input line height must be solid-ditto's 1.5");
+  if (measurements.inputLineHeight !== "26px") failures.push("input line height must be solid-ditto's 1.625");
   if (measurements.inputColor !== measurements.chatTextColor) failures.push("typed text must use solid-ditto's chat text colour");
   if (measurements.rowHeight < 36) failures.push("tree rows must be at least 36px");
   if (measurements.inspectorOpen !== inspectorOpen) failures.push("unexpected inspector visibility");
