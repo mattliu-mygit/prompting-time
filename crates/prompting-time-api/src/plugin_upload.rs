@@ -131,7 +131,7 @@ pub(crate) fn write_part(
 ) -> Result<(), CommandError> {
     let file = &request.file;
     let folder = folder(plugins, file)?;
-    let part = || format!("Part {} of {}", request.index + 1, file.name);
+    let part = || format!("Part {} of {}", u64::from(request.index) + 1, file.name);
     if request.bytes.len() as u64 > PART_SIZE {
         return Err(damaged(part()));
     }
@@ -150,7 +150,10 @@ pub(crate) async fn install(
     file: &FileManifest,
     progress: &(dyn Fn(String) + Sync),
 ) -> Result<PluginSnapshot, CommandError> {
-    let folder = folder(plugins, file)?;
+    // Taken whole by this install, so another of the same archive at once finds no parts.
+    let uploaded = folder(plugins, file)?;
+    let folder = uploaded.with_file_name(format!("install-{}", uuid::Uuid::new_v4()));
+    fs::rename(&uploaded, &folder).map_err(|failure| io_error("join", failure))?;
     progress("Checking the archive".to_owned());
     let installed = match transfer::assemble(&folder, file) {
         Ok(path) => {
@@ -331,6 +334,58 @@ mod tests {
                 .exists()
         );
         assert!(plugins.list().await.is_empty());
+    }
+
+    #[test]
+    fn of_two_installs_of_one_upload_at_once_one_gets_the_whole_archive() {
+        let root = tempfile::tempdir().unwrap();
+        let plugins = std::sync::Arc::new(host(root.path()));
+        let (file, parts) = archive();
+        for _ in 0..10 {
+            receive(&plugins, &file).unwrap();
+            for (index, part) in parts.iter().enumerate() {
+                write(&plugins, &file, index as u32, part).unwrap();
+            }
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let installs = (0..2).map(|_| {
+                let (plugins, file, barrier) = (plugins.clone(), file.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .unwrap();
+                    barrier.wait();
+                    runtime
+                        .block_on(install(&plugins, &file, &|_| {}))
+                        .unwrap_err()
+                })
+            });
+            let failed: Vec<CommandError> = installs
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|install| install.join().unwrap())
+                .collect();
+            // The invented archive is no plugin, so the install that took it fails unpacking it.
+            let unpacked = |failure: &&CommandError| {
+                failure.code == "plugin-archive-invalid"
+                    && !failure.message.contains("No such file")
+            };
+            assert_eq!(failed.iter().filter(unpacked).count(), 1, "{failed:?}");
+        }
+    }
+
+    #[test]
+    fn a_parts_index_past_the_last_is_refused_saying_so() {
+        let root = tempfile::tempdir().unwrap();
+        let plugins = host(root.path());
+        let (file, parts) = archive();
+        receive(&plugins, &file).unwrap();
+        let refused = write(&plugins, &file, u32::MAX, &parts[0]).unwrap_err();
+        assert_eq!(refused.code, "damaged");
+        assert_eq!(
+            refused.message,
+            "Part 4294967296 of invented-0.1.0.tar.gz arrived damaged, so nothing was installed."
+        );
     }
 
     #[test]
