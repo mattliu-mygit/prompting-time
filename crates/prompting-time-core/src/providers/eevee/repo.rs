@@ -117,13 +117,14 @@ git bundle create -q "$out/task.bundle" refs/prompting-time/wip ^refs/prompting-
 
 /// Puts the task's saved work back over the checkout, as root in the task's folder: its branch at
 /// its last commit, and its uncommitted files; or, the first time, the branch at the start. A step
-/// that fails fails it, keeping the bundle, rather than start the task without its work.
+/// that fails fails it, keeping the bundle, rather than start the task without its work. The
+/// bundle's objects are checked as they arrive, as the Mac's are.
 const RESTORE: &str = r#"set -e
 git update-ref refs/prompting-time/start "$1"
 git remote set-url origin "$3" 2>/dev/null || git remote add origin "$3"
 git config credential.helper "$4"
 if [ -s ../.prompting-time/task.bundle ]; then
-  git fetch -q ../.prompting-time/task.bundle +refs/prompting-time/wip:refs/prompting-time/wip
+  git -c fetch.fsckObjects=true fetch -q ../.prompting-time/task.bundle +refs/prompting-time/wip:refs/prompting-time/wip
   branch=$(git log -1 --format=%s refs/prompting-time/wip)
   if [ -n "$branch" ]; then
     git checkout -q -f -B "$branch" 'refs/prompting-time/wip^1'

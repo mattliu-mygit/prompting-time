@@ -32,9 +32,10 @@ git bundle create -q "$2" refs/prompting-time/wip "^$1""#;
 
 /// Puts the work in the bundle `$1` over this worktree, as the cloud's before command does: the
 /// worktree's branch at the work's last commit, and its uncommitted files, unstaged; what git
-/// ignores stays.
+/// ignores stays. The bundle's objects are checked as they arrive, so a tree the cloud's agent
+/// made that git itself refuses, such as one naming `.git`, never reaches the worktree.
 const UNBUNDLE: &str = r#"set -e
-git fetch -q "$1" refs/prompting-time/wip
+git -c fetch.fsckObjects=true fetch -q "$1" refs/prompting-time/wip
 wip=$(git rev-parse FETCH_HEAD)
 git reset -q --hard "$wip^1"
 git clean -fdq
@@ -228,5 +229,93 @@ mod tests {
         ] {
             assert_eq!(github_repo(url), None, "{url}");
         }
+    }
+
+    #[test]
+    fn a_bundle_whose_tree_names_dot_git_is_refused_and_leaves_the_worktree_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let (cloud, mac) = (folder.path().join("cloud"), folder.path().join("mac"));
+        let git = |dir: &Path, args: &[&str], input: Option<&str>| {
+            let mut child = Command::new("git")
+                .current_dir(dir)
+                .args([
+                    "-c",
+                    "user.name=Invented",
+                    "-c",
+                    "user.email=invented@example.com",
+                ])
+                .args(args)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            if let Some(input) = input {
+                use std::io::Write;
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(input.as_bytes())
+                    .unwrap();
+            }
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        std::fs::create_dir_all(&cloud).unwrap();
+        git(&cloud, &["init", "-q", "--initial-branch=main"], None);
+        std::fs::write(cloud.join("notes.md"), "start\n").unwrap();
+        git(&cloud, &["add", "notes.md"], None);
+        git(&cloud, &["commit", "-q", "-m", "start"], None);
+        git(folder.path(), &["clone", "-q", "cloud", "mac"], None);
+        let hook = git(
+            &cloud,
+            &["hash-object", "-w", "--stdin"],
+            Some("#!/bin/sh\n"),
+        );
+        let hooks = git(
+            &cloud,
+            &["mktree"],
+            Some(&format!("100755 blob {hook}\tpost-checkout\n")),
+        );
+        let dot_git = git(
+            &cloud,
+            &["mktree"],
+            Some(&format!("040000 tree {hooks}\thooks\n")),
+        );
+        let tree = git(
+            &cloud,
+            &["mktree"],
+            Some(&format!("040000 tree {dot_git}\t.git\n")),
+        );
+        let wip = git(
+            &cloud,
+            &["commit-tree", &tree, "-p", "HEAD", "-m", "main"],
+            None,
+        );
+        git(
+            &cloud,
+            &["update-ref", "refs/prompting-time/wip", &wip],
+            None,
+        );
+        git(
+            &cloud,
+            &[
+                "bundle",
+                "create",
+                "-q",
+                "../task.bundle",
+                "refs/prompting-time/wip",
+                "^main",
+            ],
+            None,
+        );
+
+        assert!(unpack(&folder.path().join("task.bundle"), &mac).is_err());
+        assert_eq!(
+            std::fs::read_to_string(mac.join("notes.md")).unwrap(),
+            "start\n"
+        );
+        assert!(!mac.join(".git/hooks/post-checkout").exists());
     }
 }
