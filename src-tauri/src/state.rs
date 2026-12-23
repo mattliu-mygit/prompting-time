@@ -54,6 +54,9 @@ pub struct AppState {
     /// The chat each move to the Mac this run is of, by the move's ID, so its row leaves
     /// `cloud_rows` once the cloud finishes the move.
     moving_to_mac: Mutex<HashMap<String, String>>,
+    /// Woken when the cloud's secrets change or the connection is made, so this Mac refreshes the
+    /// due ones it approved (`crate::secrets::run`).
+    secrets_wake: Arc<tokio::sync::Notify>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -226,11 +229,23 @@ impl AppState {
             last_reads: Mutex::default(),
             cloud_rows: Mutex::default(),
             moving_to_mac: Mutex::default(),
+            secrets_wake: Arc::default(),
         })
     }
 
     pub fn handler(&self) -> &Handler {
         self.host.handler()
+    }
+
+    pub(crate) fn cloud_connected(&self) -> bool {
+        self.cloud
+            .as_ref()
+            .is_some_and(CloudConnection::is_connected)
+    }
+
+    /// Wakes this Mac's refresh of the secrets it makes, as a change of them does.
+    pub(crate) fn wake_secrets(&self) {
+        self.secrets_wake.notify_one();
     }
 
     /// Runs `request` on `instance`, passing `progress` each line a plugin action reports. The
@@ -289,6 +304,9 @@ impl AppState {
                 plugin.page_url = cloud_page_url(&plugin.name, &plugin.page_url);
             }),
             _ => {}
+        }
+        if let Response::Secrets(view) = &mut response {
+            crate::secrets::mark_approved(self.handler().core()?.store(), view).await?;
         }
         if let Some(key) = read {
             let mut last_reads = self.last_reads.lock().unwrap_or_else(|e| e.into_inner());
@@ -549,6 +567,10 @@ impl AppState {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take();
         let state = Arc::clone(self);
+        if self.cloud.is_some() {
+            let wake = Arc::clone(&self.secrets_wake);
+            tauri::async_runtime::spawn(crate::secrets::run(Arc::clone(self), wake));
+        }
         let task = tauri::async_runtime::spawn(async move {
             let mut events = AppEventSequencer::new();
             let service = state.handler().core().ok();
@@ -561,12 +583,16 @@ impl AppState {
                     Some(event) = async { cloud_events.as_mut()?.recv().await } => {
                         match event {
                             HostEvent::Changed(invalidation) => {
+                                if invalidation == AppInvalidation::Secrets {
+                                    state.wake_secrets();
+                                }
                                 events.emit(&app, Instance::Cloud, invalidation);
                             }
                             HostEvent::Lagged => {
                                 events.emit_reload(&app);
                                 // Connected again: the moves the connection cut off go on.
-                                if state.cloud.as_ref().is_some_and(CloudConnection::is_connected) {
+                                if state.cloud_connected() {
+                                    state.wake_secrets();
                                     let state = Arc::clone(&state);
                                     tauri::async_runtime::spawn(async move {
                                         let _ = state.reconcile_moves().await;

@@ -2,6 +2,7 @@ pub mod cloud;
 pub mod commands;
 pub mod menu_bar;
 pub mod plugin_pages;
+pub mod secrets;
 pub mod state;
 
 #[cfg(test)]

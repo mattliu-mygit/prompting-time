@@ -3477,6 +3477,7 @@ name = "prompting-time"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "eevee-env",
  "futures-util",
  "percent-encoding",
  "prompting-time-api",

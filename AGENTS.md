@@ -27,7 +27,7 @@ node scripts/check-browser.js   # the browser checks in the installed Google Chr
 Prompting Time and the plugins move to the same eevee commit and Ditto version in one pass.
 
 - **eevee:** set the one rev on every eevee crate (`eevee`, `eevee-sandbox`, `eevee-env` in the
-  core, api, and server crates, `eevee-os` in the plugin crate) and on `deploy/Dockerfile`'s
+  core, api, server, and app crates, `eevee-os` in the plugin crate) and on `deploy/Dockerfile`'s
   `EEVEE_REV`, then `cargo update -p eevee -p eevee-sandbox -p eevee-env -p eevee-os`. Read
   `git log --oneline <old>..<new>` in rust-eevee: a subject with `!` says what to change.
 - **Ditto:** set `solid-ditto` in `package.json`, and update `pnpm-lock.yaml` with the pnpm that

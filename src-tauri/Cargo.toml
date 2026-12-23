@@ -12,6 +12,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 async-trait.workspace = true
+# Makes the values of the secrets only a Mac makes (secrets.rs). Same rev as prompting-time-core's.
+eevee-env = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "aef17f324e4df531fc3f7bb38aa1ebe90c7f8373" }
 futures-util = { version = "0.3", features = ["sink"] }
 percent-encoding = "2"
 prompting-time-api = { path = "../crates/prompting-time-api" }
