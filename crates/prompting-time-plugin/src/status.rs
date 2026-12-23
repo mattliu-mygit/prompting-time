@@ -13,14 +13,20 @@ pub struct Status {
     pub blockers: Vec<Blocker>,
     items: Vec<Item>,
     truncated: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub paused: Option<bool>,
+    /// Written only when true, so Prompting Time offers Resume.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    paused: bool,
 }
 
 impl Status {
     /// Keeps the first `MAX_ITEMS` of `items`, so list current items first, and sets `truncated`
-    /// when it leaves some out.
-    pub fn new(agent: Option<Agent>, blockers: Vec<Blocker>, mut items: Vec<Item>) -> Self {
+    /// when it leaves some out. `paused` says the plugin's scheduled work is paused.
+    pub fn new(
+        agent: Option<Agent>,
+        blockers: Vec<Blocker>,
+        mut items: Vec<Item>,
+        paused: bool,
+    ) -> Self {
         let truncated = items.len() > MAX_ITEMS;
         items.truncate(MAX_ITEMS);
         Self {
@@ -29,7 +35,7 @@ impl Status {
             blockers,
             items,
             truncated,
-            paused: None,
+            paused,
         }
     }
 }

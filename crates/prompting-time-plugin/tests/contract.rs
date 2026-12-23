@@ -22,50 +22,181 @@ fn a_fingerprint_is_lowercase_sha256_hex() {
     );
 }
 
+/// The variable eevee-chat marks every agent's environment with (`eevee_chat::AGENT_VAR`).
+const AGENT_VAR: &str = "EEVEE_CHAT_AGENT";
+
+/// Runs the test `name` again in a child process of this test binary, with [`AGENT_VAR`] set when
+/// `agent` and unset otherwise, unless this process already is that way, and checks that it
+/// passes. True when it did, and the caller returns: a test that sets the variable in its own
+/// process would change it for the tests running beside it.
+fn rerun(name: &str, agent: bool) -> bool {
+    if env::var_os(AGENT_VAR).is_some() == agent {
+        return false;
+    }
+    let mut command = Command::new(env::current_exe().unwrap());
+    command.args(["--exact", name, "--nocapture"]);
+    if agent {
+        command.env(AGENT_VAR, "chat-1");
+    } else {
+        command.env_remove(AGENT_VAR);
+    }
+    let output = command.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
+
+/// The arguments `args` after `parse`, or its refusal.
+fn parsed(args: &[&str]) -> (Result<Mode, Refusal>, Vec<String>) {
+    let mut args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+    (confirm::parse(&mut args), args)
+}
+
+#[test]
+fn parse_takes_the_flag_prompting_time_adds_off_the_end() {
+    let hex = confirm::fingerprint(REQUEST);
+    let (mode, rest) = parsed(&["--item", "task-1", "--print"]);
+    assert_eq!(mode.unwrap(), Mode::Print);
+    assert_eq!(rest, ["--item", "task-1"]);
+    let (mode, rest) = parsed(&["--item", "task-1", "--expect", &hex]);
+    assert_eq!(mode.unwrap(), Mode::Expect(hex.clone()));
+    assert_eq!(rest, ["--item", "task-1"]);
+    // An option whose value would be the flag is left without one, for the action's parser to refuse.
+    let (mode, rest) = parsed(&["--message", "--print"]);
+    assert_eq!(mode.unwrap(), Mode::Print);
+    assert_eq!(rest, ["--message"]);
+}
+
+#[test]
+fn parse_refuses_arguments_prompting_time_never_sends() {
+    let hex = confirm::fingerprint(REQUEST);
+    let upper = hex.to_uppercase();
+    for args in [
+        vec![],
+        vec!["--item", "task-1"],
+        vec!["--print", "--item", "task-1"],
+        vec!["--expect"],
+        vec!["--expect", "abc"],
+        vec!["--expect", &hex[..63]],
+        vec!["--expect", &upper],
+        vec!["--print=yes"],
+        vec!["--pri"],
+        vec!["--expect", &hex, "--print"],
+        vec!["--print", "--print"],
+        vec!["--expect=x", "--print"],
+        vec!["--print", "--expect", &hex],
+    ] {
+        let (mode, _) = parsed(&args);
+        assert!(
+            matches!(mode, Err(Refusal::Arguments(_))),
+            "{args:?}: {mode:?}"
+        );
+    }
+}
+
 #[test]
 fn print_saves_the_request_and_prints_its_fingerprint_last() {
     let state = tempfile::tempdir().unwrap();
-    let file = state.path().join("send-request.json");
+    let file = Path::new("requests/send-task-1.json");
     let mut out = Vec::new();
-    let outcome = confirm::confirm(&file, REQUEST, &Mode::Print, &mut out).unwrap();
+    let outcome = confirm::confirm(&Mode::Print, REQUEST, state.path(), file, &mut out).unwrap();
     assert_eq!(outcome, Outcome::Printed);
-    assert_eq!(fs::read_to_string(&file).unwrap(), REQUEST);
+    let saved = state.path().join(file);
+    assert_eq!(fs::read_to_string(&saved).unwrap(), REQUEST);
     let out = String::from_utf8(out).unwrap();
-    assert!(out.contains(&file.display().to_string()), "{out}");
     let last = format!("fingerprint: {}", confirm::fingerprint(REQUEST));
-    assert_eq!(out.lines().last(), Some(last.as_str()));
+    assert_eq!(out, format!("{}\n{last}\n", saved.display()));
 }
 
 #[test]
 fn expect_runs_only_the_request_the_user_confirmed() {
+    if rerun("expect_runs_only_the_request_the_user_confirmed", false) {
+        return;
+    }
     let state = tempfile::tempdir().unwrap();
-    let file = state.path().join("send-request.json");
-    confirm::confirm(&file, REQUEST, &Mode::Print, &mut Vec::new()).unwrap();
+    let file = Path::new("send-request.json");
+    let confirm = |mode: &Mode, request: &str| {
+        confirm::confirm(mode, request, state.path(), file, &mut Vec::new())
+    };
+    confirm(&Mode::Print, REQUEST).unwrap();
     let confirmed = Mode::Expect(confirm::fingerprint(REQUEST));
 
-    let changed = REQUEST.replace("ready", "merged");
-    let refusal = confirm::confirm(&file, &changed, &confirmed, &mut Vec::new());
+    let refusal = confirm(&confirmed, &REQUEST.replace("ready", "merged"));
     assert!(matches!(refusal, Err(Refusal::Changed)), "{refusal:?}");
-    assert!(file.exists());
+    assert!(state.path().join(file).exists());
 
-    let outcome = confirm::confirm(&file, REQUEST, &confirmed, &mut Vec::new()).unwrap();
-    assert_eq!(outcome, Outcome::Confirmed);
-    assert!(!file.exists());
+    assert_eq!(confirm(&confirmed, REQUEST).unwrap(), Outcome::Confirmed);
+    assert!(!state.path().join(file).exists());
+}
+
+#[test]
+fn expect_in_a_process_an_agent_started_is_refused() {
+    if rerun("expect_in_a_process_an_agent_started_is_refused", true) {
+        return;
+    }
+    let state = tempfile::tempdir().unwrap();
+    let file = Path::new("send-request.json");
+    let confirm =
+        |mode: &Mode| confirm::confirm(mode, REQUEST, state.path(), file, &mut Vec::new());
+    // The agent may still show what it would ask for.
+    assert_eq!(confirm(&Mode::Print).unwrap(), Outcome::Printed);
+    let refusal = confirm(&Mode::Expect(confirm::fingerprint(REQUEST)));
+    assert!(
+        matches!(refusal, Err(Refusal::StartedByAgent)),
+        "{refusal:?}"
+    );
+    assert!(refusal.unwrap_err().to_string().contains(AGENT_VAR));
+    assert!(state.path().join(file).exists());
+}
+
+#[test]
+fn a_request_file_prompting_time_cant_find_is_refused_before_anything_is_saved() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("state");
+    let spaced = root.path().join("my state");
+    for (state, file) in [
+        (&state, ""),
+        (&state, "../send-request.json"),
+        (&state, "requests/../../send-request.json"),
+        (&state, "/tmp/send-request.json"),
+        (&state, "send request.json"),
+        (&state, "send\trequest.json"),
+        (&spaced, "send-request.json"),
+        (&PathBuf::from("state"), "send-request.json"),
+    ] {
+        let refusal = confirm::confirm(
+            &Mode::Print,
+            REQUEST,
+            state,
+            Path::new(file),
+            &mut Vec::new(),
+        );
+        assert!(
+            matches!(refusal, Err(Refusal::RequestFile(_))),
+            "{} {file}: {refusal:?}",
+            state.display()
+        );
+    }
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
 }
 
 #[test]
 fn a_request_over_1_mib_is_refused_before_anything_is_saved() {
     let state = tempfile::tempdir().unwrap();
-    let file = state.path().join("send-request.json");
+    let file = Path::new("send-request.json");
     let text = "x".repeat(REQUEST_LIMIT_BYTES + 1);
-    let refusal = confirm::confirm(&file, &text, &Mode::Print, &mut Vec::new());
+    let refusal = confirm::confirm(&Mode::Print, &text, state.path(), file, &mut Vec::new());
     assert!(
         matches!(refusal, Err(Refusal::TooLarge { bytes }) if bytes == text.len()),
         "{refusal:?}"
     );
-    assert!(!file.exists());
+    assert!(!state.path().join(file).exists());
     let text = "x".repeat(REQUEST_LIMIT_BYTES);
-    assert!(confirm::confirm(&file, &text, &Mode::Print, &mut Vec::new()).is_ok());
+    assert!(confirm::confirm(&Mode::Print, &text, state.path(), file, &mut Vec::new()).is_ok());
 }
 
 struct Killed(Child);
@@ -256,8 +387,12 @@ fn a_status_keeps_50_items_and_fits_the_schema() {
         route: "/".into(),
         action: Some("sign-in".into()),
     };
-    let mut status = Status::new(Some(agent), vec![blocker], (0..51).map(item).collect());
-    status.paused = Some(true);
+    let status = Status::new(
+        Some(agent),
+        vec![blocker],
+        (0..51).map(item).collect(),
+        true,
+    );
     let json = serde_json::to_value(&status).unwrap();
     assert_eq!(json["format"], 2);
     assert_eq!(json["items"].as_array().unwrap().len(), MAX_ITEMS);
@@ -268,7 +403,7 @@ fn a_status_keeps_50_items_and_fits_the_schema() {
     let schema = validator(schemas::STATUS_V2);
     assert!(schema.is_valid(&json), "{json}");
 
-    let bare = serde_json::to_value(Status::new(None, Vec::new(), vec![item(1)])).unwrap();
+    let bare = serde_json::to_value(Status::new(None, Vec::new(), vec![item(1)], false)).unwrap();
     assert_eq!(bare["truncated"], false);
     assert!(bare.get("agent").is_none() && bare.get("paused").is_none());
     assert!(schema.is_valid(&bare), "{bare}");

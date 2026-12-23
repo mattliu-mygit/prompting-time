@@ -265,17 +265,24 @@ which the crate builds on.
 
 - `eevee_os::dirs::state_dir(name, None)` finds the state folder as [State folder](#state-folder)
   says, and fails rather than guess when `HOME` is unset.
-- `confirm::confirm` saves the request and prints its fingerprint for `--print`, and refuses a
-  changed request for `--expect` with `Refusal::Changed`, on which the action exits with
-  `confirm::CHANGED_EXIT` (13). The plugin parses the two flags itself and passes them as
-  `confirm::Mode`.
+- `confirm::parse` takes `--print` or `--expect <hex>` off the end of the action's arguments, where
+  Prompting Time adds it, and refuses arguments that end otherwise or hold either flag elsewhere,
+  so the rules in [Confirm actions](#confirm-actions) hold whatever the action's options take.
+  The action parses what is left.
+- `confirm::confirm` saves the request in a file of the state folder, making its folders, and
+  prints its path and fingerprint for `--print`; it refuses a path Prompting Time couldn't read
+  back, such as one holding whitespace. For `--expect` it refuses in a process an agent started,
+  which eevee-chat marks with `EEVEE_CHAT_AGENT`, since only the user confirms, and refuses a
+  changed request with `Refusal::Changed`, on which the action exits with `confirm::CHANGED_EXIT`
+  (13).
 - `run_lock::take(&state, RUN_LOCK, program, fill)`, eevee-os's run lock, takes `run.lock` for the
   start command, takes a stale one over by the rule in
   [Start command and run lock](#start-command-and-run-lock), and releases it when dropped. Two
   copies that start together on one stale lock leave one holder: each makes or takes over the lock
   while holding a lock on `<state folder>/locks`.
 - `progress::report` writes the action's step to `PROMPTING_TIME_PROGRESS`, whole.
-- `status::Status` is status format 2; it keeps the first 50 items and sets `truncated`.
+- `status::Status` is status format 2; it keeps the first 50 items, sets `truncated`, and writes
+  `"paused": true` only when paused.
 - `schemas::MANIFEST` and `schemas::STATUS_V2` are this folder's schemas, for a plugin's tests.
 
 It reads the schemas from this folder, so depend on it through git, pinned to a commit:
