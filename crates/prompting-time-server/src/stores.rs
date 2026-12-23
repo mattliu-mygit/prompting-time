@@ -20,11 +20,14 @@ pub const SYNC_EVERY: Duration = Duration::from_secs(15 * 60);
 const SYNC_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// The provider stores are built on, as eevee's config names the installed CoreWeave provider.
 const BUILD_PROVIDER: &str = "coreweave";
+/// Where eevee keeps its clones of repos (`[stores] clones`): outside the data folder snapshots
+/// capture, as eevee makes a clone again when missing.
+const CLONES: &str = "/var/cache/prompting-time/eevee-clones";
 
 /// Adds to eevee's config at `path` what it lacks of the stores' settings: `[stores] build` on
-/// the installed CoreWeave provider, whose command is `provider`, and `remote`, GitHub. Leaves
-/// what Matt set, and `budget_gb`, whose default is the 50 GB wanted (the file's editor writes
-/// only strings).
+/// the installed CoreWeave provider, whose command is `provider`, `remote`, GitHub, and `clones`,
+/// `CLONES`. Leaves what Matt set, and `budget_gb`, whose default is the 50 GB wanted (the
+/// file's editor writes only strings).
 pub fn configure(path: &Path, provider: Option<&[String]>) -> Result<(), String> {
     let mut document = Document::load(path).map_err(|error| error.to_string())?;
     let config = Config::load_from(path).map_err(|error| error.to_string())?;
@@ -43,10 +46,11 @@ pub fn configure(path: &Path, provider: Option<&[String]>) -> Result<(), String>
             .map_err(|e| e.to_string())?;
         changed = true;
     }
-    if document.setting(shared::SECTION, "remote").is_none() {
-        (document.set_setting(shared::SECTION, "remote", Some(shared::REMOTE)))
-            .map_err(|e| e.to_string())?;
-        changed = true;
+    for (key, value) in [("remote", shared::REMOTE), ("clones", CLONES)] {
+        if document.setting(shared::SECTION, key).is_none() {
+            (document.set_setting(shared::SECTION, key, Some(value))).map_err(|e| e.to_string())?;
+            changed = true;
+        }
     }
     if changed {
         document.save(path).map_err(|error| error.to_string())?;

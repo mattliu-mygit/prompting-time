@@ -22,7 +22,7 @@ RUN --mount=type=secret,id=build-ca --mount=type=tmpfs,target=/run/build-ca \
 # eevee's CoreWeave provider at the rev crates/prompting-time-core/Cargo.toml pins, laid out as
 # its release archive is: provider.json, bin/ and dist/.
 FROM ${NODE_IMAGE} AS provider
-ARG EEVEE_REV=156eef3e6877fae13329391897504df6678b748d
+ARG EEVEE_REV=0901185f69831509e61f8e096b2ec3f3fd036882
 COPY deploy/build-ca.sh /usr/local/share/build-ca.sh
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git \
  && rm -rf /var/lib/apt/lists/*

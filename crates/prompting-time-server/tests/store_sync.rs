@@ -69,6 +69,7 @@ fn the_instance_adds_the_stores_settings_eevees_config_lacks_and_keeps_matts() {
         "command = \"/opt/invented/coreweave-provider\"",
         "build = \"coreweave\"",
         "remote = \"https://github.com/{repo}.git\"",
+        "clones = \"/var/cache/prompting-time/eevee-clones\"",
     ] {
         assert!(written.contains(line), "{written}");
     }

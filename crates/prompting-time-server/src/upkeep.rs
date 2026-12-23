@@ -60,9 +60,9 @@ const SNAPSHOTS_FILE: &str = "snapshots.json";
 /// out, a leading `*` standing for the start of a name: the record of the snapshots; the
 /// database's log and its index, which the checkpoint before each fingerprint empties into the
 /// database's file; plugins' logs; and in eevee's stores (`XDG_STATE_HOME` is `/data/state`) the
-/// clones each sync fetches into, which eevee makes again when missing, and the report of the
-/// stores in use and eviction's requests, which each sync writes again. A path that stops matching
-/// only costs snapshots.
+/// clones eevee kept there before the instance set `[stores] clones` outside the data folder, and
+/// the report of the stores in use and eviction's requests, which each sync writes again. A path
+/// that stops matching only costs snapshots.
 const UNTRACKED: &[&str] = &[
     SNAPSHOTS_FILE,
     "prompting-time.sqlite3-wal",
