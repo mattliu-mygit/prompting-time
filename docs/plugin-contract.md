@@ -137,8 +137,11 @@ Each request is one JSON line, and each reply one JSON line, on a connection tha
   walk is refused rather than removed. A request refused partway leaves what it already removed
   removed.
 - **Log.** Every request, allowed or refused, is one JSON line in `/data/storage-helper.jsonl`,
-  root's alone: the time, uid, process ID, plugin, verb, path or id, the result, and what was
-  removed or why it was refused.
+  root's alone: the time, uid, process ID, plugin, verb, the result, and what was removed or why
+  it was refused. For a plugin allowed the helper it also holds the `path`, `id`, and `expect` it
+  sent, each cut to 512 characters; for any other caller, which any local user can be, only those
+  fixed fields. Past 16 MiB the log moves to `storage-helper.jsonl.1`, replacing the one before, and
+  the helper reads only the last MiB of each as it starts, for Access's last-used times.
 
 ## State folder
 

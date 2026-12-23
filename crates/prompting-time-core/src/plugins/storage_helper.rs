@@ -96,8 +96,15 @@ mod linux {
     /// The longest request line the helper reads: an id is a path in hexadecimal, and a path is at
     /// most 4 KiB.
     const MAX_LINE: usize = 64 * 1024;
-    /// Past this, the log moves to `<log>.1` as the helper starts, replacing the one before.
+    /// Past this, the log moves to `<log>.1`, replacing the one before, so the two hold at most
+    /// twice this on the data folder.
     const LOG_LIMIT: u64 = 16 * 1024 * 1024;
+    /// How much of the end of each log file the helper reads as it starts, for when each plugin
+    /// last used it.
+    const LOG_TAIL: u64 = 1024 * 1024;
+    /// The most characters of a caller's `path`, `id`, or `expect`, or of a refusal's words, a log
+    /// line keeps.
+    const LOGGED_TEXT: usize = 512;
     /// How many folders deep below an entry the helper walks, holding one descriptor per level:
     /// deeper than any build or cache folder goes, and far below what a 2 MiB thread or the
     /// server's descriptors allow, since anyone who can write /tmp can make a tree as deep as they
@@ -248,10 +255,72 @@ mod linux {
         }
     }
 
+    /// The helper's log: the file it appends to, and how much it holds, which moves to `<log>.1`
+    /// once a line would take it past `limit`.
+    pub(super) struct Log {
+        file: File,
+        path: PathBuf,
+        rotated: PathBuf,
+        size: u64,
+        pub(super) limit: u64,
+    }
+
+    impl Log {
+        fn open(path: &Path) -> io::Result<File> {
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .mode(0o600)
+                .custom_flags(OFlags::NOFOLLOW.bits() as i32)
+                .open(path)
+        }
+
+        fn write(&mut self, line: &[u8]) -> io::Result<()> {
+            if self.size > 0 && self.size + line.len() as u64 > self.limit {
+                fs::rename(&self.path, &self.rotated)?;
+                self.file = Self::open(&self.path)?;
+                self.size = 0;
+            }
+            self.file.write_all(line)?;
+            self.size += line.len() as u64;
+            Ok(())
+        }
+    }
+
+    /// The end of the file at `path`, at most `LOG_TAIL` bytes, from its first whole line.
+    fn tail(path: &Path) -> Vec<u8> {
+        use std::io::{Read, Seek, SeekFrom};
+        let Ok(mut file) = File::open(path) else {
+            return Vec::new();
+        };
+        let size = file.metadata().map_or(0, |metadata| metadata.len());
+        let start = size.saturating_sub(LOG_TAIL);
+        let mut text = Vec::new();
+        if file.seek(SeekFrom::Start(start)).is_err() || file.read_to_end(&mut text).is_err() {
+            return Vec::new();
+        }
+        if start > 0 {
+            let first = text
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .map_or(text.len(), |at| at + 1);
+            text.drain(..first);
+        }
+        text
+    }
+
+    /// At most `LOGGED_TEXT` characters of `text`, for a log line.
+    fn clip(text: &str) -> String {
+        match text.char_indices().nth(LOGGED_TEXT) {
+            Some((at, _)) => format!("{}…", &text[..at]),
+            None => text.to_owned(),
+        }
+    }
+
     pub(super) struct Helper {
         roots: Vec<PathBuf>,
         protected: Vec<PathBuf>,
-        log: Mutex<File>,
+        pub(super) log: Mutex<Log>,
         grants: Arc<dyn Grants>,
         /// Held by each walk, `sizes` and `remove`, so one at a time holds descriptors, at most
         /// `MAX_DEPTH` of them.
@@ -376,9 +445,10 @@ mod linux {
             grants: Arc<dyn Grants>,
         ) -> io::Result<Self> {
             let rotated = config.log.with_extension("jsonl.1");
-            if let Ok(lines) = fs::read(&config.log) {
-                let mut last = BTreeMap::new();
-                for line in lines.split(|byte| *byte == b'\n') {
+            // Only the end of each file, older first: a log can be as large as `LOG_LIMIT`.
+            let mut last = BTreeMap::new();
+            for text in [tail(&rotated), tail(&config.log)] {
+                for line in text.split(|byte| *byte == b'\n') {
                     let Ok(entry) = serde_json::from_slice::<Value>(line) else {
                         continue;
                     };
@@ -390,19 +460,18 @@ mod linux {
                         last.insert(plugin.to_owned(), at);
                     }
                 }
-                for (plugin, at) in last {
-                    grants.used(&plugin, at);
-                }
-                if lines.len() as u64 > LOG_LIMIT {
-                    fs::rename(&config.log, &rotated)?;
-                }
             }
-            let log = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .mode(0o600)
-                .custom_flags(OFlags::NOFOLLOW.bits() as i32)
-                .open(&config.log)?;
+            for (plugin, at) in last {
+                grants.used(&plugin, at);
+            }
+            let file = Log::open(&config.log)?;
+            let log = Log {
+                size: file.metadata()?.len(),
+                file,
+                path: config.log.clone(),
+                rotated: rotated.clone(),
+                limit: LOG_LIMIT,
+            };
             let mut protected = config.protected.clone();
             protected.extend([
                 config.log.clone(),
@@ -425,7 +494,7 @@ mod linux {
                 "bad_request",
                 format!("A request is one line of at most {MAX_LINE} bytes."),
             );
-            self.log(uid, pid, plugin.as_deref(), &json!({}), &Err(&refusal));
+            self.log(uid, pid, plugin.as_deref(), &Value::Null, &Err(&refusal));
             reply(Err(refusal))
         }
 
@@ -490,7 +559,10 @@ mod linux {
             }
         }
 
-        /// Writes the request's log line: who asked, what, and how it ended.
+        /// Writes the request's log line: who asked, what, and how it ended. A caller with no
+        /// grant, which any local user can be, gets a line of fixed size, without what it sent but
+        /// its verb, so it can't fill the data folder through the log; a plugin's own fields are
+        /// cut to `LOGGED_TEXT` characters.
         fn log(
             &self,
             uid: u32,
@@ -499,16 +571,21 @@ mod linux {
             asked: &Value,
             outcome: &Result<&Value, &Refusal>,
         ) {
-            let mut line = json!({
-                "t": now(),
-                "uid": uid,
-                "pid": pid,
-                "plugin": plugin,
-                "verb": asked.get("verb"),
-                "path": asked.get("path"),
-                "id": asked.get("id"),
-                "expect": asked.get("expect"),
-            });
+            let verb = asked
+                .get("verb")
+                .and_then(Value::as_str)
+                .filter(|verb| ["sizes", "holders", "remove"].contains(verb));
+            let mut line =
+                json!({ "t": now(), "uid": uid, "pid": pid, "plugin": plugin, "verb": verb });
+            if plugin.is_some() {
+                for field in ["path", "id", "expect"] {
+                    line[field] = match asked.get(field) {
+                        Some(Value::String(text)) => clip(text).into(),
+                        Some(_) => "(not text)".into(),
+                        None => Value::Null,
+                    };
+                }
+            }
             match outcome {
                 Ok(value) => {
                     line["result"] = "allowed".into();
@@ -519,7 +596,9 @@ mod linux {
                 Err(refusal) => {
                     line["result"] = "refused".into();
                     line["refused"] = refusal.code.into();
-                    line["message"] = refusal.message.clone().into();
+                    if plugin.is_some() {
+                        line["message"] = clip(&refusal.message).into();
+                    }
                 }
             }
             let mut text = line.to_string().into_bytes();
@@ -528,7 +607,7 @@ mod linux {
                 .log
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Err(error) = log.write_all(&text) {
+            if let Err(error) = log.write(&text) {
                 eprintln!("prompting-time: the storage helper can't write its log: {error}");
             }
         }
@@ -1289,6 +1368,69 @@ mod linux {
             assert_eq!(refused(&world.ask(climbing)), "outside");
             let unknown = json!({ "verb": "chmod", "path": world.tmp });
             assert_eq!(refused(&world.ask(unknown)), "bad_request");
+        }
+
+        #[test]
+        fn a_caller_without_access_can_t_grow_the_log_and_a_plugin_s_fields_are_cut() {
+            let world = world();
+            let stranger = world.uid + 1;
+            let path = format!("/tmp/{}", "x".repeat(60_000));
+            let line = json!({ "verb": "sizes", "path": path }).to_string();
+            for _ in 0..1000 {
+                let reply = world
+                    .helper
+                    .answer(stranger, Some(1), line.as_bytes(), &|| {});
+                assert_eq!(refused(&reply), "no_access");
+            }
+            let log = fs::read_to_string(&world.log).unwrap();
+            assert!(log.len() < 200 * 1000, "{} bytes", log.len());
+            assert!(!log.contains("xxx"));
+            let first: Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+            assert_eq!(first["verb"], "sizes");
+            assert_eq!(first["refused"], "no_access");
+            assert_eq!(first["uid"], stranger);
+
+            // The plugin itself: its path is kept, cut to LOGGED_TEXT characters.
+            let before = log.len();
+            assert_eq!(
+                refused(&world.ask(json!({ "verb": "sizes", "path": path }))),
+                "outside"
+            );
+            let log = fs::read_to_string(&world.log).unwrap();
+            assert!(
+                log.len() - before < 2 * LOGGED_TEXT + 512,
+                "{}",
+                log.len() - before
+            );
+            let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+            assert!(last["path"].as_str().unwrap().ends_with("xxx…"));
+        }
+
+        #[test]
+        fn the_log_moves_aside_while_running_and_starts_from_its_end() {
+            let world = world();
+            world.helper.log.lock().unwrap().limit = 4096;
+            for _ in 0..200 {
+                world.ask(json!({ "verb": "sizes", "path": world.tmp }));
+            }
+            let rotated = world.log.with_extension("jsonl.1");
+            assert!(fs::metadata(&world.log).unwrap().len() <= 4096);
+            assert!(fs::metadata(&rotated).unwrap().len() <= 4096);
+
+            // A log far past what the helper reads as it starts: only its end is read.
+            let mut big = "not a log line\n".repeat(200_000);
+            big.push_str(&json!({ "t": 42, "plugin": "cleaner", "result": "allowed" }).to_string());
+            big.push('\n');
+            fs::write(&world.log, big).unwrap();
+            let grants = Arc::new(Fake::default());
+            let config = StorageHelperConfig {
+                socket: world.data.join("sockets/helper.sock"),
+                log: world.log.clone(),
+                roots: vec![world.tmp.clone()],
+                protected: Vec::new(),
+            };
+            Helper::new(&config, Arc::clone(&grants) as Arc<dyn Grants>).unwrap();
+            assert_eq!(*grants.used.lock().unwrap(), ["cleaner"]);
         }
 
         /// Makes `depth` nested folders named `d` under `top`, each through the one above, so no
