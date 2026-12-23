@@ -21,7 +21,7 @@ use prompting_time_api::{
     RollupStatus, RoutingProfile, SubmitMessageRequest, SyncEnvironmentsRequest,
     ThinkingPreference, TimelinePage,
 };
-use prompting_time_core::providers::eevee::Repos;
+use prompting_time_core::providers::eevee::{NotBuilt, Repos};
 use prompting_time_server::SECRET_VARIABLES;
 use prompting_time_server::stores::{self, StoreSync};
 use serde_json::{Value, json};
@@ -867,7 +867,7 @@ async fn an_approved_files_first_store_is_built_by_the_next_task_after_a_restart
         &sandboxes.folder,
         sandboxes.folder.join("repos"),
         Some(Arc::new(|_: &str, _: &AtomicBool| {
-            Err("invented build failure".to_owned())
+            Err(NotBuilt::Failed("invented build failure".to_owned()))
         })),
     ));
     let host =
@@ -1228,7 +1228,7 @@ async fn approving_two_repos_files_builds_both_at_once_and_each_repos_tasks_shar
             let others = |repos: &mut Vec<String>| repos.iter().all(|other| other == repo);
             let (repos, waited) = changed.wait_timeout_while(repos, HUNG, others).unwrap();
             if waited.timed_out() {
-                return Err(format!("{repo} was built alone"));
+                return Err(NotBuilt::Failed(format!("{repo} was built alone")));
             }
             drop(repos);
             support::sandboxes::build(&root, repo)
@@ -1711,7 +1711,7 @@ async fn a_task_started_while_the_approved_files_first_store_builds_waits_for_it
 async fn counting(
     folder: &Path,
     sandboxes: &FakeSandboxes,
-    build: impl Fn(&str, &AtomicBool) -> Result<(), String> + Send + Sync + 'static,
+    build: impl Fn(&str, &AtomicBool) -> Result<(), NotBuilt> + Send + Sync + 'static,
 ) -> (Arc<Host>, Arc<AtomicUsize>) {
     let builds = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&builds);
@@ -1737,33 +1737,6 @@ fn cut_index(sandboxes: &FakeSandboxes) {
 }
 
 #[tokio::test]
-async fn a_repo_whose_first_build_failed_fails_its_next_turns_at_once_until_its_file_changes() {
-    instance_secrets();
-    let folder = tempfile::tempdir().unwrap();
-    let sandboxes = FakeSandboxes::new(folder.path(), REPO_TURN);
-    widgets(&sandboxes, false);
-    let failed = |_: &str, _: &AtomicBool| Err("invented build failure".to_owned());
-    let (host, builds) = counting(folder.path(), &sandboxes, failed).await;
-    for _ in 0..3 {
-        let task = create(&host, on(REPO, None)).await.unwrap();
-        assert_eq!(
-            turn(&host, &task.id, "Invented question?").await,
-            RollupStatus::Failed
-        );
-    }
-    assert_eq!(builds.load(Ordering::SeqCst), 1);
-    // A changed file may build where the last failed.
-    environment(&sandboxes, REPO, "changed");
-    let task = create(&host, on(REPO, None)).await.unwrap();
-    assert_eq!(
-        turn(&host, &task.id, "Invented question?").await,
-        RollupStatus::Failed
-    );
-    assert_eq!(builds.load(Ordering::SeqCst), 2);
-    host.shutdown().await;
-}
-
-#[tokio::test]
 async fn tasks_waiting_on_a_first_build_that_fails_share_its_failure() {
     instance_secrets();
     let folder = tempfile::tempdir().unwrap();
@@ -1779,7 +1752,7 @@ async fn tasks_waiting_on_a_first_build_that_fails_share_its_failure() {
                 .wait_timeout_while(lock.lock().unwrap(), HUNG, |go| !*go)
                 .unwrap(),
         );
-        Err("invented build failure".to_owned())
+        Err(NotBuilt::Failed("invented build failure".to_owned()))
     })
     .await;
     let mut tasks = Vec::new();
@@ -1811,8 +1784,9 @@ async fn tasks_waiting_on_a_first_build_that_fails_share_its_failure() {
 }
 
 /// A stand-in `eevee-env` a host's first builds run as the instance's do (`stores::builder`),
-/// before they build the store on the fake: it notes its arguments, starts a child, notes its own
-/// and the child's process IDs and each SIGTERM, and waits for the test to let it go.
+/// before they build the store on the fake: it notes its arguments, holds off after a failure as
+/// eevee-env does, starts a child, notes its own and the child's process IDs and each SIGTERM, on
+/// which it stops, and waits for the test to let it go, failing once [`GatedBuild::fail`] says.
 struct GatedBuild {
     script: PathBuf,
 }
@@ -1825,6 +1799,16 @@ impl GatedBuild {
     /// Lets the build that waits, and each one after it, go on.
     fn go(&self) {
         std::fs::write(self.path("gate"), "").unwrap();
+    }
+
+    /// Fails each build let go after this.
+    fn fail(&self) {
+        std::fs::write(self.path("fail"), "").unwrap();
+    }
+
+    /// The builds that started, past eevee-env's hold.
+    fn ran(&self) -> usize {
+        std::fs::read_to_string(self.path("ran")).map_or(0, |ran| ran.lines().count())
     }
 
     /// The process IDs of the build that waits and its child, once it started.
@@ -1867,10 +1851,20 @@ async fn gated(
         &build.script,
         r#"#!/bin/sh
 echo "$@" >> "$0.args"
-trap 'echo TERM >> "$0.signals"; exit 143' TERM
+if [ -e "$0.failed" ]; then
+  echo "eevee-env: held off: $3: its last build (invented-run) failed 1 second ago, from the same environment file, so it builds again in 6 hours, or now with eevee-env store build --force; it failed with: invented build failure" >&2
+  exit 3
+fi
+echo "$3" >> "$0.ran"
+trap 'echo TERM >> "$0.signals"; echo "eevee-env: stopped: invented stop" >&2; exit 4' TERM
 sleep 600 &
 echo "$$ $!" > "$0.ids"
 while [ ! -e "$0.gate" ]; do sleep 0.05; done
+if [ -e "$0.fail" ]; then
+  touch "$0.failed"
+  echo "eevee-env: invented build failure" >&2
+  exit 1
+fi
 "#,
     );
     let script = vec![build.script.display().to_string()];
@@ -2012,9 +2006,39 @@ async fn the_next_task_after_a_stopped_first_build_builds_again_at_once() {
     assert_eq!(ended, RollupStatus::Completed, "{said:?}");
     assert_eq!(stores_of(&sandboxes, REPO).len(), 1);
     assert_eq!(builds.load(Ordering::SeqCst), 2);
-    // eevee-env, which records the stopped build as failed, builds anyway.
-    let args = format!("store build {REPO}\nstore build --force {REPO}\n");
-    assert_eq!(build.args(), args);
+    // A stop holds nothing off, so eevee-env builds without --force.
+    assert_eq!(
+        build.args(),
+        format!("store build {REPO}\nstore build {REPO}\n")
+    );
+    assert_eq!(build.ran(), 2);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_next_task_after_a_failed_first_build_is_held_off_without_a_build() {
+    instance_secrets();
+    let folder = tempfile::tempdir().unwrap();
+    let sandboxes = FakeSandboxes::new(folder.path(), REPO_TURN);
+    widgets(&sandboxes, false);
+    let (host, builds, build) = gated(folder.path(), &sandboxes).await;
+    build.fail();
+    build.go();
+    // The first task's build fails; eevee-env holds the next one's off, building nothing.
+    for shown in ["store failed. Check", "failed less than 6 hours ago"] {
+        let task = create(&host, on(REPO, None)).await.unwrap();
+        let ended = turn(&host, &task.id, "Invented question?").await;
+        let said = timeline(&host, &task.id).await;
+        assert_eq!(ended, RollupStatus::Failed, "{said:?}");
+        assert!(said.iter().any(|line| line.contains(shown)), "{said:?}");
+    }
+    assert_eq!(
+        build.args(),
+        format!("store build {REPO}\nstore build {REPO}\n")
+    );
+    assert_eq!(build.ran(), 1);
+    assert!(stores_of(&sandboxes, REPO).is_empty());
+    assert_eq!(builds.load(Ordering::SeqCst), 2);
     host.shutdown().await;
 }
 
@@ -2026,7 +2050,7 @@ async fn an_unreadable_index_of_stores_fails_each_task_at_once_and_builds_nothin
     widgets(&sandboxes, true);
     cut_index(&sandboxes);
     let (host, builds) = counting(folder.path(), &sandboxes, |_: &str, _: &AtomicBool| {
-        Err("invented build".to_owned())
+        Err(NotBuilt::Failed("invented build".to_owned()))
     })
     .await;
     for _ in 0..2 {
@@ -2071,7 +2095,7 @@ async fn a_topped_up_task_reopened_with_an_unreadable_index_resumes_without_a_bu
 
     // Opened again after a restart, it resumes from its own topped-up snapshot, needing no store.
     cut_index(&sandboxes);
-    let built = |_: &str, _: &AtomicBool| Err("invented build".to_owned());
+    let built = |_: &str, _: &AtomicBool| Err(NotBuilt::Failed("invented build".to_owned()));
     let (host, builds) = counting(folder.path(), &sandboxes, built).await;
     let ended = turn(&host, &task.id, "Invented question again?").await;
     let said = timeline(&host, &task.id).await;

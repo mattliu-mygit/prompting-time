@@ -19,9 +19,9 @@
 //!   branch changed, minutes meanwhile, which the task's status says, and the session starts
 //!   from its snapshot, which Prompting Time keeps for the task. A repo whose file names a store
 //!   but has none yet, as after an approval, a synced file, or a restart, gets its first store
-//!   from the task that finds it so, as above; one that failed fails the tasks after it on the
-//!   same file for as long as the store sync waits to build again. A miss fails the turn; the next
-//!   `eevee-env store sync` builds the store.
+//!   from the task that finds it so, as above; after one that failed, eevee-env holds off the
+//!   tasks on the same file for as long as the store sync waits to build again. A miss fails the
+//!   turn; the next `eevee-env store sync` builds the store.
 //! - A store stays held (`Stores::hold`) and reported in use (`Stores::report`), and a topped-up
 //!   snapshot reported as kept and in use, while a task not archived uses it, an idle-paused one
 //!   included: eevee resumes a paused session from the same snapshot. Archiving a task lets go
@@ -63,7 +63,7 @@ use eevee_env::runner::{Hooks, Labels, PUT_PART, Role, Runner};
 use eevee_env::shared::{self, Environment, Stores};
 use eevee_env::starter;
 use eevee_env::stores::{Git, Kept, Lookup, PACK_MOST, ROOT, Target};
-use eevee_env::{EnvironmentFile, Format, Minted};
+use eevee_env::{Format, Minted};
 use eevee_sandbox::client::Provider;
 use eevee_sandbox::error::Error as SandboxError;
 use eevee_sandbox::types::{EnvironmentId, SnapshotId};
@@ -157,9 +157,9 @@ pub struct Repos {
     /// Builds a repo's first store when its file names one and it has none; None leaves it to
     /// the next sync.
     build: Option<Builder>,
-    /// The first builds of each repo whose first store a task built, so the tasks on one repo
+    /// The first build of each repo whose first store a task built, so the tasks on one repo
     /// build its store once, those started meanwhile included, while other repos' build
-    /// meanwhile; it holds the last build's failure, which the tasks after it share.
+    /// meanwhile.
     first_builds: Arc<Mutex<HashMap<String, FirstBuild>>>,
     /// The images proposed files name, and the file the Mac's last sync kept them in.
     images: Arc<Mutex<ProposalImages>>,
@@ -232,6 +232,8 @@ pub(super) enum Refusal {
     GivenUp,
     /// The repo's first store's build failed, and why.
     BuildFailed(String),
+    /// eevee-env held off the repo's first store's build after a recent failure, in its words.
+    HeldOff(String),
     /// eevee can't read the index of stores, and why.
     NoIndex(String),
 }
@@ -250,6 +252,7 @@ impl std::fmt::Display for Refusal {
             Refusal::Cancelled => f.write_str("its proposed environment file was cancelled"),
             Refusal::GivenUp => f.write_str("the start was given up"),
             Refusal::BuildFailed(why) => write!(f, "building its first store failed: {why}"),
+            Refusal::HeldOff(why) => f.write_str(why),
             Refusal::NoIndex(why) => write!(f, "eevee can't read the index of stores: {why}"),
         }
     }
@@ -268,6 +271,7 @@ impl Refusal {
             Refusal::Cancelled => "sandbox-environment-cancelled",
             Refusal::GivenUp => "session-start-stopped",
             Refusal::BuildFailed(_) => "sandbox-build-failed",
+            Refusal::HeldOff(_) => "sandbox-build-held-off",
             Refusal::NoIndex(_) => "sandbox-no-index",
         }
     }
@@ -286,57 +290,58 @@ pub struct EnvironmentProposal {
 
 /// Builds a repo's store now, waiting for it, as `eevee-env store build <repo>` does, until the
 /// flag says every task waiting on it stopped, which stops it.
-pub type Builder = Arc<dyn Fn(&str, &AtomicBool) -> Result<(), String> + Send + Sync>;
+pub type Builder = Arc<dyn Fn(&str, &AtomicBool) -> Result<(), NotBuilt> + Send + Sync>;
 
-/// A repo's first builds, and the condition a build's end wakes its tasks with.
-type FirstBuild = Arc<(Mutex<FirstBuilds>, Condvar)>;
-
-/// A repo's first builds: the one that runs, and the last that failed.
-#[derive(Default)]
-struct FirstBuilds {
-    running: Option<Running>,
-    failed: Option<FailedBuild>,
+/// Why a [`Builder`] built no store, as `eevee-env store build`'s exit code says.
+#[derive(Clone, Debug)]
+pub enum NotBuilt {
+    /// The repo's last build, from the same environment file, failed recently, so eevee-env built
+    /// nothing; in its words, which say when it builds again and how to build now.
+    HeldOff(String),
+    /// A signal stopped it, as once no task waits on it; it holds no build off.
+    Stopped,
+    /// It failed, and why.
+    Failed(String),
 }
+
+impl From<String> for NotBuilt {
+    fn from(why: String) -> NotBuilt {
+        NotBuilt::Failed(why)
+    }
+}
+
+impl From<NotBuilt> for Refusal {
+    fn from(not_built: NotBuilt) -> Refusal {
+        match not_built {
+            NotBuilt::HeldOff(why) => Refusal::HeldOff(why),
+            NotBuilt::Stopped => Refusal::GivenUp,
+            NotBuilt::Failed(why) => Refusal::BuildFailed(why),
+        }
+    }
+}
+
+/// A repo's first build that runs, and the condition its end wakes its tasks with.
+type FirstBuild = Arc<(Mutex<Option<Running>>, Condvar)>;
 
 /// A build that runs, or ended and is not yet read by each task that waited on it.
 struct Running {
     waiting: usize,
     /// Set once no task waits on it, which stops it.
     stop: Arc<AtomicBool>,
-    built: Option<Result<(), String>>,
+    built: Option<Result<(), NotBuilt>>,
 }
 
-/// A repo's first build that failed: the environment file it built from, when, and why.
-struct FailedBuild {
-    file: EnvironmentFile,
-    at: Instant,
-    why: String,
-}
-
-/// Runs `build` of `repo` from `file`, `one`'s build that runs, until `stop` says, and leaves
-/// what it did to the tasks waiting on it: a failure, unless it was stopped, for the tasks after
-/// them too.
-fn run_build(
-    one: &FirstBuild,
-    build: &Builder,
-    repo: &str,
-    file: EnvironmentFile,
-    stop: &AtomicBool,
-) {
+/// Runs `build` of `repo`, `one`'s build that runs, until `stop` says, and leaves what it did to
+/// the tasks waiting on it.
+fn run_build(one: &FirstBuild, build: &Builder, repo: &str, stop: &AtomicBool) {
     let built = catch_unwind(AssertUnwindSafe(|| build(repo, stop)))
-        .unwrap_or_else(|_| Err("the build panicked".into()));
+        .unwrap_or_else(|_| Err(NotBuilt::Failed("the build panicked".into())));
     let (lock, ended) = &**one;
-    let mut builds = lock.lock().unwrap_or_else(PoisonError::into_inner);
-    let stopped = stop.load(Ordering::Acquire);
-    builds.failed = (built.as_ref().err().filter(|_| !stopped)).map(|why| FailedBuild {
-        file,
-        at: Instant::now(),
-        why: why.clone(),
-    });
-    let running = builds.running.as_mut().expect("it runs");
-    match running.waiting {
-        0 => builds.running = None,
-        _ => running.built = Some(built),
+    let mut running = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let one = running.as_mut().expect("it runs");
+    match one.waiting {
+        0 => *running = None,
+        _ => one.built = Some(built),
     }
     ended.notify_all();
 }
@@ -373,9 +378,6 @@ pub(super) struct Placed {
 static GIT: Mutex<()> = Mutex::new(());
 /// How often a session waiting on Matt's answer checks whether its start was given up.
 const ANSWER_POLL: Duration = Duration::from_millis(250);
-/// How long a repo's first build that failed fails the tasks on the same file without building
-/// again: as long as the store sync waits to build it again.
-const RETRY_AFTER: Duration = Duration::from_secs(shared::RETRY_AFTER as u64);
 
 impl Repos {
     /// The repos of `stores`, cloned under `clones`, with the images proposed files name
@@ -514,7 +516,7 @@ impl Repos {
             recorded("topped.json").and_then(|text| serde_json::from_str(&text).ok());
         // A task that resumes from its own topped-up snapshot needs no store.
         if topped.is_none() && environment.file.store.is_some() {
-            self.first_build(repo, &environment.file, conversation, stopped)?;
+            self.first_build(repo, conversation, stopped)?;
         }
         let git_lock = GIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let git = self.clone(repo, &url).map_err(Refusal::Unreadable)?;
@@ -778,17 +780,15 @@ impl Repos {
         }
     }
 
-    /// Builds `repo`'s first store from `file` when it has none, unless it has one by then, as
-    /// when another task on the repo or the store sync built it; eevee's build waits for one that
-    /// runs and takes its result. A build from the same file that failed less than
-    /// [`RETRY_AFTER`] ago fails it at once, unless the store sync builds again; an index eevee
-    /// can't read fails it too, as eevee would record no store built. `conversation`'s task says
-    /// its dependencies are prepared meanwhile. Gives up once `stopped` says, which stops the
-    /// build when no other task waits on it; a stopped build is no failure.
+    /// Builds `repo`'s first store when it has none, unless it has one by then, as when another
+    /// task on the repo or the store sync built it; eevee's build waits for one that runs and
+    /// takes its result, and holds off after a recent failure from the same file. An index eevee
+    /// can't read fails it, as eevee would record no store built. `conversation`'s task says its
+    /// dependencies are prepared meanwhile. Gives up once `stopped` says, which stops the build
+    /// when no other task waits on it; a stopped build is no failure.
     fn first_build(
         &self,
         repo: &str,
-        file: &EnvironmentFile,
         conversation: ConversationId,
         stopped: &AtomicBool,
     ) -> Result<(), Refusal> {
@@ -810,17 +810,16 @@ impl Repos {
                 .or_default(),
         );
         self.set_preparing(conversation, true);
-        let built = self.join_build(repo, file, build, &one, stopped, stored);
+        let built = self.join_build(repo, build, &one, stopped, stored);
         self.set_preparing(conversation, false);
         built
     }
 
-    /// Waits on the build of `repo` that runs, starting one from `file` with `build` when none
-    /// does, as [`Repos::first_build`] says, until it ends or `stopped` says.
+    /// Waits on the build of `repo` that runs, starting one with `build` when none does, as
+    /// [`Repos::first_build`] says, until it ends or `stopped` says.
     fn join_build(
         &self,
         repo: &str,
-        file: &EnvironmentFile,
         build: &Builder,
         one: &FirstBuild,
         stopped: &AtomicBool,
@@ -829,7 +828,7 @@ impl Repos {
         let (lock, ended) = &**one;
         let mut builds = lock.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
-            match &mut builds.running {
+            match &mut *builds {
                 Some(running) if !running.stop.load(Ordering::Acquire) => {
                     running.waiting += 1;
                     break;
@@ -837,27 +836,17 @@ impl Repos {
                 // A stopped build ends before the next starts.
                 Some(_) => {}
                 None => {
-                    match (stored(), &builds.failed) {
-                        (Err(refusal), _) => return Err(refusal),
-                        (Ok(true), _) => return Ok(()),
-                        (_, Some(last))
-                            if last.file == *file
-                                && last.at.elapsed() < RETRY_AFTER
-                                && !self.stores.building(repo) =>
-                        {
-                            return Err(Refusal::BuildFailed(last.why.clone()));
-                        }
-                        _ => {}
+                    if stored()? {
+                        return Ok(());
                     }
                     let stop = Arc::<AtomicBool>::default();
-                    builds.running = Some(Running {
+                    *builds = Some(Running {
                         waiting: 1,
                         stop: Arc::clone(&stop),
                         built: None,
                     });
-                    let (one, build) = (Arc::clone(one), Arc::clone(build));
-                    let (repo, file) = (repo.to_owned(), file.clone());
-                    std::thread::spawn(move || run_build(&one, &build, &repo, file, &stop));
+                    let (one, build, repo) = (Arc::clone(one), Arc::clone(build), repo.to_owned());
+                    std::thread::spawn(move || run_build(&one, &build, &repo, &stop));
                     break;
                 }
             }
@@ -869,13 +858,13 @@ impl Repos {
                 .0;
         }
         loop {
-            let running = builds.running.as_mut().expect("it waits for this task");
+            let running = builds.as_mut().expect("it waits for this task");
             if let Some(built) = running.built.clone() {
                 running.waiting -= 1;
                 if running.waiting == 0 {
-                    builds.running = None;
+                    *builds = None;
                 }
-                return built.map_err(Refusal::BuildFailed);
+                return built.map_err(Refusal::from);
             }
             if stopped.load(Ordering::Acquire) {
                 running.waiting -= 1;

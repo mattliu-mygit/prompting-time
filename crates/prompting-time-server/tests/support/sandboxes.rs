@@ -18,7 +18,7 @@ use eevee_sandbox::config::Config;
 
 use prompting_time_api::{Host, HostOptions};
 use prompting_time_core::providers::ProviderId;
-use prompting_time_core::providers::eevee::{Repos, Sandboxes};
+use prompting_time_core::providers::eevee::{NotBuilt, Repos, Sandboxes};
 use serde_json::Value;
 
 use super::{CLAUDE, executable};
@@ -244,7 +244,7 @@ exec env -u WANDB_API_KEY -u {INSTANCE_VARIABLE} '{fake}' \"$@\"
 }
 
 /// Builds `repo`'s dependency store on the fake in `folder`, as `eevee-env store build` does.
-pub fn build(folder: &Path, repo: &str) -> Result<(), String> {
+pub fn build(folder: &Path, repo: &str) -> Result<(), NotBuilt> {
     let out = Command::new(env!("CARGO_BIN_EXE_prompting-time-server"))
         .args(["eevee-env", "store", "build", repo])
         .env("EEVEE_CONFIG", folder.join("eevee/config.toml"))
@@ -254,11 +254,11 @@ pub fn build(folder: &Path, repo: &str) -> Result<(), String> {
         .unwrap();
     match out.status.success() {
         true => Ok(()),
-        false => Err(format!(
+        false => Err(NotBuilt::Failed(format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
-        )),
+        ))),
     }
 }
 
