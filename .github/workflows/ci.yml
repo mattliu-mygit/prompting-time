@@ -89,6 +89,10 @@ jobs:
       - name: Test plugin users as root
         run: sudo -E env "PATH=$PATH" cargo test -p prompting-time-server --test plugin_users -- --ignored
 
+      # As root too: the storage helper answers a plugin's own user only while it is allowed.
+      - name: Test the storage helper as root
+        run: sudo -E env "PATH=$PATH" cargo test -p prompting-time-server --test plugin_storage_helper -- --ignored
+
   macos:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-15
