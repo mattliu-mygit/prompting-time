@@ -19,7 +19,8 @@
 //!   branch changed, minutes meanwhile, which the task's status says, and the session starts
 //!   from its snapshot, which Prompting Time keeps for the task. A repo whose file names a store
 //!   but has none yet, as after an approval, a synced file, or a restart, gets its first store
-//!   from the task that finds it so, as above. A miss fails the turn; the next
+//!   from the task that finds it so, as above; one that failed fails the tasks after it on the
+//!   same file for as long as the store sync waits to build again. A miss fails the turn; the next
 //!   `eevee-env store sync` builds the store.
 //! - A store stays held (`Stores::hold`) and reported in use (`Stores::report`), and a topped-up
 //!   snapshot reported as kept and in use, while a task not archived uses it, an idle-paused one
@@ -62,7 +63,7 @@ use eevee_env::shared::{
 };
 use eevee_env::starter;
 use eevee_env::stores::{Git, Kept, Lookup, ROOT, Target};
-use eevee_env::{Format, Minted};
+use eevee_env::{EnvironmentFile, Format, Minted};
 use eevee_sandbox::client::Provider;
 use eevee_sandbox::error::Error as SandboxError;
 use eevee_sandbox::types::{EnvironmentId, SnapshotId};
@@ -161,8 +162,8 @@ pub struct Repos {
     build: Option<Builder>,
     /// One lock per repo whose first store a task built, taken by its first build, so the tasks
     /// on one repo build its store once, those started meanwhile included, while other repos'
-    /// build meanwhile.
-    first_builds: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+    /// build meanwhile; it holds the last build's failure, which the tasks after it share.
+    first_builds: Arc<Mutex<HashMap<String, FirstBuild>>>,
     /// The images proposed files name, and the file the Mac's last sync kept them in.
     images: Arc<Mutex<ProposalImages>>,
     images_file: PathBuf,
@@ -234,6 +235,8 @@ pub(super) enum Refusal {
     GivenUp,
     /// The repo's first store's build failed, and why.
     BuildFailed(String),
+    /// eevee can't read the index of stores, at this path.
+    NoIndex(String),
 }
 
 impl std::fmt::Display for Refusal {
@@ -250,6 +253,7 @@ impl std::fmt::Display for Refusal {
             Refusal::Cancelled => f.write_str("its proposed environment file was cancelled"),
             Refusal::GivenUp => f.write_str("the start was given up"),
             Refusal::BuildFailed(why) => write!(f, "building its first store failed: {why}"),
+            Refusal::NoIndex(path) => write!(f, "eevee can't read the index of stores at {path}"),
         }
     }
 }
@@ -267,6 +271,7 @@ impl Refusal {
             Refusal::Cancelled => "sandbox-environment-cancelled",
             Refusal::GivenUp => "session-start-stopped",
             Refusal::BuildFailed(_) => "sandbox-build-failed",
+            Refusal::NoIndex(_) => "sandbox-no-index",
         }
     }
 }
@@ -284,6 +289,16 @@ pub struct EnvironmentProposal {
 
 /// Builds a repo's store now, waiting for it, as `eevee-env store build <repo>` does.
 pub type Builder = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
+/// The lock a repo's first build takes, holding its failure.
+type FirstBuild = Arc<Mutex<Option<FailedBuild>>>;
+
+/// A repo's first build that failed: the environment file it built from, when, and why.
+struct FailedBuild {
+    file: EnvironmentFile,
+    at: Instant,
+    why: String,
+}
 
 /// The environment files proposed and not answered yet, by repo.
 #[derive(Default)]
@@ -317,8 +332,9 @@ pub(super) struct Placed {
 static GIT: Mutex<()> = Mutex::new(());
 /// How often a session waiting on Matt's answer checks whether its start was given up.
 const ANSWER_POLL: Duration = Duration::from_millis(250);
-/// How often a first build checks whether a build the store sync started still runs.
-const BUILD_POLL: Duration = Duration::from_secs(1);
+/// How long a repo's first build that failed fails the tasks on the same file without building
+/// again: as long as the store sync waits to build it again.
+const RETRY_AFTER: Duration = Duration::from_secs(shared::RETRY_AFTER as u64);
 
 impl Repos {
     /// The repos of `stores`, cloned under `clones`, with the images proposed files name
@@ -452,10 +468,13 @@ impl Repos {
                 self.environment(repo).ok_or(Refusal::NoEnvironment)?
             }
         };
-        if environment.file.store.is_some() {
-            self.first_build(repo, conversation)?;
-        }
         let recorded = |name: &str| fs::read_to_string(carry.join(name)).ok();
+        let topped: Option<ToppedRecord> =
+            recorded("topped.json").and_then(|text| serde_json::from_str(&text).ok());
+        // A task that resumes from its own topped-up snapshot needs no store.
+        if topped.is_none() && environment.file.store.is_some() {
+            self.first_build(repo, &environment.file, conversation)?;
+        }
         let git_lock = GIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let git = self.clone(repo, &url).map_err(Refusal::Unreadable)?;
         let (head, branch) = match (recorded("head"), recorded("branch")) {
@@ -472,7 +491,6 @@ impl Repos {
             }
             _ => resolve(&git, remote.git_ref.as_deref()).map_err(Refusal::Unreadable)?,
         };
-        let topped = recorded("topped.json").and_then(|text| serde_json::from_str(&text).ok());
         let (start, placement) = match topped {
             Some(ToppedRecord {
                 provider,
@@ -719,14 +737,23 @@ impl Repos {
         }
     }
 
-    /// Builds `repo`'s first store when it has none, waiting for a build that runs, unless it
-    /// has one by then, as when another task on the repo or the store sync built it:
-    /// `conversation`'s task says its dependencies are prepared meanwhile.
-    fn first_build(&self, repo: &str, conversation: ConversationId) -> Result<(), Refusal> {
+    /// Builds `repo`'s first store from `file` when it has none, unless it has one by then, as
+    /// when another task on the repo or the store sync built it; eevee's build waits for one that
+    /// runs and takes its result. A build from the same file that failed less than
+    /// [`RETRY_AFTER`] ago fails it at once, unless the store sync builds again; an index eevee
+    /// can't read fails it too, as eevee would record no store built. `conversation`'s task says
+    /// its dependencies are prepared meanwhile.
+    fn first_build(
+        &self,
+        repo: &str,
+        file: &EnvironmentFile,
+        conversation: ConversationId,
+    ) -> Result<(), Refusal> {
         let stored = || self.stores.read().iter().any(|store| store.repo == repo);
         let Some(build) = self.build.as_ref().filter(|_| !stored()) else {
             return Ok(());
         };
+        self.index_readable()?;
         let one = Arc::clone(
             self.first_builds
                 .lock()
@@ -735,23 +762,46 @@ impl Repos {
                 .or_default(),
         );
         self.set_preparing(conversation, true);
-        // A build the store sync started runs in a process of its own, which `build` doesn't
-        // wait for.
-        let running = || {
-            while self.stores.building(repo) {
-                std::thread::sleep(BUILD_POLL);
-            }
-        };
         let built = {
-            let _one = one.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            running();
-            match stored() {
-                true => Ok(()),
-                false => build(repo).map(|()| running()),
+            let mut failed = one.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            match &*failed {
+                _ if stored() => Ok(()),
+                Some(last)
+                    if last.file == *file
+                        && last.at.elapsed() < RETRY_AFTER
+                        && !self.stores.building(repo) =>
+                {
+                    Err(last.why.clone())
+                }
+                _ => {
+                    let built = build(repo);
+                    *failed = built.as_ref().err().map(|why| FailedBuild {
+                        file: file.clone(),
+                        at: Instant::now(),
+                        why: why.clone(),
+                    });
+                    built
+                }
             }
         };
         self.set_preparing(conversation, false);
         built.map_err(Refusal::BuildFailed)
+    }
+
+    /// Whether eevee can read the index of stores, which it reads as none when it can't and
+    /// then refuses to write: an index that's missing is empty.
+    fn index_readable(&self) -> Result<(), Refusal> {
+        let index = self.stores.index();
+        let readable = match fs::read(index.path()) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(_) => false,
+            Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
+                .is_ok_and(|index| index["format"] == 1 && index["stores"].is_array()),
+        };
+        match readable {
+            true => Ok(()),
+            false => Err(Refusal::NoIndex(index.path().display().to_string())),
+        }
     }
 
     /// Tops up `from`, a near miss of `conversation`'s task branched from `base` in `git`, with

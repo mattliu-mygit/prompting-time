@@ -1704,6 +1704,173 @@ async fn a_task_started_while_the_approved_files_first_store_builds_waits_for_it
     host.shutdown().await;
 }
 
+/// A host whose first builds of a repo's store count themselves in the returned count, then run
+/// `build`.
+async fn counting(
+    folder: &Path,
+    sandboxes: &FakeSandboxes,
+    build: impl Fn(&str) -> Result<(), String> + Send + Sync + 'static,
+) -> (Arc<Host>, Arc<AtomicUsize>) {
+    let builds = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&builds);
+    let mut placed = sandboxes.sandboxes(None);
+    placed.repos = Some(Repos::new(
+        sandboxes.stores(),
+        &sandboxes.folder,
+        sandboxes.folder.join("repos"),
+        Some(Arc::new(move |repo: &str| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            build(repo)
+        })),
+    ));
+    let host = support::sandboxes::host(folder, REPO_TURN, Some(placed), SECRET_VARIABLES).await;
+    sign_in(&host, ProviderId::Claude.into()).await;
+    (host, builds)
+}
+
+/// Cuts the index of stores short, as a full disk would: eevee reads it as no stores and won't
+/// write it.
+fn cut_index(sandboxes: &FakeSandboxes) {
+    let index = sandboxes.stores().index().path().to_owned();
+    std::fs::write(index, "{\"format\": 1, \"stores\": [").unwrap();
+}
+
+#[tokio::test]
+async fn a_repo_whose_first_build_failed_fails_its_next_turns_at_once_until_its_file_changes() {
+    instance_secrets();
+    let folder = tempfile::tempdir().unwrap();
+    let sandboxes = FakeSandboxes::new(folder.path(), REPO_TURN);
+    widgets(&sandboxes, false);
+    let failed = |_: &str| Err("invented build failure".to_owned());
+    let (host, builds) = counting(folder.path(), &sandboxes, failed).await;
+    for _ in 0..3 {
+        let task = create(&host, on(REPO, None)).await.unwrap();
+        assert_eq!(
+            turn(&host, &task.id, "Invented question?").await,
+            RollupStatus::Failed
+        );
+    }
+    assert_eq!(builds.load(Ordering::SeqCst), 1);
+    // A changed file may build where the last failed.
+    environment(&sandboxes, REPO, "changed");
+    let task = create(&host, on(REPO, None)).await.unwrap();
+    assert_eq!(
+        turn(&host, &task.id, "Invented question?").await,
+        RollupStatus::Failed
+    );
+    assert_eq!(builds.load(Ordering::SeqCst), 2);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn tasks_waiting_on_a_first_build_that_fails_share_its_failure() {
+    instance_secrets();
+    let folder = tempfile::tempdir().unwrap();
+    let sandboxes = FakeSandboxes::new(folder.path(), REPO_TURN);
+    widgets(&sandboxes, false);
+    // The build fails once the test lets it go, after every task waits on it.
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let held = Arc::clone(&gate);
+    let (host, builds) = counting(folder.path(), &sandboxes, move |_: &str| {
+        let (lock, changed) = &*held;
+        drop(
+            changed
+                .wait_timeout_while(lock.lock().unwrap(), HUNG, |go| !*go)
+                .unwrap(),
+        );
+        Err("invented build failure".to_owned())
+    })
+    .await;
+    let mut tasks = Vec::new();
+    for _ in 0..3 {
+        let task = create(&host, on(REPO, None)).await.unwrap();
+        submit(&host, &task.id, ProviderId::Claude, "Invented question?")
+            .await
+            .unwrap();
+        tasks.push(task);
+    }
+    let waiting = async {
+        for task in &tasks {
+            while !task_now(&host, &task.id).await.preparing_dependencies {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    };
+    timeout(HUNG, waiting)
+        .await
+        .expect("the tasks never waited");
+    let (lock, changed) = &*gate;
+    *lock.lock().unwrap() = true;
+    changed.notify_all();
+    for task in &tasks {
+        assert_eq!(ended(&host, &task.id).await, RollupStatus::Failed);
+    }
+    assert_eq!(builds.load(Ordering::SeqCst), 1);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_unreadable_index_of_stores_fails_each_task_at_once_and_builds_nothing() {
+    instance_secrets();
+    let folder = tempfile::tempdir().unwrap();
+    let sandboxes = FakeSandboxes::new(folder.path(), REPO_TURN);
+    widgets(&sandboxes, true);
+    cut_index(&sandboxes);
+    let (host, builds) = counting(folder.path(), &sandboxes, |_: &str| {
+        Err("invented build".to_owned())
+    })
+    .await;
+    for _ in 0..2 {
+        let task = create(&host, on(REPO, None)).await.unwrap();
+        assert_eq!(
+            turn(&host, &task.id, "Invented question?").await,
+            RollupStatus::Failed
+        );
+        let said = timeline(&host, &task.id).await;
+        assert!(
+            said.iter()
+                .any(|line| line.contains("index of dependency stores")),
+            "{said:?}"
+        );
+    }
+    assert_eq!(builds.load(Ordering::SeqCst), 0);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_topped_up_task_reopened_with_an_unreadable_index_resumes_without_a_build() {
+    instance_secrets();
+    let folder = tempfile::tempdir().unwrap();
+    let sandboxes = FakeSandboxes::new(folder.path(), REPO_TURN);
+    widgets(&sandboxes, true);
+    // A branch that changes the lockfile is a near miss, topped up for its task.
+    sandboxes.commit(REPO, "locked", &[("go.sum", "changed\n")]);
+    let host = support::sandboxes::host(
+        folder.path(),
+        REPO_TURN,
+        Some(sandboxes.sandboxes(None)),
+        SECRET_VARIABLES,
+    )
+    .await;
+    sign_in(&host, ProviderId::Claude.into()).await;
+    let task = create(&host, on(REPO, Some("locked"))).await.unwrap();
+    assert_eq!(
+        turn(&host, &task.id, "Invented question?").await,
+        RollupStatus::Completed
+    );
+    host.shutdown().await;
+
+    // Opened again after a restart, it resumes from its own topped-up snapshot, needing no store.
+    cut_index(&sandboxes);
+    let built = |_: &str| Err("invented build".to_owned());
+    let (host, builds) = counting(folder.path(), &sandboxes, built).await;
+    let ended = turn(&host, &task.id, "Invented question again?").await;
+    let said = timeline(&host, &task.id).await;
+    assert_eq!(ended, RollupStatus::Completed, "{said:?}");
+    assert_eq!(builds.load(Ordering::SeqCst), 0);
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn two_repos_whose_names_differ_only_at_the_slash_each_have_a_clone_of_their_own() {
     let (_folder, sandboxes, host) = cloud(REPO_TURN, None).await;

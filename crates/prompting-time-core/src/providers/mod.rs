@@ -605,6 +605,10 @@ macro_rules! sandbox_codes {
             concat!($title, "'s sandbox can't start: building the repo's first dependency store failed. Check the setup in the repo's environment file; the cloud instance's store sync tries again later."),
         ),
         (
+            concat!($cli, "-sandbox-no-index"),
+            concat!($title, "'s sandbox can't start on the repo: the cloud instance can't read its index of dependency stores, so it neither finds nor builds a store. Check the instance's disk."),
+        ),
+        (
             concat!($cli, "-sandbox-top-up-failed"),
             concat!($title, "'s sandbox can't start: installing the dependencies the task's branch changes on top of the repo's store failed. Check the setup in the repo's environment file."),
         ),
@@ -617,7 +621,7 @@ macro_rules! sandbox_codes {
 
 /// Why a cloud instance's Claude or Codex chat couldn't get its sandbox (`eevee::Sandboxes`), as
 /// the chat shows it.
-const SANDBOX_CODES: [(&str, &str); 26] = sandbox_codes!("claude" "Claude", "codex" "Codex");
+const SANDBOX_CODES: [(&str, &str); 28] = sandbox_codes!("claude" "Claude", "codex" "Codex");
 
 impl ProviderError {
     pub fn diagnostic_code(&self) -> Option<ProviderErrorCode> {
