@@ -24,6 +24,7 @@ import { AllWork, conversationState, searchWork, waitingRoots } from "../feature
 import { bulkSummary, inFilter, isHidden, keepHidden, narrowWork, needsYouEntries, readFilter, readHidden, saveFilter, saveHidden, sharedActions, type HiddenEntry, type NeedsYouEntry, type NeedsYouFilter } from "../features/work/needsYou";
 import { BulkBar } from "../features/work/BulkBar";
 import { CloudIcon } from "./CloudIcon";
+import { GearIcon } from "./GearIcon";
 import { NewConversationDialog } from "./NewConversationDialog";
 import { readSidebarWidth, SidebarResizer } from "./SidebarResizer";
 import { createSnapshot, selectQueuedConversations, selectVisibleConversations, type AppSnapshot, type AppStore, type StatusFilter } from "./store";
@@ -106,7 +107,7 @@ export function App(props: { store: AppStore }) {
   const [messageFocusRequested, setMessageFocusRequested] = createSignal(false);
   // What the workspace shows of a background agent instead of the selected conversation.
   const [pluginView, setPluginView] = createSignal<PluginView | null>(null);
-  // Whether the workspace shows the Settings screen, which the app menu's Settings… (⌘,) opens.
+  // Whether the workspace shows the Settings screen, which the app menu's Settings… (⌘,) and the sidebar's Settings open.
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   // What the workspace showed when Settings opened, which Close and Escape go back to.
   let beforeSettings: { pluginView: PluginView | null; railed: boolean } = { pluginView: null, railed: false };
@@ -256,7 +257,7 @@ export function App(props: { store: AppStore }) {
     if (window.matchMedia?.("(max-width: 46rem)").matches) setSidebarOpen(false);
   }
 
-  /** The app menu's Settings… (⌘,) and the palette's Settings: where agent work runs, in the workspace. */
+  /** The app menu's Settings… (⌘,), the palette's Settings, and the sidebar's: where agent work runs, in the workspace. */
   function openSettings() {
     if (!settingsOpen()) beforeSettings = { pluginView: pluginView(), railed: railed() };
     setPluginView(null);
@@ -868,9 +869,13 @@ export function App(props: { store: AppStore }) {
               onAction={(name, action) => void runAgentAction(name, action)}
               onInstall={(kind) => void startInstall(kind)}
             />
-            {/* Which instance the app is in: the Mac's, listing both instances' chats, or the cloud's alone. */}
-            <Show when={snapshot().cloud !== "off" || snapshot().instance === "cloud"}>
-              <div class="sidebar-cloud">
+            <div class="sidebar-footer">
+              <button type="button" class="sidebar-settings" aria-pressed={settingsOpen() ? "true" : "false"} onClick={() => (settingsOpen() ? closeSettings() : openSettings())}>
+                <GearIcon />
+                Settings
+              </button>
+              {/* Which instance the app is in: the Mac's, listing both instances' chats, or the cloud's alone. */}
+              <Show when={snapshot().cloud !== "off" || snapshot().instance === "cloud"}>
                 <Checkbox
                   role="switch"
                   label="Run tasks in the cloud"
@@ -880,8 +885,8 @@ export function App(props: { store: AppStore }) {
                 <Show when={snapshot().instance === "cloud"}>
                   <span class="sidebar-cloud-mark" role="img" aria-label="In the cloud"><CloudIcon /></span>
                 </Show>
-              </div>
-            </Show>
+              </Show>
+            </div>
             <Show when={checkedEntries().length > 0 || bulkProgress() !== null}>
               <BulkBar
                 count={checkedEntries().length}
