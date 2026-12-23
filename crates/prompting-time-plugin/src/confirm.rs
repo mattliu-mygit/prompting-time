@@ -175,7 +175,7 @@ pub fn confirm(
     };
     match mode {
         Mode::Print => {
-            eevee_os::fs::write_atomic(&path, request.as_bytes())?;
+            eevee_os::fs::write_atomic(&path, request.as_bytes(), 0o600)?;
             writeln!(out, "{shown}")?;
             writeln!(out, "fingerprint: {}", fingerprint(request))?;
             Ok(Outcome::Printed)
