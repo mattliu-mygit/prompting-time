@@ -1135,9 +1135,10 @@ pub struct PluginGrant {
     pub last_used: Option<String>,
 }
 
+/// One of a plugin's needs, to allow or take back.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
-pub struct RemovePluginAccessRequest {
+pub struct PluginAccessRequest {
     pub plugin: String,
     pub need: PluginNeed,
 }

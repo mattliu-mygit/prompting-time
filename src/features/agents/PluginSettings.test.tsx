@@ -7,15 +7,15 @@ import { axeViolations, cleanup, render } from "../../test/render";
 import { PluginSettings } from "./PluginSettings";
 
 /** Renders the settings screen over a fake bridge whose get-settings prints `settings`. */
-function renderSettings(plugin: PluginSnapshot = fixturePlugin(), settings: unknown = fixtureSettings, onRemoveAccess = vi.fn(async () => {})) {
+function renderSettings(plugin: PluginSnapshot = fixturePlugin(), settings: unknown = fixtureSettings, onRemoveAccess = vi.fn(async () => {}), onAllowAccess = vi.fn(async () => {})) {
   let printed = settings;
   const pluginRequest = vi.fn(async (request: PluginActionRequest): Promise<PluginActionResult> => {
     expect(request.action).toBe("get-settings");
     return actionResult({ stdout: JSON.stringify(printed) });
   });
   const savePluginSettings = vi.fn<(request: SavePluginSettingsRequest) => Promise<PluginActionResult>>();
-  render(() => <PluginSettings plugin={plugin} status={undefined} actions={{ pluginRequest, savePluginSettings, openUrl: vi.fn(), openPluginFile: vi.fn(), startPlugin: vi.fn() }} onRemoveAccess={onRemoveAccess} />);
-  return { pluginRequest, savePluginSettings, onRemoveAccess, print: (next: unknown) => { printed = next; } };
+  render(() => <PluginSettings plugin={plugin} status={undefined} actions={{ pluginRequest, savePluginSettings, openUrl: vi.fn(), openPluginFile: vi.fn(), startPlugin: vi.fn() }} onRemoveAccess={onRemoveAccess} onAllowAccess={onAllowAccess} />);
+  return { pluginRequest, savePluginSettings, onRemoveAccess, onAllowAccess, print: (next: unknown) => { printed = next; } };
 }
 
 const input = (element: HTMLElement, value: string) => {
@@ -228,8 +228,9 @@ describe("a background agent's settings", () => {
     const date = (millis: string) => new Date(Number(millis)).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
     expect(storage).toHaveTextContent(`Allowed ${date(allowedAt)} · Last used ${date(lastUsed)}`);
     expect(key).toHaveTextContent("Cleaner can use your Forge key.");
-    expect(key).toHaveTextContent("Not allowed. Installing Cleaner again asks again.");
-    expect(within(key).queryByRole("button")).toBeNull();
+    expect(key).toHaveTextContent("Not allowed.");
+    expect(key).not.toHaveTextContent("asks again");
+    expect(within(key).getByRole("button", { name: "Allow…" })).toBeEnabled();
 
     fireEvent.click(within(storage).getByRole("button", { name: "Remove access" }));
     flush();
@@ -238,6 +239,35 @@ describe("a background agent's settings", () => {
     resolve();
     await waitFor(() => expect(within(storage).getByRole("button", { name: "Remove access" })).toBeEnabled());
     expect(await axeViolations()).toEqual([]);
+  });
+
+  it("allows a need the user refused or took back, after showing its risk again", async () => {
+    let fail = true;
+    const onAllowAccess = vi.fn(async () => {
+      if (fail) throw new Error("The cloud instance didn't answer.");
+    });
+    const plugin = fixturePlugin({ title: "Cleaner", ownUser: true, needs: ["machine_storage"], grants: [] });
+    renderSettings(plugin, fixtureSettings, vi.fn(async () => {}), onAllowAccess);
+    await screen.findByRole("spinbutton", { name: "Poll every" });
+    const access = screen.getByRole("region", { name: "Access" });
+
+    fireEvent.click(within(access).getByRole("button", { name: "Allow…" }));
+    let dialog = await screen.findByRole("alertdialog", { name: "Allow Cleaner this access?" });
+    expect(dialog).toHaveTextContent("Cleaner can see and remove files anywhere on this cloud machine, except Prompting Time's secrets and database.");
+    expect(dialog).toHaveTextContent("If it picks the wrong items it could delete your work there.");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(onAllowAccess).not.toHaveBeenCalled();
+
+    fireEvent.click(within(access).getByRole("button", { name: "Allow…" }));
+    dialog = await screen.findByRole("alertdialog", { name: "Allow Cleaner this access?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Allow" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("The cloud instance didn't answer.");
+    fail = false;
+    fireEvent.click(within(dialog).getByRole("button", { name: "Allow" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(onAllowAccess).toHaveBeenCalledTimes(2);
+    expect(onAllowAccess).toHaveBeenLastCalledWith("machine_storage");
   });
 
   it("says in one line that a plugin on the Mac runs as you, and lists nothing for one that asks for nothing", async () => {

@@ -884,6 +884,12 @@ describe("app store", () => {
     await store.removePluginAccess("cleaner", "machine_storage");
     expect(fake.api.removePluginAccess).toHaveBeenCalledWith({ instance: "local", plugin: "cleaner", need: "machine_storage" });
     expect(store.getSnapshot().plugins.items).toEqual([changed]);
+
+    const allowed = fixturePlugin({ name: "cleaner", grants: [{ need: "machine_storage", grantedAt: "1", lastUsed: null }] });
+    fake.api.allowPluginAccess = vi.fn().mockResolvedValue(allowed);
+    await store.allowPluginAccess("cleaner", "machine_storage");
+    expect(fake.api.allowPluginAccess).toHaveBeenCalledWith({ instance: "local", plugin: "cleaner", need: "machine_storage" });
+    expect(store.getSnapshot().plugins.items).toEqual([allowed]);
   });
 
   it("derives queued chats, selection, and status-filtered conversations", async () => {

@@ -19,7 +19,7 @@ type Props = {
   /** Why the last control run from the header or the row failed, in the plugin's words. */
   error: string | null;
   actions: PluginActions;
-  controls: Pick<AgentControls, "readPluginLog" | "removePluginAccess">;
+  controls: Pick<AgentControls, "readPluginLog" | "removePluginAccess" | "allowPluginAccess">;
   onPluginFilesChange(listener: (change: PluginFilesChange) => void): () => void;
 };
 
@@ -38,7 +38,7 @@ export function AgentScreen(props: Props) {
             <AgentLog plugin={props.plugin} readLog={props.controls.readPluginLog} onPluginFilesChange={props.onPluginFilesChange} />
           </Match>
           <Match when={props.tab === "settings"}>
-            <PluginSettings plugin={props.plugin} status={props.status} actions={props.actions} onRemoveAccess={(need) => props.controls.removePluginAccess(props.plugin.name, need)} />
+            <PluginSettings plugin={props.plugin} status={props.status} actions={props.actions} onRemoveAccess={(need) => props.controls.removePluginAccess(props.plugin.name, need)} onAllowAccess={(need) => props.controls.allowPluginAccess(props.plugin.name, need)} />
           </Match>
         </Switch>
       </Tabs>

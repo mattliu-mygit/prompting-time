@@ -397,13 +397,27 @@ pub async fn install_plugin(
         .try_into()
 }
 
+/// Gives a plugin one of the needs its manifest declares, from Settings → the plugin → Access.
+#[tauri::command]
+#[specta::specta]
+pub async fn allow_plugin_access(
+    state: State<'_, Arc<AppState>>,
+    instance: Instance,
+    request: PluginAccessRequest,
+) -> Result<PluginSnapshot, CommandError> {
+    state
+        .route(instance, Request::AllowPluginAccess(request), &|_| {})
+        .await?
+        .try_into()
+}
+
 /// Takes back one of a plugin's needs the user allowed, from Settings → the plugin → Access.
 #[tauri::command]
 #[specta::specta]
 pub async fn remove_plugin_access(
     state: State<'_, Arc<AppState>>,
     instance: Instance,
-    request: RemovePluginAccessRequest,
+    request: PluginAccessRequest,
 ) -> Result<PluginSnapshot, CommandError> {
     state
         .route(instance, Request::RemovePluginAccess(request), &|_| {})
@@ -838,6 +852,7 @@ pub fn binding_builder() -> tauri_specta::Builder<tauri::Wry> {
             load_run_audit,
             install_plugin,
             remove_plugin_access,
+            allow_plugin_access,
             upload_plugin,
             list_plugins,
             plugin_request,

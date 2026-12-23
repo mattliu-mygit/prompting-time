@@ -176,6 +176,7 @@ const api: AppApi = {
   listPlugins: async () => [],
   installPlugin: unsupported,
   removePluginAccess: unsupported,
+  allowPluginAccess: unsupported,
   uploadPlugin: unsupported,
   pluginRequest: unsupported,
   savePluginSettings: unsupported,

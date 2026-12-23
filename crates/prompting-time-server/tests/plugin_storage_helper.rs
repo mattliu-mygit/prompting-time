@@ -12,8 +12,8 @@ use std::path::Path;
 use std::process::Command;
 
 use prompting_time_api::{
-    Host, HostOptions, InstallPluginRequest, PluginActionRequest, PluginActionResult, PluginNeed,
-    PluginSource, RemovePluginAccessRequest, Request, Response,
+    Host, HostOptions, InstallPluginRequest, PluginAccessRequest, PluginActionRequest,
+    PluginActionResult, PluginNeed, PluginSource, Request, Response,
 };
 use prompting_time_core::plugins::StorageHelperConfig;
 use prompting_time_server::SECRET_VARIABLES;
@@ -231,7 +231,7 @@ fn the_storage_helper_answers_a_plugin_s_user_only_while_it_is_allowed() {
         assert!(!tmp.join("build").exists());
 
         // Access taken back: the next request on the same plugin is refused.
-        let taken = ask(Request::RemovePluginAccess(RemovePluginAccessRequest {
+        let taken = ask(Request::RemovePluginAccess(PluginAccessRequest {
             plugin: "cleaner".to_owned(),
             need: PluginNeed::MachineStorage,
         }))

@@ -1,5 +1,5 @@
 import { createMemo, createSignal, createUniqueId, flush, For, onSettled, Show, untrack } from "solid-js";
-import { Button, changedSettings, Checkbox, fieldKey, formValue, Highlight, leafFields, NumberField, rangeError, searchSettingFields, Select, settingFields, SettingsSearch, SettingsSearchNotes, StatusDot, Textarea, TextField, valueAt, type FormValue, type LeafField, type SettingField } from "solid-ditto";
+import { Button, changedSettings, Checkbox, ConfirmDialog, fieldKey, formValue, Highlight, leafFields, NumberField, rangeError, searchSettingFields, Select, settingFields, SettingsSearch, SettingsSearchNotes, StatusDot, Textarea, TextField, valueAt, type FormValue, type LeafField, type SettingField } from "solid-ditto";
 import type { PluginGrant, PluginNeed, PluginSnapshot, PluginSource } from "../../bridge/types";
 import type { PluginActions, PluginStatusRead } from "../../app/store";
 import { needRisk } from "./needs";
@@ -16,6 +16,7 @@ type Props = {
   actions: PluginActions;
   /** Takes back one of the plugin's needs the user allowed; a refusal is thrown. */
   onRemoveAccess(need: PluginNeed): Promise<void>;
+  onAllowAccess(need: PluginNeed): Promise<void>;
 };
 
 /**
@@ -180,7 +181,7 @@ export function PluginSettings(props: Props) {
               </Show>
             </Show>
           </section>
-          <Access plugin={props.plugin} onRemove={(need) => props.onRemoveAccess(need)} />
+          <Access plugin={props.plugin} onRemove={(need) => props.onRemoveAccess(need)} onAllow={(need) => props.onAllowAccess(need)} />
           <ProcessState plugin={props.plugin} status={props.status} />
           <Programs plugin={props.plugin} />
         </div>
@@ -317,7 +318,6 @@ function FieldView(props: FieldProps & { field: SettingField }) {
   }
 }
 
-/** Who runs the plugin's start command, and how its last run ended. */
 /** A time the host sends, in milliseconds since 1970, as the reader's date and time. */
 function when(millis: string): string {
   return new Date(Number(millis)).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -326,13 +326,33 @@ function when(millis: string): string {
 /**
  * Access: for a plugin that asks for more than its own folders, each need the user allowed, as its
  * risk, when it was allowed, and, for files on the machine, when the plugin last used them, with
- * Remove access, which takes effect at its next command or request. A need the user refused is
- * listed as not allowed; installing the plugin again asks again. On the Mac, where the plugin runs
- * as the user, one line says so instead.
+ * Remove access, which takes effect at its next command or request. A need the user refused or took
+ * back is listed as not allowed, with Allow…, which shows the same risk the install dialog did and
+ * gives it on confirm; an update asks only about needs the installed version didn't declare. On the
+ * Mac, where the plugin runs as the user, one line says so instead.
  */
-function Access(props: { plugin: PluginSnapshot; onRemove(need: PluginNeed): Promise<void> }) {
+function Access(props: { plugin: PluginSnapshot; onRemove(need: PluginNeed): Promise<void>; onAllow(need: PluginNeed): Promise<void> }) {
   const [removing, setRemoving] = createSignal<PluginNeed | null>(null);
   const [error, setError] = createSignal<string | null>(null);
+  const [asking, setAsking] = createSignal<PluginNeed | null>(null);
+  const [allowing, setAllowing] = createSignal(false);
+  const [allowError, setAllowError] = createSignal<string | null>(null);
+  function ask(need: PluginNeed) {
+    setAllowError(null);
+    setAsking(need);
+  }
+  async function allow(need: PluginNeed) {
+    setAllowing(true);
+    setAllowError(null);
+    try {
+      await props.onAllow(need);
+      setAsking(null);
+    } catch (reason) {
+      setAllowError(reason instanceof Error ? reason.message : "Prompting Time could not allow the access.");
+    } finally {
+      setAllowing(false);
+    }
+  }
   const needs = () => props.plugin.needs ?? [];
   const grant = (need: PluginNeed): PluginGrant | undefined => (props.plugin.grants ?? []).find((grant) => grant.need === need);
   async function remove(need: PluginNeed) {
@@ -359,7 +379,17 @@ function Access(props: { plugin: PluginSnapshot; onRemove(need: PluginNeed): Pro
               {(need) => (
                 <li>
                   <p>{needRisk(need, props.plugin.title).risk}</p>
-                  <Show when={grant(need)} fallback={<p class="plugin-meta">Not allowed. Installing {props.plugin.title} again asks again.</p>}>
+                  <Show
+                    when={grant(need)}
+                    fallback={
+                      <>
+                        <p class="plugin-meta">Not allowed.</p>
+                        <Button disabled={removing() !== null || asking() !== null} onClick={() => ask(need)}>
+                          Allow…
+                        </Button>
+                      </>
+                    }
+                  >
                     {(allowed) => (
                       <>
                         <p class="plugin-meta">
@@ -380,12 +410,30 @@ function Access(props: { plugin: PluginSnapshot; onRemove(need: PluginNeed): Pro
             </For>
           </ul>
           <Show when={error()}>{(message) => <p role="alert" class="inline-error">{message()}</p>}</Show>
+          <Show when={asking()}>
+            {(need) => (
+              <ConfirmDialog
+                open
+                title={`Allow ${props.plugin.title} this access?`}
+                confirmLabel={allowing() ? "Allowing…" : "Allow"}
+                busy={allowing()}
+                onConfirm={() => void allow(need())}
+                onCancel={() => setAsking(null)}
+              >
+                <p><strong>{needRisk(need(), props.plugin.title).risk}</strong></p>
+                <p>{needRisk(need(), props.plugin.title).detail}</p>
+                <p>It takes effect at its next command or request, and Remove access here takes it back.</p>
+                <Show when={allowError()}>{(message) => <p role="alert" class="inline-error">{message()}</p>}</Show>
+              </ConfirmDialog>
+            )}
+          </Show>
         </Show>
       </section>
     </Show>
   );
 }
 
+/** Who runs the plugin's start command, and how its last run ended. */
 function ProcessState(props: { plugin: PluginSnapshot; status: PluginStatusRead | undefined }) {
   const row = () => describeAgent(props.plugin, props.status);
   const process = () => props.plugin.process;

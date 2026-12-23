@@ -453,6 +453,12 @@ impl Handler {
                     .await?
                     .into(),
             ),
+            Request::AllowPluginAccess(request) => Response::Plugin(
+                self.plugins()?
+                    .allow_access(&request.plugin, request.need.into())
+                    .await?
+                    .into(),
+            ),
             Request::ReceivePluginUpload(file) => {
                 Response::PluginUploadParts(plugin_upload::receive(self.plugins()?, &file)?)
             }

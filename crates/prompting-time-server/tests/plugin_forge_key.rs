@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use prompting_time_api::{
     ExecutionProviderRequest, Host, HostOptions, InstallPluginRequest, PluginAccessQuestion,
-    PluginActionRequest, PluginActionResult, PluginNameRequest, PluginNeed, PluginSnapshot,
-    PluginSource, RemovePluginAccessRequest, Request, Response, SavePluginSettingsRequest,
+    PluginAccessRequest, PluginActionRequest, PluginActionResult, PluginNameRequest, PluginNeed,
+    PluginSnapshot, PluginSource, Request, Response, SavePluginSettingsRequest,
     SetExecutionProviderKeyRequest,
 };
 use prompting_time_server::SECRET_VARIABLES;
@@ -318,7 +318,7 @@ fn only_a_plugin_that_asks_gets_the_forge_key_the_instance_keeps_for_plugins() {
         }
 
         // Access taken back: the next command gets no key, and the list shows no grant.
-        let removed = ask(Request::RemovePluginAccess(RemovePluginAccessRequest {
+        let removed = ask(Request::RemovePluginAccess(PluginAccessRequest {
             plugin: "asks-agent".to_owned(),
             need: PluginNeed::ForgeKey,
         }))
@@ -331,6 +331,23 @@ fn only_a_plugin_that_asks_gets_the_forge_key_the_instance_keeps_for_plugins() {
         assert_eq!(
             variable(&state, "asks-agent", "env", "WANDB_API_KEY").await,
             None
+        );
+
+        // Allowed again from Access: the next command gets the key.
+        let allowed = ask(Request::AllowPluginAccess(PluginAccessRequest {
+            plugin: "asks-agent".to_owned(),
+            need: PluginNeed::ForgeKey,
+        }))
+        .await;
+        let Response::Plugin(allowed) = allowed else {
+            panic!("{allowed:?}");
+        };
+        assert_eq!(allowed.grants.len(), 1);
+        run("asks-agent", "env").await;
+        assert!(
+            variable(&state, "asks-agent", "env", "WANDB_API_KEY")
+                .await
+                .is_some()
         );
 
         // No reply or event carries a key.

@@ -113,6 +113,7 @@ export type AppApi = {
   installPlugin(request: Routed<InstallPluginRequest>): Promise<PluginInstall>;
   /** Takes back one of a plugin's needs the user allowed. */
   removePluginAccess(request: Routed<{ plugin: string; need: PluginNeed }>): Promise<PluginSnapshot>;
+  allowPluginAccess(request: Routed<{ plugin: string; need: PluginNeed }>): Promise<PluginSnapshot>;
   /** Uploads an archive on this Mac to the cloud instance and installs it there, or returns its question as `installPlugin` does; `onProgress` gets each step, such as "Sent 2 of 5 parts". */
   uploadPlugin(request: UploadPluginRequest, onProgress?: (step: string) => void): Promise<PluginInstall>;
   /** Runs a plugin's action; `onProgress` gets each step the action reports while it runs, such as "Committing fix 2 of 4". */
@@ -180,7 +181,7 @@ export type BackupActions = Pick<AppApi, "syncWithCloud" | "listBackups" | "load
 export type EnvironmentActions = Pick<AppApi, "syncEnvironmentFiles" | "replaceEnvironmentFiles">;
 
 /** What a background agent's controls run besides its actions: stop, start, its log, and reading its status again. */
-export type AgentControls = Pick<AppStore, "stopPlugin" | "startPlugin" | "readPluginLog" | "refreshPlugins" | "removePluginAccess">;
+export type AgentControls = Pick<AppStore, "stopPlugin" | "startPlugin" | "readPluginLog" | "refreshPlugins" | "removePluginAccess" | "allowPluginAccess">;
 
 /** Files changed in a plugin's state folder: their paths relative to it, or null for any of them. */
 export type PluginFilesChange = Readonly<{ plugin: string; files: readonly string[] | null }>;
@@ -305,6 +306,8 @@ export type AppStore = {
   readPluginLog(name: string): Promise<PluginLog>;
   /** Takes back one of a plugin's needs the user allowed, from its Access list; a refusal is thrown. */
   removePluginAccess(name: string, need: PluginNeed): Promise<void>;
+  /** Gives plugin `name` one of the needs its manifest declares, from Settings → the plugin → Access. */
+  allowPluginAccess(name: string, need: PluginNeed): Promise<void>;
   /** Reads the plugins again, as after a change in their state folders, and then each status, which shows once its own read ends. */
   refreshPlugins(): Promise<void>;
   /** Shows the request in the menu bar extra once a listener hears its choices (`onMenuBarCommand`); until then the latest request waits. An unchanged request sends nothing, and a failure leaves the extra as it was. */
@@ -1282,6 +1285,7 @@ export function createAppStore(api: AppApi): AppStore {
     },
     readPluginLog: (plugin) => api.readPluginLog({ instance: snapshot.instance, plugin }),
     removePluginAccess: async (plugin, need) => replacePlugin(await api.removePluginAccess({ instance: snapshot.instance, plugin, need })),
+    allowPluginAccess: async (plugin, need) => replacePlugin(await api.allowPluginAccess({ instance: snapshot.instance, plugin, need })),
     refreshPlugins: () => requestPluginRefresh(),
     updateMenuBar,
     onMenuBarCommand,

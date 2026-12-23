@@ -178,7 +178,9 @@ pub enum Request {
     /// The cloud instance: joins an uploaded archive and installs it as an archive install.
     InstallPluginUpload(InstallPluginUploadRequest),
     /// Takes back one of a plugin's needs the user allowed.
-    RemovePluginAccess(RemovePluginAccessRequest),
+    RemovePluginAccess(PluginAccessRequest),
+    /// Gives a plugin one of the needs its manifest declares, from Settings → the plugin → Access.
+    AllowPluginAccess(PluginAccessRequest),
 }
 
 impl Request {
@@ -190,6 +192,7 @@ impl Request {
                 self,
                 Request::InstallPlugin(_)
                     | Request::RemovePluginAccess(_)
+                    | Request::AllowPluginAccess(_)
                     | Request::ReceivePluginUpload(_)
                     | Request::WritePluginUploadPart(_)
                     | Request::InstallPluginUpload(_)

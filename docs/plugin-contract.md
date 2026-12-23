@@ -74,7 +74,7 @@ Prompting Time gives a need only once the user allows it:
   and a need gives nothing, it says so in one line instead, with Cancel and Install.
 - **Update.** An install over the plugin from the same origin keeps what the user allowed and asks
   only about needs the installed version didn't declare, with Keep `<installed version>` and Update
-  and allow; a need the user refused before isn't asked again.
+  and allow; a need the user refused before isn't asked again, and Access allows it later.
 - **Origin.** A grant holds for the plugin's name and where it came from: a release's site and the
   first two folders of its URL's path, such as `https://github.com/example-org/widgets`; any
   uploaded or local archive; or a folder by its path. The same name from another origin asks again.
@@ -82,8 +82,10 @@ Prompting Time gives a need only once the user allows it:
   character that needs escaping, so the path it fetches is the one its origin names.
 - **Access.** Settings → the plugin → Access lists each need allowed, when, and, for
   `machine_storage`, when the plugin last used the helper, from the helper's log, with Remove
-  access. Removing it takes effect at the plugin's next command for the Forge key and at its next
-  request for the helper.
+  access, and each need the manifest declares but the user refused or took back as not allowed,
+  with Allow…, which shows the install dialog's risk again and gives the need on confirm
+  (`allow_plugin_access`, the counterpart of `remove_plugin_access`). Either takes effect at the
+  plugin's next command for the Forge key and at its next request for the helper.
 
 A plugin installed before Prompting Time asked keeps the Forge key it had then, and Access lists it.
 The install request (`install_plugin`) carries the user's answer as `access`, the needs allowed; a

@@ -119,8 +119,8 @@ pub(crate) fn origin(source: &PluginSource) -> String {
 /// For installing `new` over `replaced`: the needs to ask the user about, and the grants the new copy
 /// records, given `access`, the needs the user allows (None: not asked yet). A copy from the same
 /// origin keeps the grants of the one it replaces, and asks only about needs its predecessor didn't
-/// declare, so one the user refused isn't asked again on each update; from another origin, it keeps
-/// none and asks about all.
+/// declare, so one the user refused isn't asked again on each update (Settings → Access allows it
+/// later, `PluginHost::allow_access`); from another origin, it keeps none and asks about all.
 pub(crate) fn grants(
     new: &Installed,
     replaced: Option<&Installed>,
@@ -146,9 +146,7 @@ pub(crate) fn grants(
         .filter(|need| !answered.contains(need) && !granted(&grants, *need))
         .collect();
     if let Some(allowed) = access {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_millis() as i64);
+        let now = now();
         for need in needs.intersection(allowed).copied() {
             if !granted(&grants, need) {
                 grants.push(Grant {
@@ -160,6 +158,13 @@ pub(crate) fn grants(
         }
     }
     (asks, grants)
+}
+
+/// Now, in milliseconds since 1970, as grants record it.
+pub(crate) fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as i64)
 }
 
 /// What a plugin installed before PT asked for needs keeps: its Forge key, which it got without

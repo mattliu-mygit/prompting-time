@@ -590,14 +590,58 @@ impl PluginHost {
         name: &str,
         need: Need,
     ) -> Result<PluginSnapshot, PluginError> {
+        self.change_grants(name, |installed| {
+            installed.grants.retain(|grant| grant.need != need);
+            Ok(())
+        })
+        .await
+    }
+
+    /// Gives the plugin `need`, which its manifest declares, for where it now comes from, as the
+    /// user chose in Settings → the plugin → Access after refusing it at install or taking it back.
+    /// The Forge key reaches its next command, and the storage helper answers its next request.
+    pub async fn allow_access(
+        &self,
+        name: &str,
+        need: Need,
+    ) -> Result<PluginSnapshot, PluginError> {
+        self.change_grants(name, |installed| {
+            if !installed.manifest.needs().contains(&need) {
+                return Err(PluginError::InvalidRequest(format!(
+                    "{} doesn't ask for {}, so there is nothing to allow.",
+                    installed.manifest.title,
+                    need.as_str()
+                )));
+            }
+            if !installed.allowed(need) {
+                installed.grants.retain(|grant| grant.need != need);
+                installed.grants.push(Grant {
+                    need,
+                    origin: install::origin(&installed.source),
+                    granted_at: Some(install::now()),
+                });
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Changes plugin `name`'s grants with `change`, records them, and tells the window.
+    async fn change_grants(
+        &self,
+        name: &str,
+        change: impl FnOnce(&mut Installed) -> Result<(), PluginError>,
+    ) -> Result<PluginSnapshot, PluginError> {
         let _operations = self.inner.operations.lock().await;
         let installed = {
             let mut plugins = self.inner.plugins();
             let plugin = plugins
                 .get_mut(name)
                 .ok_or_else(|| PluginError::UnknownPlugin(name.to_owned()))?;
-            plugin.installed.grants.retain(|grant| grant.need != need);
-            plugin.installed.clone()
+            let mut changed = plugin.installed.clone();
+            change(&mut changed)?;
+            plugin.installed = changed.clone();
+            changed
         };
         install::write_record(&self.inner.config.plugins_dir, &installed)?;
         self.inner.notify(name);
@@ -1794,5 +1838,26 @@ mod tests {
         assert_eq!(grants.allowed(20001), None);
         let record = fs::read_to_string(root.path().join("plugins/cleaner.json")).unwrap();
         assert!(record.contains("\"grants\": []"), "{record}");
+
+        // Allowed again from Access: the next request is answered, and the record keeps it.
+        let allowed = host
+            .allow_access("cleaner", Need::MachineStorage)
+            .await
+            .unwrap();
+        assert_eq!(allowed.grants.len(), 1);
+        assert!(allowed.grants[0].granted_at.is_some());
+        assert_eq!(grants.allowed(20001).as_deref(), Some("cleaner"));
+        let record = fs::read_to_string(root.path().join("plugins/cleaner.json")).unwrap();
+        assert!(record.contains("machine_storage"), "{record}");
+        // Twice is still one grant; a need the manifest doesn't declare is refused.
+        let again = host
+            .allow_access("cleaner", Need::MachineStorage)
+            .await
+            .unwrap();
+        assert_eq!(again.grants, allowed.grants);
+        assert!(matches!(
+            host.allow_access("cleaner", Need::ForgeKey).await,
+            Err(PluginError::InvalidRequest(_))
+        ));
     }
 }

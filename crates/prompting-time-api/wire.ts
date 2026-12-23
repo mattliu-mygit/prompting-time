@@ -552,6 +552,11 @@ export type PluginAccessQuestion = {
 	ownUser: boolean,
 };
 
+export type PluginAccessRequest = {
+	plugin: string,
+	need: PluginNeed,
+};
+
 export type PluginAction = {
 	name: string,
 	title: string,
@@ -720,11 +725,6 @@ export type RemoteRepo = {
 	gitRef: string | null,
 };
 
-export type RemovePluginAccessRequest = {
-	plugin: string,
-	need: PluginNeed,
-};
-
 export type Request = Request_Serialize | Request_Deserialize;
 
 export type Request_Deserialize = ({ command: "bootstrap" }) & { request?: never } | { command: "list_conversations"; request: ListConversationsRequest } | { command: "list_child_conversations"; request: ListChildConversationsRequest } | { command: "load_conversation"; request: LoadConversationRequest } | { command: "load_conversation_path"; request: LoadConversationRequest } | { command: "load_timeline"; request: LoadTimelineRequest } | { command: "load_diagnostics"; request: LoadTimelineRequest } | { command: "load_event_detail"; request: LoadEventDetailRequest } | { command: "load_approvals"; request: LoadApprovalsRequest } | { command: "load_approval_detail"; request: LoadApprovalDetailRequest } | { command: "load_approval_questions"; request: LoadApprovalQuestionsRequest } | { command: "create_conversation"; request: CreateConversationRequest } | { command: "submit_message"; request: SubmitMessageRequest } | { command: "set_thinking_preference"; request: SetThinkingPreferenceRequest } | { command: "set_context_budget"; request: SetContextBudgetRequest } | { command: "steer_run"; request: SteerRunRequest } | { command: "respond_to_approval"; request: RespondToApprovalRequest } | { command: "interrupt_run"; request: InterruptRunRequest } | { command: "archive_conversation"; request: ArchiveConversationRequest } | { command: "list_archived_conversations"; request: ListConversationsRequest } | { command: "restore_conversation"; request: RestoreConversationRequest } | { command: "rebuild_worktree"; request: RebuildWorktreeRequest } | { command: "inspect_workspace"; request: InspectWorkspaceRequest } | { command: "inspect_project"; request: InspectProjectRequest } | { command: "list_run_audits"; request: ListRunAuditsRequest } | { command: "load_run_audit"; request: LoadRunAuditRequest } | { command: "install_plugin"; request: InstallPluginRequest } | ({ command: "list_plugins" }) & { request?: never } | { command: "plugin_request"; request: PluginActionRequest } | { command: "save_plugin_settings"; request: SavePluginSettingsRequest } | { command: "stop_plugin"; request: PluginNameRequest } | { command: "start_plugin"; request: PluginNameRequest } | { command: "read_plugin_log"; request: PluginNameRequest } | { command: "plugin_page_file"; request: PluginPageFileRequest } | { command: "read_plugin_file"; request: OpenPluginFileRequest } | ({ command: "load_execution_settings" }) & { request?: never } | { command: "save_execution_settings"; request: SaveExecutionSettingsRequest } | { command: "install_execution_provider"; request: InstallExecutionProviderRequest } | { command: "check_execution_provider"; request: ExecutionProviderRequest } | { command: "set_execution_provider_key"; request: SetExecutionProviderKeyRequest } | 
@@ -738,7 +738,8 @@ export type Request_Deserialize = ({ command: "bootstrap" }) & { request?: never
 { command: "sync_environments"; request: SyncEnvironmentsRequest } | 
 { command: "receive_plugin_upload"; request: FileManifest } | { command: "write_plugin_upload_part"; request: WritePluginUploadPartRequest_Deserialize } | 
 { command: "install_plugin_upload"; request: InstallPluginUploadRequest } | 
-{ command: "remove_plugin_access"; request: RemovePluginAccessRequest };
+{ command: "remove_plugin_access"; request: PluginAccessRequest } | 
+{ command: "allow_plugin_access"; request: PluginAccessRequest };
 
 export type Request_Serialize = ({ command: "bootstrap" }) & { request?: never } | { command: "list_conversations"; request: ListConversationsRequest } | { command: "list_child_conversations"; request: ListChildConversationsRequest } | { command: "load_conversation"; request: LoadConversationRequest } | { command: "load_conversation_path"; request: LoadConversationRequest } | { command: "load_timeline"; request: LoadTimelineRequest } | { command: "load_diagnostics"; request: LoadTimelineRequest } | { command: "load_event_detail"; request: LoadEventDetailRequest } | { command: "load_approvals"; request: LoadApprovalsRequest } | { command: "load_approval_detail"; request: LoadApprovalDetailRequest } | { command: "load_approval_questions"; request: LoadApprovalQuestionsRequest } | { command: "create_conversation"; request: CreateConversationRequest } | { command: "submit_message"; request: SubmitMessageRequest } | { command: "set_thinking_preference"; request: SetThinkingPreferenceRequest } | { command: "set_context_budget"; request: SetContextBudgetRequest } | { command: "steer_run"; request: SteerRunRequest } | { command: "respond_to_approval"; request: RespondToApprovalRequest } | { command: "interrupt_run"; request: InterruptRunRequest } | { command: "archive_conversation"; request: ArchiveConversationRequest } | { command: "list_archived_conversations"; request: ListConversationsRequest } | { command: "restore_conversation"; request: RestoreConversationRequest } | { command: "rebuild_worktree"; request: RebuildWorktreeRequest } | { command: "inspect_workspace"; request: InspectWorkspaceRequest } | { command: "inspect_project"; request: InspectProjectRequest } | { command: "list_run_audits"; request: ListRunAuditsRequest } | { command: "load_run_audit"; request: LoadRunAuditRequest } | { command: "install_plugin"; request: InstallPluginRequest } | ({ command: "list_plugins" }) & { request?: never } | { command: "plugin_request"; request: PluginActionRequest } | { command: "save_plugin_settings"; request: SavePluginSettingsRequest } | { command: "stop_plugin"; request: PluginNameRequest } | { command: "start_plugin"; request: PluginNameRequest } | { command: "read_plugin_log"; request: PluginNameRequest } | { command: "plugin_page_file"; request: PluginPageFileRequest } | { command: "read_plugin_file"; request: OpenPluginFileRequest } | ({ command: "load_execution_settings" }) & { request?: never } | { command: "save_execution_settings"; request: SaveExecutionSettingsRequest } | { command: "install_execution_provider"; request: InstallExecutionProviderRequest } | { command: "check_execution_provider"; request: ExecutionProviderRequest } | { command: "set_execution_provider_key"; request: SetExecutionProviderKeyRequest } | 
 { command: "export_backup"; request: ExportBackupRequest } | { command: "read_backup_chunk"; request: ReadBackupChunkRequest } | ({ command: "list_backups" }) & { request?: never } | { command: "load_backup"; request: LoadBackupRequest } | { command: "restore_backup"; request: RestoreBackupRequest } | 
@@ -751,7 +752,8 @@ export type Request_Serialize = ({ command: "bootstrap" }) & { request?: never }
 { command: "sync_environments"; request: SyncEnvironmentsRequest } | 
 { command: "receive_plugin_upload"; request: FileManifest } | { command: "write_plugin_upload_part"; request: WritePluginUploadPartRequest_Serialize } | 
 { command: "install_plugin_upload"; request: InstallPluginUploadRequest } | 
-{ command: "remove_plugin_access"; request: RemovePluginAccessRequest };
+{ command: "remove_plugin_access"; request: PluginAccessRequest } | 
+{ command: "allow_plugin_access"; request: PluginAccessRequest };
 
 export type RespondToApprovalRequest = {
 	approvalId: string,

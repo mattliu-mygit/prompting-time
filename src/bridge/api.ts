@@ -48,7 +48,7 @@ import type {
   RunAuditDetailSnapshot,
   InstallPluginRequest,
   PluginInstall,
-  RemovePluginAccessRequest,
+  PluginAccessRequest,
   UploadPluginRequest,
   MenuBarCommand,
   OpenPluginFileRequest,
@@ -298,7 +298,11 @@ export function installPlugin(request: Routed<InstallPluginRequest>): Promise<Pl
 }
 
 /** Takes back one of a plugin's needs the user allowed. */
-export function removePluginAccess(request: Routed<RemovePluginAccessRequest>): Promise<PluginSnapshot> {
+export function allowPluginAccess(request: Routed<PluginAccessRequest>): Promise<PluginSnapshot> {
+  return routedCall("allow_plugin_access", request);
+}
+
+export function removePluginAccess(request: Routed<PluginAccessRequest>): Promise<PluginSnapshot> {
   return routedCall("remove_plugin_access", request);
 }
 

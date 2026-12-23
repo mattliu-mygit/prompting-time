@@ -23,7 +23,7 @@ function renderAgent(options: { plugin?: PluginSnapshot; status?: Record<string,
       onTab={onTab}
       error={options.error ?? null}
       actions={{ pluginRequest: vi.fn(async () => actionResult({ stdout: JSON.stringify(fixtureSettings) })), savePluginSettings: vi.fn(), openUrl: vi.fn(), openPluginFile: vi.fn(), startPlugin: vi.fn() }}
-      controls={{ readPluginLog, removePluginAccess: vi.fn() }}
+      controls={{ readPluginLog, removePluginAccess: vi.fn(), allowPluginAccess: vi.fn() }}
       onPluginFilesChange={() => () => {}}
     />
   ));

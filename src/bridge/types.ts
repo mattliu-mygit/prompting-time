@@ -53,7 +53,9 @@ export const commands = {
 	 */
 	installPlugin: (instance: Instance, request: InstallPluginRequest) => typedError<PluginInstall, CommandError>(__TAURI_INVOKE("install_plugin", { instance, request })),
 	/**  Takes back one of a plugin's needs the user allowed, from Settings → the plugin → Access. */
-	removePluginAccess: (instance: Instance, request: RemovePluginAccessRequest) => typedError<PluginSnapshot, CommandError>(__TAURI_INVOKE("remove_plugin_access", { instance, request })),
+	removePluginAccess: (instance: Instance, request: PluginAccessRequest) => typedError<PluginSnapshot, CommandError>(__TAURI_INVOKE("remove_plugin_access", { instance, request })),
+	/**  Gives a plugin one of the needs its manifest declares, from Settings → the plugin → Access. */
+	allowPluginAccess: (instance: Instance, request: PluginAccessRequest) => typedError<PluginSnapshot, CommandError>(__TAURI_INVOKE("allow_plugin_access", { instance, request })),
 	/**
 	 *  "Upload an archive…": sends the release archive at `path` on this Mac to the cloud instance in
 	 *  parts checked by their SHA-256, and installs it there as an archive install once its SHA-256 is
@@ -866,6 +868,12 @@ export type PluginAccessQuestion = {
 	ownUser: boolean,
 };
 
+/**  One of a plugin's needs, to allow or take back. */
+export type PluginAccessRequest = {
+	plugin: string,
+	need: PluginNeed,
+};
+
 export type PluginAction = {
 	name: string,
 	title: string,
@@ -1081,11 +1089,6 @@ export type RebuildWorktreeRequest = {
 export type RemoteRepo = {
 	repository: string,
 	gitRef: string | null,
-};
-
-export type RemovePluginAccessRequest = {
-	plugin: string,
-	need: PluginNeed,
 };
 
 export type RespondToApprovalRequest = {
