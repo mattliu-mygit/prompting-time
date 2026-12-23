@@ -32,3 +32,8 @@
 --egress app.devin.ai
 # "sign in to codex": Codex's device login (codex 0.162.1, seen 2026-12-21).
 --egress auth.openai.com
+# plugins: the hosts plugins reach, which share the instance's network, by the plugin that needs
+# them.
+# Trubbish: Codex's API and ChatGPT sign-in.
+--egress api.openai.com
+--egress chatgpt.com
