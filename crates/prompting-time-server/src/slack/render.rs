@@ -12,6 +12,8 @@ use std::time::Duration;
 
 use super::form;
 use crate::logins::{Cli, Notice, Prompt};
+use crate::secrets;
+use prompting_time_core::store::Status;
 
 /// The status line a new thread starts with.
 pub(super) const STARTING: &str = "Starting…";
@@ -389,6 +391,21 @@ pub(super) fn login_notice(notice: &Notice) -> String {
             "Your {} login stopped working; send \"sign in to {}\".",
             cli.title(),
             cli.name()
+        ),
+    }
+}
+
+/// The DM about a secret that turned stale or failing.
+pub(super) fn secret_notice(notice: &secrets::Notice) -> String {
+    let fix = "Open Prompting Time's Settings → Cloud → Secrets to refresh it or set a new value.";
+    match (notice.status, &notice.error) {
+        (Status::Failing, Some(error)) => {
+            format!("{}'s refresh failed: {}. {fix}", notice.name, escape(error))
+        }
+        (Status::Failing, None) => format!("{}'s refresh failed. {fix}", notice.name),
+        _ => format!(
+            "{} is stale: nothing refreshed it in time, so tasks that need it may fail. {fix}",
+            notice.name
         ),
     }
 }

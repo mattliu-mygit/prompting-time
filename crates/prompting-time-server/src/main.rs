@@ -12,6 +12,7 @@ use prompting_time_core::forge_key;
 use prompting_time_core::plugins::{PluginHostConfig, StorageHelperConfig, StorageHelperLogLimits};
 use prompting_time_core::providers::eevee::{Repos, Sandboxes};
 use prompting_time_core::providers::provider_command;
+use prompting_time_server::secrets::{SecretUpkeep, TICK_EVERY};
 use prompting_time_server::slack::{Slack, SlackConfig};
 use prompting_time_server::stores::{SYNC_EVERY, StoreSync, builder, configure};
 use prompting_time_server::upkeep::{
@@ -38,6 +39,9 @@ deploy/slack-manifest.yaml describes, which answers only the member SLACK_USER_I
 SLACK_API_URL replaces Slack's Web API address. Its `sign in to <claude|codex|devin|github>`
 saves the login as a personal Forge secret with PT_FORGE_KEY, through W&B's GraphQL API or
 PT_FORGE_GRAPHQL_URL.
+With PT_FORGE_KEY set, Settings → Cloud → Secrets lists the cloud's secrets and saves their values
+to Forge with it; every 15 minutes the server runs the cloud refreshers that are due, each in a
+sandbox of its own, and tells connected Macs to refresh the secrets only they can make.
 In a CoreWeave sandbox (CW_SANDBOX_ID set), no agent runs as a process of the server: each Claude
 or Codex task runs in a sandbox of its own, which eevee's installed CoreWeave provider makes with
 PT_FORGE_KEY: from the image PT_IMAGE, or, for a task on a repo, from the repo's dependency store,
@@ -206,6 +210,16 @@ async fn main() -> ExitCode {
             .run(),
         )
     });
+    let secrets = Forge::from_environment().map(|forge| {
+        tokio::spawn(
+            SecretUpkeep {
+                sandboxes: sandboxes.clone(),
+                forge,
+                every: TICK_EVERY,
+            }
+            .run(Arc::clone(&host)),
+        )
+    });
     let (done, replaced) = oneshot::channel();
     if let (Some(mut upkeep), Some(upgrades)) = (upkeep, upgrades) {
         upkeep.slack = slack;
@@ -231,8 +245,8 @@ async fn main() -> ExitCode {
         }
     };
     let served = prompting_time_server::serve(listener, Arc::clone(&host), token, shutdown).await;
-    if let Some(sync) = sync {
-        sync.abort();
+    for task in [sync, secrets].into_iter().flatten() {
+        task.abort();
     }
     host.shutdown().await;
     match served {

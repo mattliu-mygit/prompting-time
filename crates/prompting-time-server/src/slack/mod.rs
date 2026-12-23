@@ -8,7 +8,8 @@
 //! "sign in to <cli>" signs an agent in instead (`crate::logins`), in a thread of its own under the
 //! message: the bot posts the login's link there and passes Matt's reply in it to the login. Once
 //! a day, and each time it connects, it DMs Matt about a login that's ending or has ended; on the
-//! cloud instance, once a day, also about one whose status command failed in a sandbox.
+//! cloud instance, once a day, also about one whose status command failed in a sandbox. It DMs
+//! him once about each other secret that turns stale or failing (`crate::secrets`).
 
 mod api;
 mod form;
@@ -41,6 +42,7 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout};
 
 use crate::logins::{self, Cli, Login, Logins};
+use crate::secrets;
 use api::{Api, Message};
 use render::{Answer, ProposalAnswer};
 use repos::Named;
@@ -259,6 +261,7 @@ impl Bot {
                     Some(Incoming::Connected(session)) => {
                         self.session = Some(session);
                         self.check_logins(&[]).await;
+                        self.check_secrets().await;
                         self.catch_up().await;
                         self.refresh_all().await;
                     }
@@ -296,7 +299,8 @@ impl Bot {
                         AppInvalidation::Conversation { conversation_id }
                         | AppInvalidation::Run { conversation_id, .. },
                     )) => self.refresh(conversation_id, false).await,
-                    Ok(HostEvent::Changed(AppInvalidation::Plugin { .. } | AppInvalidation::Secrets)) => {}
+                    Ok(HostEvent::Changed(AppInvalidation::Secrets)) => self.check_secrets().await,
+                    Ok(HostEvent::Changed(AppInvalidation::Plugin { .. })) => {}
                     Ok(HostEvent::Lagged) | Err(broadcast::error::RecvError::Lagged(_)) => {
                         self.refresh_all().await;
                     }
@@ -690,6 +694,31 @@ impl Bot {
             {
                 Ok(_) => logins::told(&core, &notice, saves).await,
                 Err(error) => Err(format!("Slack: can't tell Matt about a login: {error}")),
+            };
+            if let Err(error) = told {
+                eprintln!("prompting-time-server: {error}");
+            }
+        }
+    }
+
+    /// DMs Matt about each secret that turned stale or failing since he was last told of it. A DM
+    /// that fails to post is tried again at the next change of the secrets.
+    async fn check_secrets(&self) {
+        let (Some(session), Ok(core)) = (&self.session, self.host.handler().core()) else {
+            return;
+        };
+        let notices = match secrets::notices(&core, prompting_time_api::unix_now()).await {
+            Ok(notices) => notices,
+            Err(error) => return eprintln!("prompting-time-server: {error}"),
+        };
+        for notice in notices {
+            let text = render::secret_notice(&notice);
+            let told = match (self.api)
+                .post_message(&session.channel, None, &text, None)
+                .await
+            {
+                Ok(_) => secrets::told(&core, &notice).await,
+                Err(error) => Err(format!("Slack: can't tell Matt about a secret: {error}")),
             };
             if let Err(error) = told {
                 eprintln!("prompting-time-server: {error}");

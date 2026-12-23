@@ -4,6 +4,7 @@
 mod auth;
 mod client;
 pub mod logins;
+pub mod secrets;
 pub mod slack;
 pub mod stores;
 pub mod upkeep;

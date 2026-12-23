@@ -517,6 +517,14 @@ fn login_values(credential: &str) -> impl Iterator<Item = &str> {
         .filter(|value| !value.is_empty())
 }
 
+/// `text` with every value a backup never carries blanked, as a backup blanks it (`redact`), such
+/// as a refresher's error quoting a secret.
+pub fn without_known_secrets(text: &str) -> String {
+    let mut text = text.to_owned();
+    redact(&mut text, &secrets());
+    text
+}
+
 /// The values a backup or a move never carries (`known_secrets`), as this instance knows them now.
 pub(crate) fn secrets() -> Vec<String> {
     let logins = LOGINS
