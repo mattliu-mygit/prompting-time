@@ -685,10 +685,33 @@ fn a_recorded_start_ahead_of_now_makes_the_replacement_due() {
     }
 }
 
+/// The upgrade socket's folder sits where only the server writes, as /run/prompting-time is: in a
+/// shared folder, as /tmp is, a plugin's user could make it first and turn `upgrade` off.
+#[tokio::test]
+async fn the_upgrade_socket_s_folder_sits_where_only_the_server_writes() {
+    let root = tempfile::tempdir().unwrap();
+    let shared = root.path().join("shared");
+    fs::create_dir(&shared).unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o1777)).unwrap();
+    let refused = listen_for_upgrades(&shared.join("prompting-time-server/upgrade.sock"))
+        .expect_err("a socket folder in a shared folder is refused");
+    assert!(
+        refused.to_string().contains("only this user can write"),
+        "{refused}"
+    );
+    assert!(!shared.join("prompting-time-server").exists());
+
+    let socket = root.path().join("run/prompting-time/upgrade/upgrade.sock");
+    let _upgrades = listen_for_upgrades(&socket).unwrap();
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode(socket.parent().unwrap()), 0o700);
+    assert_eq!(mode(&socket), 0o600);
+}
+
 #[tokio::test]
 async fn an_upgrade_line_too_long_or_not_text_is_refused() {
     let folder = tempfile::tempdir().unwrap();
-    let socket = folder.path().join("upgrade.sock");
+    let socket = folder.path().join("upgrade/upgrade.sock");
     let _upgrades = listen_for_upgrades(&socket).unwrap();
     let long = format!("registry.example/invented:{}", "i".repeat(5000));
     let asked = |image: String| {

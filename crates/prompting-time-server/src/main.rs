@@ -52,8 +52,10 @@ prints the successor's sandbox_id and url.
 eevee-env: runs eevee-env's command on this machine's dependency stores (EEVEE_STATE, EEVEE_CONFIG).";
 /// The PRD's 5 cloud tasks running at once.
 const MAX_ROOT_RUNS: usize = 5;
-/// Where a server with upkeep listens for `upgrade`: outside the data folder snapshots capture.
-const UPGRADE_SOCKET: &str = "/tmp/prompting-time-server/upgrade.sock";
+/// Where a server with upkeep listens for `upgrade`: outside the data folder snapshots capture, in
+/// a folder of root's alone under /run/prompting-time, which only root writes, so no plugin's user
+/// can make the folder first.
+const UPGRADE_SOCKET: &str = "/run/prompting-time/upgrade/upgrade.sock";
 /// Where plugins the user allows `machine_storage` reach Prompting Time's storage helper: outside
 /// the data folder snapshots capture, in a folder of root's made before any plugin starts, under
 /// /run, which only root writes, so no plugin's user can make the folder first.

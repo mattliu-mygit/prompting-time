@@ -76,11 +76,11 @@ pub(crate) fn listen(
 mod linux {
     use std::collections::HashSet;
     use std::ffi::{CStr, CString, OsStr};
-    use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
-    use std::io::{self, ErrorKind, Write};
+    use std::fs::{self, File, OpenOptions, Permissions};
+    use std::io::{self, Write};
     use std::os::fd::OwnedFd;
     use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
     use std::path::{Component, Path, PathBuf};
     use std::sync::{Arc, Mutex};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -206,36 +206,7 @@ mod linux {
     /// since the helper checks each caller itself; and opens the log, from which it tells `grants`
     /// when each plugin last used it.
     pub(crate) fn listen(config: &StorageHelperConfig, grants: Arc<dyn Grants>) -> io::Result<()> {
-        let folder = config.socket.parent().unwrap_or(Path::new("/"));
-        let above = folder.parent().unwrap_or(Path::new("/"));
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o755)
-            .create(above)?;
-        let above_made = fs::symlink_metadata(above)?;
-        if !above_made.is_dir()
-            || above_made.uid() != rustix::process::geteuid().as_raw()
-            || above_made.mode() & 0o022 != 0
-        {
-            return Err(io::Error::other(format!(
-                "{} must be a folder only this user can write, so no other user can make {} first",
-                above.display(),
-                folder.display()
-            )));
-        }
-        if let Err(error) = DirBuilder::new().mode(0o711).create(folder)
-            && error.kind() != ErrorKind::AlreadyExists
-        {
-            return Err(error);
-        }
-        let made = fs::symlink_metadata(folder)?;
-        if !made.is_dir() || made.uid() != rustix::process::geteuid().as_raw() {
-            return Err(io::Error::other(format!(
-                "{} isn't a folder of this user's",
-                folder.display()
-            )));
-        }
-        fs::set_permissions(folder, Permissions::from_mode(0o711))?;
+        crate::plugins::socket_folder(&config.socket, 0o711)?;
         let _ = fs::remove_file(&config.socket);
         let listener = UnixListener::bind(&config.socket)?;
         fs::set_permissions(&config.socket, Permissions::from_mode(0o666))?;

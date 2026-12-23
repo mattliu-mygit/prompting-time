@@ -6,18 +6,18 @@
 use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::fs::{DirBuilder, Permissions};
+use std::fs::Permissions;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{ErrorKind, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use prompting_time_api::{Host, WriteHold, remove_abandoned_uploads};
-use prompting_time_core::plugins::PluginProcess;
+use prompting_time_core::plugins::{PluginProcess, socket_folder};
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -619,24 +619,12 @@ pub fn sandbox_started(data: &Path, sandbox_id: &str) -> SystemTime {
 /// Listens for `upgrade` requests on the Unix socket at `path`, which only this user may open:
 /// one line naming the image, answered with one line, the successor as JSON or `error: <reason>`.
 /// Anyone who can open it can make the instance run an image of their choosing with its secrets,
-/// which is why it isn't on the network. The socket's folder is made private first, since a
-/// socket is open to everyone between its bind and its chmod; listening fails when the folder is a
-/// link or another user's, such as a plugin's user's, which even root's chmod would leave theirs.
+/// which is why it isn't on the network. The socket's folder is made private (0700) first, since a
+/// socket is open to everyone between its bind and its chmod, in a folder only this user can
+/// write (`socket_folder`), so no plugin's user can make it first; listening fails when the folder
+/// is a link or another user's, which even root's chmod would leave theirs.
 pub fn listen_for_upgrades(path: &Path) -> std::io::Result<mpsc::Receiver<Upgrade>> {
-    let folder = path.parent().unwrap_or(Path::new("/"));
-    if let Err(error) = DirBuilder::new().mode(0o700).create(folder)
-        && error.kind() != ErrorKind::AlreadyExists
-    {
-        return Err(error);
-    }
-    let made = std::fs::symlink_metadata(folder)?;
-    if !made.is_dir() || made.uid() != rustix::process::geteuid().as_raw() {
-        return Err(std::io::Error::other(format!(
-            "{} isn't a folder of this user's",
-            folder.display()
-        )));
-    }
-    std::fs::set_permissions(folder, Permissions::from_mode(0o700))?;
+    socket_folder(path, 0o700)?;
     let _ = std::fs::remove_file(path);
     let listener = UnixListener::bind(path)?;
     std::fs::set_permissions(path, Permissions::from_mode(0o600))?;

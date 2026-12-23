@@ -51,6 +51,7 @@ pub use prerequisites::PrerequisiteStatus;
 pub use run::ACTION_OUTPUT_LIMIT;
 pub use storage_helper::{SOCKET_VARIABLE as STORAGE_HELPER_VARIABLE, StorageHelperConfig};
 use user::PluginUser;
+pub use user::socket_folder;
 use watcher::StateWatcher;
 
 const CHANGE_CHANNEL_CAPACITY: usize = 64;

@@ -25,6 +25,44 @@ use tokio::process::Command;
 
 use crate::providers::child_path;
 
+/// Makes the folder for a root-run socket at `socket`, with `mode`, where no plugin's user can
+/// make it first: the folder above it, made if missing (as `/run/prompting-time`), must be this
+/// user's and writable by no one else, and the folder itself a folder of this user's, not a link.
+/// The server's sockets live under `/run`, which only root writes; a shared folder such as `/tmp`
+/// is refused, since any user could make the socket's folder there before the server starts.
+pub fn socket_folder(socket: &Path, mode: u32) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let folder = socket.parent().unwrap_or(Path::new("/"));
+    let above = folder.parent().unwrap_or(Path::new("/"));
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o755)
+        .create(above)?;
+    let euid = rustix::process::geteuid().as_raw();
+    let above_made = fs::symlink_metadata(above)?;
+    if !above_made.is_dir() || above_made.uid() != euid || above_made.mode() & 0o022 != 0 {
+        return Err(io::Error::other(format!(
+            "{} must be a folder only this user can write, so no other user can make {} first",
+            above.display(),
+            folder.display()
+        )));
+    }
+    if let Err(error) = fs::DirBuilder::new().mode(mode).create(folder)
+        && error.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(error);
+    }
+    let made = fs::symlink_metadata(folder)?;
+    if !made.is_dir() || made.uid() != euid {
+        return Err(io::Error::other(format!(
+            "{} isn't a folder of this user's",
+            folder.display()
+        )));
+    }
+    fs::set_permissions(folder, Permissions::from_mode(mode))
+}
+
 /// The first plugin's uid: above the ids images give their own users (1000 and up) and eevee's
 /// agent user (10001), so a plugin owns nothing of theirs.
 pub(crate) const FIRST_UID: u32 = 20001;
