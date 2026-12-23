@@ -41,7 +41,7 @@ pub(super) enum Incoming {
 
 /// Whom the bot answers, checked each time it connects.
 pub(super) struct Session {
-    /// Matt's user ID, from auth.test on his user token: the only person the bot listens to.
+    /// Matt's user ID, `SlackConfig::user_id`: the only person the bot listens to.
     pub matt: String,
     /// The bot's DM with Matt.
     pub channel: String,
@@ -53,6 +53,7 @@ pub(super) struct Session {
 /// `connected` is true from each attempt until its socket has closed. Ends once the bot has.
 pub(super) async fn run(
     api: Api,
+    matt: String,
     mut open: watch::Receiver<bool>,
     connected: watch::Sender<bool>,
     incoming: mpsc::UnboundedSender<Incoming>,
@@ -64,7 +65,7 @@ pub(super) async fn run(
         }
         connected.send_replace(true);
         let attempt = tokio::select! {
-            attempt = connect(&api) => attempt,
+            attempt = connect(&api, &matt) => attempt,
             // Closing doesn't wait for a connect under way, which can take a minute or more.
             _ = async { open.wait_for(|open| !*open).await.map(drop) } => {
                 connected.send_replace(false);
@@ -93,9 +94,9 @@ pub(super) async fn run(
     }
 }
 
-async fn connect(api: &Api) -> Result<(Session, Socket), String> {
-    let matt = api.identify_user().await?;
-    let channel = api.open_dm(&matt.user_id).await?;
+async fn connect(api: &Api, matt: &str) -> Result<(Session, Socket), String> {
+    let workspace = api.workspace().await?;
+    let channel = api.open_dm(matt).await?;
     let url = api.open_socket().await?;
     let (socket, _) = timeout(
         CONNECT_TIMEOUT,
@@ -105,9 +106,9 @@ async fn connect(api: &Api) -> Result<(Session, Socket), String> {
     .map_err(|_| "the Socket Mode socket didn't open within 10 s".to_owned())?
     .map_err(|error| format!("can't open the Socket Mode socket: {error}"))?;
     let session = Session {
-        matt: matt.user_id,
+        matt: matt.to_owned(),
         channel,
-        workspace: matt.url,
+        workspace,
     };
     Ok((session, socket))
 }

@@ -3,10 +3,11 @@
 # Then:
 #   - Basic Information → App-Level Tokens: generate one with the connections:write scope. It is
 #     SLACK_APP_TOKEN (xapp-), which opens the Socket Mode socket.
-#   - Install App: install to the workspace. The Bot User OAuth Token is SLACK_BOT_TOKEN (xoxb-), and
-#     the User OAuth Token, Matt's own, is SLACK_USER_TOKEN (xoxp-); the bot answers only the user
-#     that token belongs to.
-# All three go to the cloud instance as secrets; none belongs in this file or the image.
+#   - Install App: install to the workspace. The Bot User OAuth Token is SLACK_BOT_TOKEN (xoxb-).
+#   - SLACK_USER_ID is Matt's member ID, such as U0123ABCD: in Slack, his profile → ⋯ → Copy member
+#     ID. The bot answers only that member. The app asks for no user scopes, so it has no user token.
+# The two tokens and the ID go to the cloud instance as secrets; neither token belongs in this file
+# or the image.
 display_information:
   name: Prompting Time
   description: Starts and answers Matt's cloud tasks, one thread per task.
@@ -26,11 +27,6 @@ oauth_config:
       - im:history # reads the DM: message.im events, and catching up with conversations.history
       - im:read # the DM's details
       - im:write # opens the DM with Matt (conversations.open)
-      - users:read
-    user:
-      # Agents acting as Matt add the scopes they use.
-      - chat:write # deletes what Matt pastes into a sign-in thread (chat.delete), such as a token
-      - users:read
 settings:
   event_subscriptions:
     bot_events:

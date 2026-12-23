@@ -42,7 +42,7 @@ pub const GITHUB_LOGIN: &str = "invented-forge-github-token-6789";
 pub const INSTANCE_VARIABLE: &str = "INVENTED_INSTANCE_VARIABLE";
 /// What each stand-in notes of its environment.
 const NOTED: &str = "['CLAUDE_CODE_OAUTH_TOKEN', 'CODEX_AUTH_JSON', 'WANDB_API_KEY', 'PT_FORGE_KEY', \
-    'PT_BEARER_TOKEN', 'GH_TOKEN', 'SLACK_APP_TOKEN', 'SLACK_BOT_TOKEN', 'SLACK_USER_TOKEN', \
+    'PT_BEARER_TOKEN', 'GH_TOKEN', 'SLACK_APP_TOKEN', 'SLACK_BOT_TOKEN', 'SLACK_USER_ID', \
     'INVENTED_INSTANCE_VARIABLE', 'CLAUDE_CODE_ENTRYPOINT', 'STANDIN_UID']";
 /// The stand-in's turn: it answers INVENTED-ANSWER, in a message of its own each turn, as Claude's
 /// ids are, since eevee's bridge records a turn's message by Claude's id.

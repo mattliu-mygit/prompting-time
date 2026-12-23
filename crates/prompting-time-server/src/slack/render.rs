@@ -321,6 +321,10 @@ pub(super) fn sign_in_prompt(cli: Cli, prompt: &Prompt) -> String {
     text
 }
 
+/// What the bot answers anything pasted in a sign-in's thread, which stays in the DM until Matt
+/// deletes it.
+pub(super) const DELETE_PASTE: &str = "Delete the message you pasted: it holds your login.";
+
 /// What Matt pasted, as the login takes it: Slack escapes `&`, `<` and `>`, and a paste may come
 /// as code.
 pub(super) fn pasted(reply: &str) -> String {

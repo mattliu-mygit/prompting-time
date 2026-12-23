@@ -12,6 +12,7 @@ use prompting_time_api::{
     ArchivedConversationPage, ListConversationsRequest, LoadTimelineRequest, MessageRole, Request,
     TimelinePage,
 };
+use prompting_time_server::slack::Slack;
 use prompting_time_server::upkeep::Upkeep;
 use serde_json::{Value, json};
 
@@ -49,6 +50,57 @@ async fn every_envelope_is_acknowledged_and_another_users_message_changes_nothin
     assert_eq!(slack.seen.borrow().posts.len(), 1, "only the status list");
     assert!(slack.seen.borrow().updates.is_empty());
     bot.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_bot_answers_only_the_member_its_config_names() {
+    let bot = Bot::start_configured(Bot::host(ANSWERS).await, |config| {
+        config.user_id = SOMEONE_ELSE.to_owned();
+    })
+    .await;
+    let slack = &bot.slack_stand_in;
+    slack.message(MATT, "Invented task", None);
+    slack.message(MATT, "status", None);
+    slack.message(SOMEONE_ELSE, "status", None);
+    slack
+        .until("the status list", |seen| !seen.posts.is_empty())
+        .await;
+    let seen = slack.seen.borrow();
+    assert_eq!(seen.dms, [SOMEONE_ELSE]);
+    assert_eq!(seen.posts.len(), 1, "{:?}", seen.posts);
+    assert_eq!(seen.posts[0]["text"], "No cloud tasks.");
+    drop(seen);
+    assert!(bot.tasks().await.items.is_empty());
+    bot.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_slack_user_id_that_isnt_a_member_id_is_refused_at_start() {
+    let (folder, host) = Bot::host(ANSWERS).await;
+    let slack = StandIn::start(folder.path()).await;
+    for id in [
+        "",
+        "matt",
+        "u0inventedmatt",
+        "U0INV",
+        "U0INVENTED MATT",
+        "C0INVENTEDCHAN",
+        "xoxp-invented",
+    ] {
+        let mut config = slack.config(None);
+        config.user_id = id.to_owned();
+        let Err(error) = Slack::start(Arc::clone(&host), config).await else {
+            panic!("{id:?} was taken");
+        };
+        assert_eq!(
+            error,
+            format!("SLACK_USER_ID {id:?} isn't a Slack member ID, such as U0123ABCD")
+        );
+    }
+    let seen = slack.seen.borrow();
+    assert!(seen.dms.is_empty() && seen.sockets_opened == 0);
+    drop(seen);
+    host.shutdown().await;
 }
 
 #[tokio::test]

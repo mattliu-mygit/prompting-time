@@ -71,8 +71,8 @@ pub struct SlackConfig {
     pub app_token: String,
     /// The bot token (`xoxb-`), for the bot's own messages.
     pub bot_token: String,
-    /// Matt's user token (`xoxp-`), which says who Matt is.
-    pub user_token: String,
+    /// Matt's Slack member ID, such as `U0123ABCD`: the only person the bot answers.
+    pub user_id: String,
     /// Where "sign in to <cli>" saves logins; None refuses it.
     pub logins: Option<Logins>,
     /// The cloud instance's sandboxes, where the daily check runs each saved login's status
@@ -83,15 +83,15 @@ pub struct SlackConfig {
 }
 
 impl SlackConfig {
-    /// SLACK_APP_TOKEN, SLACK_BOT_TOKEN and SLACK_USER_TOKEN, and SLACK_API_URL when set; None
-    /// unless all three tokens are set.
+    /// SLACK_APP_TOKEN, SLACK_BOT_TOKEN and SLACK_USER_ID, and SLACK_API_URL when set; None
+    /// unless all three are set.
     pub fn from_environment() -> Option<Self> {
         let set = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
         Some(Self {
             api_url: set("SLACK_API_URL").unwrap_or_else(|| SLACK_API_URL.to_owned()),
             app_token: set("SLACK_APP_TOKEN")?,
             bot_token: set("SLACK_BOT_TOKEN")?,
-            user_token: set("SLACK_USER_TOKEN")?,
+            user_id: set("SLACK_USER_ID")?,
             logins: Logins::from_environment(),
             sandboxes: None,
             check_every: logins::CHECK_EVERY,
@@ -109,6 +109,12 @@ pub struct Slack {
 impl Slack {
     /// Starts the bot on `host`, which must have its conversations.
     pub async fn start(host: Arc<Host>, config: SlackConfig) -> Result<Slack, String> {
+        if !is_member_id(&config.user_id) {
+            return Err(format!(
+                "SLACK_USER_ID {:?} isn't a Slack member ID, such as U0123ABCD",
+                config.user_id
+            ));
+        }
         let api = Api::new(&config)?;
         let store = host
             .handler()
@@ -150,7 +156,13 @@ impl Slack {
         bot.remember_shown().await;
         let (connected_now, connected) = watch::channel(false);
         let (incoming, received) = mpsc::unbounded_channel();
-        tokio::spawn(socket::run(api, open_now, connected_now, incoming.clone()));
+        tokio::spawn(socket::run(
+            api,
+            config.user_id,
+            open_now,
+            connected_now,
+            incoming.clone(),
+        ));
         tokio::spawn(bot.run(received, config.check_every));
         Ok(Slack {
             open,
@@ -514,8 +526,8 @@ impl Bot {
     /// running turn the provider can steer, and starts a new turn otherwise. "stop" interrupts.
     async fn reply(&mut self, thread_ts: &str, message: &Message) -> Result<(), String> {
         if let Some((cli, replies)) = self.sign_ins.get(thread_ts) {
+            self.ask_to_delete_paste(thread_ts).await;
             let (cli, passed_on) = (*cli, replies.send(message.text.clone()).is_ok());
-            self.delete_paste(message).await?;
             if passed_on {
                 return Ok(());
             }
@@ -532,7 +544,7 @@ impl Bot {
                 return Ok(());
             };
             if let Some(Ok(cli)) = Cli::requested(&root.text) {
-                self.delete_paste(message).await?;
+                self.ask_to_delete_paste(thread_ts).await;
                 return Err(sign_in_ended(cli));
             }
             // The answer to "which repo?" starts the task the thread's message asked for, once.
@@ -579,13 +591,21 @@ impl Bot {
         self.submit(thread.conversation_id, message).await
     }
 
-    /// Deletes what Matt pasted in a sign-in's thread: it can be the login itself, such as Devin's
-    /// token, so it doesn't stay in the DM's history.
-    async fn delete_paste(&self, message: &Message) -> Result<(), String> {
-        self.api
-            .delete_matts_message(&self.session().channel, &message.ts)
-            .await
-            .map_err(|error| format!("couldn't delete what you pasted, so delete it: {error}"))
+    /// Asks Matt to delete what he pasted in a sign-in's thread: it can be the login itself, such
+    /// as Devin's token, and the bot can delete only its own messages.
+    async fn ask_to_delete_paste(&self, thread_ts: &str) {
+        let posted = self
+            .api
+            .post_message(
+                &self.session().channel,
+                Some(thread_ts),
+                render::DELETE_PASTE,
+                None,
+            )
+            .await;
+        if let Err(error) = posted {
+            eprintln!("prompting-time-server: Slack: can't ask to delete a paste: {error}");
+        }
     }
 
     /// "sign in to <cli>" runs the CLI's login, with the thread under the message for its link and
@@ -1141,6 +1161,16 @@ fn is_word(text: &str, word: &str) -> bool {
     text.trim()
         .trim_end_matches(['?', '!', '.'])
         .eq_ignore_ascii_case(word)
+}
+
+/// Whether `id` looks like a Slack member ID: `U` or `W`, then capital letters and digits.
+fn is_member_id(id: &str) -> bool {
+    id.strip_prefix(['U', 'W']).is_some_and(|rest| {
+        (8..=20).contains(&rest.len())
+            && rest
+                .bytes()
+                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+    })
 }
 
 fn text(error: impl std::fmt::Display) -> String {

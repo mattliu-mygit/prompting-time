@@ -2,7 +2,9 @@
 //! agent sandboxes get them by name (eevee's `Login::Secret`). A sign-in runs the CLI's own login
 //! in a temporary home of its own, hands Matt the link and code it prints, passes on what he pastes
 //! back, and reads the credential it ends with. The credential is held only in memory, until it's
-//! saved; the temporary home goes with the login.
+//! saved; the temporary home goes with the login. What Matt pastes stays in the DM until he
+//! deletes it, as the bot asks him to: it can delete only its own messages. Codex's and GitHub's
+//! device flows take no paste.
 //!
 //! What it prints before Matt answers is safe to show him: nothing secret exists yet. Nothing it
 //! prints after is shown or logged, since Claude prints its token there.

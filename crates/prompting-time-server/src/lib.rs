@@ -27,7 +27,7 @@ pub const SECRET_VARIABLES: &[&str] = &[
     "PT_FORGE_KEY",
     "SLACK_APP_TOKEN",
     "SLACK_BOT_TOKEN",
-    "SLACK_USER_TOKEN",
+    "SLACK_USER_ID",
     "GH_TOKEN",
 ];
 

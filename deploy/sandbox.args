@@ -9,7 +9,9 @@
 --secret PT_FORGE_KEY
 --secret SLACK_APP_TOKEN
 --secret SLACK_BOT_TOKEN
---secret SLACK_USER_TOKEN
+# Matt's Slack member ID, whom alone the bot answers: no secret, but pt-cloud passes values only as
+# secrets.
+--secret SLACK_USER_ID
 # Matt's GitHub login, which "sign in to github" saves: the instance clones and fetches repos with it.
 # A repo task's sandbox gets the same login as the Forge secret GH_TOKEN, by name, to push.
 --secret GH_TOKEN

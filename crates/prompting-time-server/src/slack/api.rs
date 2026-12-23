@@ -22,15 +22,6 @@ pub(super) struct Api {
     base: Url,
     app_token: String,
     bot_token: String,
-    user_token: String,
-}
-
-/// Whom a token signs in as, from auth.test.
-#[derive(Deserialize)]
-pub(super) struct Identity {
-    pub user_id: String,
-    /// The workspace's address, such as `https://invented.slack.com/`.
-    pub url: String,
 }
 
 /// A message in the DM, from a `message` event or conversations.history.
@@ -61,14 +52,19 @@ impl Api {
                 .map_err(|error| format!("Slack's Web API address {base} is invalid: {error}"))?,
             app_token: config.app_token.clone(),
             bot_token: config.bot_token.clone(),
-            user_token: config.user_token.clone(),
         })
     }
 
-    /// Whom the user token signs in as: Matt.
-    pub async fn identify_user(&self) -> Result<Identity, String> {
-        self.send("auth.test", self.post("auth.test", &self.user_token))
-            .await
+    /// The workspace's address, such as `https://invented.slack.com/`, from auth.test.
+    pub async fn workspace(&self) -> Result<String, String> {
+        #[derive(Deserialize)]
+        struct Identity {
+            url: String,
+        }
+        let identity: Identity = self
+            .send("auth.test", self.post("auth.test", &self.bot_token))
+            .await?;
+        Ok(identity.url)
     }
 
     /// A Socket Mode WebSocket address, for the app token.
@@ -143,15 +139,6 @@ impl Api {
             .post("views.open", &self.bot_token)
             .json(&json!({ "trigger_id": trigger_id, "view": view }));
         self.send::<Value>("views.open", request).await?;
-        Ok(())
-    }
-
-    /// Deletes Matt's own message `ts` with his user token, since the bot can delete only its own.
-    pub async fn delete_matts_message(&self, channel: &str, ts: &str) -> Result<(), String> {
-        let request = self
-            .post("chat.delete", &self.user_token)
-            .json(&json!({ "channel": channel, "ts": ts }));
-        self.send::<Value>("chat.delete", request).await?;
         Ok(())
     }
 

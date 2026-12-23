@@ -35,7 +35,6 @@ pub const SOMEONE_ELSE: &str = "U0INVENTEDOTHER";
 pub const CHANNEL: &str = "D0INVENTED";
 pub const APP_TOKEN: &str = "xapp-invented";
 pub const BOT_TOKEN: &str = "xoxb-invented";
-pub const USER_TOKEN: &str = "xoxp-invented";
 pub const WAIT: Duration = Duration::from_secs(20);
 /// How long a test waits for something it expects before calling it hung. It only ends a test
 /// that would otherwise wait forever, so it is long: on a machine busy with other builds and
@@ -56,7 +55,9 @@ pub struct Seen {
     pub updated_at: Vec<Instant>,
     /// Each views.open body.
     pub views: Vec<Value>,
-    /// Each chat.delete body, sent with Matt's user token.
+    /// Each user conversations.open opened the DM with.
+    pub dms: Vec<String>,
+    /// Each chat.delete body, which the bot never sends: it can delete only its own messages.
     pub deletes: Vec<Value>,
     /// The DM's messages: conversations.history serves the top-level ones, and
     /// conversations.replies a thread's.
@@ -122,7 +123,7 @@ impl StandIn {
             api_url: format!("http://{}/api/", self.address),
             app_token: APP_TOKEN.to_owned(),
             bot_token: BOT_TOKEN.to_owned(),
-            user_token: USER_TOKEN.to_owned(),
+            user_id: MATT.to_owned(),
             logins,
             sandboxes: None,
             check_every: CHECK_EVERY,
@@ -273,9 +274,9 @@ pub fn refused() -> Json<Value> {
 
 async fn auth_test(headers: HeaderMap) -> Json<Value> {
     match bearer(&headers) {
-        USER_TOKEN => {
-            Json(json!({ "ok": true, "user_id": MATT, "url": "https://invented.slack.com/" }))
-        }
+        BOT_TOKEN => Json(
+            json!({ "ok": true, "user_id": "U0INVENTEDBOT", "url": "https://invented.slack.com/" }),
+        ),
         _ => refused(),
     }
 }
@@ -291,9 +292,16 @@ async fn connections_open(State(stand_in): State<StandIn>, headers: HeaderMap) -
     }
 }
 
-async fn conversations_open(headers: HeaderMap, Json(body): Json<Value>) -> Json<Value> {
-    match bearer(&headers) {
-        BOT_TOKEN if body["users"] == MATT => {
+async fn conversations_open(
+    State(stand_in): State<StandIn>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    match (bearer(&headers), body["users"].as_str()) {
+        (BOT_TOKEN, Some(user)) => {
+            stand_in
+                .seen
+                .send_modify(|seen| seen.dms.push(user.to_owned()));
             Json(json!({ "ok": true, "channel": { "id": CHANNEL } }))
         }
         _ => refused(),
@@ -349,14 +357,7 @@ async fn open_view(
     Json(json!({ "ok": true }))
 }
 
-async fn delete(
-    State(stand_in): State<StandIn>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Json<Value> {
-    if bearer(&headers) != USER_TOKEN {
-        return refused();
-    }
+async fn delete(State(stand_in): State<StandIn>, Json(body): Json<Value>) -> Json<Value> {
     stand_in.seen.send_modify(|seen| seen.deletes.push(body));
     Json(json!({ "ok": true }))
 }

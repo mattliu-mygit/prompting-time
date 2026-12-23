@@ -39,7 +39,7 @@ const INSTANCE_SECRETS: [(&str, &str); 6] = [
     ("GH_TOKEN", "invented-github-token-0123456789"),
     ("SLACK_APP_TOKEN", "xapp-invented-instance-0123"),
     ("SLACK_BOT_TOKEN", "xoxb-invented-instance-4567"),
-    ("SLACK_USER_TOKEN", "xoxp-invented-instance-8901"),
+    ("SLACK_USER_ID", "U0INVENTED8901"),
 ];
 /// What the instance's variable that is no secret holds.
 const INSTANCE_VALUE: &str = "invented-instance-value";

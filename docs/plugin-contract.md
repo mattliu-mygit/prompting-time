@@ -27,7 +27,7 @@ Every command Prompting Time runs, the start command and actions alike:
 - gets Prompting Time's `PATH` (the README's Development prerequisites list it) and
   `XDG_STATE_HOME`, the folder under which the plugin keeps its state, and the rest of Prompting
   Time's environment, except, in the cloud instance, the server's own secrets (`PT_BEARER_TOKEN`,
-  `PT_FORGE_KEY`, `SLACK_APP_TOKEN`, `SLACK_BOT_TOKEN`, `SLACK_USER_TOKEN`);
+  `PT_FORGE_KEY`, `SLACK_APP_TOKEN`, `SLACK_BOT_TOKEN`, `SLACK_USER_ID`);
 - in the cloud instance, gets `PROMPTING_TIME_STORAGE_HELPER`, the storage helper's socket, only
   when the manifest asks for `machine_storage` and the user allowed it (Storage helper);
 - gets SIGTERM to its process group when Prompting Time quits, and SIGKILL 5 seconds later.
