@@ -37,7 +37,11 @@ pub(super) fn named(text: &str, known: &[String]) -> Named {
             Some(rest) => (rest, true),
             None => (*word, false),
         };
-        let (repository, branch) = match written.split_once('@') {
+        // `@` names a branch right after `owner/name`, not in a link's path or query.
+        let at = written.split_once('@').filter(|(repository, _)| {
+            repository.matches('/').count() == 1 && !repository.contains(['?', '#'])
+        });
+        let (repository, branch) = match at {
             Some((repository, branch)) => {
                 (repository, (!branch.is_empty()).then(|| branch.to_owned()))
             }
@@ -94,6 +98,37 @@ fn bare(word: &str) -> &str {
     word.trim_end_matches('.').trim_end_matches('/')
 }
 
+/// The first part of GitHub's own pages' paths, which GitHub names no owner.
+const GITHUB_PAGES: &[&str] = &[
+    "about",
+    "apps",
+    "codespaces",
+    "collections",
+    "enterprise",
+    "enterprises",
+    "events",
+    "explore",
+    "features",
+    "issues",
+    "login",
+    "logout",
+    "marketplace",
+    "new",
+    "notifications",
+    "orgs",
+    "organizations",
+    "pricing",
+    "pulls",
+    "search",
+    "security",
+    "settings",
+    "site",
+    "sponsors",
+    "topics",
+    "trending",
+    "users",
+];
+
 /// Whether `name` is `owner/name` as GitHub allows them.
 fn repo_shaped(name: &str) -> bool {
     let Some((owner, repo)) = name.split_once('/') else {
@@ -106,7 +141,10 @@ fn repo_shaped(name: &str) -> bool {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
     };
-    part(owner, "-") && part(repo, "-_.")
+    let page = GITHUB_PAGES
+        .iter()
+        .any(|page| owner.eq_ignore_ascii_case(page));
+    !page && part(owner, "-") && part(repo, "-_.")
 }
 
 #[cfg(test)]
@@ -192,6 +230,40 @@ mod tests {
             (
                 "fix github.com/Example-Org/new-thing and github.com/example-org/new-thing",
                 one("Example-Org/new-thing", None),
+            ),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(named(text, &known()), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn an_at_in_a_links_path_or_query_is_no_branch_and_githubs_own_pages_are_no_repo() {
+        let cases = [
+            (
+                "fix <https://github.com/example-org/widgets/tree/main/node_modules/@types/node>",
+                one("example-org/widgets", None),
+            ),
+            (
+                "see <https://github.com/example-org/widgets/commits?author=matt@example.com>",
+                one("example-org/widgets", None),
+            ),
+            (
+                "fix <https://github.com/example-org/widgets/blob/main/packages/@scope/pkg/index.ts#L3>",
+                one("example-org/widgets", None),
+            ),
+            (
+                "make a token at <https://github.com/settings/personal-access-tokens/new> then go",
+                Named::Nothing,
+            ),
+            (
+                "see <https://github.com/orgs/example-org/projects/3>",
+                Named::Nothing,
+            ),
+            ("see github.com/Sponsors/example-org", Named::Nothing),
+            (
+                "fix <https://github.com/example-org/widgets/pull/12|example-org/widgets#12> on branch dev",
+                one("example-org/widgets", Some("dev")),
             ),
         ];
         for (text, expected) in cases {
