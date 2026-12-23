@@ -798,9 +798,17 @@ mod linux {
         }
 
         /// `holders <id>`: the processes working in the entry or holding a file in it open, by
-        /// process ID, user, and name; never their command lines, which can hold secrets.
+        /// process ID, user, and name; never their command lines, which can hold secrets. Refused
+        /// for a root, which holds PT's database, and for what PT keeps, so a plugin can't learn
+        /// what holds the Forge key or the database.
         fn holders(&self, id: &Id) -> Result<Value, Refusal> {
             let found = self.find_id(id)?;
+            if found.name.is_none() {
+                return Err(self.outside());
+            }
+            if self.protected().contains(&identity(&found.stat)) {
+                return Err(protected_refusal());
+            }
             let inside = |link: &Path| link.starts_with(&found.path);
             let mut holders = Vec::new();
             for process in fs::read_dir("/proc").map_err(failed)?.flatten() {
@@ -1478,6 +1486,31 @@ mod linux {
             let shallow = world.id(&world.tmp.join("shallow"));
             assert_eq!(world.remove(&shallow)["ok"], true);
             assert!(!world.tmp.join("shallow").exists());
+        }
+
+        #[test]
+        fn holders_is_refused_for_what_prompting_time_keeps_and_for_a_root() {
+            let world = world();
+            for name in ["secrets", "prompting-time.sqlite3"] {
+                let id = world.id(&world.data.join(name));
+                assert_eq!(
+                    refused(&world.ask(json!({ "verb": "holders", "id": id }))),
+                    "protected"
+                );
+            }
+            let root = fs::metadata(&world.data).unwrap();
+            let hex: String = world
+                .data
+                .as_os_str()
+                .as_bytes()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            let id = format!("{:x}.{:x}.{hex}", root.dev(), root.ino());
+            assert_eq!(
+                refused(&world.ask(json!({ "verb": "holders", "id": id }))),
+                "outside"
+            );
         }
 
         #[test]

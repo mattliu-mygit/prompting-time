@@ -125,6 +125,8 @@ Each request is one JSON line, and each reply one JSON line, on a connection tha
   it (`too_deep`), since anyone who can write `/tmp` can make a tree as deep as they like. One
   `sizes` or `remove` runs at a time.
 - **Holders.** Process ID, user, and name only, never a command line, which can hold secrets.
+  Refused for `/data` and `/tmp` themselves (`outside`) and for what Prompting Time keeps
+  (`protected`), so a plugin can't learn what holds the Forge key or the database.
 - **Remove.** `id` is one `sizes` listed: its device, inode, and path. `expect` is the fingerprint
   of a request of the plugin's that the user confirmed in Prompting Time's dialog (a confirm
   action's `--print` file, then its `--expect`), and that request's text must hold the id as it is;
