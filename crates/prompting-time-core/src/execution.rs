@@ -56,8 +56,8 @@ pub struct ExecutionPaths {
     pub downloader: PathBuf,
     /// True for the paths eevee's products find from the environment: then every load first runs
     /// eevee's own loader, `Config::load`, so the screen shows what the products refuse, such as a
-    /// config left only at its old path, `~/.config/execution-providers/config.toml`, rather than
-    /// start a new file the products wouldn't read. False in tests that name their own paths.
+    /// `[providers.local]` table, rather than save to a file the products wouldn't read. False in
+    /// tests that name their own paths.
     pub check_like_eevee: bool,
 }
 

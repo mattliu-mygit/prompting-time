@@ -6,7 +6,7 @@ edition.workspace = true
 # Blocking, with no async runtime and no Tauri, so any plugin can use it.
 [dependencies]
 # The run lock, the state folder, and whole-file writes, which eevee's crates and the plugins share.
-# Its own rev: Prompting Time's other crates take a new eevee on their own schedule.
+# Same rev as prompting-time-core's eevee crates.
 eevee-os = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "d413efae800fff951d7fbe864b9bec6672802931" }
 serde.workspace = true
 sha2 = "0.10"

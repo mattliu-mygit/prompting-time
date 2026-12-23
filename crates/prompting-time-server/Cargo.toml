@@ -7,14 +7,14 @@ edition.workspace = true
 axum = { version = "0.8.9", features = ["ws"] }
 # eevee's agent layer, whose Codex login script the daily login check runs. Same rev as
 # prompting-time-core's.
-eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "4f3620d6b94d04bf86c9ba40224a5119bfb69d41" }
+eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "d413efae800fff951d7fbe864b9bec6672802931" }
 # Finds eevee's installed CoreWeave provider, which makes each cloud task's sandbox. Feature `fake`
 # builds eevee's fake provider into the prompting-time-fake-provider test binary, as bins can't
 # use dev-dependencies. Same rev as prompting-time-core's.
-eevee-sandbox = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "4f3620d6b94d04bf86c9ba40224a5119bfb69d41", features = ["fake"] }
+eevee-sandbox = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "d413efae800fff951d7fbe864b9bec6672802931", features = ["fake"] }
 # `prompting-time-server eevee-env store …`, which the upkeep runs to sync the dependency stores. Same
 # rev as prompting-time-core's.
-eevee-env = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "4f3620d6b94d04bf86c9ba40224a5119bfb69d41" }
+eevee-env = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "d413efae800fff951d7fbe864b9bec6672802931" }
 futures-util = { version = "0.3", features = ["sink"] }
 prompting-time-api = { path = "../prompting-time-api" }
 prompting-time-core = { path = "../prompting-time-core" }

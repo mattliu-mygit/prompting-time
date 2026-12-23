@@ -30,7 +30,7 @@
 //!   report doesn't lapse; and a restart, which ends the holds, holds again the stores the tasks
 //!   not archived used, and reports their snapshots again, as their carry folders record
 //!   ([`Repos::hold_again`]).
-//! - eevee places the session on the store (`eevee_env::shared::session_from`): the store
+//! - eevee places the session on the store (`eevee_env::from_store::session_from`): the store
 //!   checkout's pack, kept in `<sessions>/<session>.store-pack/`, is put in each sandbox the
 //!   session opens, idle resumes included, and a before command, as root, checks the commit the
 //!   task started from out over the store. The session's carry folder (`<sessions>/<session>/`)
@@ -57,10 +57,9 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eevee::spec::Mount;
+use eevee_env::from_store::{self, FromStore, Report, SessionPlacement, TopUp, Topped};
 use eevee_env::runner::{Hooks, Labels, PUT_PART, Role, Runner};
-use eevee_env::shared::{
-    self, Environment, FromStore, Report, SessionPlacement, Stores, TopUp, Topped,
-};
+use eevee_env::shared::{self, Environment, Stores};
 use eevee_env::starter;
 use eevee_env::stores::{Git, Kept, Lookup, PACK_MOST, ROOT, Target};
 use eevee_env::{EnvironmentFile, Format, Minted};
@@ -232,7 +231,7 @@ pub(super) enum Refusal {
     GivenUp,
     /// The repo's first store's build failed, and why.
     BuildFailed(String),
-    /// eevee can't read the index of stores, at this path.
+    /// eevee can't read the index of stores, and why.
     NoIndex(String),
 }
 
@@ -250,7 +249,7 @@ impl std::fmt::Display for Refusal {
             Refusal::Cancelled => f.write_str("its proposed environment file was cancelled"),
             Refusal::GivenUp => f.write_str("the start was given up"),
             Refusal::BuildFailed(why) => write!(f, "building its first store failed: {why}"),
-            Refusal::NoIndex(path) => write!(f, "eevee can't read the index of stores at {path}"),
+            Refusal::NoIndex(why) => write!(f, "eevee can't read the index of stores: {why}"),
         }
     }
 }
@@ -563,8 +562,8 @@ impl Repos {
                 } else {
                     let file_name = carry.file_name().unwrap_or_default().to_string_lossy();
                     let folder = carry.with_file_name(format!("{file_name}.store-pack"));
-                    let placement =
-                        shared::session_from(from, &folder, PUT_PART).map_err(Refusal::NoStore)?;
+                    let placement = from_store::session_from(from, &folder, PUT_PART)
+                        .map_err(Refusal::NoStore)?;
                     (Start::Store(store.snapshot.clone()), placement)
                 }
             }
@@ -746,11 +745,16 @@ impl Repos {
         file: &EnvironmentFile,
         conversation: ConversationId,
     ) -> Result<(), Refusal> {
-        let stored = || self.stores.read().iter().any(|store| store.repo == repo);
-        let Some(build) = self.build.as_ref().filter(|_| !stored()) else {
+        let stored = || -> Result<bool, Refusal> {
+            let stores = self.stores.read().map_err(Refusal::NoIndex)?;
+            Ok(stores.iter().any(|store| store.repo == repo))
+        };
+        let Some(build) = self.build.as_ref() else {
             return Ok(());
         };
-        self.index_readable()?;
+        if stored()? {
+            return Ok(());
+        }
         let one = Arc::clone(
             self.first_builds
                 .lock()
@@ -761,14 +765,15 @@ impl Repos {
         self.set_preparing(conversation, true);
         let built = {
             let mut failed = one.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            match &*failed {
-                _ if stored() => Ok(()),
-                Some(last)
+            match (stored(), &*failed) {
+                (Err(refusal), _) => Err(refusal),
+                (Ok(true), _) => Ok(()),
+                (_, Some(last))
                     if last.file == *file
                         && last.at.elapsed() < RETRY_AFTER
                         && !self.stores.building(repo) =>
                 {
-                    Err(last.why.clone())
+                    Err(Refusal::BuildFailed(last.why.clone()))
                 }
                 _ => {
                     let built = build(repo);
@@ -777,28 +782,12 @@ impl Repos {
                         at: Instant::now(),
                         why: why.clone(),
                     });
-                    built
+                    built.map_err(Refusal::BuildFailed)
                 }
             }
         };
         self.set_preparing(conversation, false);
-        built.map_err(Refusal::BuildFailed)
-    }
-
-    /// Whether eevee can read the index of stores, which it reads as none when it can't and
-    /// then refuses to write: an index that's missing is empty.
-    fn index_readable(&self) -> Result<(), Refusal> {
-        let index = self.stores.index();
-        let readable = match fs::read(index.path()) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
-            Err(_) => false,
-            Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
-                .is_ok_and(|index| index["format"] == 1 && index["stores"].is_array()),
-        };
-        match readable {
-            true => Ok(()),
-            false => Err(Refusal::NoIndex(index.path().display().to_string())),
-        }
+        built
     }
 
     /// Tops up `from`, a near miss of `conversation`'s task branched from `base` in `git`, with

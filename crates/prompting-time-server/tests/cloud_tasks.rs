@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Once};
 use std::time::Duration;
 
-use eevee_env::shared::Report;
+use eevee_env::from_store::Report;
 use prompting_time_api::{
     AnswerEnvironmentProposalRequest, ArchiveConversationRequest, CommandError,
     ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest,
@@ -1728,8 +1728,7 @@ async fn counting(
     (host, builds)
 }
 
-/// Cuts the index of stores short, as a full disk would: eevee reads it as no stores and won't
-/// write it.
+/// Cuts the index of stores short, as a full disk would: eevee refuses to read or write it.
 fn cut_index(sandboxes: &FakeSandboxes) {
     let index = sandboxes.stores().index().path().to_owned();
     std::fs::write(index, "{\"format\": 1, \"stores\": [").unwrap();
@@ -1974,7 +1973,7 @@ async fn a_proposed_file_names_its_owners_image_else_the_default_else_the_instan
 
 /// The snapshots of `repo`'s stores.
 fn stores_of(sandboxes: &FakeSandboxes, repo: &str) -> Vec<String> {
-    let stores = sandboxes.stores().read().into_iter();
+    let stores = sandboxes.stores().read().unwrap().into_iter();
     stores
         .filter(|store| store.repo == repo)
         .map(|store| store.snapshot)
