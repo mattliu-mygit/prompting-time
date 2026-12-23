@@ -951,6 +951,25 @@ describe("menu bar", () => {
     expect(screen.getByRole("heading", { level: 1, name: "Auth refactor" })).toBeInTheDocument();
   });
 
+  it("opens and closes the Settings screen from the sidebar's Settings, back to the chat it opened over", async () => {
+    const { api } = menuBarApi();
+    vi.mocked(api.loadExecutionSettings).mockResolvedValue({ default: null, products: [], providers: [] });
+    renderApp(api);
+    await screen.findByText("Can't review · Docker isn't running");
+    click(screen.getByRole("treeitem", { name: /Auth refactor/ }));
+    await settle();
+    const settings = within(screen.getByRole("complementary", { name: "All work" })).getByRole("button", { name: "Settings" });
+    expect(settings).toHaveAttribute("aria-pressed", "false");
+
+    click(settings);
+    expect(screen.getByRole("main", { name: "Settings" })).toBeInTheDocument();
+    expect(settings).toHaveAttribute("aria-pressed", "true");
+    click(settings);
+    expect(screen.queryByRole("main", { name: "Settings" })).toBeNull();
+    expect(screen.getByRole("heading", { level: 1, name: "Auth refactor" })).toBeInTheDocument();
+    expect(settings).toHaveAttribute("aria-pressed", "false");
+  });
+
   it("closes the Settings screen back to the plugin page it opened over, with the sidebar folded as it was", async () => {
     const { api, choose } = menuBarApi();
     vi.mocked(api.loadExecutionSettings).mockResolvedValue({ default: null, products: [], providers: [] });

@@ -103,6 +103,7 @@ fn host_options(folder: &Path, name: &str) -> HostOptions {
     HostOptions {
         data_dir: folder.join(name),
         plugin_state_dir: None,
+        plugin_cache_dir: None,
         withheld_variables: &[],
         plugin_users: false,
         forge_key_file: None,
@@ -948,6 +949,7 @@ async fn plugin_host_downloading(
     let host = PluginHost::new(PluginHostConfig {
         plugins_dir: root.join("plugins"),
         state_home: root.join("state"),
+        cache_home: root.join("cache"),
         downloader,
         withheld_variables: &[],
         plugin_users: false,

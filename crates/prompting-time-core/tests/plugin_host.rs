@@ -27,6 +27,7 @@ const RUN: &str = r#"#!/bin/sh
 state="$XDG_STATE_HOME/fake-agent"
 lock="$state/run.lock"
 mkdir -p "$state"
+printf '%s' "$XDG_CACHE_HOME" > "$state/cache-home"
 if [ -f "$XDG_STATE_HOME/fail-start" ]; then
   echo "fake-run: no config at the fixture path" >&2
   exit 3
@@ -168,6 +169,7 @@ impl Fixture {
         PluginHostConfig {
             plugins_dir: self.path("plugins"),
             state_home: self.path("state"),
+            cache_home: self.path("cache"),
             downloader: self.path("fake-curl"),
             withheld_variables: &[],
             plugin_users: false,
@@ -410,6 +412,11 @@ async fn an_archive_install_unpacks_checks_starts_and_stops_its_process_group() 
         .trim()
         .parse()
         .unwrap();
+    assert_eq!(
+        fs::read_to_string(fixture.state_dir().join("cache-home")).unwrap(),
+        fixture.path("cache").display().to_string(),
+        "the start command gets the cache home"
+    );
     assert_eq!(
         changes.recv().await.unwrap(),
         PluginChange {
@@ -1497,10 +1504,16 @@ async fn an_action_past_its_time_limit_is_killed_with_its_process_group_and_lets
             })
         }
     });
-    eventually("the action runs", || {
-        fixture.path("state/hang.pid").exists()
+    // The script and the two processes it starts before it writes hang.pid can each take seconds
+    // to start on a loaded Mac, and the held clock keeps the action from ending first, so this
+    // waits longer than `eventually`.
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while !fixture.path("state/hang.pid").exists() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     })
-    .await;
+    .await
+    .expect("the action runs");
     let pid = |name: &str| -> u32 {
         fs::read_to_string(fixture.path("state").join(name))
             .unwrap()

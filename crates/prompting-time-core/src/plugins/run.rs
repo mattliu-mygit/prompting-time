@@ -46,15 +46,16 @@ const PROGRESS_POLL: Duration = Duration::from_millis(250);
 /// The most characters of an action's progress line PT passes on; a step is a few words.
 const PROGRESS_LIMIT: usize = 200;
 
-/// `program` with `args`, run in the plugin's folder, with the PATH PT gives every CLI it starts and
-/// the XDG state home PT watches, so the plugin and PT agree on its state folder, and without the
-/// `withheld` variables of PT's own environment. With a `user`, as that user, through eevee's
+/// `program` with `args`, run in the plugin's folder, with the PATH PT gives every CLI it starts,
+/// the XDG state home PT watches, so the plugin and PT agree on its state folder, and the XDG cache
+/// home, and without the `withheld` variables of PT's own environment. With a `user`, as that user, through eevee's
 /// switch, with its home as HOME.
 pub(crate) fn plugin_command(
     program: &Path,
     args: &[String],
     folder: &Path,
     state_home: &Path,
+    cache_home: &Path,
     withheld: &[&str],
     user: Option<&PluginUser>,
 ) -> Command {
@@ -76,7 +77,8 @@ pub(crate) fn plugin_command(
     command
         .current_dir(folder)
         .env("PATH", child_path())
-        .env("XDG_STATE_HOME", state_home);
+        .env("XDG_STATE_HOME", state_home)
+        .env("XDG_CACHE_HOME", cache_home);
     for name in withheld {
         command.env_remove(name);
     }
@@ -413,10 +415,11 @@ mod tests {
         let args = ["--json".to_owned()];
         let folder = Path::new("/data/plugins/fake");
         let state = Path::new("/data/state");
+        let cache = Path::new("/var/cache/prompting-time/plugins");
         let withheld = ["PT_BEARER_TOKEN"];
 
         let (argv, envs, dir) = get(&plugin_command(
-            program, &args, folder, state, &withheld, None,
+            program, &args, folder, state, cache, &withheld, None,
         ));
         assert_eq!(argv, ["/data/plugins/fake/bin/run", "--json"]);
         assert!(!envs.iter().any(|(name, _)| name == "HOME"), "{envs:?}");
@@ -431,6 +434,7 @@ mod tests {
             &args,
             folder,
             state,
+            cache,
             &withheld,
             Some(&user),
         ));
@@ -449,6 +453,7 @@ mod tests {
         for (name, value) in [
             ("HOME", Some("/data/plugins/fake.home")),
             ("XDG_STATE_HOME", Some("/data/state")),
+            ("XDG_CACHE_HOME", Some("/var/cache/prompting-time/plugins")),
             ("PT_BEARER_TOKEN", None),
         ] {
             assert!(

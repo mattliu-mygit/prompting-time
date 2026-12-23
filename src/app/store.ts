@@ -115,7 +115,7 @@ export type AppApi = {
   listRunAudits(request: Routed<{ conversationId: string; cursor: string | null; limit: number }>): Promise<RunAuditPage>;
   loadRunAudit(request: Routed<{ conversationId: string; runId: string }>): Promise<RunAuditDetailSnapshot>;
   listPlugins(request: { instance: Instance }): Promise<PluginSnapshot[]>;
-  /** Installs a plugin, or, with `ask` and no `access`, returns the question about its needs the user answers first. */
+  /** Installs a plugin, or, with `access` null, returns the question about its needs the user answers first. */
   installPlugin(request: Routed<InstallPluginRequest>): Promise<PluginInstall>;
   /** Takes back one of a plugin's needs the user allowed. */
   removePluginAccess(request: Routed<{ plugin: string; need: PluginNeed }>): Promise<PluginSnapshot>;

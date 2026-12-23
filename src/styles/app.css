@@ -382,20 +382,41 @@ button.queue-count:hover {
   flex: none;
 }
 
-/* The left bar's "Run tasks in the cloud", a quiet line at its bottom, with a cloud while it is on. */
-.sidebar-cloud {
+/* The left bar's quiet line at its bottom: Settings, and "Run tasks in the cloud" with a cloud while it is on. */
+.sidebar-footer {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--s-space-8);
+  gap: var(--s-space-8) var(--s-space-16);
   min-block-size: var(--s-control-height-sm);
   padding: var(--s-space-4) var(--s-space-12);
   border-block-start: var(--s-border-thin) var(--s-border-style) var(--s-border);
 }
 
-.sidebar-cloud .pt-checkbox {
+.sidebar-footer .pt-checkbox {
   color: var(--s-text-muted);
   font-size: var(--s-size-xs);
+}
+
+/* Settings reads as a quiet line of text with its gear, a control's full height. */
+.sidebar-settings {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-space-4);
+  min-block-size: var(--s-control-height-sm);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--s-text-muted);
+  font-family: inherit;
+  font-size: var(--s-size-xs);
+  cursor: pointer;
+}
+
+.sidebar-settings:hover,
+.sidebar-settings[aria-pressed="true"] {
+  color: var(--s-text);
 }
 
 .sidebar-cloud-mark {
@@ -404,6 +425,7 @@ button.queue-count:hover {
 }
 
 .sidebar-cloud-mark svg,
+.sidebar-settings svg,
 .sidebar-rail svg {
   inline-size: var(--s-space-16);
   block-size: var(--s-space-16);

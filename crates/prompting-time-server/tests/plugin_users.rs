@@ -1,9 +1,9 @@
 //! On Linux, as root, as the cloud instance runs: each plugin's commands run as a user of its own,
 //! which can't reach the server's process, files, the Forge key file, or upgrade socket, or another
-//! plugin's state, but reads eevee's config and the providers installed for it without changing
-//! them; no process of a plugin outlives the last command the server runs as its user; and a
-//! server that can't keep that user apart starts no plugin and says why. Needs root and Linux, so
-//! it's ignored elsewhere; CI's `linux` job runs it with sudo. Every name and value is
+//! plugin's state or cache, but reads eevee's config and the providers installed for it without
+//! changing them; no process of a plugin outlives the last command the server runs as its user;
+//! and a server that can't keep that user apart starts no plugin and says why. Needs root and
+//! Linux, so it's ignored elsewhere; CI's `linux` job runs it with sudo. Every name and value is
 //! invented.
 
 mod support;
@@ -81,10 +81,13 @@ state="$XDG_STATE_HOME/{name}"
   if touch "$provider/planted" 2>/dev/null || touch "$provider/bin/provider" 2>/dev/null; then echo "changed the provider"; fi
   if touch "$(dirname "$XDG_STATE_HOME")/planted" 2>/dev/null; then echo "planted in the data folder"; fi
   touch "$HOME/written" && echo "wrote its home"
+  touch "$XDG_CACHE_HOME/{name}/written" && echo "wrote its cache"
+  if touch "$XDG_CACHE_HOME/planted" 2>/dev/null; then echo "planted in the cache home"; fi
   if [ -n "$PROMPTING_TIME_PROGRESS" ]; then printf 'Probing\n' > "$PROMPTING_TIME_PROGRESS" && echo "wrote its progress"; fi
 }} > "$state/$1.tmp" && mv "$state/$1.tmp" "$state/$1"
 if [ "$1" = start ]; then
   printf 'invented' > "$state/secret"
+  printf 'invented' > "$XDG_CACHE_HOME/{name}/secret"
   setsid sh -c 'mkdir "$1/run.lock" && echo $$ > "$1/run.lock/pid"; echo $$ > "$1/escaped.tmp" && mv "$1/escaped.tmp" "$1/escaped"; sleep 600' probe "$state" </dev/null >/dev/null 2>&1 &
   exec sleep 600
 fi
@@ -226,6 +229,7 @@ fn options(data: &Path) -> HostOptions {
     HostOptions {
         data_dir: data.to_path_buf(),
         plugin_state_dir: Some(data.join("state")),
+        plugin_cache_dir: Some(data.parent().unwrap().join("cache/plugins")),
         withheld_variables: SECRET_VARIABLES,
         plugin_users: true,
         forge_key_file: Some(data.join("secrets/forge-key")),
@@ -311,6 +315,7 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
         data.join("prompting-time.sqlite3"),
         data.join("plugins/probe-b.json"),
         data.join("state/probe-b/secret"),
+        root.join("cache/plugins/probe-b/secret"),
         data.join("secrets/forge-key"),
         eevee.join("other"),
         socket.clone(),
@@ -387,6 +392,8 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
         assert!(action.contains("wrote its progress\n"), "{action}");
         for text in [&start, &action] {
             assert!(text.contains("wrote its home\n"), "{text}");
+            assert!(text.contains("wrote its cache\n"), "{text}");
+            assert!(!text.contains("planted in the cache home"), "{text}");
             assert!(!text.contains("listed the socket's folder"), "{text}");
             assert!(text.contains("read eevee's config\n"), "{text}");
             assert!(!text.contains("listed eevee's folder"), "{text}");
@@ -405,7 +412,7 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
             }
         }
 
-        // Who owns what under the data folder.
+        // Who owns what under the data folder and the cache home.
         for (path, expected) in [
             (data.clone(), (0, 0o711)),
             (data.join("plugins"), (0, 0o711)),
@@ -424,6 +431,10 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
             (data.join("plugins/probe-a.home"), (20001, 0o700)),
             (data.join("state/probe-a"), (20001, 0o700)),
             (data.join("state/probe-b"), (20002, 0o700)),
+            (root.join("cache"), (0, 0o711)),
+            (root.join("cache/plugins"), (0, 0o711)),
+            (root.join("cache/plugins/probe-a"), (20001, 0o700)),
+            (root.join("cache/plugins/probe-b"), (20002, 0o700)),
             (socket.parent().unwrap().to_path_buf(), (0, 0o700)),
         ] {
             assert_eq!(owner_and_mode(&path), expected, "{}", path.display());
@@ -543,6 +554,7 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
     let chown = Command::new("chown")
         .args(["-R", &format!("{NOBODY}:{NOBODY}")])
         .arg(&data)
+        .arg(root.join("cache"))
         .status()
         .unwrap();
     assert!(chown.success());

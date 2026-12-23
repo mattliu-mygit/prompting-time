@@ -313,6 +313,7 @@ mod tests {
         PluginHost::new(PluginHostConfig::new(
             root.join("plugins"),
             root.join("state"),
+            root.join("cache"),
         ))
         .unwrap()
     }

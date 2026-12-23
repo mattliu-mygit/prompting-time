@@ -51,6 +51,7 @@ impl Server {
             Host::start(HostOptions {
                 data_dir: folder.path().join("data"),
                 plugin_state_dir: Some(folder.path().join("state")),
+                plugin_cache_dir: Some(folder.path().join("cache")),
                 withheld_variables: &[],
                 plugin_users: false,
                 forge_key_file: None,

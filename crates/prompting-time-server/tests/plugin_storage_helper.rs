@@ -126,6 +126,7 @@ fn the_storage_helper_answers_a_plugin_s_user_only_while_it_is_allowed() {
         let host = Host::start(HostOptions {
             data_dir: data.clone(),
             plugin_state_dir: Some(data.join("state")),
+            plugin_cache_dir: Some(root.join("cache/plugins")),
             withheld_variables: SECRET_VARIABLES,
             plugin_users: true,
             forge_key_file: Some(data.join("secrets/forge-key")),

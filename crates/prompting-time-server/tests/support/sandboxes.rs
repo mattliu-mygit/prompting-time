@@ -284,6 +284,7 @@ pub async fn host(
         Host::start(HostOptions {
             data_dir: folder.join("data"),
             plugin_state_dir: None,
+            plugin_cache_dir: None,
             withheld_variables,
             plugin_users: false,
             forge_key_file: None,

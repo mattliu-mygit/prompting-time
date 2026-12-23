@@ -73,6 +73,7 @@ fn the_coreweave_key_goes_to_the_instances_file_and_reaches_the_providers_check(
         let host = Host::start(HostOptions {
             data_dir: root.join("data"),
             plugin_state_dir: None,
+            plugin_cache_dir: None,
             withheld_variables: SECRET_VARIABLES,
             plugin_users: false,
             forge_key_file: Some(key_file.clone()),

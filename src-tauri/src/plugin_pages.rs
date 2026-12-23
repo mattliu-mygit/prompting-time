@@ -171,6 +171,7 @@ mod tests {
         let host = PluginHost::new(PluginHostConfig {
             plugins_dir: root.join("plugins"),
             state_home: root.join("state"),
+            cache_home: root.join("cache"),
             downloader: root.join("no-curl"),
             withheld_variables: &[],
             plugin_users: false,

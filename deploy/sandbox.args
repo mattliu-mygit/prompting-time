@@ -32,3 +32,14 @@
 --egress app.devin.ai
 # "sign in to codex": Codex's device login (codex 0.162.1, seen 2026-12-21).
 --egress auth.openai.com
+# plugins: the hosts plugins reach, which share the instance's network, by the plugin that needs
+# them.
+# Trubbish, Golem, Rotom and Whooper: Codex's API and ChatGPT sign-in.
+--egress api.openai.com
+--egress chatgpt.com
+# Whooper: images in a pull request's description, and Devin's model host.
+--egress camo.githubusercontent.com
+--egress private-user-images.githubusercontent.com
+--egress server.codeium.com
+# Golem and Rotom need no host beyond these, the AI hosts above, and GitHub's. Rotom's Slack
+# workspace and a Devin enterprise host are the user's own, so they aren't listed here.
