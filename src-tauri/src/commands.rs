@@ -445,7 +445,6 @@ pub async fn upload_plugin(
         Path::new(&request.path),
         &request.sha256,
         request.access,
-        request.ask,
         |request| state.route(Instance::Cloud, request, &report),
         &report,
     )

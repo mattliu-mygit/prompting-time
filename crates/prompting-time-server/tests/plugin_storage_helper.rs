@@ -158,7 +158,6 @@ fn the_storage_helper_answers_a_plugin_s_user_only_while_it_is_allowed() {
             let installed = ask(Request::InstallPlugin(InstallPluginRequest {
                 source: PluginSource::Archive { path, sha256 },
                 access: Some(access),
-                ask: true,
             }))
             .await
             .unwrap();

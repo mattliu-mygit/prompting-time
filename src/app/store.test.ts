@@ -861,7 +861,7 @@ describe("app store", () => {
     fake.api.listPlugins = listed;
 
     const install = store.installPlugin({ kind: "folder", path: "/synthetic/whooper" }, ["machine_storage"]);
-    expect(fake.api.installPlugin).toHaveBeenCalledWith({ instance: "local", source: { kind: "folder", path: "/synthetic/whooper" }, access: ["machine_storage"], ask: false });
+    expect(fake.api.installPlugin).toHaveBeenCalledWith({ instance: "local", source: { kind: "folder", path: "/synthetic/whooper" }, access: ["machine_storage"] });
     await expect(install).resolves.toEqual({ kind: "installed", plugin: installed });
     expect(store.getSnapshot().plugins.items).toEqual([installed]);
     await waitFor(() => expect(listed).toHaveBeenCalledTimes(1));
@@ -875,7 +875,7 @@ describe("app store", () => {
     fake.api.installPlugin = vi.fn().mockResolvedValue({ kind: "asks", question });
 
     await expect(store.installPlugin({ kind: "folder", path: "/synthetic/cleaner" }, null)).resolves.toEqual({ kind: "asks", question });
-    expect(fake.api.installPlugin).toHaveBeenCalledWith({ instance: "local", source: { kind: "folder", path: "/synthetic/cleaner" }, access: null, ask: true });
+    expect(fake.api.installPlugin).toHaveBeenCalledWith({ instance: "local", source: { kind: "folder", path: "/synthetic/cleaner" }, access: null });
     expect(store.getSnapshot().plugins.items).toEqual([]);
 
     const changed = fixturePlugin({ name: "cleaner", grants: [] });

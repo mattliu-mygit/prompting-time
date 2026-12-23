@@ -1022,16 +1022,11 @@ impl From<PluginNeed> for CoreNeed {
     }
 }
 
-/// An install's `access` and `ask`, as the plugin host takes them: None to ask the user.
+/// An install's `access`, as the plugin host takes it: None to ask the user.
 pub(crate) fn access(
     access: Option<&[PluginNeed]>,
-    ask: bool,
 ) -> Option<std::collections::BTreeSet<CoreNeed>> {
-    match access {
-        Some(needs) => Some(needs.iter().copied().map(CoreNeed::from).collect()),
-        None if ask => None,
-        None => Some(std::collections::BTreeSet::new()),
-    }
+    access.map(|needs| needs.iter().copied().map(CoreNeed::from).collect())
 }
 
 impl From<CoreAccessQuestion> for PluginAccessQuestion {

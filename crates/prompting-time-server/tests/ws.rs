@@ -417,7 +417,6 @@ async fn a_fast_call_replies_before_a_slow_one_that_started_first() {
                 path: plugin.display().to_string(),
             },
             access: None,
-            ask: false,
         }))
         .await;
 

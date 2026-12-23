@@ -656,15 +656,10 @@ export type InstallPluginRequest = {
 	source: PluginSource,
 	/**
 	 *  The user's answer about the plugin's needs: the needs it allows, any others refused. Null
-	 *  before the user is asked.
+	 *  before the user is asked, which answers a plugin that declares a need the user hasn't
+	 *  answered with the question (`PluginInstall::Asks`), installing nothing.
 	 */
-	access?: PluginNeed[] | null,
-	/**
-	 *  With no `access`: true answers a plugin that declares a need the user hasn't answered with
-	 *  the question (`PluginInstall::Asks`), installing nothing; false, as from a build that
-	 *  predates needs, installs it with none it wasn't allowed before.
-	 */
-	ask?: boolean,
+	access: PluginNeed[] | null,
 };
 
 /**
@@ -1351,9 +1346,7 @@ export type UploadPluginRequest = {
 	path: string,
 	sha256: string,
 	/**  The user's answer about the plugin's needs, as `InstallPluginRequest::access`. */
-	access?: PluginNeed[] | null,
-	/**  As `InstallPluginRequest::ask`. */
-	ask?: boolean,
+	access: PluginNeed[] | null,
 };
 
 export type UserInputOption = {

@@ -665,7 +665,7 @@ export function createAppStore(api: AppApi): AppStore {
   }
 
   async function installPlugin(source: PluginSource, access: PluginNeed[] | null): Promise<PluginInstall> {
-    const installed = await api.installPlugin({ instance: snapshot.instance, source, access, ask: access === null });
+    const installed = await api.installPlugin({ instance: snapshot.instance, source, access });
     if (installed.kind === "installed") replacePlugin(installed.plugin);
     return installed;
   }

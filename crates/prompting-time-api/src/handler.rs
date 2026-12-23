@@ -440,7 +440,7 @@ impl Handler {
                 .plugins()?
                 .install_asking(
                     request.source.into(),
-                    crate::conversions::access(request.access.as_deref(), request.ask),
+                    crate::conversions::access(request.access.as_deref()),
                 )
                 .await?
             {

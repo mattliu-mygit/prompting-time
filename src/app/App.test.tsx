@@ -666,7 +666,7 @@ describe("the Plugins section", () => {
     click(install);
 
     expect(await screen.findByRole("heading", { name: "Whooper", level: 1 })).toBeInTheDocument();
-    expect(api.installPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", source: { kind: "archive", path: "/synthetic/release/whooper-0.1.0.tar.gz", sha256: "c".repeat(64) }, access: null, ask: true });
+    expect(api.installPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", source: { kind: "archive", path: "/synthetic/release/whooper-0.1.0.tar.gz", sha256: "c".repeat(64) }, access: null });
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
   });
 
@@ -687,7 +687,7 @@ describe("the Plugins section", () => {
     click(within(dialog).getByRole("button", { name: "Install" }));
 
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("The plugin's manifest is invalid: fixture reason");
-    expect(api.installPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", source: { kind: "folder", path: "/synthetic/whooper" }, access: null, ask: true });
+    expect(api.installPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", source: { kind: "folder", path: "/synthetic/whooper" }, access: null });
     click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
   });
@@ -1775,7 +1775,6 @@ describe("the cloud switch", () => {
       instance: "cloud",
       source: { kind: "release", url: "https://releases.example.test/whooper-0.1.0.tar.gz", sha256: "d".repeat(64) },
       access: null,
-      ask: true,
     }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
     expect(api.pickPluginArchive).not.toHaveBeenCalled();
@@ -1809,7 +1808,7 @@ describe("the cloud switch", () => {
     flush();
     click(upload);
 
-    await waitFor(() => expect(api.uploadPlugin).toHaveBeenCalledExactlyOnceWith({ path, sha256: "e".repeat(64), access: null, ask: true }, expect.any(Function)));
+    await waitFor(() => expect(api.uploadPlugin).toHaveBeenCalledExactlyOnceWith({ path, sha256: "e".repeat(64), access: null }, expect.any(Function)));
     expect(within(dialog).getByRole("button", { name: "Uploading…" })).toBeDisabled();
     report("Sent 1 of 2 parts");
     flush();

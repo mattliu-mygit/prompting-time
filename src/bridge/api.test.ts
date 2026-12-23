@@ -233,8 +233,8 @@ describe("desktop bridge", () => {
     await listRunAudits({ instance: "cloud", conversationId: "c-1", cursor: null, limit: 10 });
     await loadRunAudit({ instance: "cloud", conversationId: "c-1", runId: "run-1" });
     await listPlugins({ instance: "cloud" });
-    await installPlugin({ instance: "cloud", source: { kind: "folder", path: "/tmp/plugin" } });
-    await uploadPlugin({ path: "/tmp/plugin-0.1.0.tar.gz", sha256: "f".repeat(64) });
+    await installPlugin({ instance: "cloud", source: { kind: "folder", path: "/tmp/plugin" }, access: null });
+    await uploadPlugin({ path: "/tmp/plugin-0.1.0.tar.gz", sha256: "f".repeat(64), access: null });
     await pluginRequest({ instance: "cloud", plugin: "fixture", action: "submit", args: ["run-1"], confirmedFingerprint: null });
     await savePluginSettings({ instance: "cloud", plugin: "fixture", values: "{}" });
     await openUrl("https://github.com/synthetic-org/repo/pull/74");
@@ -308,8 +308,8 @@ describe("desktop bridge", () => {
       ["list_run_audits", { instance: "cloud", request: { conversationId: "c-1", cursor: null, limit: 10 } }],
       ["load_run_audit", { instance: "cloud", request: { conversationId: "c-1", runId: "run-1" } }],
       ["list_plugins", { instance: "cloud" }],
-      ["install_plugin", { instance: "cloud", request: { source: { kind: "folder", path: "/tmp/plugin" } } }],
-      ["upload_plugin", { request: { path: "/tmp/plugin-0.1.0.tar.gz", sha256: "f".repeat(64) }, progress: expect.any(Channel) }],
+      ["install_plugin", { instance: "cloud", request: { source: { kind: "folder", path: "/tmp/plugin" }, access: null } }],
+      ["upload_plugin", { request: { path: "/tmp/plugin-0.1.0.tar.gz", sha256: "f".repeat(64), access: null }, progress: expect.any(Channel) }],
       ["plugin_request", { instance: "cloud", request: { plugin: "fixture", action: "submit", args: ["run-1"], confirmedFingerprint: null }, progress: expect.any(Channel) }],
       ["save_plugin_settings", { instance: "cloud", request: { plugin: "fixture", values: "{}" } }],
       ["plugin:opener|open_url", { url: "https://github.com/synthetic-org/repo/pull/74" }],

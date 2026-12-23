@@ -1077,14 +1077,9 @@ pub enum PluginSource {
 pub struct InstallPluginRequest {
     pub source: PluginSource,
     /// The user's answer about the plugin's needs: the needs it allows, any others refused. Null
-    /// before the user is asked.
-    #[serde(default)]
+    /// before the user is asked, which answers a plugin that declares a need the user hasn't
+    /// answered with the question (`PluginInstall::Asks`), installing nothing.
     pub access: Option<Vec<PluginNeed>>,
-    /// With no `access`: true answers a plugin that declares a need the user hasn't answered with
-    /// the question (`PluginInstall::Asks`), installing nothing; false, as from a build that
-    /// predates needs, installs it with none it wasn't allowed before.
-    #[serde(default)]
-    pub ask: bool,
 }
 
 /// A capability a plugin's manifest asks for (its `needs`), which the user allows or refuses.

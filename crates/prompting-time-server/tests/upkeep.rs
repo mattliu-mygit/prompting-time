@@ -551,7 +551,6 @@ exec sleep 600
             path: plugin.display().to_string(),
         },
         access: None,
-        ask: false,
     });
     instance
         .host
@@ -1021,7 +1020,6 @@ async fn a_plugin_started_during_the_turn_wait_stops_and_held_writes_refuse_plug
                 path: instance.path("plugin").display().to_string(),
             },
             access: None,
-            ask: false,
         }),
         Request::SavePluginSettings(SavePluginSettingsRequest {
             plugin: "fixture-agent".to_owned(),

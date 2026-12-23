@@ -1287,7 +1287,6 @@ async fn a_release_url_install_in_the_cloud_downloads_there_and_installs_nothing
             sha256: sha256.to_owned(),
         },
         access: None,
-        ask: false,
     };
     // Connecting may take a moment; a wrong checksum installs nothing.
     let refused = timeout(WAIT, async {
@@ -1407,7 +1406,6 @@ async fn an_archive_uploaded_in_parts_resumes_after_a_disconnect_and_runs_in_the
             &archive,
             &sha256.to_uppercase(),
             None,
-            false,
             async |request| {
                 if let Request::WritePluginUploadPart(part) = &request {
                     let mut written = written.lock().unwrap();

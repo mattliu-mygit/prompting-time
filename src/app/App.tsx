@@ -477,7 +477,7 @@ export function App(props: { store: AppStore }) {
    */
   async function install(kind: InstallKind, source: PluginSource, access: PluginNeed[] | null, onProgress: (step: string) => void) {
     const installed = kind === "upload" && source.kind === "archive"
-      ? await store.uploadPlugin({ path: source.path, sha256: source.sha256, access, ask: access === null }, onProgress)
+      ? await store.uploadPlugin({ path: source.path, sha256: source.sha256, access }, onProgress)
       : await store.installPlugin(source, access);
     if (installed.kind === "asks") return installed.question;
     setInstallTarget(null);

@@ -38,11 +38,7 @@ pub struct UploadPluginRequest {
     pub path: String,
     pub sha256: String,
     /// The user's answer about the plugin's needs, as `InstallPluginRequest::access`.
-    #[serde(default)]
     pub access: Option<Vec<PluginNeed>>,
-    /// As `InstallPluginRequest::ask`.
-    #[serde(default)]
-    pub ask: bool,
 }
 
 /// The cloud's last step: install the uploaded archive `file`, with the user's answer about its
@@ -52,11 +48,7 @@ pub struct UploadPluginRequest {
 pub struct InstallPluginUploadRequest {
     #[serde(flatten)]
     pub file: FileManifest,
-    #[serde(default)]
     pub access: Option<Vec<PluginNeed>>,
-    /// As `InstallPluginRequest::ask`.
-    #[serde(default)]
-    pub ask: bool,
 }
 
 /// Part `index` of the archive `file`.
@@ -196,7 +188,7 @@ pub(crate) async fn install(
             plugins
                 .install_asking(
                     source,
-                    crate::conversions::access(request.access.as_deref(), request.ask),
+                    crate::conversions::access(request.access.as_deref()),
                 )
                 .await
                 .map_err(CommandError::from)
@@ -241,7 +233,6 @@ pub async fn upload_plugin<F, Fut>(
     path: &Path,
     sha256: &str,
     access: Option<Vec<PluginNeed>>,
-    ask: bool,
     cloud: F,
     progress: &(dyn Fn(String) + Sync),
 ) -> Result<PluginInstall, CommandError>
@@ -308,7 +299,6 @@ where
     cloud(Request::InstallPluginUpload(InstallPluginUploadRequest {
         file,
         access,
-        ask,
     }))
     .await
     .and_then(TryInto::try_into)
@@ -390,7 +380,6 @@ mod tests {
         let request = InstallPluginUploadRequest {
             file: lying.clone(),
             access: None,
-            ask: false,
         };
         let refused = install(&plugins, &request, &|_| {}).await.unwrap_err();
         assert_eq!(refused.code, "damaged");
@@ -430,11 +419,7 @@ mod tests {
                     runtime
                         .block_on(install(
                             &plugins,
-                            &InstallPluginUploadRequest {
-                                file,
-                                access: None,
-                                ask: false,
-                            },
+                            &InstallPluginUploadRequest { file, access: None },
                             &|_| {},
                         ))
                         .unwrap_err()
@@ -575,7 +560,7 @@ mod tests {
         let unreachable = async |request: Request| -> Result<Response, CommandError> {
             panic!("sent {request:?}")
         };
-        let refused = upload_plugin(&archive, &"0".repeat(64), None, false, unreachable, &|_| {})
+        let refused = upload_plugin(&archive, &"0".repeat(64), None, unreachable, &|_| {})
             .await
             .unwrap_err();
         assert_eq!(refused.code, "plugin-checksum-mismatch");
@@ -584,7 +569,7 @@ mod tests {
             .unwrap()
             .set_len(MAX_ARCHIVE_BYTES + 1)
             .unwrap();
-        let refused = upload_plugin(&archive, &"0".repeat(64), None, false, unreachable, &|_| {})
+        let refused = upload_plugin(&archive, &"0".repeat(64), None, unreachable, &|_| {})
             .await
             .unwrap_err();
         assert_eq!(refused.code, "plugin-archive-too-large");

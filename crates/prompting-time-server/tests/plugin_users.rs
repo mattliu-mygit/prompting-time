@@ -192,7 +192,6 @@ async fn install(host: &Host, root: &Path, folder: &Path) -> PluginSnapshot {
     let request = Request::InstallPlugin(InstallPluginRequest {
         source: PluginSource::Archive { path, sha256 },
         access: Some(Vec::new()),
-        ask: false,
     });
     match host.handler().handle(request, &|_| {}).await.unwrap() {
         Response::Plugin(snapshot) => snapshot,
@@ -461,7 +460,6 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
             Path::new(&path),
             &sha256,
             Some(Vec::new()),
-            false,
             async |request| {
                 if matches!(request, Request::InstallPluginUpload(_)) {
                     assert_eq!(owner_and_mode(&uploads), (0, 0o700));

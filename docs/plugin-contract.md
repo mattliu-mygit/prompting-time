@@ -80,9 +80,9 @@ Prompting Time gives a need only once the user allows it:
   their size: Prompting Time deletes each 7 days after it was held, whether or not the plugin still
   has access.
 
-The install request (`install_plugin`) carries the user's answer as `access`, the needs allowed; a
-client that sends no `access` and no `ask: true`, such as one built before needs, installs the
-plugin with no need it wasn't allowed before.
+The install request (`install_plugin`) carries the user's answer as `access`, the needs allowed,
+or null before the user is asked: then a plugin that declares a need the user hasn't answered gets
+the question, and nothing is installed.
 
 ## Storage helper
 

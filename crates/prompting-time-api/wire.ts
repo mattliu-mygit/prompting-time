@@ -434,13 +434,11 @@ export type InstallExecutionProviderRequest = {
 
 export type InstallPluginRequest = {
 	source: PluginSource,
-	access?: PluginNeed[] | null,
-	ask?: boolean,
+	access: PluginNeed[] | null,
 };
 
 export type InstallPluginUploadRequest = {
-	access?: PluginNeed[] | null,
-	ask?: boolean,
+	access: PluginNeed[] | null,
 } & FileManifest;
 
 export type Instance = "local" | "cloud";
