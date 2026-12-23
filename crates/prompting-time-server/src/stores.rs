@@ -3,12 +3,13 @@
 //! evicts, run every 15 minutes as `prompting-time-server eevee-env store sync --quiet`, each
 //! after the instance reports again the stores its tasks use.
 
+use std::collections::HashSet;
 use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eevee_env::shared;
@@ -122,16 +123,23 @@ impl StoreSync {
 /// is this server's `eevee-env`, with the sync's environment: this process's less `withheld`,
 /// plus the Forge key and GitHub's token. What builds a repo's first store when a task finds its
 /// environment file names one and it has none. Its process group is its own, killed once it
-/// ends; a stop sends it SIGTERM first (`wait`).
+/// ends; a stop sends it SIGTERM first (`wait`). eevee-env records a stopped build as failed,
+/// which would hold off the repo's next build for `shared::RETRY_AFTER`, so the next build here
+/// after a stop runs `store build --force`.
 pub fn builder(
     command: Vec<String>,
     withheld: &'static [&'static str],
     forge_key: Option<String>,
     github_token: Option<String>,
 ) -> Builder {
+    let stopped = Mutex::new(HashSet::<String>::new());
     Arc::new(move |repo, stop| {
         let (forge, github) = (forge_key.as_deref(), github_token.as_deref());
-        let mut build = eevee_env(&command, &["store", "build", repo], withheld, forge, github)?;
+        let args: &[&str] = match stopped.lock().unwrap().remove(repo) {
+            true => &["store", "build", "--force", repo],
+            false => &["store", "build", repo],
+        };
+        let mut build = eevee_env(&command, args, withheld, forge, github)?;
         build
             .process_group(0)
             .stdin(Stdio::null())
@@ -147,6 +155,9 @@ pub fn builder(
         let status = wait(&mut child, stop).map_err(|error| format!("the build: {error}"))?;
         if status.success() {
             return Ok(());
+        }
+        if stop.load(Ordering::Acquire) {
+            stopped.lock().unwrap().insert(repo.to_owned());
         }
         let said = said.join().unwrap_or_default();
         Err(format!(

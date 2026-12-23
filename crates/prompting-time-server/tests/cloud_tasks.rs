@@ -1811,8 +1811,8 @@ async fn tasks_waiting_on_a_first_build_that_fails_share_its_failure() {
 }
 
 /// A stand-in `eevee-env` a host's first builds run as the instance's do (`stores::builder`),
-/// before they build the store on the fake: it starts a child, notes its own and the child's
-/// process IDs and each SIGTERM, and waits for the test to let it go.
+/// before they build the store on the fake: it notes its arguments, starts a child, notes its own
+/// and the child's process IDs and each SIGTERM, and waits for the test to let it go.
 struct GatedBuild {
     script: PathBuf,
 }
@@ -1832,6 +1832,11 @@ impl GatedBuild {
         until("a build started", || self.path("ids").exists()).await;
         let ids = std::fs::read_to_string(self.path("ids")).unwrap();
         ids.split_whitespace().map(str::to_owned).collect()
+    }
+
+    /// Each build's arguments, a line each.
+    fn args(&self) -> String {
+        std::fs::read_to_string(self.path("args")).unwrap_or_default()
     }
 
     /// The SIGTERMs the builds got.
@@ -1861,6 +1866,7 @@ async fn gated(
     executable(
         &build.script,
         r#"#!/bin/sh
+echo "$@" >> "$0.args"
 trap 'echo TERM >> "$0.signals"; exit 143' TERM
 sleep 600 &
 echo "$$ $!" > "$0.ids"
@@ -2006,6 +2012,9 @@ async fn the_next_task_after_a_stopped_first_build_builds_again_at_once() {
     assert_eq!(ended, RollupStatus::Completed, "{said:?}");
     assert_eq!(stores_of(&sandboxes, REPO).len(), 1);
     assert_eq!(builds.load(Ordering::SeqCst), 2);
+    // eevee-env, which records the stopped build as failed, builds anyway.
+    let args = format!("store build {REPO}\nstore build --force {REPO}\n");
+    assert_eq!(build.args(), args);
     host.shutdown().await;
 }
 
