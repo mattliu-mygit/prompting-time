@@ -12,8 +12,10 @@ use std::time::Duration;
 
 use eevee_env::{Minter, SecretSource as SetupSource};
 use prompting_time_api::{
-    ClaimSecretRefreshRequest, CommandError, CompleteSecretRefreshRequest, Instance, Request,
-    Response, SecretClaim, SecretRefreshOutcome, SecretStatus, SecretText, SecretsView,
+    ClaimSecretRefreshRequest, CommandError, CompleteSecretRefreshRequest, EnvironmentFileCopy,
+    EnvironmentSyncReport, Instance, Request, Response, SaveSecretSourceRequest, SecretClaim,
+    SecretRefreshOutcome, SecretStatus, SecretText, SecretsView, SyncEnvironmentsRequest,
+    managed_here, unix_now,
 };
 use prompting_time_core::store::{Source, Store};
 use tokio::sync::Notify;
@@ -128,6 +130,66 @@ where
         refreshed.push(row.name);
     }
     Ok(refreshed)
+}
+
+/// "Manage it here" for a file the cloud refused for setup secrets only this Mac makes: saves each
+/// of `names` as a cloud secret with the file's own source, approved on this Mac, makes its value
+/// once and sends it to the cloud, then syncs the cloud's copy of `file` naming each by its Forge
+/// name. This Mac's file keeps its sources. A secret whose source fails stops it before the sync.
+pub async fn manage_here<F, Fut>(
+    store: &Store,
+    minter: &Minter,
+    cloud: F,
+    file: EnvironmentFileCopy,
+    names: &[String],
+) -> Result<EnvironmentSyncReport, CommandError>
+where
+    F: Fn(Request) -> Fut,
+    Fut: Future<Output = Result<Response, CommandError>>,
+{
+    let refused = |message: String| CommandError {
+        code: "environment-sync".into(),
+        message,
+        action: None,
+    };
+    let (text, sources) = managed_here(&file.text, names).map_err(refused)?;
+    for (name, source) in sources {
+        let sha = Source::from(source.clone())
+            .sha256()
+            .expect("a Mac's source runs");
+        let save = SaveSecretSourceRequest {
+            name: name.clone(),
+            source,
+            every_seconds: None,
+        };
+        cloud(Request::SaveSecretSource(save)).await?;
+        store
+            .approve_secret(&name, &sha, unix_now())
+            .await
+            .map_err(store_failed)?;
+    }
+    refresh_due(store, minter, &cloud).await?;
+    let view: SecretsView = cloud(Request::ListSecrets).await?.try_into()?;
+    let failed = (view.rows.iter())
+        .find(|row| names.contains(&row.name) && !matches!(row.status, SecretStatus::Fresh));
+    if let Some(row) = failed {
+        let why = row.error.as_deref().unwrap_or("no Mac made its value");
+        return Err(refused(format!(
+            "{} couldn't be made here: {why}",
+            row.name
+        )));
+    }
+    let copy = EnvironmentFileCopy {
+        text,
+        replaces: None,
+        without: Vec::new(),
+        ..file
+    };
+    let request = SyncEnvironmentsRequest {
+        files: vec![copy],
+        images: None,
+    };
+    cloud(Request::SyncEnvironments(request)).await?.try_into()
 }
 
 #[cfg(test)]
@@ -283,5 +345,132 @@ mod tests {
                 Some(true)
             ]
         );
+    }
+
+    /// A stand-in cloud keeping the secrets Matt saves, which a completed refresh makes fresh or
+    /// failing, and recording the environment files it syncs.
+    fn keeping_cloud(
+        rows: &Mutex<Vec<SecretRow>>,
+        synced: &Mutex<Vec<EnvironmentFileCopy>>,
+    ) -> impl Fn(Request) -> std::future::Ready<Result<Response, CommandError>> {
+        move |request| {
+            let mut rows = rows.lock().unwrap();
+            std::future::ready(Ok(match request {
+                Request::SaveSecretSource(save) => {
+                    rows.push(SecretRow {
+                        source: save.source,
+                        ..row(&save.name, &[], SecretStatus::Due)
+                    });
+                    Response::Unit(())
+                }
+                Request::ListSecrets => Response::Secrets(SecretsView {
+                    rows: rows.clone(),
+                    unmanaged: Vec::new(),
+                }),
+                Request::ClaimSecretRefresh(claim) => Response::SecretClaim(SecretClaim::Claimed {
+                    lease_id: claim.name,
+                }),
+                Request::CompleteSecretRefresh(complete) => {
+                    let row = (rows.iter_mut())
+                        .find(|row| row.name == complete.lease_id)
+                        .unwrap();
+                    match complete.outcome {
+                        SecretRefreshOutcome::Ok { value, .. } => {
+                            assert_eq!(value.0, VALUE);
+                            row.status = SecretStatus::Fresh;
+                        }
+                        SecretRefreshOutcome::Failed { error } => {
+                            row.status = SecretStatus::Failing;
+                            row.error = Some(error);
+                        }
+                    }
+                    Response::Unit(())
+                }
+                Request::SyncEnvironments(sync) => {
+                    synced.lock().unwrap().extend(sync.files);
+                    Response::EnvironmentSync(EnvironmentSyncReport {
+                        files: Vec::new(),
+                        images: Default::default(),
+                    })
+                }
+                other => panic!("unexpected {other:?}"),
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn managing_a_secret_here_approves_its_source_makes_it_once_and_names_it_in_the_cloud_s_file()
+     {
+        let folder = tempfile::tempdir().unwrap();
+        let prints = folder.path().join("prints");
+        std::fs::write(&prints, format!("#!/bin/sh\necho '{VALUE}'\n")).unwrap();
+        std::process::Command::new("chmod")
+            .arg("755")
+            .arg(&prints)
+            .status()
+            .unwrap();
+        let file = |command: &str| EnvironmentFileCopy {
+            repository: "example-org/widgets".to_owned(),
+            text: format!(
+                r#"{{"image": "invented", "setup_secrets": [{{"name": "EXAMPLE_TOKEN", "command": ["{command}"]}}]}}"#
+            ),
+            replaces: None,
+            without: vec!["EXAMPLE_TOKEN".to_owned()],
+        };
+        let names = ["EXAMPLE_TOKEN".to_owned()];
+        let store = Store::open_in_memory().await.unwrap();
+        let (rows, synced) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
+
+        let command = prints.to_str().unwrap();
+        manage_here(
+            &store,
+            &Minter::default(),
+            keeping_cloud(&rows, &synced),
+            file(command),
+            &names,
+        )
+        .await
+        .unwrap();
+
+        let source = Source::MacCommand {
+            argv: vec![command.to_owned()],
+            json_field: None,
+        };
+        assert_eq!(
+            store.secret_approvals().await.unwrap(),
+            [("EXAMPLE_TOKEN".to_owned(), source.sha256().unwrap())]
+        );
+        assert_eq!(rows.lock().unwrap()[0].status, SecretStatus::Fresh);
+        let synced = synced.into_inner().unwrap();
+        let cloud_file: serde_json::Value = serde_json::from_str(&synced[0].text).unwrap();
+        assert_eq!(
+            cloud_file["setup_secrets"],
+            serde_json::json!(["EXAMPLE_TOKEN"])
+        );
+        assert_eq!(
+            (synced[0].replaces.as_deref(), synced[0].without.len()),
+            (None, 0)
+        );
+
+        // A source that fails here syncs nothing.
+        let (rows, synced) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
+        let missing = folder.path().join("missing");
+        let refused = manage_here(
+            &store,
+            &Minter::default(),
+            keeping_cloud(&rows, &synced),
+            file(missing.to_str().unwrap()),
+            &names,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            refused
+                .message
+                .starts_with("EXAMPLE_TOKEN couldn't be made here: couldn't start it"),
+            "{}",
+            refused.message
+        );
+        assert!(synced.into_inner().unwrap().is_empty());
     }
 }

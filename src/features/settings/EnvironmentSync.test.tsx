@@ -47,6 +47,10 @@ function renderSync(cloud: CloudStatus = "connected") {
       files: [{ repository: "someone/doohickeys", outcome: { kind: "synced", replaced: true } }],
       images,
     })),
+    manageEnvironmentSecrets: vi.fn<(file: EnvironmentFileCopy, names: string[]) => Promise<EnvironmentSyncReport>>(async () => ({
+      files: [{ repository: "example-org/gadgets", outcome: { kind: "synced", replaced: false } }],
+      images,
+    })),
   } satisfies EnvironmentActions;
   render(() => <EnvironmentSync actions={actions} cloud={cloud} />);
   return actions;
@@ -104,6 +108,18 @@ describe("EnvironmentSync", () => {
     expect(gadgets().queryByRole("button", { name: "Sync without these secrets" })).toBeNull();
     expect(screen.getByText("Synced 2 files. 1 unchanged. 1 differs from the cloud's.")).toBeInTheDocument();
     expect(await axeViolations()).toEqual([]);
+  });
+
+  it("manages a refused file's Mac-only secrets here once chosen, and syncs the file naming them", async () => {
+    const actions = renderSync();
+    fireEvent.click(screen.getByRole("button", { name: "Sync environment files" }));
+    await screen.findByRole("listitem", { name: "example-org/gadgets" });
+    expect(actions.manageEnvironmentSecrets).not.toHaveBeenCalled();
+    fireEvent.click(row("example-org/gadgets").getByRole("button", { name: "Manage it here" }));
+    expect(await row("example-org/gadgets").findByText("Synced")).toBeInTheDocument();
+    expect(actions.manageEnvironmentSecrets).toHaveBeenCalledWith({ repository: "example-org/gadgets", text: GADGETS, without: [] }, ["INVENTED_NPM_TOKEN"]);
+    expect(row("example-org/gadgets").queryByRole("button", { name: "Manage it here" })).toBeNull();
+    expect(actions.replaceEnvironmentFiles).not.toHaveBeenCalled();
   });
 
   it("says an unchanged file's cloud copy goes without the secrets it dropped", async () => {

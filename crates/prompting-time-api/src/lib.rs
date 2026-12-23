@@ -75,7 +75,7 @@ pub use dto::*;
 pub use environments::{
     EnvironmentFileCopy, EnvironmentImages, EnvironmentKeyChange, EnvironmentMacSecret,
     EnvironmentSyncOutcome, EnvironmentSyncReport, EnvironmentSyncResult, SyncEnvironmentsRequest,
-    sync_environment_files,
+    managed_here, sync_environment_files,
 };
 pub use frames::{
     CLOSE_UPDATE, ClientFrame, ServerFrame, UPDATE_CLOUD, update_message, update_reason,

@@ -4,7 +4,8 @@
 //! where its own eevee reads it (`Repos::sync`) and reports what it did. A file that differs from
 //! the cloud's is replaced only once Matt confirms what changes: the Mac sends it again naming the
 //! cloud's file it replaces. A file whose setup secrets the cloud can't have is refused, and goes
-//! without them once Matt confirms it: the Mac sends it again naming them.
+//! without them once Matt confirms it: the Mac sends it again naming them. Or Matt manages them
+//! there (`managed_here`): each becomes a cloud secret the Mac makes, and the cloud's copy names it.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -18,7 +19,7 @@ use prompting_time_core::providers::eevee::{
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::{CommandError, Handler, Request, Response};
+use crate::{CommandError, Handler, Request, Response, SecretSource};
 
 /// The Mac's environment files for the cloud instance to write where eevee reads them.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
@@ -268,6 +269,51 @@ pub(crate) fn setup_secret_names(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// "Manage it here": the setup secrets of `text` named in `names` as the sources a cloud secret
+/// made on a Mac keeps, a command or a Keychain item, and `text` with each named by its Forge name
+/// instead, as a cloud setup reads it; refused for a secret that comes from anything else, or that
+/// the file doesn't list.
+pub fn managed_here(
+    text: &str,
+    names: &[String],
+) -> Result<(String, Vec<(String, SecretSource)>), String> {
+    let mut file: serde_json::Value =
+        serde_json::from_str(text).map_err(|_| "the environment file isn't JSON".to_owned())?;
+    let entries = (file
+        .get_mut("setup_secrets")
+        .and_then(serde_json::Value::as_array_mut))
+    .ok_or("the environment file lists no setup secrets")?;
+    let mut sources = Vec::new();
+    for name in names {
+        let entry = (entries.iter_mut())
+            .find(|entry| entry["name"].as_str() == Some(name))
+            .ok_or_else(|| format!("the environment file has no setup secret {name}"))?;
+        let text = |key: &str| entry[key].as_str().map(str::to_owned);
+        let from = text("from").or_else(|| entry.get("command").map(|_| "command".to_owned()));
+        let source = match from.as_deref() {
+            Some("command") => SecretSource::MacCommand {
+                argv: (entry["command"].as_array().into_iter().flatten())
+                    .filter_map(|arg| arg.as_str().map(str::to_owned))
+                    .collect(),
+                json_field: text("json_field"),
+            },
+            Some("keychain") => SecretSource::MacKeychain {
+                service: text("service").unwrap_or_default(),
+                account: text("account").unwrap_or_default(),
+            },
+            _ => {
+                return Err(format!(
+                    "{name} comes from a variable or a file on this Mac; only a command or a Keychain item can be managed here"
+                ));
+            }
+        };
+        *entry = serde_json::Value::String(name.clone());
+        sources.push((name.clone(), source));
+    }
+    let named = serde_json::to_string_pretty(&file).expect("JSON encodes");
+    Ok((format!("{named}\n"), sources))
+}
+
 /// The files `<folder>/<owner>/<name>.json`, as eevee names a repo's, in order; none when there's
 /// no folder.
 fn read_environments(folder: &Path) -> std::io::Result<Vec<EnvironmentFileCopy>> {
@@ -364,6 +410,60 @@ mod tests {
             images.images_by_owner["example-org"],
             "registry.example.com/invented-org:2"
         );
+    }
+
+    #[test]
+    fn managing_a_secret_here_names_it_by_forge_name_and_keeps_its_source() {
+        let text = r#"{"image": "invented", "setup_secrets": ["READ_TOKEN",
+            {"name": "NPM_TOKEN", "command": ["example-cli", "token"], "fix": "sign in"},
+            {"name": "AZURE_TOKEN", "from": "command", "command": ["az", "token"], "json_field": "accessToken"},
+            {"name": "REGISTRY_TOKEN", "from": "keychain", "service": "example-registry", "account": "ci"},
+            {"name": "PIP_TOKEN", "from": "env", "variable": "PIP_TOKEN"}]}"#;
+        let names = ["NPM_TOKEN", "AZURE_TOKEN", "REGISTRY_TOKEN"].map(str::to_owned);
+        let (named, sources) = managed_here(text, &names).unwrap();
+        let named: serde_json::Value = serde_json::from_str(&named).unwrap();
+        assert_eq!(
+            named["setup_secrets"],
+            serde_json::json!([
+                "READ_TOKEN",
+                "NPM_TOKEN",
+                "AZURE_TOKEN",
+                "REGISTRY_TOKEN",
+                {"name": "PIP_TOKEN", "from": "env", "variable": "PIP_TOKEN"}
+            ])
+        );
+        assert_eq!(
+            sources,
+            [
+                (
+                    "NPM_TOKEN".to_owned(),
+                    SecretSource::MacCommand {
+                        argv: vec!["example-cli".to_owned(), "token".to_owned()],
+                        json_field: None
+                    }
+                ),
+                (
+                    "AZURE_TOKEN".to_owned(),
+                    SecretSource::MacCommand {
+                        argv: vec!["az".to_owned(), "token".to_owned()],
+                        json_field: Some("accessToken".to_owned())
+                    }
+                ),
+                (
+                    "REGISTRY_TOKEN".to_owned(),
+                    SecretSource::MacKeychain {
+                        service: "example-registry".to_owned(),
+                        account: "ci".to_owned()
+                    }
+                ),
+            ]
+        );
+        let refused = managed_here(text, &["PIP_TOKEN".to_owned()]).unwrap_err();
+        assert!(
+            refused.starts_with("PIP_TOKEN comes from a variable or a file"),
+            "{refused}"
+        );
+        assert!(managed_here(text, &["MISSING".to_owned()]).is_err());
     }
 
     #[tokio::test]

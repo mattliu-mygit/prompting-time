@@ -3,7 +3,7 @@ import type { AppApi, SecretActions } from "../app/store";
 import type { PluginActionResult, PluginSnapshot } from "../bridge/types";
 
 /** The plugin half of a fake bridge with no plugins installed, and no backups, for tests about other things. */
-export function noPlugins(): Pick<AppApi, "listPlugins" | "installPlugin" | "removePluginAccess" | "allowPluginAccess" | "uploadPlugin" | "pluginRequest" | "savePluginSettings" | "openUrl" | "openPluginFile" | "pickPluginFolder" | "pickPluginArchive" | "stopPlugin" | "startPlugin" | "readPluginLog" | "updateMenuBar" | "listenToMenuBar" | "loadExecutionSettings" | "saveExecutionSettings" | "installExecutionProvider" | "checkExecutionProvider" | "setExecutionProviderKey" | "pickProviderArchive" | "syncWithCloud" | "syncEnvironmentFiles" | "replaceEnvironmentFiles" | "listBackups" | "loadBackup" | "restoreBackup" | "moveConversation" | "cancelMove" | "listSecrets" | "saveSecretSource" | "setSecretValue" | "refreshSecret" | "deleteSecret" | "approveSecret"> {
+export function noPlugins(): Pick<AppApi, "listPlugins" | "installPlugin" | "removePluginAccess" | "allowPluginAccess" | "uploadPlugin" | "pluginRequest" | "savePluginSettings" | "openUrl" | "openPluginFile" | "pickPluginFolder" | "pickPluginArchive" | "stopPlugin" | "startPlugin" | "readPluginLog" | "updateMenuBar" | "listenToMenuBar" | "loadExecutionSettings" | "saveExecutionSettings" | "installExecutionProvider" | "checkExecutionProvider" | "setExecutionProviderKey" | "pickProviderArchive" | "syncWithCloud" | "syncEnvironmentFiles" | "replaceEnvironmentFiles" | "manageEnvironmentSecrets" | "listBackups" | "loadBackup" | "restoreBackup" | "moveConversation" | "cancelMove" | "listSecrets" | "saveSecretSource" | "setSecretValue" | "refreshSecret" | "deleteSecret" | "approveSecret"> {
   return {
     listPlugins: vi.fn().mockResolvedValue([]),
     installPlugin: vi.fn(),
@@ -30,6 +30,7 @@ export function noPlugins(): Pick<AppApi, "listPlugins" | "installPlugin" | "rem
     syncWithCloud: vi.fn().mockResolvedValue(null),
     syncEnvironmentFiles: vi.fn().mockResolvedValue({ files: [], images: { defaultImage: null, imagesByOwner: {} } }),
     replaceEnvironmentFiles: vi.fn().mockResolvedValue({ files: [], images: { defaultImage: null, imagesByOwner: {} } }),
+    manageEnvironmentSecrets: vi.fn().mockResolvedValue({ files: [], images: { defaultImage: null, imagesByOwner: {} } }),
     listBackups: vi.fn().mockResolvedValue([]),
     loadBackup: vi.fn(),
     restoreBackup: vi.fn(),

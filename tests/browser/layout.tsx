@@ -200,6 +200,7 @@ const api: AppApi = {
   syncWithCloud: async () => null,
   syncEnvironmentFiles: async () => ({ files: [], images: { defaultImage: null, imagesByOwner: {} } }),
   replaceEnvironmentFiles: async () => ({ files: [], images: { defaultImage: null, imagesByOwner: {} } }),
+  manageEnvironmentSecrets: unsupported,
   listBackups: async () => [],
   loadBackup: unsupported,
   restoreBackup: unsupported,

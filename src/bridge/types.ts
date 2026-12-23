@@ -141,6 +141,12 @@ export const commands = {
 	 *  names the setup secrets the cloud can't have syncs without them, as Matt chose.
 	 */
 	replaceEnvironmentFiles: (files: EnvironmentFileCopy[]) => typedError<EnvironmentSyncReport, CommandError>(__TAURI_INVOKE("replace_environment_files", { files })),
+	/**
+	 *  "Manage it here" for a file the cloud refused for setup secrets only this Mac makes: saves each
+	 *  of `names` as a cloud secret with the file's own source, approved here, makes it once, and syncs
+	 *  the cloud's copy naming each by its Forge name.
+	 */
+	manageEnvironmentSecrets: (file: EnvironmentFileCopy, names: string[]) => typedError<EnvironmentSyncReport, CommandError>(__TAURI_INVOKE("manage_environment_secrets", { file, names })),
 	/**  The backups on this Mac, newest first. */
 	listBackups: () => typedError<BackupSummary[], CommandError>(__TAURI_INVOKE("list_backups")),
 	loadBackup: (request: LoadBackupRequest) => typedError<BackupContents, CommandError>(__TAURI_INVOKE("load_backup", { request })),

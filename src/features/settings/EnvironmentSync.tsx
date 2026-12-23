@@ -15,7 +15,8 @@ type Note = { text: string; error: boolean };
  * instance, which writes each where its eevee reads it, and the images config.json names for the
  * files the cloud proposes. The report says which synced, which were unchanged, and which were
  * refused and why, naming the setup secrets to save as Forge secrets first; such a file syncs
- * without them once Matt chooses so. A file that differs from the cloud's waits: this Mac's copy
+ * without them once Matt chooses so, or, with "Manage it here", naming them, once each is a cloud
+ * secret this Mac makes. A file that differs from the cloud's waits: this Mac's copy
  * replaces it once Matt confirms what changes.
  */
 export function EnvironmentSync(props: Props) {
@@ -53,6 +54,13 @@ export function EnvironmentSync(props: Props) {
     void run(() => actions.replaceEnvironmentFiles([copy]), true);
   }
 
+  function manageHere(file: EnvironmentSyncResult) {
+    const outcome = file.outcome;
+    if (outcome.kind !== "refused" || !outcome.text) return;
+    const copy = { repository: file.repository, text: outcome.text, without: [] };
+    void run(() => actions.manageEnvironmentSecrets(copy, (outcome.without ?? []).map((secret) => secret.name)), true);
+  }
+
   function keep() {
     const kept = differing().length;
     setReport((current) => current && { ...current, files: current.files.filter((file) => file.outcome.kind !== "differs") });
@@ -71,7 +79,7 @@ export function EnvironmentSync(props: Props) {
             <p class="plugin-note" role="status">{summary(current())}</p>
             <ul class="provider-rows" aria-label="Environment files">
               <For each={current().files} keyed={(file) => file.repository}>
-                {(file) => <FileRow file={file()} busy={busy()} onSyncWithout={() => syncWithout(file())} />}
+                {(file) => <FileRow file={file()} busy={busy()} onSyncWithout={() => syncWithout(file())} onManageHere={() => manageHere(file())} />}
               </For>
             </ul>
             <Show when={differing().length > 0}>
@@ -90,7 +98,7 @@ export function EnvironmentSync(props: Props) {
   );
 }
 
-function FileRow(props: { file: EnvironmentSyncResult; busy: boolean; onSyncWithout: () => void }) {
+function FileRow(props: { file: EnvironmentSyncResult; busy: boolean; onSyncWithout: () => void; onManageHere: () => void }) {
   const outcome = () => props.file.outcome;
   const without = () => { const current = outcome(); return current.kind === "differs" ? [] : current.without ?? []; };
   const refused = () => { const current = outcome(); return current.kind === "refused" ? current : null; };
@@ -112,8 +120,10 @@ function FileRow(props: { file: EnvironmentSyncResult; busy: boolean; onSyncWith
             <Show when={current().text && without().length > 0}>
               <p class="plugin-note">{`Or sync it without them: ${goesWithout(without())}`}</p>
               <MacSecretFixes secrets={without()} />
+              <p class="plugin-note">Or manage them here: each becomes a cloud secret this Mac makes from the file's own command or Keychain item, approved on this Mac, and the cloud's copy names it.</p>
               <div>
                 <Button disabled={props.busy} onClick={() => props.onSyncWithout()}>Sync without these secrets</Button>
+                <Button disabled={props.busy} onClick={() => props.onManageHere()}>Manage it here</Button>
               </div>
             </Show>
           </>

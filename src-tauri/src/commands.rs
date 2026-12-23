@@ -849,6 +849,23 @@ pub async fn approve_secret(
     Ok(())
 }
 
+/// "Manage it here" for a file the cloud refused for setup secrets only this Mac makes: saves each
+/// of `names` as a cloud secret with the file's own source, approved here, makes it once, and syncs
+/// the cloud's copy naming each by its Forge name.
+#[tauri::command]
+#[specta::specta]
+pub async fn manage_environment_secrets(
+    state: State<'_, Arc<AppState>>,
+    file: EnvironmentFileCopy,
+    names: Vec<String>,
+) -> Result<EnvironmentSyncReport, CommandError> {
+    let state = state.inner();
+    let core = state.handler().core()?;
+    let cloud = |request| state.route(Instance::Cloud, request, &|_| {});
+    let minter = eevee_env::Minter::default();
+    crate::secrets::manage_here(core.store(), &minter, cloud, file, &names).await
+}
+
 /// "Move to cloud" or "Move to Mac": moves a chat to the other instance, which owns it from then
 /// on, and returns its copy there; a task on a repo moving to the Mac lands in a worktree of the
 /// clone `repoFolder` names, or of one the Mac's chats use. A move the connection cut off goes on
@@ -980,6 +997,7 @@ pub fn binding_builder() -> tauri_specta::Builder<tauri::Wry> {
             sync_with_cloud,
             sync_environment_files,
             replace_environment_files,
+            manage_environment_secrets,
             list_backups,
             load_backup,
             restore_backup,

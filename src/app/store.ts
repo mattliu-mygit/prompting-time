@@ -145,6 +145,7 @@ export type AppApi = {
   syncWithCloud(): Promise<BackupSummary | null>;
   syncEnvironmentFiles(): Promise<EnvironmentSyncReport>;
   replaceEnvironmentFiles(files: EnvironmentFileCopy[]): Promise<EnvironmentSyncReport>;
+  manageEnvironmentSecrets(file: EnvironmentFileCopy, names: string[]): Promise<EnvironmentSyncReport>;
   listSecrets(): Promise<SecretsView>;
   saveSecretSource(request: SaveSecretSourceRequest): Promise<void>;
   setSecretValue(request: SetSecretValueRequest): Promise<void>;
@@ -190,7 +191,7 @@ export type ExecutionActions = Unrouted<Pick<AppApi, "saveExecutionSettings" | "
 export type BackupActions = Pick<AppApi, "syncWithCloud" | "listBackups" | "loadBackup" | "restoreBackup">;
 
 /** What Settings' "Sync environment files" runs: sending this Mac's eevee environment files to the cloud, and replacing those that differ there, or syncing one without the setup secrets the cloud can't have, once confirmed. */
-export type EnvironmentActions = Pick<AppApi, "syncEnvironmentFiles" | "replaceEnvironmentFiles">;
+export type EnvironmentActions = Pick<AppApi, "syncEnvironmentFiles" | "replaceEnvironmentFiles" | "manageEnvironmentSecrets">;
 
 /** What Settings' Secrets runs on the cloud's secrets, and approving a source on this Mac; and hearing when they change. */
 export type SecretActions = Pick<AppApi, "listSecrets" | "saveSecretSource" | "setSecretValue" | "refreshSecret" | "deleteSecret" | "approveSecret">
@@ -1393,6 +1394,7 @@ export function createAppStore(api: AppApi): AppStore {
     environmentActions: {
       syncEnvironmentFiles: () => api.syncEnvironmentFiles(),
       replaceEnvironmentFiles: (files) => api.replaceEnvironmentFiles(files),
+      manageEnvironmentSecrets: (file, names) => api.manageEnvironmentSecrets(file, names),
     },
     secretActions: {
       listSecrets: () => api.listSecrets(),

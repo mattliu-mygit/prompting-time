@@ -420,6 +420,11 @@ export function approveSecret(request: SecretApproval): Promise<void> {
   return call("approve_secret", { request });
 }
 
+/** "Manage it here": saves each of the file's setup secrets `names` as a cloud secret this Mac makes, approved here, makes it once, and syncs the cloud's copy naming each by its Forge name. */
+export function manageEnvironmentSecrets(file: EnvironmentFileCopy, names: string[]): Promise<EnvironmentSyncReport> {
+  return call("manage_environment_secrets", { file, names });
+}
+
 /** The backups on this Mac, newest first. */
 export function listBackups(): Promise<BackupSummary[]> {
   return call("list_backups");

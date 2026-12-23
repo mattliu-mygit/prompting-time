@@ -69,8 +69,8 @@ function noBackups() {
 }
 
 function noEnvironments() {
-  const { syncEnvironmentFiles, replaceEnvironmentFiles } = noPlugins();
-  return { syncEnvironmentFiles, replaceEnvironmentFiles };
+  const { syncEnvironmentFiles, replaceEnvironmentFiles, manageEnvironmentSecrets } = noPlugins();
+  return { syncEnvironmentFiles, replaceEnvironmentFiles, manageEnvironmentSecrets };
 }
 
 const input = (element: HTMLElement, value: string) => {
