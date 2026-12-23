@@ -1026,6 +1026,10 @@ impl Inner {
         if let Some(index) = shown {
             let entry = confirmations.shown.remove(index);
             Confirmations::keep(&mut confirmations.confirmed, entry);
+            // Confirmed again, as after Put back was refused: its ids can be used once more.
+            confirmations
+                .spent
+                .retain(|(name, spent, _)| !(name == plugin && spent == fingerprint));
         }
     }
 
@@ -1771,6 +1775,39 @@ mod tests {
             None,
             "not UTF-8"
         );
+    }
+
+    /// A request the user confirms again, once PT showed it again, can be used again by the
+    /// storage helper, once more; without that, a second use is refused.
+    #[tokio::test]
+    async fn a_request_confirmed_again_can_be_used_again() {
+        use storage_helper::Grants;
+
+        let root = tempfile::tempdir().unwrap();
+        let host = PluginHost::new(PluginHostConfig::new(
+            root.path().join("plugins"),
+            root.path().join("state"),
+        ))
+        .unwrap();
+        let grants = Arc::downgrade(&host.inner);
+        let fingerprint = "c".repeat(64);
+        let confirm = || {
+            let shown = (
+                "cleaner".to_owned(),
+                fingerprint.clone(),
+                "{\"restore\":[\"held-1-1\"]}".to_owned(),
+            );
+            Confirmations::keep(&mut host.inner.confirmations().shown, shown);
+            host.inner.confirmed("cleaner", &fingerprint);
+        };
+        confirm();
+        assert!(grants.spend("cleaner", &fingerprint, "held-1-1"));
+        assert!(!grants.spend("cleaner", &fingerprint, "held-1-1"));
+        confirm();
+        assert!(grants.spend("cleaner", &fingerprint, "held-1-1"));
+        // Run again without being shown and confirmed again: still used.
+        host.inner.confirmed("cleaner", &fingerprint);
+        assert!(!grants.spend("cleaner", &fingerprint, "held-1-1"));
     }
 
     /// The storage helper's view of the host: a plugin's user is allowed while its grant holds,
