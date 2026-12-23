@@ -22,8 +22,8 @@ importers:
         specifier: ^2.9.0
         version: 2.9.0
       solid-ditto:
-        specifier: 0.13.1
-        version: 0.13.1(@shikijs/themes@4.6.0)(@solidjs/web@2.0.1(solid-js@2.0.1))(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(solid-js@2.0.1)(supports-color@7.2.0)
+        specifier: 0.14.0
+        version: 0.14.0(@shikijs/themes@4.6.0)(@solidjs/web@2.0.1(solid-js@2.0.1))(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(solid-js@2.0.1)(supports-color@7.2.0)
       solid-js:
         specifier: 2.0.1
         version: 2.0.1
@@ -1046,6 +1046,9 @@ packages:
   '@zag-js/menu@1.48.0':
     resolution: {integrity: sha512-PzCqpP1GUx70f8OzlkVeBtpO19VQvkWc9doC2JmthMloQNdWixiKIRHTKzNPxx5R5b9ZnyPfAYigcZGUf7mpWg==}
 
+  '@zag-js/popover@1.48.0':
+    resolution: {integrity: sha512-tNVOzTOb8wvGYKvXJDAy/T91gjihf26f8kGlAbO4HShrC9iO5KSMlIX/p5mQ2WA7AtOnGPwKBiCwqZZNFYYVDg==}
+
   '@zag-js/popper@1.48.0':
     resolution: {integrity: sha512-tVg2by73Y+P6F5q+sLg6oig6eGj/l+ko/Rs3xC5Y3gwCy0fKp8YJ6dP9+snfSGbxr432a6T5Nlbt7S+pYVD1wA==}
 
@@ -1906,8 +1909,8 @@ packages:
   siginfo@2.0.0:
     resolution: {integrity: sha512-ybx0WO1/8bSBLEWXZvEd7gMW3Sn3JFlW3TvX1nREbDLRNQNaeNN8WK0meBwPdAaOI7TtRRRJn/Es1zhrrCHu7g==}
 
-  solid-ditto@0.13.1:
-    resolution: {integrity: sha512-Qh9pyYAJyz/syIomZZcIh/fBOFU9/d52JAYmG7mNUtdvNAEFCi0/Lbot9eWvSDZdnQZ75149xpF0O13SA+2/Ew==}
+  solid-ditto@0.14.0:
+    resolution: {integrity: sha512-14hjc7id4b3EX0V4zeywGRg/zQOO8QTY9bqZWzfdNdPkLiXMZVVfI70mt4v5pdbIiNLLqMACuvXlBNiijNYazg==}
     peerDependencies:
       '@solidjs/web': ^2.0.1
       solid-js: ^2.0.1
@@ -3141,6 +3144,19 @@ snapshots:
       '@zag-js/types': 1.48.0
       '@zag-js/utils': 1.48.0
 
+  '@zag-js/popover@1.48.0':
+    dependencies:
+      '@zag-js/anatomy': 1.48.0
+      '@zag-js/aria-hidden': 1.48.0
+      '@zag-js/core': 1.48.0
+      '@zag-js/dismissable': 1.48.0
+      '@zag-js/dom-query': 1.48.0
+      '@zag-js/focus-trap': 1.48.0
+      '@zag-js/popper': 1.48.0
+      '@zag-js/remove-scroll': 1.48.0
+      '@zag-js/types': 1.48.0
+      '@zag-js/utils': 1.48.0
+
   '@zag-js/popper@1.48.0':
     dependencies:
       '@floating-ui/dom': 1.8.0
@@ -4199,13 +4215,14 @@ snapshots:
 
   siginfo@2.0.0: {}
 
-  solid-ditto@0.13.1(@shikijs/themes@4.6.0)(@solidjs/web@2.0.1(solid-js@2.0.1))(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(solid-js@2.0.1)(supports-color@7.2.0):
+  solid-ditto@0.14.0(@shikijs/themes@4.6.0)(@solidjs/web@2.0.1(solid-js@2.0.1))(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(solid-js@2.0.1)(supports-color@7.2.0):
     dependencies:
       '@pierre/diffs': 1.6.4(@shikijs/themes@4.6.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       '@solidjs/web': 2.0.1(solid-js@2.0.1)
       '@zag-js/core': 1.48.0
       '@zag-js/dialog': 1.48.0
       '@zag-js/menu': 1.48.0
+      '@zag-js/popover': 1.48.0
       '@zag-js/vanilla': 1.48.0
       remark-gfm: 4.0.1(supports-color@7.2.0)
       remark-parse: 11.0.0(supports-color@7.2.0)
