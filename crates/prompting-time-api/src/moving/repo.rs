@@ -14,8 +14,9 @@ use specta::Type;
 use super::error;
 use crate::CommandError;
 
-/// The most the Mac's bundle may take: eevee puts it into the sandbox with the store checkout's
-/// pack, of at most 32 MiB, in one put of at most 64 MiB.
+/// The most the Mac's bundle may take. eevee sends it into the sandbox among the session's mounts,
+/// with the store checkout's pack (at most `eevee_env::stores::PACK_MOST`), up to 256 MiB
+/// together, and sends both again each time the session resumes.
 const BUNDLE_LIMIT: u64 = 32 * 1024 * 1024;
 
 /// Bundles the work in this folder from the commit `$1` into `$2`, as the cloud's after command

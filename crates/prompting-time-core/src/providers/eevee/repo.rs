@@ -62,7 +62,7 @@ use eevee_env::shared::{
     self, Environment, FromStore, Report, SessionPlacement, Stores, TopUp, Topped,
 };
 use eevee_env::starter;
-use eevee_env::stores::{Git, Kept, Lookup, ROOT, Target};
+use eevee_env::stores::{Git, Kept, Lookup, PACK_MOST, ROOT, Target};
 use eevee_env::{EnvironmentFile, Format, Minted};
 use eevee_sandbox::client::Provider;
 use eevee_sandbox::error::Error as SandboxError;
@@ -79,9 +79,6 @@ pub use sync::{FileCopy, KeyChange, MacSecret, Synced};
 
 /// The product name eevee's stores know Prompting Time's use by.
 const PRODUCT: &str = "prompting-time";
-/// The most a store checkout's pack may take: eevee puts it into the sandbox with the task's
-/// bundle in one put of at most 64 MiB, so the rest is the bundle's.
-const PACK_MOST: usize = 32 * 1024 * 1024;
 /// How long a near miss's top-up may take, as long as a store's build, and how much longer its
 /// setup environment may live, to be torn down.
 const TOP_UP_LIMIT: Duration = shared::BUILD_LIMIT;
