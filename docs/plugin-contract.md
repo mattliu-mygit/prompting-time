@@ -92,8 +92,9 @@ plugin with no need it wasn't allowed before.
 
 On the cloud instance, where a plugin's user reads only its own folders, the server, which runs as
 root, measures and removes files for a plugin the user allowed `machine_storage`. It listens on the
-Unix socket `PROMPTING_TIME_STORAGE_HELPER` names (`/tmp/prompting-time-storage/helper.sock`), in a
-folder of root's (0711) made before any plugin starts. There is no helper on the Mac, where a
+Unix socket `PROMPTING_TIME_STORAGE_HELPER` names (`/run/prompting-time/storage-helper.sock`), in a
+folder of root's (0711) made before any plugin starts, under `/run`, which only root writes, so no
+plugin's user can make that folder first. A plugin reads the variable rather than the path. There is no helper on the Mac, where a
 plugin runs as the user and reads and deletes the user's files itself.
 
 Each request is one JSON line of at most 64 KiB, and each reply one JSON line, on a connection that

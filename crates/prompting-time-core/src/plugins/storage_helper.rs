@@ -198,12 +198,29 @@ mod linux {
         }
     }
 
-    /// Starts the helper: makes the socket's folder, root's and traverse-only (0711), refusing one
-    /// that's a link or another user's, so it must run before any plugin does; listens on a socket
-    /// any local user may connect to (0666), since the helper checks each caller itself; and opens
-    /// the log, from which it tells `grants` when each plugin last used it.
+    /// Starts the helper: makes the socket's folder, root's and traverse-only (0711), in a folder
+    /// only this user can write, such as /run, so no other user can make it first, and refuses one
+    /// that's a link or another user's; listens on a socket any local user may connect to (0666),
+    /// since the helper checks each caller itself; and opens the log, from which it tells `grants`
+    /// when each plugin last used it.
     pub(crate) fn listen(config: &StorageHelperConfig, grants: Arc<dyn Grants>) -> io::Result<()> {
         let folder = config.socket.parent().unwrap_or(Path::new("/"));
+        let above = folder.parent().unwrap_or(Path::new("/"));
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o755)
+            .create(above)?;
+        let above_made = fs::symlink_metadata(above)?;
+        if !above_made.is_dir()
+            || above_made.uid() != rustix::process::geteuid().as_raw()
+            || above_made.mode() & 0o022 != 0
+        {
+            return Err(io::Error::other(format!(
+                "{} must be a folder only this user can write, so no other user can make {} first",
+                above.display(),
+                folder.display()
+            )));
+        }
         if let Err(error) = DirBuilder::new().mode(0o711).create(folder)
             && error.kind() != ErrorKind::AlreadyExists
         {
@@ -1583,6 +1600,37 @@ mod linux {
                     .unwrap()
                     .iter()
                     .all(|entry| entry["lossy"] == false)
+            );
+        }
+
+        #[tokio::test]
+        async fn the_socket_s_folder_sits_where_only_the_server_writes() {
+            let root = tempfile::tempdir().unwrap();
+            let config = |above: &str| StorageHelperConfig {
+                socket: root.path().join(above).join("helper/helper.sock"),
+                log: root.path().join(format!("{above}.jsonl")),
+                roots: vec![root.path().to_owned()],
+                protected: Vec::new(),
+            };
+            let grants = || Arc::new(Fake::default()) as Arc<dyn Grants>;
+            // A shared folder, as /tmp is: another user could make the socket's folder first.
+            let shared = root.path().join("shared");
+            fs::create_dir(&shared).unwrap();
+            fs::set_permissions(&shared, fs::Permissions::from_mode(0o1777)).unwrap();
+            let refused = listen(&config("shared"), grants()).unwrap_err();
+            assert!(
+                refused.to_string().contains("only this user can write"),
+                "{refused}"
+            );
+            assert!(!shared.join("helper").exists());
+
+            // A folder of the server's own, made if missing, as /run/prompting-time is.
+            listen(&config("run/prompting-time"), grants()).unwrap();
+            let folder = root.path().join("run/prompting-time/helper");
+            assert_eq!(fs::metadata(&folder).unwrap().mode() & 0o7777, 0o711);
+            assert_eq!(
+                fs::metadata(folder.join("helper.sock")).unwrap().mode() & 0o777,
+                0o666
             );
         }
 

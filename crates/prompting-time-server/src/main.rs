@@ -55,8 +55,9 @@ const MAX_ROOT_RUNS: usize = 5;
 /// Where a server with upkeep listens for `upgrade`: outside the data folder snapshots capture.
 const UPGRADE_SOCKET: &str = "/tmp/prompting-time-server/upgrade.sock";
 /// Where plugins the user allows `machine_storage` reach Prompting Time's storage helper: outside
-/// the data folder snapshots capture, in a folder of root's made before any plugin starts.
-const STORAGE_SOCKET: &str = "/tmp/prompting-time-storage/helper.sock";
+/// the data folder snapshots capture, in a folder of root's made before any plugin starts, under
+/// /run, which only root writes, so no plugin's user can make the folder first.
+const STORAGE_SOCKET: &str = "/run/prompting-time/storage-helper.sock";
 /// Where, under the data folder, the storage helper logs each request, allowed or refused.
 const STORAGE_LOG: &str = "storage-helper.jsonl";
 /// Where the cloud instance clones repos: outside the data folder snapshots capture, as a clone is
