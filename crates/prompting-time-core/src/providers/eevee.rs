@@ -88,7 +88,7 @@ mod health;
 mod repo;
 
 pub use repo::{
-    Builder, CREDENTIAL_HELPER, EnvironmentProposal, FileCopy, KeyChange, MacSecret,
+    Builder, CREDENTIAL_HELPER, EnvironmentProposal, FileCopy, KeyChange, MacSecret, NotBuilt,
     ProposalImages, Repos, Synced, TASK_FOLDER,
 };
 
