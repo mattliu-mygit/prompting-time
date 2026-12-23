@@ -2047,14 +2047,14 @@ fn submission_hash(request: &SubmitRequest) -> String {
         Some(ProviderId::Devin) => b"devin".as_slice(),
         None => b"auto".as_slice(),
     });
-    if let Some(preference) = &request.thinking {
-        digest.update(b"\0thinking-v1\0");
-        digest.update(serde_json::to_vec(preference).expect("thinking preference is serializable"));
-    }
-    if let Some(budget) = request.context_budget {
-        digest.update(b"\0context-budget-v1\0");
-        digest.update(serde_json::to_vec(&budget).expect("context budget is serializable"));
-    }
+    digest.update(b"\0thinking-v1\0");
+    digest.update(
+        serde_json::to_vec(&request.thinking).expect("thinking preference is serializable"),
+    );
+    digest.update(b"\0context-budget-v1\0");
+    digest.update(
+        serde_json::to_vec(&request.context_budget).expect("context budget is serializable"),
+    );
     format!("{:x}", digest.finalize())
 }
 
@@ -2558,31 +2558,47 @@ mod tests {
     }
 
     #[test]
-    fn thinking_omitted_request_retains_the_legacy_command_hash() {
+    fn every_field_of_a_request_changes_its_hash() {
         let request = SubmitRequest {
             context_budget: None,
-            command_id: "legacy".into(),
+            command_id: "invented".into(),
             conversation_id: uuid::Uuid::nil().into(),
             content: "hello".into(),
             provider_override: None,
             thinking: None,
         };
-        let mut legacy = Sha256::new();
-        legacy.update(request.conversation_id.to_string());
-        legacy.update([0]);
-        legacy.update(b"hello");
-        legacy.update([0]);
-        legacy.update(b"auto");
-        assert_eq!(
-            submission_hash(&request),
-            format!("{:x}", legacy.finalize())
-        );
-        assert_ne!(
+        let hashes = [
             submission_hash(&request),
             submission_hash(&SubmitRequest {
+                conversation_id: ConversationId::new(),
+                ..request.clone()
+            }),
+            submission_hash(&SubmitRequest {
+                content: "hello again".into(),
+                ..request.clone()
+            }),
+            submission_hash(&SubmitRequest {
+                provider_override: Some(ProviderId::Claude),
+                ..request.clone()
+            }),
+            submission_hash(&SubmitRequest {
                 thinking: Some(ThinkingPreference::ProviderDefault),
-                ..request
-            })
+                ..request.clone()
+            }),
+            submission_hash(&SubmitRequest {
+                context_budget: Some(ContextBudget::ProviderDefault),
+                ..request.clone()
+            }),
+        ];
+        let distinct: std::collections::BTreeSet<_> = hashes.iter().collect();
+        assert_eq!(distinct.len(), hashes.len(), "{hashes:?}");
+        // The command's id names the request, and is not part of it.
+        assert_eq!(
+            submission_hash(&SubmitRequest {
+                command_id: "another".into(),
+                ..request.clone()
+            }),
+            hashes[0]
         );
     }
 
