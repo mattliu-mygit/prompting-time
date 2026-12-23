@@ -114,8 +114,10 @@ git update-ref refs/prompting-time/wip "$wip"
 git bundle create -q "$out/task.bundle" refs/prompting-time/wip ^refs/prompting-time/start"#;
 
 /// Puts the task's saved work back over the checkout, as root in the task's folder: its branch at
-/// its last commit, and its uncommitted files; or, the first time, the branch at the start.
-const RESTORE: &str = r#"git update-ref refs/prompting-time/start "$1"
+/// its last commit, and its uncommitted files; or, the first time, the branch at the start. A step
+/// that fails fails it, keeping the bundle, rather than start the task without its work.
+const RESTORE: &str = r#"set -e
+git update-ref refs/prompting-time/start "$1"
 git remote set-url origin "$3" 2>/dev/null || git remote add origin "$3"
 git config credential.helper "$4"
 if [ -s ../.prompting-time/task.bundle ]; then
@@ -1143,6 +1145,46 @@ mod tests {
         write_new(&path, &text).unwrap();
         assert!(write_new(&path, "other").is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    }
+
+    #[test]
+    fn a_damaged_task_bundle_fails_the_restore_rather_than_drop_the_tasks_work() {
+        let folder = tempfile::tempdir().unwrap();
+        let head = folder.path().join("head");
+        fs::create_dir_all(&head).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(&head)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q", "--initial-branch=main"]);
+        let author = [
+            "-c",
+            "user.name=Invented",
+            "-c",
+            "user.email=invented@example.com",
+        ];
+        git(&[
+            &author[..],
+            &["commit", "-q", "--allow-empty", "-m", "start"],
+        ]
+        .concat());
+        let start = git(&["rev-parse", "HEAD"]);
+        let bundle = folder.path().join(".prompting-time/task.bundle");
+        fs::create_dir_all(bundle.parent().unwrap()).unwrap();
+        fs::write(&bundle, "# v2 git bundle\ninvented damage\n").unwrap();
+        let url = "https://example.com/example-org/invented.git";
+        let restored = Command::new("sh")
+            .current_dir(&head)
+            .args(["-c", RESTORE, "sh", &start, "main", url, "invented-helper"])
+            .output()
+            .unwrap();
+        assert!(!restored.status.success(), "{restored:?}");
+        assert!(bundle.is_file());
     }
 
     #[test]
