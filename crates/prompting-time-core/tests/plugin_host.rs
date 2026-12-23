@@ -1504,10 +1504,16 @@ async fn an_action_past_its_time_limit_is_killed_with_its_process_group_and_lets
             })
         }
     });
-    eventually("the action runs", || {
-        fixture.path("state/hang.pid").exists()
+    // The script and the two processes it starts before it writes hang.pid can each take seconds
+    // to start on a loaded Mac, and the held clock keeps the action from ending first, so this
+    // waits longer than `eventually`.
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while !fixture.path("state/hang.pid").exists() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     })
-    .await;
+    .await
+    .expect("the action runs");
     let pid = |name: &str| -> u32 {
         fs::read_to_string(fixture.path("state").join(name))
             .unwrap()

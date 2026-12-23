@@ -292,7 +292,7 @@ export function listPlugins({ instance }: { instance: Instance }): Promise<Plugi
   return call("list_plugins", { instance });
 }
 
-/** Installs a plugin, or, with `ask` and no `access`, returns the question about its needs the user answers first. */
+/** Installs a plugin, or, with `access` null, returns the question about its needs the user answers first. */
 export function installPlugin(request: Routed<InstallPluginRequest>): Promise<PluginInstall> {
   return routedCall("install_plugin", request);
 }
