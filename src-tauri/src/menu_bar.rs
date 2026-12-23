@@ -254,7 +254,8 @@ fn lines(request: &UpdateMenuBarRequest) -> Vec<Line> {
     lines
 }
 
-/// The chat's title, cut short when long, "(cloud)" for a cloud task, and its status words.
+/// The chat's title, cut short when long, "(cloud)" for a cloud task or "(cloud, offline)" while
+/// the cloud doesn't answer, and its status words.
 fn chat_text(chat: &MenuBarChat) -> String {
     let title = if chat.title.chars().count() > TITLE_CHARS {
         let kept: String = chat.title.chars().take(TITLE_CHARS - 1).collect();
@@ -262,7 +263,11 @@ fn chat_text(chat: &MenuBarChat) -> String {
     } else {
         chat.title.clone()
     };
-    let cloud = if chat.cloud { " (cloud)" } else { "" };
+    let cloud = match (chat.cloud, chat.offline) {
+        (true, true) => " (cloud, offline)",
+        (true, false) => " (cloud)",
+        (false, _) => "",
+    };
     format!("{title}{cloud} · {}", chat.state)
 }
 
@@ -393,6 +398,7 @@ mod tests {
             state: state.to_owned(),
             section,
             cloud: false,
+            offline: false,
         }
     }
 
@@ -671,6 +677,26 @@ mod tests {
     }
 
     #[test]
+    fn a_cloud_chat_while_the_cloud_is_unreachable_says_so_and_still_opens() {
+        let offline = MenuBarChat {
+            cloud: true,
+            offline: true,
+            ..chat("c", "completed", Recent)
+        };
+        let lines = lines(&with_chats(vec![offline], 0));
+        assert_eq!(
+            texts(&lines)[2..4],
+            ["Recent (off)", "Chat c (cloud, offline) · completed"]
+        );
+        assert_eq!(
+            choice_of(&lines, "Chat c (cloud, offline) · completed"),
+            Some(Choice::Window(MenuBarCommand::OpenChat {
+                id: "c".to_owned()
+            }))
+        );
+    }
+
+    #[test]
     fn a_chat_waiting_on_you_marks_the_icon_and_replaces_nothing_needs_you() {
         let waiting = with_chats(vec![chat("a", "waiting for you", NeedsYou)], 0);
         assert!(alert(&waiting));
@@ -772,7 +798,7 @@ mod tests {
         let request: UpdateMenuBarRequest = serde_json::from_value(serde_json::json!({
             "visible": true,
             "needsYou": 2,
-            "chats": [{ "id": "c1", "title": "Auth refactor", "state": "working", "section": "running", "cloud": true }],
+            "chats": [{ "id": "c1", "title": "Auth refactor", "state": "working", "section": "running", "cloud": true, "offline": false }],
             "agents": [{
                 "plugin": "whooper", "title": "Whooper", "status": "Paused", "alert": false,
                 "controls": [{ "action": "resume", "label": "Resume", "enabled": true }],

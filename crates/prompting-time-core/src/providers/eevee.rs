@@ -88,8 +88,8 @@ mod health;
 mod repo;
 
 pub use repo::{
-    Builder, CREDENTIAL_HELPER, EnvironmentProposal, FileCopy, KeyChange, ProposalImages, Repos,
-    Synced, TASK_FOLDER,
+    Builder, CREDENTIAL_HELPER, EnvironmentProposal, FileCopy, KeyChange, MacSecret,
+    ProposalImages, Repos, Synced, TASK_FOLDER,
 };
 
 use std::collections::{BTreeMap, HashMap};

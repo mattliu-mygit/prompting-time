@@ -6,11 +6,11 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use super::backups::{Table, checked_root, damaged, insert_root, insert_tables};
+use super::backups::{Table, checked_root, damaged, insert_root, insert_tables, keep_sessions};
 use super::*;
 
 /// The run columns a moved chat leaves behind: the supervisor's leases and the agent counts the
-/// triggers keep. Unlike a backup's copy, it keeps its provider sessions, so the CLI resumes.
+/// triggers keep. Unlike a backup's copy, it keeps its runs' handoff capsules.
 const RUN_LEFT_OUT: &[&str] = &[
     "dispatch_owner_id",
     "dispatch_lease_expires_at",
@@ -22,24 +22,20 @@ const RUN_LEFT_OUT: &[&str] = &[
     "interrupted_agent_count",
 ];
 
-/// The tables a move carries: a backup's, with the chat's provider sessions after its settings,
-/// and its runs' sessions kept.
+/// The tables a move carries: a backup's, with its runs' handoff capsules, and its provider
+/// sessions' rows as they are.
 fn moved_tables() -> Vec<Table> {
-    let mut tables = Vec::new();
-    for &(table, query, left_out) in backups::TABLES {
-        match table {
-            "provider_runs" => tables.push((table, query, RUN_LEFT_OUT)),
-            _ => tables.push((table, query, left_out)),
-        }
-        if table == "conversation_settings" {
-            tables.push((
-                "provider_sessions",
+    (backups::TABLES.iter())
+        .map(|&(table, query, left_out)| match table {
+            "provider_runs" => (table, query, RUN_LEFT_OUT),
+            "provider_sessions" => (
+                table,
                 "SELECT * FROM provider_sessions WHERE conversation_id = ?1 ORDER BY created_at, id",
-                &[],
-            ));
-        }
-    }
-    tables
+                left_out,
+            ),
+            _ => (table, query, left_out),
+        })
+        .collect()
 }
 
 /// The instance a chat moves to.
@@ -374,16 +370,7 @@ impl Store {
         provider: Option<ProviderId>,
     ) -> Result<BackupRows, StoreError> {
         let mut rows = self.export_tables(conversation_id, &moved_tables()).await?;
-        let kept = provider.map(|provider| Value::from(provider_label(provider)));
-        if let Some(sessions) = rows.get_mut("provider_sessions") {
-            sessions.retain(|session| session.get("provider") == kept.as_ref());
-        }
-        for run in rows.get_mut("provider_runs").into_iter().flatten() {
-            if run.get("provider") != kept.as_ref() {
-                run.insert("provider_session_id".to_owned(), Value::Null);
-                run.insert("native_session_id".to_owned(), Value::Null);
-            }
-        }
+        keep_sessions(&mut rows, provider);
         Ok(rows)
     }
 

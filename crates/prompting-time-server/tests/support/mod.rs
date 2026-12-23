@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
 pub const CLAUDE: &str =
     include_str!("../../../prompting-time-core/tests/fixtures/claude_stand_in.py");
@@ -47,10 +47,15 @@ pub const HUNG: Duration = Duration::from_secs(180);
 pub struct Seen {
     /// Each envelope_id the bot acknowledged.
     pub acks: Vec<String>,
+    /// Each acknowledgement's payload, by envelope_id, for those that had one.
+    pub ack_payloads: Vec<(String, Value)>,
     /// Each chat.postMessage body, with the ts it got.
     pub posts: Vec<Value>,
-    /// Each chat.update body.
+    /// Each chat.update body, and when it came.
     pub updates: Vec<Value>,
+    pub updated_at: Vec<Instant>,
+    /// Each views.open body.
+    pub views: Vec<Value>,
     /// Each chat.delete body, sent with Matt's user token.
     pub deletes: Vec<Value>,
     /// The DM's messages: conversations.history serves the top-level ones, and
@@ -102,6 +107,7 @@ impl StandIn {
             .route("/api/chat.postMessage", post(post_message))
             .route("/api/chat.update", post(update))
             .route("/api/chat.delete", post(delete))
+            .route("/api/views.open", post(open_view))
             .route("/api/conversations.history", get(history))
             .route("/api/conversations.replies", get(replies))
             .route("/socket", get(socket))
@@ -193,12 +199,25 @@ impl StandIn {
             json!({
                 "type": "block_actions",
                 "user": { "id": user },
+                "trigger_id": format!("trigger-{}", self.next_ts()),
                 "container": { "type": "message", "message_ts": post["ts"], "channel_id": CHANNEL },
                 "channel": { "id": CHANNEL },
                 "message": { "ts": post["ts"], "text": post["text"] },
                 "actions": [{ "type": "button", "action_id": button["action_id"],
                               "value": button["value"], "text": button["text"] }],
             }),
+        )
+    }
+
+    /// `user` submits the form `view` the bot opened, with its inputs' `values` by block and action,
+    /// as Slack's `view.state.values`.
+    pub fn submit(&self, user: &str, view: &Value, values: Value) -> String {
+        let mut view = view.clone();
+        view["id"] = json!(format!("V{}", self.next_ts()));
+        view["state"] = json!({ "values": values });
+        self.envelope(
+            "interactive",
+            json!({ "type": "view_submission", "user": { "id": user }, "view": view }),
         )
     }
 
@@ -311,7 +330,22 @@ async fn update(
     if bearer(&headers) != BOT_TOKEN {
         return refused();
     }
-    stand_in.seen.send_modify(|seen| seen.updates.push(body));
+    stand_in.seen.send_modify(|seen| {
+        seen.updates.push(body);
+        seen.updated_at.push(Instant::now());
+    });
+    Json(json!({ "ok": true }))
+}
+
+async fn open_view(
+    State(stand_in): State<StandIn>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    if bearer(&headers) != BOT_TOKEN || !body["trigger_id"].is_string() {
+        return refused();
+    }
+    stand_in.seen.send_modify(|seen| seen.views.push(body));
     Json(json!({ "ok": true }))
 }
 
@@ -409,7 +443,12 @@ async fn serve_socket(stand_in: StandIn, mut socket: WebSocket) {
                 Some(Ok(WsMessage::Text(text))) => {
                     let ack: Value = serde_json::from_str(&text).unwrap();
                     let id = ack["envelope_id"].as_str().unwrap().to_owned();
-                    stand_in.seen.send_modify(|seen| seen.acks.push(id));
+                    stand_in.seen.send_modify(|seen| {
+                        if !ack["payload"].is_null() {
+                            seen.ack_payloads.push((id.clone(), ack["payload"].clone()));
+                        }
+                        seen.acks.push(id);
+                    });
                 }
                 Some(Ok(WsMessage::Close(_)) | Err(_)) | None => break,
                 Some(Ok(_)) => {}

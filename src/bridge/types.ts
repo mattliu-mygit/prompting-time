@@ -132,7 +132,8 @@ export const commands = {
 	syncEnvironmentFiles: () => typedError<EnvironmentSyncReport, CommandError>(__TAURI_INVOKE("sync_environment_files")),
 	/**
 	 *  Replaces the cloud's environment files that differ from this Mac's, once Matt confirmed what
-	 *  changes: each copy names the cloud's file it replaces, as the report showed it.
+	 *  changes: each copy names the cloud's file it replaces, as the report showed it. A copy that
+	 *  names the setup secrets the cloud can't have syncs without them, as Matt chose.
 	 */
 	replaceEnvironmentFiles: (files: EnvironmentFileCopy[]) => typedError<EnvironmentSyncReport, CommandError>(__TAURI_INVOKE("replace_environment_files", { files })),
 	/**  The backups on this Mac, newest first. */
@@ -443,6 +444,11 @@ export type EnvironmentFileCopy = {
 	 *  differs from the cloud's file is written only when this names it.
 	 */
 	replaces?: string | null,
+	/**
+	 *  The setup secrets only the Mac makes that Matt confirmed the cloud's file goes without, as
+	 *  a report named them; a copy with such secrets is written only without them.
+	 */
+	without?: string[],
 };
 
 /**
@@ -462,6 +468,15 @@ export type EnvironmentKeyChange = {
 };
 
 /**
+ *  A setup secret only the Mac makes, which the cloud's file goes without, and how to mend its
+ *  source, as the file says.
+ */
+export type EnvironmentMacSecret = {
+	name: string,
+	fix: string | null,
+};
+
+/**
  *  An environment file proposed for a repo, as eevee would read it, and the hash of its text,
  *  which an answer names.
  */
@@ -474,15 +489,20 @@ export type EnvironmentProposal = {
 };
 
 export type EnvironmentSyncOutcome = 
-/**  Written, over the cloud's file when `replaced`. */
-{ kind: "synced"; replaced: boolean } | { kind: "unchanged" } | 
-/**  Not written: why, and the setup secrets to save as Forge secrets first. */
-{ kind: "refused"; reason: string; forgeSecrets: string[] } | 
+/**  Written, over the cloud's file when `replaced`, `without` the Mac's secrets. */
+{ kind: "synced"; replaced: boolean; without?: EnvironmentMacSecret[] } | 
+/**  The cloud's file reads the same, once `without` the Mac's secrets. */
+{ kind: "unchanged"; without?: EnvironmentMacSecret[] } | 
+/**
+ *  Not written: why, and the setup secrets to save as Forge secrets first. Or, once Matt
+ *  confirms it, the Mac sends `text` again `without` them; none when eevee can't read it so.
+ */
+{ kind: "refused"; reason: string; forgeSecrets: string[]; without?: EnvironmentMacSecret[]; text?: string | null } | 
 /**
  *  Not written: the cloud's file differs. Replacing it changes `changes`; the Mac sends `text`
- *  again with `replaces` to do so.
+ *  again with `replaces`, and `without` as it sent it, to do so.
  */
-{ kind: "differs"; text: string; replaces: string; changes: EnvironmentKeyChange[] };
+{ kind: "differs"; text: string; replaces: string; changes: EnvironmentKeyChange[]; without?: string[] };
 
 /**  What the cloud instance did with each file, and the images its proposed files name now. */
 export type EnvironmentSyncReport = {
@@ -727,6 +747,13 @@ export type MenuBarChat = {
 	section: MenuBarSection,
 	/**  Whether it runs on the cloud instance, which "(cloud)" after its title marks. */
 	cloud: boolean,
+	/**
+	 *  Whether it runs on the cloud instance while the cloud doesn't answer, which "(cloud,
+	 *  offline)" marks instead, where the sidebar grays its row. Choosing it still opens it, as
+	 *  clicking that row does, so the menu doesn't disable it: AppKit sends no click for a disabled
+	 *  item.
+	 */
+	offline: boolean,
 };
 
 /**

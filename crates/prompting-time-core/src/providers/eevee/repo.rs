@@ -72,7 +72,7 @@ use crate::domain::{ConversationId, RemoteRepo};
 use crate::store::{Store, StoredProposal};
 
 mod sync;
-pub use sync::{FileCopy, KeyChange, Synced};
+pub use sync::{FileCopy, KeyChange, MacSecret, Synced};
 
 /// The product name eevee's stores know Prompting Time's use by.
 const PRODUCT: &str = "prompting-time";

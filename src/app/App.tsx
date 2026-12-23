@@ -186,7 +186,7 @@ export function App(props: { store: AppStore }) {
   const needsYouItems = () => unhidden().filter(({ kind }) => kind === "item");
   /** The chats under Needs you, the running ones, and the most recent others, for the menu bar. */
   const menuChats = () => menuBarChats(snapshot().conversationIds.flatMap((id) => snapshot().conversationsById[id] ?? []),
-    unhidden().flatMap(({ kind, key }) => (kind === "chat" ? [key] : [])));
+    unhidden().flatMap(({ kind, key }) => (kind === "chat" ? [key] : [])), snapshot().cloud);
   // The menu bar extra shows what the chats, the Plugins section, and Needs you show, and changes with them.
   createEffect(() => menuBarRequest(snapshot().plugins, agentPending(), needsYouItems().length, menuChats(), menuBarEnabled()), (request) => store.updateMenuBar(request));
   /** The key of what the list shows as selected: the item or blocker the page shows, or the conversation when no plugin shows. */

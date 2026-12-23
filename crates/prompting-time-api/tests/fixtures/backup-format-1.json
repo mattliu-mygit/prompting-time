@@ -1,0 +1,215 @@
+{
+  "rows": {
+    "agent_nodes": [
+      {
+        "id": "01a29fa4-b4d8-70f3-bd41-e4ceef19742e",
+        "run_id": "01a29fa4-b4d8-70f3-bd41-e4b4046bda83",
+        "parent_id": null,
+        "provider": "claude",
+        "label": "orchestrator",
+        "status": "completed",
+        "created_at": 1797974701272,
+        "updated_at": 1797974704568,
+        "provider_native_id": "7f51c507-ec34-4173-a8c7-be8b64e6032c",
+        "provider_native_path": null,
+        "summary": null,
+        "depth": 0
+      }
+    ],
+    "approval_questions": [],
+    "approvals": [
+      {
+        "id": "01a29fa4-bf98-7663-a043-0e6173c0786e",
+        "run_id": "01a29fa4-b4d8-70f3-bd41-e4b4046bda83",
+        "agent_id": "01a29fa4-b4d8-70f3-bd41-e4ceef19742e",
+        "provider": "claude",
+        "provider_request_id": "01a29fa4-bf7f-7af1-9919-25d0ca0ba5f3:request-1",
+        "operation": "Write",
+        "scope": "invented.txt",
+        "request_json": null,
+        "status": "approved",
+        "resolution_json": "{\"kind\":\"approved\"}",
+        "response_intent_json": "{\"kind\":\"approved\"}",
+        "response_intent_status": "acknowledged",
+        "created_at": 1797974704024,
+        "updated_at": 1797974704083,
+        "details_json": "{\"kind\":\"fileChange\",\"changes\":[{\"path\":\"invented.txt\",\"change\":{\"kind\":\"update\",\"move_path\":null}}],\"grant_root\":null,\"reason\":null}",
+        "question_count": 0,
+        "conversation_id": "01a29fa4-b2ee-7961-8182-d1e427b8a5dd"
+      }
+    ],
+    "conversation_settings": [
+      {
+        "conversation_id": "01a29fa4-b2ee-7961-8182-d1e427b8a5dd",
+        "objective": "",
+        "constraints_json": "[]",
+        "routing_profile": "balanced"
+      }
+    ],
+    "conversations": [
+      {
+        "id": "01a29fa4-b2ee-7961-8182-d1e427b8a5dd",
+        "title": "Invented task from an older cloud",
+        "archived_at": null,
+        "status": "active",
+        "created_at": 1797974700873,
+        "updated_at": 1797974704568,
+        "observed_agent_id": null,
+        "parent_id": null,
+        "thinking_preference_json": "{\"kind\":\"auto\"}",
+        "context_budget_json": "{\"kind\":\"tokens\",\"tokens\":300000}"
+      }
+    ],
+    "events": [
+      {
+        "compaction_key": null,
+        "id": "01a29fa4-b4db-76b1-84cc-4c8c3e48c787",
+        "conversation_id": "01a29fa4-b2ee-7961-8182-d1e427b8a5dd",
+        "run_id": "01a29fa4-b4d8-70f3-bd41-e4b4046bda83",
+        "agent_id": "01a29fa4-b4d8-70f3-bd41-e4ceef19742e",
+        "kind": "message",
+        "content": "Invented question?",
+        "payload_json": null,
+        "created_at": 1797974701272,
+        "native_item_id": null,
+        "role": "user",
+        "operation_json": null,
+        "operation_revision": 0,
+        "native_turn_id": null
+      },
+      {
+        "compaction_key": null,
+        "id": "01a29fa4-bf8a-78c0-9db7-f8e8955233f7",
+        "conversation_id": "01a29fa4-b2ee-7961-8182-d1e427b8a5dd",
+        "run_id": "01a29fa4-b4d8-70f3-bd41-e4b4046bda83",
+        "agent_id": "01a29fa4-b4d8-70f3-bd41-e4ceef19742e",
+        "kind": "lifecycle",
+        "content": "Provider run started",
+        "payload_json": "{\"nativeTurnId\":\"01a29fa4-bf7f-7af1-9919-25d0ca0ba5f3\"}",
+        "created_at": 1797974704010,
+        "native_item_id": null,
+        "role": null,
+        "operation_json": null,
+        "operation_revision": 0,
+        "native_turn_id": null
+      },
+      {
+        "compaction_key": null,
+        "id": "01a29fa4-bf98-7663-a043-0e5e162ef8d0",
+        "conversation_id": "01a29fa4-b2ee-7961-8182-d1e427b8a5dd",
+        "run_id": "01a29fa4-b4d8-70f3-bd41-e4b4046bda83",
+        "agent_id": "01a29fa4-b4d8-70f3-bd41-e4ceef19742e",
+        "kind": "lifecycle",
+        "content": "Write",
+        "payload_json": "{\"requestId\":\"01a29fa4-bf7f-7af1-9919-25d0ca0ba5f3:request-1\"}",
+        "created_at": 1797974704024,
+        "native_item_id": null,
+        "role": null,
+        "operation_json": null,
+        "operation_revision": 0,
+        "native_turn_id": null
+      },
+      {
+        "compaction_key": null,
+        "id": "01a29fa4-bfd3-7d81-93df-ca093a96eaa4",
+        "conversation_id": "01a29fa4-b2ee-7961-8182-d1e427b8a5dd",
+        "run_id": "01a29fa4-b4d8-70f3-bd41-e4b4046bda83",
+        "agent_id": "01a29fa4-b4d8-70f3-bd41-e4ceef19742e",
+        "kind": "lifecycle",
+        "content": "Provider run resumed",
+        "payload_json": "{\"requestId\":\"01a29fa4-bf7f-7af1-9919-25d0ca0ba5f3:request-1\",\"resolution\":{\"kind\":\"approved\"}}",
+        "created_at": 1797974704083,
+        "native_item_id": null,
+        "role": null,
+        "operation_json": null,
+        "operation_revision": 0,
+        "native_turn_id": null
+      },
+      {
+        "compaction_key": null,
+        "id": "01a29fa4-bfd8-7442-869f-482ea077753c",
+        "conversation_id": "01a29fa4-b2ee-7961-8182-d1e427b8a5dd",
+        "run_id": "01a29fa4-b4d8-70f3-bd41-e4b4046bda83",
+        "agent_id": "01a29fa4-b4d8-70f3-bd41-e4ceef19742e",
+        "kind": "message",
+        "content": "INVENTED-ANSWER [redacted] [redacted]",
+        "payload_json": "{\"nativeItemId\":\"message-1\"}",
+        "created_at": 1797974704088,
+        "native_item_id": "message-1",
+        "role": "assistant",
+        "operation_json": null,
+        "operation_revision": 0,
+        "native_turn_id": null
+      },
+      {
+        "compaction_key": null,
+        "id": "01a29fa4-c1b8-7673-a038-90f8e899ff1f",
+        "conversation_id": "01a29fa4-b2ee-7961-8182-d1e427b8a5dd",
+        "run_id": "01a29fa4-b4d8-70f3-bd41-e4b4046bda83",
+        "agent_id": "01a29fa4-b4d8-70f3-bd41-e4ceef19742e",
+        "kind": "lifecycle",
+        "content": "Provider run completed",
+        "payload_json": null,
+        "created_at": 1797974704568,
+        "native_item_id": null,
+        "role": null,
+        "operation_json": null,
+        "operation_revision": 0,
+        "native_turn_id": null
+      }
+    ],
+    "messages": [
+      {
+        "native_item_id": null,
+        "id": "01a29fa4-b4db-76b1-84cc-4c8c3e48c787",
+        "conversation_id": "01a29fa4-b2ee-7961-8182-d1e427b8a5dd",
+        "run_id": "01a29fa4-b4d8-70f3-bd41-e4b4046bda83",
+        "role": "user",
+        "content": "Invented question?",
+        "created_at": 1797974701272
+      },
+      {
+        "native_item_id": "message-1",
+        "id": "01a29fa4-bfd9-71b2-be88-984550942269",
+        "conversation_id": "01a29fa4-b2ee-7961-8182-d1e427b8a5dd",
+        "run_id": "01a29fa4-b4d8-70f3-bd41-e4b4046bda83",
+        "role": "assistant",
+        "content": "INVENTED-ANSWER [redacted] [redacted]",
+        "created_at": 1797974704088
+      }
+    ],
+    "native_child_controls": [],
+    "native_child_turns": [],
+    "provider_runs": [
+      {
+        "id": "01a29fa4-b4d8-70f3-bd41-e4b4046bda83",
+        "conversation_id": "01a29fa4-b2ee-7961-8182-d1e427b8a5dd",
+        "context_budget_json": "{\"kind\":\"providerDefault\"}",
+        "provider": "claude",
+        "thinking_configuration_json": "{\"model\":\"invented-model\",\"supportedEfforts\":[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"],\"configuredEffort\":\"high\"}",
+        "status": "completed",
+        "mutation_state": "none_observed",
+        "created_at": 1797974701272,
+        "updated_at": 1797974704568,
+        "fallback_from_run_id": null,
+        "dispatch_certainty": "may_have_dispatched",
+        "thinking_decision_json": "{\"preference\":{\"kind\":\"providerDefault\"},\"requestedEffort\":null,\"reason\":\"Uses the provider's configured/default effort.\"}",
+        "turn_prompt": "Imported context from Prompting Time; provider-native history remains separate.\n\n## Objective\n- \n\n## Current request\n- Invented question?\n\n## Constraints\n(none)\n\n## Workspace state\n- Projectless workspace.\n- No changed files detected.",
+        "context_through_sequence": 1,
+        "application_managed": 1,
+        "fallback_pending": 0
+      }
+    ],
+    "routing_decisions": [
+      {
+        "id": "01a29fa4-b4dc-77a2-a5f1-558db7529484",
+        "run_id": "01a29fa4-b4d8-70f3-bd41-e4b4046bda83",
+        "chosen_provider": "claude",
+        "details_json": "{\"provider\":\"claude\",\"eligibleProviders\":[\"claude\"],\"profile\":\"balanced\",\"reason\":\"manualOverride\",\"overrideProvider\":\"claude\",\"taskKind\":\"general\",\"requiredCapabilities\":[],\"evaluations\":[{\"provider\":\"codex\",\"eligible\":false,\"blockers\":[{\"unavailable\":\"notInstalled\"}]},{\"provider\":\"claude\",\"eligible\":true,\"blockers\":[]},{\"provider\":\"devin\",\"eligible\":false,\"blockers\":[{\"unavailable\":\"notInstalled\"}]}],\"rationale\":[{\"manualOverride\":{\"provider\":\"claude\"}},{\"eligibleProviders\":{\"providers\":[\"claude\"]}}],\"explanation\":\"Selected Claude because it was explicitly selected.\"}",
+        "created_at": 1797974701272,
+        "reason": "manualOverride",
+        "task_kind": "general"
+      }
+    ]
+  }
+}

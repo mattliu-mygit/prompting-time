@@ -814,7 +814,7 @@ describe("menu bar", () => {
       visible: true,
       // One item each in Ready to approve, Needs a look, and Review failed.
       needsYou: 3,
-      chats: [{ id: "c1", title: "Auth refactor", state: "queued", section: "running", cloud: false }],
+      chats: [{ id: "c1", title: "Auth refactor", state: "queued", section: "running", cloud: false, offline: false }],
       agents: [{
         plugin: "whooper", title: "Whooper", status: "Can't review · Docker isn't running", alert: true,
         controls: [{ action: "pause", label: "Pause", enabled: true }, { action: "poll", label: "Poll now", enabled: true }],
@@ -847,8 +847,8 @@ describe("menu bar", () => {
     });
     const { store } = renderApp(api);
     await waitFor(() => expect(lastRequest()?.chats).toEqual([
-      { id: "first", title: "Evaluation rows", state: "waiting for you", section: "needsYou", cloud: false },
-      { id: "c1", title: "Auth refactor", state: "queued", section: "running", cloud: false },
+      { id: "first", title: "Evaluation rows", state: "waiting for you", section: "needsYou", cloud: false, offline: false },
+      { id: "c1", title: "Auth refactor", state: "queued", section: "running", cloud: false, offline: false },
     ]));
     await settle();
     const sent = vi.mocked(api.updateMenuBar).mock.calls.length;
@@ -869,6 +869,16 @@ describe("menu bar", () => {
 
     choose({ kind: "openChat", id: "c1" });
     await waitFor(() => expect(screen.getByRole("heading", { level: 1, name: "Auth refactor" })).toBeInTheDocument());
+  });
+
+  it("marks the cloud's chats offline in the menu while the list says the cloud is unreachable", async () => {
+    const remote = createdConversation({ id: "remote", title: "Deploy", instance: "cloud", projectRoot: null, workspaceId: null });
+    const { api, lastRequest } = menuBarApi({
+      listConversations: vi.fn().mockResolvedValue({ items: [remote], nextCursor: null, cloud: "unreachable" as const }),
+      loadConversation: vi.fn(async () => remote),
+    });
+    renderApp(api);
+    await waitFor(() => expect(lastRequest()?.chats.map(({ id, cloud, offline }) => [id, cloud, offline])).toEqual([["remote", true, true]]));
   });
 
   it("opens the Settings screen from the app menu's Settings… and leaves it for a chat", async () => {

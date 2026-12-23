@@ -137,6 +137,15 @@ impl Api {
         Ok(())
     }
 
+    /// Opens the modal `view` for the tap `trigger_id` came with, which Slack takes for 3 s.
+    pub async fn open_view(&self, trigger_id: &str, view: &Value) -> Result<(), String> {
+        let request = self
+            .post("views.open", &self.bot_token)
+            .json(&json!({ "trigger_id": trigger_id, "view": view }));
+        self.send::<Value>("views.open", request).await?;
+        Ok(())
+    }
+
     /// Deletes Matt's own message `ts` with his user token, since the bot can delete only its own.
     pub async fn delete_matts_message(&self, channel: &str, ts: &str) -> Result<(), String> {
         let request = self

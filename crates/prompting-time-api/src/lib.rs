@@ -67,12 +67,13 @@ pub use backups::{
     BACKUP_FORMAT_VERSION, BackupChunk, BackupContents, BackupManifest, BackupSummary, BackupTask,
     BackupTaskSummary, CopyState, ExportBackupRequest, LoadBackupRequest, OnChanged,
     ReadBackupChunkRequest, RestoreBackupRequest, RestoreOutcome, RestoreResult, RestoredTask,
-    sync_with_cloud,
+    keep_out_of_backups, sync_with_cloud,
 };
 pub use dto::*;
 pub use environments::{
-    EnvironmentFileCopy, EnvironmentImages, EnvironmentKeyChange, EnvironmentSyncOutcome,
-    EnvironmentSyncReport, EnvironmentSyncResult, SyncEnvironmentsRequest, sync_environment_files,
+    EnvironmentFileCopy, EnvironmentImages, EnvironmentKeyChange, EnvironmentMacSecret,
+    EnvironmentSyncOutcome, EnvironmentSyncReport, EnvironmentSyncResult, SyncEnvironmentsRequest,
+    sync_environment_files,
 };
 pub use frames::{
     CLOSE_UPDATE, ClientFrame, ServerFrame, UPDATE_CLOUD, update_message, update_reason,
@@ -87,7 +88,8 @@ pub use moving::{
     cancel_move, move_conversation, reconcile_moves,
 };
 pub use plugin_upload::{
-    PluginUploadParts, UploadPluginRequest, WritePluginUploadPartRequest, upload_plugin,
+    ABANDONED_AFTER, PluginUploadParts, UploadPluginRequest, WritePluginUploadPartRequest,
+    remove_abandoned_uploads, upload_plugin,
 };
 
 /// The version of what the Mac app and the cloud instance send each other. A server refuses a

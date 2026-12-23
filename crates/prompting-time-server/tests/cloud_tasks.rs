@@ -15,11 +15,11 @@ use eevee_env::shared::Report;
 use prompting_time_api::{
     AnswerEnvironmentProposalRequest, ArchiveConversationRequest, CommandError,
     ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest,
-    EnvironmentFileCopy, EnvironmentImages, EnvironmentKeyChange, EnvironmentProposal,
-    EnvironmentSyncOutcome, EnvironmentSyncReport, Host, LoadConversationRequest,
-    LoadTimelineRequest, MoveDirection, ProviderId, Request, Response, RollupStatus,
-    RoutingProfile, SubmitMessageRequest, SyncEnvironmentsRequest, ThinkingPreference,
-    TimelinePage,
+    EnvironmentFileCopy, EnvironmentImages, EnvironmentKeyChange, EnvironmentMacSecret,
+    EnvironmentProposal, EnvironmentSyncOutcome, EnvironmentSyncReport, Host,
+    LoadConversationRequest, LoadTimelineRequest, MoveDirection, ProviderId, Request, Response,
+    RollupStatus, RoutingProfile, SubmitMessageRequest, SyncEnvironmentsRequest,
+    ThinkingPreference, TimelinePage,
 };
 use prompting_time_core::providers::eevee::Repos;
 use prompting_time_server::SECRET_VARIABLES;
@@ -1228,6 +1228,7 @@ async fn sync(
             repository: (*repository).to_owned(),
             text: (*text).to_owned(),
             replaces: replaces.map(str::to_owned),
+            without: Vec::new(),
         });
     let request = SyncEnvironmentsRequest {
         files: files.collect(),
@@ -1265,6 +1266,7 @@ async fn the_macs_environment_files_sync_unless_eevee_cant_read_them_or_their_se
     let EnvironmentSyncOutcome::Refused {
         reason,
         forge_secrets,
+        ..
     } = outcomes(&report)[1]
     else {
         panic!("{report:?}");
@@ -1281,7 +1283,10 @@ async fn the_macs_environment_files_sync_unless_eevee_cant_read_them_or_their_se
     );
     assert_eq!(
         outcomes(&report)[0],
-        &EnvironmentSyncOutcome::Synced { replaced: false }
+        &EnvironmentSyncOutcome::Synced {
+            replaced: false,
+            without: vec![]
+        }
     );
     let path = |repo| stores.environment_path(repo).unwrap();
     assert_eq!(std::fs::read_to_string(path(REPO)).unwrap(), named);
@@ -1290,7 +1295,10 @@ async fn the_macs_environment_files_sync_unless_eevee_cant_read_them_or_their_se
     // The same file again, laid out otherwise, is unchanged.
     let pretty = serde_json::to_string_pretty(&serde_json::from_str::<Value>(&named).unwrap());
     let report = sync(&host, &[(REPO, &pretty.unwrap(), None)], None).await;
-    assert_eq!(outcomes(&report), [&EnvironmentSyncOutcome::Unchanged]);
+    assert_eq!(
+        outcomes(&report),
+        [&EnvironmentSyncOutcome::Unchanged { without: vec![] }]
+    );
     assert_eq!(std::fs::read_to_string(path(REPO)).unwrap(), named);
 
     // A changed file isn't written until it names the cloud's file it replaces.
@@ -1300,6 +1308,7 @@ async fn the_macs_environment_files_sync_unless_eevee_cant_read_them_or_their_se
         text,
         replaces,
         changes,
+        ..
     } = outcomes(&report)[0].clone()
     else {
         panic!("{report:?}");
@@ -1327,9 +1336,132 @@ async fn the_macs_environment_files_sync_unless_eevee_cant_read_them_or_their_se
     let report = sync(&host, &[(REPO, &text, Some(&replaces))], None).await;
     assert_eq!(
         outcomes(&report),
-        [&EnvironmentSyncOutcome::Synced { replaced: true }]
+        [&EnvironmentSyncOutcome::Synced {
+            replaced: true,
+            without: vec![]
+        }]
     );
     assert_eq!(std::fs::read_to_string(path(REPO)).unwrap(), changed);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_file_whose_setup_secrets_are_the_macs_syncs_without_them_once_confirmed_and_is_unchanged_after()
+ {
+    let (_folder, sandboxes, host) = cloud(REPO_TURN, None).await;
+    let path = sandboxes.stores().environment_path(REPO).unwrap();
+    let command = json!({"name": "INVENTED_NPM_TOKEN", "from": "command", "command": ["invented-cli", "token"], "fix": "sign in with invented-cli login"});
+    let file = |image: &str| {
+        json!({"image": image, "setup": "test -n \"$INVENTED_NPM_TOKEN\" || echo skipped", "setup_secrets": ["INVENTED_READ_TOKEN", command], "store": {"lockfiles": ["go.sum"]}}).to_string()
+    };
+    let send = |text: String, replaces: Option<String>, without: &[&str]| {
+        let file = EnvironmentFileCopy {
+            repository: REPO.to_owned(),
+            text,
+            replaces,
+            without: without.iter().map(|name| (*name).to_owned()).collect(),
+        };
+        let request = SyncEnvironmentsRequest {
+            files: vec![file],
+            images: None,
+        };
+        let host = &host;
+        async move {
+            let report: EnvironmentSyncReport = (call(host, Request::SyncEnvironments(request)))
+                .await
+                .unwrap();
+            report.files[0].outcome.clone()
+        }
+    };
+    let dropped = vec![EnvironmentMacSecret {
+        name: "INVENTED_NPM_TOKEN".to_owned(),
+        fix: Some("sign in with invented-cli login".to_owned()),
+    }];
+
+    let EnvironmentSyncOutcome::Refused {
+        forge_secrets,
+        without,
+        text,
+        ..
+    } = send(file(IMAGE), None, &[]).await
+    else {
+        panic!("not refused");
+    };
+    assert_eq!(forge_secrets, ["INVENTED_NPM_TOKEN"]);
+    assert_eq!(without, dropped);
+    assert!(!path.exists());
+    assert_eq!(
+        send(text.unwrap(), None, &["INVENTED_NPM_TOKEN"]).await,
+        EnvironmentSyncOutcome::Synced {
+            replaced: false,
+            without: dropped.clone()
+        }
+    );
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let mut expected: Value = serde_json::from_str(&file(IMAGE)).unwrap();
+    expected["setup_secrets"] = json!(["INVENTED_READ_TOKEN"]);
+    assert_eq!(written, expected);
+    assert_eq!(
+        send(file(IMAGE), None, &[]).await,
+        EnvironmentSyncOutcome::Unchanged {
+            without: dropped.clone()
+        }
+    );
+
+    // A changed file goes without them once confirmed, and replaces the cloud's file it names.
+    let changed = file("registry.example.com/invented-other:2");
+    assert!(matches!(
+        send(changed.clone(), None, &[]).await,
+        EnvironmentSyncOutcome::Refused { .. }
+    ));
+    let EnvironmentSyncOutcome::Differs {
+        text,
+        replaces,
+        without,
+        ..
+    } = send(changed, None, &["INVENTED_NPM_TOKEN"]).await
+    else {
+        panic!("doesn't differ");
+    };
+    assert_eq!(without, ["INVENTED_NPM_TOKEN"]);
+    let names: Vec<&str> = without.iter().map(String::as_str).collect();
+    assert_eq!(
+        send(text, Some(replaces), &names).await,
+        EnvironmentSyncOutcome::Synced {
+            replaced: true,
+            without: dropped.clone()
+        }
+    );
+
+    // A secret Matt didn't confirm, or one a step takes as its token, keeps the file from syncing.
+    let mut more: Value = serde_json::from_str(&file(IMAGE)).unwrap();
+    (more["setup_secrets"].as_array_mut().unwrap())
+        .push(json!({"name": "INVENTED_PIP_TOKEN", "from": "env", "variable": "INVENTED_PIP"}));
+    let EnvironmentSyncOutcome::Refused { without, .. } =
+        send(more.to_string(), None, &["INVENTED_NPM_TOKEN"]).await
+    else {
+        panic!("not refused");
+    };
+    assert_eq!(without.len(), 2);
+    let token = json!({"image": IMAGE, "setup": {"steps": [{"uses": "npm", "token": "INVENTED_NPM_TOKEN"}]}, "setup_secrets": [command]});
+    let EnvironmentSyncOutcome::Refused {
+        reason,
+        without,
+        text,
+        ..
+    } = send(token.to_string(), None, &["INVENTED_NPM_TOKEN"]).await
+    else {
+        panic!("not refused");
+    };
+    assert!(
+        reason.contains(
+            "eevee can't read it without them: setup's step 1 takes token INVENTED_NPM_TOKEN"
+        ),
+        "{reason}"
+    );
+    assert_eq!((without, text), (vec![], None));
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(written["image"], "registry.example.com/invented-other:2");
     host.shutdown().await;
 }
 
@@ -1346,7 +1478,10 @@ async fn a_synced_file_answers_the_proposal_for_its_repo_and_the_waiting_task_st
     let report = sync(&host, &[(BARE_REPO, &file, None)], None).await;
     assert_eq!(
         outcomes(&report),
-        [&EnvironmentSyncOutcome::Synced { replaced: false }]
+        [&EnvironmentSyncOutcome::Synced {
+            replaced: false,
+            without: vec![]
+        }]
     );
     assert_eq!(ended(&host, &task.id).await, RollupStatus::Completed);
     assert_eq!(task_now(&host, &task.id).await.environment_proposal, None);
@@ -1381,7 +1516,10 @@ async fn a_file_synced_in_another_case_answers_the_proposal_and_is_kept_as_the_t
     let report = sync(&host, &[("Example-Org/Gadgets", &file, None)], None).await;
     assert_eq!(
         outcomes(&report),
-        [&EnvironmentSyncOutcome::Synced { replaced: false }]
+        [&EnvironmentSyncOutcome::Synced {
+            replaced: false,
+            without: vec![]
+        }]
     );
     assert_eq!(ended(&host, &task.id).await, RollupStatus::Completed);
     assert_eq!(task_now(&host, &task.id).await.environment_proposal, None);

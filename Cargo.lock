@@ -3491,6 +3491,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "eevee",
+ "flate2",
  "percent-encoding",
  "prompting-time-core",
  "serde",

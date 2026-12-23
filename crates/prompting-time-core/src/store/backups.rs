@@ -9,15 +9,45 @@ use super::*;
 /// A task's rows as a backup carries them, by table: each row its columns' values by name.
 pub type BackupRows = BTreeMap<String, Vec<Map<String, Value>>>;
 
+/// The backup format this Prompting Time writes, and the newest it reads; an older one's rows go
+/// through `UPGRADES`. A migration that changes a table a backup carries (`TABLES`) fails the test
+/// `the_tables_a_backup_carries_are_as_backup_schema_sql_holds` until it:
+/// 1. bumps this, so an earlier Prompting Time refuses the new format rather than failing to
+///    insert it;
+/// 2. adds the step from the previous format to `UPGRADES`, which the array's length asks for:
+///    it renames or drops the columns the migration renamed or dropped, and fills a new column the
+///    migration filled other than by its default, as the migration's `UPDATE` does. A new column
+///    with a default needs nothing, as a restore inserts only the columns a row has;
+/// 3. adds a task of the previous format, as an export wrote it, as the api crate's
+///    `tests/fixtures/backup-format-<version>.json`, which its backups test restores;
+/// 4. regenerates `backup-schema.sql`.
+///
+/// Format 2 adds the newest CLI's saved session and its provider session.
+pub const BACKUP_FORMAT_VERSION: u32 = 2;
+
+/// The steps that bring an older backup's rows to the current format: the first takes format 1
+/// to 2, the next 2 to 3, and so on.
+const UPGRADES: [fn(&mut BackupRows); BACKUP_FORMAT_VERSION as usize - 1] = [
+    // Format 1 holds no provider session, so its copy continues from the chat's messages.
+    |_| {},
+];
+
+/// `rows`, a task of backup format `version`, as the current format holds them.
+pub fn upgrade_backup(rows: &mut BackupRows, version: u32) {
+    let from = version.saturating_sub(1) as usize;
+    UPGRADES.iter().skip(from).for_each(|upgrade| upgrade(rows));
+}
+
 /// A table a copy carries: its name, the query for its rows (`?1` is the chat), and the columns
 /// left out.
 pub(super) type Table = (&'static str, &'static str, &'static [&'static str]);
 
 /// The tables a backup carries for a root chat, in the order a restore inserts them: each with the
-/// query for its rows (`?1` is the chat) and the columns left out. Left out are the provider's
-/// sessions on the machine that ran them (a copy continues with the chat's messages as context,
-/// as after a provider switch), the run supervisor's leases, the handoff capsules (they name the
-/// task folder), the agent counts the triggers keep, the row sequences, and a move's state. Not
+/// query for its rows (`?1` is the chat) and the columns left out. Left out are the run
+/// supervisor's leases, the handoff capsules (they name the task folder), the agent counts the
+/// triggers keep, the row sequences, and a move's state. The provider sessions are those of the
+/// chat's newest CLI alone, kept with its saved session (`keep_sessions`), and count the messages
+/// they had seen rather than naming a message's sequence, which a restore gives anew. Not
 /// carried: the folder, the commands' idempotency keys, staged events, Slack threads and saved
 /// logins.
 pub(super) const TABLES: &[Table] = &[
@@ -32,11 +62,18 @@ pub(super) const TABLES: &[Table] = &[
         &[],
     ),
     (
+        "provider_sessions",
+        "SELECT id, conversation_id, provider, native_session_id, created_at, updated_at, \
+         native_group_id, (SELECT count(*) FROM messages WHERE messages.conversation_id = ?1 \
+             AND messages.sequence <= provider_sessions.context_through_sequence) \
+             AS context_through_sequence \
+         FROM provider_sessions WHERE conversation_id = ?1 ORDER BY created_at, id",
+        &[],
+    ),
+    (
         "provider_runs",
         "SELECT * FROM provider_runs WHERE conversation_id = ?1 ORDER BY created_at, id",
         &[
-            "provider_session_id",
-            "native_session_id",
             "dispatch_owner_id",
             "dispatch_lease_expires_at",
             "handoff_rendered",
@@ -161,12 +198,38 @@ impl Store {
     }
 
     /// The rows a copy of the root chat `conversation_id` needs to show it and continue it, with
-    /// the answers to secret questions replaced.
+    /// the answers to secret questions replaced, and the provider sessions of `provider` alone,
+    /// its newest CLI's, when the copy carries that CLI's saved session.
     pub async fn export_conversation(
         &self,
         conversation_id: ConversationId,
+        provider: Option<ProviderId>,
     ) -> Result<BackupRows, StoreError> {
-        self.export_tables(conversation_id, TABLES).await
+        let mut rows = self.export_tables(conversation_id, TABLES).await?;
+        keep_sessions(&mut rows, provider);
+        Ok(rows)
+    }
+
+    /// Whether a chat here, archived and moved ones included, has the CLI session `native_id`.
+    pub async fn native_session_held(&self, native_id: &str) -> Result<bool, StoreError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM provider_sessions WHERE native_session_id = ?1) \
+             OR EXISTS(SELECT 1 FROM provider_runs WHERE native_session_id = ?1)",
+        )
+        .bind(native_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// Whether a turn of `conversation_id` is queued, running or waiting.
+    pub async fn turn_on(&self, conversation_id: ConversationId) -> Result<bool, StoreError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM provider_runs WHERE conversation_id = ? \
+             AND status IN ('queued', 'running', 'waiting'))",
+        )
+        .bind(conversation_id.to_string())
+        .fetch_one(&self.pool)
+        .await?)
     }
 
     /// The rows `tables` name of the root chat `conversation_id`, with the answers to secret
@@ -214,14 +277,21 @@ impl Store {
     }
 
     /// Inserts `rows`, a backup's copy of a chat, as the new active chat `conversation_id` in
-    /// `workspace`, every ID in them replaced with a new one, and records where it came from.
+    /// `workspace`, every ID in them replaced with a new one, and records where it came from. It
+    /// keeps the provider session `rows` hold when `resumes`, as the CLI's saved session is in
+    /// place, else it continues with the chat's messages as context, as after a provider switch.
     pub async fn restore_copy(
         &self,
         conversation_id: ConversationId,
         workspace: &Workspace,
-        rows: &BackupRows,
+        mut rows: BackupRows,
         origin: &RestoredOrigin,
+        resumes: bool,
     ) -> Result<(), StoreError> {
+        if !resumes {
+            keep_sessions(&mut rows, None);
+        }
+        let rows = &rows;
         let root = checked_root(rows, TABLES)?;
         let source = (root.get("id").and_then(Value::as_str))
             .ok_or_else(|| damaged("the chat has no ID"))?;
@@ -235,6 +305,24 @@ impl Store {
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         insert_root(&mut transaction, conversation_id, root, workspace).await?;
         insert_tables(&mut transaction, &TABLES[1..], rows, &ids).await?;
+        // The session had seen the chat's first messages, which have new sequences here.
+        for session in rows.get("provider_sessions").into_iter().flatten() {
+            sqlx::query(
+                "UPDATE provider_sessions SET context_through_sequence = coalesce((SELECT \
+                 max(sequence) FROM (SELECT sequence FROM messages WHERE conversation_id = ?1 \
+                 ORDER BY sequence LIMIT ?2)), 0) WHERE conversation_id = ?1 AND provider = ?3",
+            )
+            .bind(conversation_id.to_string())
+            .bind(
+                session
+                    .get("context_through_sequence")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0),
+            )
+            .bind(session.get("provider").and_then(Value::as_str))
+            .execute(&mut *transaction)
+            .await?;
+        }
         sqlx::query(
             "INSERT INTO restored_conversations (conversation_id, backup_id, source_id, content_hash) \
              VALUES (?, ?, ?, ?)",
@@ -304,6 +392,30 @@ impl Store {
                 })
             })
             .collect()
+    }
+}
+
+/// The provider session a backup's `rows` keep, by its CLI and ID: its newest CLI's, whose saved
+/// session the backup carries.
+pub fn backup_session(rows: &BackupRows) -> Option<(ProviderId, &str)> {
+    let session = rows.get("provider_sessions")?.first()?;
+    let provider = parse_provider(session.get("provider")?.as_str()?).ok()?;
+    Some((provider, session.get("native_session_id")?.as_str()?))
+}
+
+/// Keeps in `rows` the provider sessions of `provider` alone, the chat's newest CLI, whose saved
+/// session goes with them; the other CLIs' stay on the machine that ran them, and the runs
+/// on them name none.
+pub(super) fn keep_sessions(rows: &mut BackupRows, provider: Option<ProviderId>) {
+    let kept = provider.map(|provider| Value::from(provider_label(provider)));
+    if let Some(sessions) = rows.get_mut("provider_sessions") {
+        sessions.retain(|session| session.get("provider") == kept.as_ref());
+    }
+    for run in rows.get_mut("provider_runs").into_iter().flatten() {
+        if run.get("provider") != kept.as_ref() {
+            run.insert("provider_session_id".to_owned(), Value::Null);
+            run.insert("native_session_id".to_owned(), Value::Null);
+        }
     }
 }
 
@@ -399,8 +511,8 @@ pub(super) async fn insert_tables(
         for row in rows.get(*table).into_iter().flatten() {
             for (column, value) in row {
                 match columns.get(column) {
-                    // One a backup leaves out, such as the provider's session on the machine
-                    // that ran it, is never this Mac's to take.
+                    // One a backup leaves out, such as the lease of the instance that ran it,
+                    // is never this Mac's to take.
                     _ if left_out.contains(&column.as_str()) => {
                         return Err(damaged(&format!("{table}.{column} is left out of backups")));
                     }
@@ -600,6 +712,143 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("BLUE")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_restored_session_has_seen_the_messages_it_had_seen_by_their_sequences_here() {
+        let store = Store::open_in_memory().await.unwrap();
+        let source = "019b0000-0000-7000-8000-00000000000a";
+        let message = |id: &str, content: &str| {
+            row(
+                json!({"id": id, "conversation_id": source, "role": "user", "content": content, "created_at": 1}),
+            )
+        };
+        let rows = BackupRows::from([
+            (
+                "conversations".to_owned(),
+                vec![row(
+                    json!({"id": source, "title": "Invented", "created_at": 1}),
+                )],
+            ),
+            (
+                "provider_sessions".to_owned(),
+                vec![row(json!({
+                    "id": "019b0000-0000-7000-8000-00000000000b", "conversation_id": source,
+                    "provider": "claude", "native_session_id": "invented-native",
+                    "created_at": 1, "updated_at": 1, "context_through_sequence": 1,
+                }))],
+            ),
+            (
+                "messages".to_owned(),
+                vec![
+                    message("019b0000-0000-7000-8000-00000000000c", "SEEN"),
+                    message("019b0000-0000-7000-8000-00000000000d", "UNSEEN"),
+                ],
+            ),
+        ]);
+        let origin = RestoredOrigin {
+            backup_id: "invented-backup".to_owned(),
+            source_id: source.to_owned(),
+            content_hash: "invented-hash".to_owned(),
+        };
+        let backup = StoredBackup {
+            id: origin.backup_id.clone(),
+            folder: "invented-folder".to_owned(),
+            created_at: 1,
+            task_count: 1,
+        };
+        store.record_backup(&backup).await.unwrap();
+        let mut copies = Vec::new();
+        for resumes in [false, true] {
+            let conversation_id = ConversationId::new();
+            let workspace = Workspace {
+                id: WorkspaceId::new(),
+                conversation_id,
+                project_root: None,
+                execution_path: format!("/invented/{conversation_id}").into(),
+                owned_worktree: false,
+                worktree_base_commit: None,
+                remote: None,
+            };
+            (store.restore_copy(conversation_id, &workspace, rows.clone(), &origin, resumes))
+                .await
+                .unwrap();
+            copies.push(conversation_id);
+        }
+        // The first copy's messages took the first sequences, so the second's seen one is the third.
+        let store = &store;
+        let unseen = |conversation_id| async move {
+            let through = (store.provider_context_boundary(conversation_id, ProviderId::Claude))
+                .await
+                .unwrap();
+            let after = store
+                .load_messages_after(conversation_id, through, 1_000)
+                .await;
+            (
+                through,
+                after
+                    .unwrap()
+                    .into_iter()
+                    .map(|message| message.content)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(unseen(copies[1]).await, (3, vec!["UNSEEN".to_owned()]));
+        let first = store
+            .load_provider_session(copies[0], ProviderId::Claude)
+            .await;
+        assert_eq!(
+            first.unwrap(),
+            None,
+            "a copy that doesn't resume keeps no session"
+        );
+        assert!(store.native_session_held("invented-native").await.unwrap());
+        assert!(!store.native_session_held("invented-other").await.unwrap());
+
+        // Exported again, the session counts the messages it had seen, and only with its CLI's.
+        let exported = store.export_conversation(copies[1], Some(ProviderId::Claude));
+        let sessions = &exported.await.unwrap()["provider_sessions"];
+        assert_eq!(sessions[0]["context_through_sequence"], 1);
+        let exported = store.export_conversation(copies[1], None).await.unwrap();
+        assert_eq!(
+            exported["provider_sessions"],
+            Vec::<Map<String, Value>>::new()
+        );
+    }
+
+    /// Each table a backup carries, as the migrations leave it: its statement, and its indexes'
+    /// and triggers'.
+    #[tokio::test]
+    async fn the_tables_a_backup_carries_are_as_backup_schema_sql_holds() {
+        let store = Store::open_in_memory().await.unwrap();
+        let mut generated = format!("-- BACKUP_FORMAT_VERSION {BACKUP_FORMAT_VERSION}\n");
+        for (table, ..) in TABLES {
+            let statements: Vec<String> = sqlx::query_scalar(
+                "SELECT sql FROM sqlite_master WHERE tbl_name = ? AND sql IS NOT NULL \
+                 ORDER BY type <> 'table', type, name",
+            )
+            .bind(table)
+            .fetch_all(&store.pool)
+            .await
+            .unwrap();
+            statements
+                .iter()
+                .for_each(|statement| generated.push_str(&format!("\n{statement};\n")));
+        }
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("backup-schema.sql");
+        if std::env::var_os("PROMPTING_TIME_UPDATE_BINDINGS").is_some() {
+            std::fs::write(&path, generated).unwrap();
+            return;
+        }
+        let committed = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            generated == committed,
+            "A migration changed a table a backup carries. Do what BACKUP_FORMAT_VERSION's doc \
+             says: bump it, add the step from the previous format to UPGRADES and that format's \
+             fixture, then regenerate crates/prompting-time-core/backup-schema.sql with \
+             PROMPTING_TIME_UPDATE_BINDINGS=1 cargo test -p prompting-time-core --lib \
+             backup_schema. An index that changes no row a backup holds needs only the last."
         );
     }
 

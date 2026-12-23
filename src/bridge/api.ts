@@ -367,7 +367,7 @@ export function syncEnvironmentFiles(): Promise<EnvironmentSyncReport> {
   return call("sync_environment_files");
 }
 
-/** Replaces the cloud's files that differ from this Mac's, each naming the cloud's file it replaces, as the report showed it. */
+/** Replaces the cloud's files that differ from this Mac's, each naming the cloud's file it replaces, as the report showed it, or syncs a refused file without the setup secrets it names. */
 export function replaceEnvironmentFiles(files: EnvironmentFileCopy[]): Promise<EnvironmentSyncReport> {
   return call("replace_environment_files", { files });
 }

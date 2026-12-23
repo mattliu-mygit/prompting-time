@@ -11,6 +11,7 @@
 //! cloud instance, once a day, also about one whose status command failed in a sandbox.
 
 mod api;
+mod form;
 mod render;
 mod repos;
 mod socket;
@@ -21,14 +22,14 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use prompting_time_api::{
-    AppInvalidation, ApprovalDetailSnapshot, ApprovalQuestionPage, ApprovalStatus,
-    ArchiveConversationRequest, BootstrapSnapshot, CommandError, ConversationPage,
-    ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest, Host, HostEvent,
-    InterruptRunRequest, ListConversationsRequest, LoadApprovalDetailRequest,
+    AppInvalidation, ApprovalDetailSnapshot, ApprovalQuestionPage, ApprovalQuestionPreview,
+    ApprovalResponse, ApprovalStatus, ArchiveConversationRequest, BootstrapSnapshot, CommandError,
+    ConversationPage, ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest,
+    Host, HostEvent, InterruptRunRequest, ListConversationsRequest, LoadApprovalDetailRequest,
     LoadApprovalQuestionsRequest, LoadConversationRequest, LoadTimelineRequest, MessageRole,
     ProviderCapability, ProviderId, Request, RespondToApprovalRequest, Response, RollupStatus,
     RoutingProfile, RunStatus, SteerRunRequest, SubmissionSnapshot, SubmitMessageRequest,
-    TimelineItem, TimelinePage, TimelinePresentation, parse_conversation_id,
+    TimelineItem, TimelineItemKind, TimelinePage, TimelinePresentation, parse_conversation_id,
 };
 use prompting_time_core::app::PromptingTime;
 use prompting_time_core::domain::ConversationId;
@@ -56,6 +57,13 @@ const CAUGHT_UP_THREADS: usize = 20;
 const RESULT_ITEMS: u32 = 50;
 /// The most questions of one request the bot reads, as many as the store returns at once.
 const MAX_QUESTIONS: u32 = 50;
+/// How much of a working task's timeline the bot reads for its newest step.
+const STEP_ITEMS: u32 = 20;
+/// How often a thread's status line may change. Slack allows chat.update about once a second per
+/// channel, and every thread is in the one DM, so this keeps three tasks working at once within
+/// it; with more, edits fail as rate-limited until the next change. Throttle per DM, not per
+/// thread, if Matt runs more at once.
+const STATUS_EVERY: Duration = Duration::from_secs(3);
 
 /// What the bot signs in with.
 pub struct SlackConfig {
@@ -175,7 +183,11 @@ impl Slack {
 /// What a thread last showed of its task, so the bot posts only what's new.
 #[derive(Clone, Default)]
 struct Shown {
-    line: Option<&'static str>,
+    line: Option<String>,
+    /// When the bot last edited the status line.
+    edited: Option<Instant>,
+    /// When the status line, held back by `STATUS_EVERY`, may change next.
+    due: Option<Instant>,
     /// The newest pending question or approval it posted.
     approval: Option<String>,
     /// The turn whose result it posted.
@@ -212,7 +224,11 @@ impl Bot {
     async fn run(mut self, mut incoming: mpsc::UnboundedReceiver<Incoming>, every: Duration) {
         let mut checks = tokio::time::interval_at(Instant::now() + every, every);
         loop {
+            let due = self.shown.values().filter_map(|shown| shown.due).min();
             tokio::select! {
+                _ = tokio::time::sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
+                    self.refresh_due().await;
+                }
                 _ = checks.tick() => {
                     if *self.open.borrow() {
                         self.daily_check().await;
@@ -243,10 +259,15 @@ impl Bot {
                         }
                     }
                     Some(Incoming::Interaction(payload)) => {
-                        if payload["type"] == "block_actions"
-                            && let Err(error) = self.tap(&payload).await
-                        {
-                            eprintln!("prompting-time-server: Slack: a button tap failed: {error}");
+                        let handled = if payload["type"] == "block_actions" {
+                            self.tap(&payload).await
+                        } else if form::is_submission(&payload) {
+                            self.submitted(&payload).await
+                        } else {
+                            Ok(())
+                        };
+                        if let Err(error) = handled {
+                            eprintln!("prompting-time-server: Slack: an answer failed: {error}");
                         }
                     }
                     Some(Incoming::Flush(flushed)) => {
@@ -480,7 +501,8 @@ impl Bot {
                 .set_slack_status_ts(&message.ts, &status_ts)
                 .await
                 .map_err(text)?;
-            self.shown.entry(thread.conversation_id).or_default().line = Some(render::STARTING);
+            self.shown.entry(thread.conversation_id).or_default().line =
+                Some(render::STARTING.to_owned());
         }
         Ok(())
     }
@@ -636,14 +658,14 @@ impl Bot {
                 return;
             }
         };
-        for (notice, saved_at) in notices {
+        for (notice, saves) in notices {
             let text = render::login_notice(&notice);
             let told = match self
                 .api
                 .post_message(&session.channel, None, &text, None)
                 .await
             {
-                Ok(_) => logins::told(&core, &notice, saved_at).await,
+                Ok(_) => logins::told(&core, &notice, saves).await,
                 Err(error) => Err(format!("Slack: can't tell Matt about a login: {error}")),
             };
             if let Err(error) = told {
@@ -710,12 +732,10 @@ impl Bot {
             .map(drop)
     }
 
-    /// A button tap answers its question or approval, unless it's already answered or expired.
+    /// A button tap answers its question or approval, or opens the form that asks its
+    /// questions, unless it's already answered or expired.
     async fn tap(&self, payload: &Value) -> Result<(), String> {
-        let Some(session) = &self.session else {
-            return Ok(());
-        };
-        if payload["user"]["id"] != session.matt.as_str() {
+        if !self.is_matts(payload) {
             return Ok(());
         }
         let action = &payload["actions"][0];
@@ -725,15 +745,31 @@ impl Bot {
                 .await?;
             return self.answered(payload).await;
         }
+        if let Ok(open) = serde_json::from_str::<form::Open>(value) {
+            let Some((_, questions)) = self.pending(&open.form).await? else {
+                return Ok(());
+            };
+            let (Some(mut view), Some(trigger)) =
+                (form::view(&questions), payload["trigger_id"].as_str())
+            else {
+                return Ok(());
+            };
+            let opened = form::Opened {
+                approval: open.form,
+                message_ts: payload["container"]["message_ts"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+            };
+            view["private_metadata"] = serde_json::to_string(&opened)
+                .expect("a form's request encodes as JSON")
+                .into();
+            return self.api.open_view(trigger, &view).await;
+        }
         let Ok(answer) = serde_json::from_str::<Answer>(value) else {
             return Ok(());
         };
-        let detail: ApprovalDetailSnapshot = self
-            .call(Request::LoadApprovalDetail(LoadApprovalDetailRequest {
-                approval_id: answer.approval.clone(),
-            }))
-            .await?;
-        if detail.status != ApprovalStatus::Pending || detail.response_pending {
+        if self.pending(&answer.approval).await?.is_none() {
             return Ok(());
         }
         self.call::<()>(Request::RespondToApproval(RespondToApprovalRequest {
@@ -742,6 +778,43 @@ impl Bot {
         }))
         .await?;
         self.answered(payload).await
+    }
+
+    /// A submitted form answers its request's questions, unless it's already answered or expired,
+    /// and says the answers on the message whose button opened it, in place of its buttons.
+    async fn submitted(&self, payload: &Value) -> Result<(), String> {
+        let view = &payload["view"];
+        let metadata = view["private_metadata"].as_str().unwrap_or_default();
+        if !self.is_matts(payload) {
+            return Ok(());
+        }
+        let Ok(opened) = serde_json::from_str::<form::Opened>(metadata) else {
+            return Ok(());
+        };
+        let Some((detail, questions)) = self.pending(&opened.approval).await? else {
+            return Ok(());
+        };
+        let answers = form::answers(view, &questions)?;
+        let given: Vec<&str> = (questions.iter())
+            .map(|question| answers[&question.id][0].as_str())
+            .collect();
+        let given = given.join("; ");
+        self.call::<()>(Request::RespondToApproval(RespondToApprovalRequest {
+            approval_id: opened.approval,
+            response: ApprovalResponse::Answers(answers),
+        }))
+        .await?;
+        let (posted, _) = render::approval(&detail, &questions);
+        let answered = render::answered(&posted, &given);
+        self.api
+            .update_message(&self.session().channel, &opened.message_ts, &answered)
+            .await
+    }
+
+    /// Whether Matt tapped or submitted `payload`.
+    fn is_matts(&self, payload: &Value) -> bool {
+        (self.session.as_ref())
+            .is_some_and(|session| payload["user"]["id"] == session.matt.as_str())
     }
 
     /// Says on the message whose button `payload` tapped which it was, in place of its buttons.
@@ -773,10 +846,10 @@ impl Bot {
                     Some(RollupStatus::Completed | RollupStatus::Failed)
                 );
                 let shown = Shown {
-                    line: None,
                     approval: task.newest_pending_approval_id,
                     finished_run: task.current_run_id.filter(|_| finished),
                     proposal: task.environment_proposal.map(|proposal| proposal.sha256),
+                    ..Shown::default()
                 };
                 self.shown.insert(thread.conversation_id, shown);
             }
@@ -792,6 +865,21 @@ impl Bot {
         }
     }
 
+    /// Refreshes the threads whose status line was held back and may change now.
+    async fn refresh_due(&mut self) {
+        let now = Instant::now();
+        let due: Vec<ConversationId> = (self.shown.iter_mut())
+            .filter(|(_, shown)| shown.due.is_some_and(|due| due <= now))
+            .map(|(conversation_id, shown)| {
+                shown.due = None;
+                *conversation_id
+            })
+            .collect();
+        for conversation_id in due {
+            self.refresh(conversation_id).await;
+        }
+    }
+
     async fn refresh(&mut self, conversation_id: ConversationId) {
         if let Err(error) = self.show(conversation_id).await {
             eprintln!("prompting-time-server: Slack: can't update a task's thread: {error}");
@@ -799,11 +887,8 @@ impl Bot {
     }
 
     /// Brings the task's thread up to date: the status line is edited in place, which notifies no
-    /// one; a new question or approval, and the result, are new replies, which notify Matt.
-    ///
-    /// The status line says only the task's state. The step the agent is on would edit it at every
-    /// tool call, past what Slack allows chat.update; add it, throttled per thread, if Matt wants
-    /// that detail.
+    /// one, at most once every `STATUS_EVERY`; a new question or approval, and the result, are
+    /// new replies, which notify Matt.
     async fn show(&mut self, conversation_id: ConversationId) -> Result<(), String> {
         let Some(session) = &self.session else {
             return Ok(());
@@ -823,12 +908,23 @@ impl Bot {
             .get(&conversation_id)
             .cloned()
             .unwrap_or_default();
-        let line = render::status_line(&task);
+        let step = match task.run_status {
+            Some(RunStatus::Running) => self.step(&task).await?,
+            _ => None,
+        };
+        let line = render::status_line(&task, step.as_deref());
         if let Some(status_ts) = &thread.status_ts
-            && shown.line != Some(line)
+            && shown.line.as_ref() != Some(&line)
         {
-            self.api.update_message(&channel, status_ts, line).await?;
-            self.shown.entry(conversation_id).or_default().line = Some(line);
+            let now = Instant::now();
+            match (shown.edited.map(|edited| edited + STATUS_EVERY)).filter(|due| *due > now) {
+                Some(due) => self.shown.entry(conversation_id).or_default().due = Some(due),
+                None => {
+                    self.api.update_message(&channel, status_ts, &line).await?;
+                    let shown = self.shown.entry(conversation_id).or_default();
+                    (shown.line, shown.edited) = (Some(line), Some(now));
+                }
+            }
         }
         if let Some(approval) = &task.newest_pending_approval_id
             && shown.approval.as_ref() != Some(approval)
@@ -866,13 +962,29 @@ impl Bot {
         thread_ts: &str,
         approval_id: &str,
     ) -> Result<(), String> {
+        let Some((detail, questions)) = self.pending(approval_id).await? else {
+            return Ok(());
+        };
+        let (text, blocks) = render::approval(&detail, &questions);
+        self.api
+            .post_message(channel, Some(thread_ts), &text, Some(blocks))
+            .await
+            .map(drop)
+    }
+
+    /// The question or approval `approval_id` and its questions, unless it's already answered or
+    /// expired.
+    async fn pending(
+        &self,
+        approval_id: &str,
+    ) -> Result<Option<(ApprovalDetailSnapshot, Vec<ApprovalQuestionPreview>)>, String> {
         let detail: ApprovalDetailSnapshot = self
             .call(Request::LoadApprovalDetail(LoadApprovalDetailRequest {
                 approval_id: approval_id.to_owned(),
             }))
             .await?;
         if detail.status != ApprovalStatus::Pending || detail.response_pending {
-            return Ok(());
+            return Ok(None);
         }
         let questions = if detail.question_count == 0 {
             Vec::new()
@@ -888,11 +1000,24 @@ impl Bot {
                 .await?;
             page.items
         };
-        let (text, blocks) = render::approval(&detail, &questions);
-        self.api
-            .post_message(channel, Some(thread_ts), &text, Some(blocks))
-            .await
-            .map(drop)
+        Ok(Some((detail, questions)))
+    }
+
+    /// The title of the newest step of the task's turn, as the app's timeline shows it.
+    async fn step(&self, task: &ConversationSummary) -> Result<Option<String>, String> {
+        let page: TimelinePage = self
+            .call(Request::LoadTimeline(LoadTimelineRequest {
+                conversation_id: task.id.clone(),
+                cursor: None,
+                limit: STEP_ITEMS,
+            }))
+            .await?;
+        let steps = (page.items.into_iter()).filter(|item| {
+            item.kind == TimelineItemKind::Tool
+                && Some(&item.run_id) == task.current_run_id.as_ref()
+        });
+        let newest = steps.max_by_key(|item| item.sequence.parse::<u64>().unwrap_or(0));
+        Ok(newest.map(|item| item.content))
     }
 
     /// A finished turn's result: the agent's last message in it, or its failure.

@@ -810,7 +810,26 @@ async fn a_login_saved_past_system_times_range_counts_as_ended() {
     let core = host.handler().core().unwrap();
     core.store().save_login("claude", i64::MAX).await.unwrap();
     let notices = logins::check(&core, SystemTime::now(), &[]).await.unwrap();
-    assert_eq!(notices, [(Notice::Ended { cli: Cli::Claude }, i64::MAX)]);
+    assert_eq!(notices, [(Notice::Ended { cli: Cli::Claude }, 1)]);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_failed_check_says_nothing_of_a_login_saved_again_within_the_same_second() {
+    let (_folder, host) = Bot::host(ANSWERS).await;
+    let core = host.handler().core().unwrap();
+    let now = SystemTime::now();
+    let second = now.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+    core.store().save_login("codex", second).await.unwrap();
+    let checked = core.store().saved_logins().await.unwrap();
+    core.store().save_login("codex", second).await.unwrap();
+
+    let notices = logins::check(&core, now, &checked).await.unwrap();
+
+    assert_eq!(notices, []);
+    let failing = core.store().saved_logins().await.unwrap();
+    let notices = logins::check(&core, now, &failing).await.unwrap();
+    assert_eq!(notices, [(Notice::Failed { cli: Cli::Codex }, 2)]);
     host.shutdown().await;
 }
 

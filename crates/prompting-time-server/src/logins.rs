@@ -169,9 +169,13 @@ impl Cli {
     /// The `sh` script the daily check runs in a sandbox given the login by name, which exits 0
     /// while the login works, in a home of its own under the folder it starts in, and the hosts
     /// it reaches. Codex's writes `auth.json` from the secret as eevee does, its refresh token
-    /// emptied, and `codex login status` reads it without reaching OpenAI. None for Claude, whose
-    /// known end is checked instead, and Devin: `devin auth status` exits 0 whether or not its
-    /// login works, and reaches the servers the login names, which only Forge holds.
+    /// emptied, and `codex login status` reads it without reaching OpenAI, so it fails on a
+    /// missing or unreadable login but not on one OpenAI revoked: no Codex command asks OpenAI
+    /// short of a model turn, and refreshing the login would spend the refresh token Forge holds.
+    /// None for Claude, whose known end is checked instead: `claude auth status` only says whether
+    /// `CLAUDE_CODE_OAUTH_TOKEN` is set, and exits 0 for any token. None for Devin: `devin auth
+    /// status` exits 0 whether or not its login works, and reaches the servers the login names,
+    /// which only Forge holds.
     fn status(self) -> Option<(String, &'static [&'static str])> {
         match self {
             Cli::Codex => Some((
@@ -254,8 +258,8 @@ impl Logins {
         })
     }
 
-    /// Saves `credential` as Matt's personal secret for `cli`, lets `cli`'s agent take new turns
-    /// again, and records when. Answers a note for Matt when it saved the login but couldn't
+    /// Saves `credential` as Matt's personal secret for `cli`, keeping it out of this instance's
+    /// backups and moves, lets `cli`'s agent take new turns again, and records when. Answers a note for Matt when it saved the login but couldn't
     /// record when.
     ///
     /// The mutation names only the secret and its value; whether W&B also wants the organization
@@ -266,6 +270,7 @@ impl Logins {
         cli: Cli,
         credential: &str,
     ) -> Result<Option<String>, String> {
+        prompting_time_api::keep_out_of_backups(credential);
         let body = json!({
             "query": UPSERT_USER_SECRET,
             "variables": { "input": { "secretName": cli.secret(), "secretValue": credential } },
@@ -627,8 +632,8 @@ pub enum Notice {
 /// Checks each saved login against what's known of its life without the login itself, which only
 /// Forge holds, and against `failing`, the logins whose status command failed (`status_failures`):
 /// a login past its known end, or failing, fails, and its agent's new turns are refused until
-/// Matt signs in again. Answers what Matt hasn't been told yet, each with when its login was saved;
-/// `told` records it once he has.
+/// Matt signs in again. Answers what Matt hasn't been told yet, each with its login's count of
+/// saves (`SavedLogin::saves`); `told` records it once he has.
 pub async fn check(
     core: &PromptingTime,
     now: SystemTime,
@@ -646,8 +651,8 @@ pub async fn check(
             continue;
         };
         // A check of an earlier login says nothing of one saved since.
-        let stopped = (failing.iter())
-            .any(|failed| failed.cli == login.cli && failed.saved_at == login.saved_at);
+        let stopped =
+            (failing.iter()).any(|failed| failed.cli == login.cli && failed.saves == login.saves);
         let left = cli.lifetime().map(|lifetime| {
             // A saved date past what `SystemTime` holds counts as ended, which asks Matt to sign
             // in again and so records a sane one.
@@ -673,7 +678,7 @@ pub async fn check(
             }
             _ => None,
         };
-        notices.extend(notice.map(|notice| (notice, login.saved_at)));
+        notices.extend(notice.map(|notice| (notice, login.saves)));
     }
     Ok(notices)
 }
@@ -766,15 +771,15 @@ pub fn status_failures(
     Ok(failing)
 }
 
-/// Records that Matt was told `notice` about the login saved at `saved_at`, so the check doesn't
-/// tell him again; a login saved since is left as it is.
-pub async fn told(core: &PromptingTime, notice: &Notice, saved_at: i64) -> Result<(), String> {
+/// Records that Matt was told `notice` about the login of `saves` saves, so the check doesn't tell
+/// him again; a login saved since is left as it is.
+pub async fn told(core: &PromptingTime, notice: &Notice, saves: i64) -> Result<(), String> {
     let (cli, ended) = match notice {
         Notice::Ending { cli, .. } => (cli, false),
         Notice::Ended { cli } | Notice::Failed { cli } => (cli, true),
     };
     core.store()
-        .set_login_told(cli.name(), saved_at, true, ended)
+        .set_login_told(cli.name(), saves, true, ended)
         .await
         .map_err(|error| format!("can't record what Matt was told: {error}"))
 }

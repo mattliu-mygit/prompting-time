@@ -16,7 +16,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use prompting_time_api::{Host, WriteHold};
+use prompting_time_api::{Host, WriteHold, remove_abandoned_uploads};
 use prompting_time_core::plugins::PluginProcess;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
@@ -214,9 +214,13 @@ impl Upkeep {
         }
     }
 
-    /// Snapshots the data folder unless it holds what it did at `last`, the fingerprint of the
-    /// last snapshot, which it updates; then prunes the snapshots made before.
+    /// Removes the plugin uploads abandoned a day ago, so no snapshot keeps them; snapshots the data
+    /// folder unless it holds what it did at `last`, the fingerprint of the last snapshot, which it
+    /// updates; then prunes the snapshots made before.
     async fn hourly(&self, host: &Host, last: &mut Option<Fingerprint>) {
+        if let Ok(plugins) = host.handler().plugins() {
+            remove_abandoned_uploads(plugins);
+        }
         match self.snapshot(host, *last).await {
             Ok(taken) => {
                 if let Some(taken) = taken {
