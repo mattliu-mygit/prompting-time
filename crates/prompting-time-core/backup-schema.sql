@@ -6,14 +6,18 @@ CREATE TABLE conversations (
     workspace_id TEXT UNIQUE,
     status TEXT NOT NULL CHECK (status IN ('active', 'archived')),
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL, observed_agent_id TEXT
-REFERENCES agent_nodes(id) ON DELETE CASCADE, parent_id TEXT
-REFERENCES conversations(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
-CHECK ((parent_id IS NULL) = (observed_agent_id IS NULL))
-CHECK (parent_id IS NULL OR workspace_id IS NULL), thinking_preference_json TEXT NOT NULL
-DEFAULT '{"kind":"auto"}' CHECK (length(CAST(thinking_preference_json AS BLOB)) <= 256), context_budget_json TEXT NOT NULL
-DEFAULT '{"kind":"tokens","tokens":300000}'
-CHECK (length(CAST(context_budget_json AS BLOB)) <= 256), archived_at INTEGER, handoff_state TEXT CHECK (handoff_state IN ('moving', 'moved')), handoff_to TEXT CHECK (handoff_to IN ('cloud', 'mac')),
+    updated_at INTEGER NOT NULL,
+    observed_agent_id TEXT REFERENCES agent_nodes(id) ON DELETE CASCADE,
+    parent_id TEXT REFERENCES conversations(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
+        CHECK ((parent_id IS NULL) = (observed_agent_id IS NULL))
+        CHECK (parent_id IS NULL OR workspace_id IS NULL),
+    thinking_preference_json TEXT NOT NULL DEFAULT '{"kind":"auto"}'
+        CHECK (length(CAST(thinking_preference_json AS BLOB)) <= 256),
+    context_budget_json TEXT NOT NULL DEFAULT '{"kind":"tokens","tokens":300000}'
+        CHECK (length(CAST(context_budget_json AS BLOB)) <= 256),
+    archived_at INTEGER,
+    handoff_state TEXT CHECK (handoff_state IN ('moving', 'moved')),
+    handoff_to TEXT CHECK (handoff_to IN ('cloud', 'mac')),
     FOREIGN KEY (workspace_id, id) REFERENCES workspaces(id, conversation_id) DEFERRABLE INITIALLY DEFERRED
 );
 
@@ -57,14 +61,15 @@ CREATE TABLE conversation_settings (
     routing_profile TEXT NOT NULL CHECK (routing_profile IN ('balanced', 'best_fit', 'usage_balance'))
 );
 
-CREATE TABLE "provider_sessions" (
+CREATE TABLE provider_sessions (
     id TEXT PRIMARY KEY NOT NULL,
     conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
     provider TEXT NOT NULL CHECK (provider IN ('codex', 'claude', 'devin')),
     native_session_id TEXT,
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL, native_group_id TEXT, context_through_sequence INTEGER NOT NULL DEFAULT 0
-CHECK (context_through_sequence >= 0),
+    updated_at INTEGER NOT NULL,
+    native_group_id TEXT,
+    context_through_sequence INTEGER NOT NULL DEFAULT 0 CHECK (context_through_sequence >= 0),
     UNIQUE (conversation_id, provider),
     UNIQUE (id, conversation_id, provider)
 );
@@ -76,7 +81,7 @@ BEGIN
     UPDATE provider_runs SET provider_session_id = NULL WHERE provider_session_id = OLD.id;
 END;
 
-CREATE TABLE "provider_runs" (
+CREATE TABLE provider_runs (
     id TEXT PRIMARY KEY NOT NULL,
     conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
     provider_session_id TEXT,
@@ -85,18 +90,34 @@ CREATE TABLE "provider_runs" (
     status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'waiting', 'completed', 'interrupted', 'failed')),
     mutation_state TEXT NOT NULL CHECK (mutation_state IN ('none_observed', 'observed', 'unknown')),
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL, fallback_from_run_id TEXT REFERENCES provider_runs(id) ON DELETE CASCADE, dispatch_certainty TEXT CHECK (
-    dispatch_certainty IS NULL
-    OR dispatch_certainty IN ('not_dispatched', 'may_have_dispatched')
-), handoff_rendered TEXT, handoff_hash TEXT, context_through_sequence INTEGER
-CHECK (context_through_sequence IS NULL OR context_through_sequence >= 0), application_managed INTEGER NOT NULL DEFAULT 0
-CHECK (application_managed IN (0, 1)), fallback_pending INTEGER NOT NULL DEFAULT 0
-CHECK (fallback_pending IN (0, 1)), turn_prompt TEXT, agent_total_count INTEGER NOT NULL DEFAULT 0 CHECK (agent_total_count >= 0), active_descendant_count INTEGER NOT NULL DEFAULT 0 CHECK (active_descendant_count >= 0), waiting_agent_count INTEGER NOT NULL DEFAULT 0 CHECK (waiting_agent_count >= 0), active_agent_count INTEGER NOT NULL DEFAULT 0 CHECK (active_agent_count >= 0), failed_agent_count INTEGER NOT NULL DEFAULT 0 CHECK (failed_agent_count >= 0), interrupted_agent_count INTEGER NOT NULL DEFAULT 0 CHECK (interrupted_agent_count >= 0), dispatch_owner_id TEXT, dispatch_lease_expires_at INTEGER, thinking_decision_json TEXT NOT NULL
-DEFAULT '{"preference":{"kind":"providerDefault"},"requestedEffort":null,"reason":"Uses the provider''s configured/default effort."}'
-CHECK (length(CAST(thinking_decision_json AS BLOB)) <= 1024), thinking_configuration_json TEXT
-CHECK (length(CAST(thinking_configuration_json AS BLOB)) <= 8192), context_budget_json TEXT NOT NULL
-DEFAULT '{"kind":"providerDefault"}'
-CHECK (length(CAST(context_budget_json AS BLOB)) <= 256),
+    updated_at INTEGER NOT NULL,
+    fallback_from_run_id TEXT REFERENCES provider_runs(id) ON DELETE CASCADE,
+    dispatch_certainty TEXT CHECK (
+        dispatch_certainty IS NULL
+        OR dispatch_certainty IN ('not_dispatched', 'may_have_dispatched')
+    ),
+    handoff_rendered TEXT,
+    handoff_hash TEXT,
+    context_through_sequence INTEGER
+        CHECK (context_through_sequence IS NULL OR context_through_sequence >= 0),
+    application_managed INTEGER NOT NULL DEFAULT 0 CHECK (application_managed IN (0, 1)),
+    fallback_pending INTEGER NOT NULL DEFAULT 0 CHECK (fallback_pending IN (0, 1)),
+    turn_prompt TEXT,
+    agent_total_count INTEGER NOT NULL DEFAULT 0 CHECK (agent_total_count >= 0),
+    active_descendant_count INTEGER NOT NULL DEFAULT 0 CHECK (active_descendant_count >= 0),
+    waiting_agent_count INTEGER NOT NULL DEFAULT 0 CHECK (waiting_agent_count >= 0),
+    active_agent_count INTEGER NOT NULL DEFAULT 0 CHECK (active_agent_count >= 0),
+    failed_agent_count INTEGER NOT NULL DEFAULT 0 CHECK (failed_agent_count >= 0),
+    interrupted_agent_count INTEGER NOT NULL DEFAULT 0 CHECK (interrupted_agent_count >= 0),
+    dispatch_owner_id TEXT,
+    dispatch_lease_expires_at INTEGER,
+    thinking_decision_json TEXT NOT NULL
+        DEFAULT '{"preference":{"kind":"providerDefault"},"requestedEffort":null,"reason":"Uses the provider''s configured/default effort."}'
+        CHECK (length(CAST(thinking_decision_json AS BLOB)) <= 1024),
+    thinking_configuration_json TEXT
+        CHECK (length(CAST(thinking_configuration_json AS BLOB)) <= 8192),
+    context_budget_json TEXT NOT NULL DEFAULT '{"kind":"providerDefault"}'
+        CHECK (length(CAST(context_budget_json AS BLOB)) <= 256),
     UNIQUE (id, conversation_id),
     FOREIGN KEY (provider_session_id, conversation_id, provider) REFERENCES provider_sessions(id, conversation_id, provider)
 );
@@ -133,15 +154,17 @@ WHEN NEW.id IS NOT OLD.id OR NEW.conversation_id IS NOT OLD.conversation_id
   OR NEW.provider IS NOT OLD.provider
 BEGIN SELECT RAISE(ABORT, 'execution owner is immutable'); END;
 
-CREATE TABLE "routing_decisions" (
+CREATE TABLE routing_decisions (
     id TEXT PRIMARY KEY NOT NULL,
     run_id TEXT NOT NULL UNIQUE REFERENCES provider_runs(id) ON DELETE CASCADE,
     chosen_provider TEXT NOT NULL CHECK (chosen_provider IN ('codex', 'claude', 'devin')),
     details_json TEXT NOT NULL CHECK (json_valid(details_json)),
-    created_at INTEGER NOT NULL
-, reason TEXT, task_kind TEXT);
+    created_at INTEGER NOT NULL,
+    reason TEXT,
+    task_kind TEXT
+);
 
-CREATE TABLE "agent_nodes" (
+CREATE TABLE agent_nodes (
     id TEXT PRIMARY KEY NOT NULL,
     run_id TEXT NOT NULL REFERENCES provider_runs(id) ON DELETE CASCADE,
     parent_id TEXT,
@@ -149,7 +172,11 @@ CREATE TABLE "agent_nodes" (
     label TEXT NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'waiting', 'completed', 'interrupted', 'failed')),
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL, provider_native_id TEXT, provider_native_path TEXT, summary TEXT, depth INTEGER NOT NULL DEFAULT 0 CHECK (depth >= 0),
+    updated_at INTEGER NOT NULL,
+    provider_native_id TEXT,
+    provider_native_path TEXT,
+    summary TEXT,
+    depth INTEGER NOT NULL DEFAULT 0 CHECK (depth >= 0),
     UNIQUE (id, run_id),
     FOREIGN KEY (parent_id, run_id) REFERENCES agent_nodes(id, run_id) ON DELETE CASCADE
 );
@@ -238,7 +265,8 @@ CREATE TABLE messages (
     run_id TEXT,
     role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
     content TEXT NOT NULL,
-    created_at INTEGER NOT NULL, native_item_id TEXT,
+    created_at INTEGER NOT NULL,
+    native_item_id TEXT,
     FOREIGN KEY (run_id, conversation_id) REFERENCES provider_runs(id, conversation_id)
 );
 
@@ -251,7 +279,7 @@ WHERE role = 'assistant' AND native_item_id IS NOT NULL;
 
 CREATE INDEX idx_messages_run_ownership ON messages(run_id, conversation_id);
 
-CREATE TABLE "events" (
+CREATE TABLE events (
     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
     id TEXT NOT NULL UNIQUE,
     conversation_id TEXT NOT NULL,
@@ -262,7 +290,11 @@ CREATE TABLE "events" (
     payload_json TEXT CHECK (payload_json IS NULL OR json_valid(payload_json)),
     created_at INTEGER NOT NULL,
     native_item_id TEXT,
-    role TEXT CHECK (role IS NULL OR role IN ('user', 'assistant')), operation_json TEXT, operation_revision INTEGER NOT NULL DEFAULT 0, native_turn_id TEXT, compaction_key TEXT,
+    role TEXT CHECK (role IS NULL OR role IN ('user', 'assistant')),
+    operation_json TEXT,
+    operation_revision INTEGER NOT NULL DEFAULT 0,
+    native_turn_id TEXT,
+    compaction_key TEXT,
     FOREIGN KEY (run_id, conversation_id) REFERENCES provider_runs(id, conversation_id) ON DELETE CASCADE,
     FOREIGN KEY (agent_id, run_id) REFERENCES agent_nodes(id, run_id) ON DELETE CASCADE
 );
@@ -284,7 +316,7 @@ CREATE UNIQUE INDEX idx_events_tool_operation
 ON events(run_id, agent_id, coalesce(native_turn_id, ''), native_item_id)
 WHERE operation_json IS NOT NULL;
 
-CREATE TABLE "approvals" (
+CREATE TABLE approvals (
     id TEXT PRIMARY KEY NOT NULL,
     run_id TEXT NOT NULL,
     agent_id TEXT NOT NULL,
@@ -305,8 +337,10 @@ CREATE TABLE "approvals" (
         OR response_intent_status IN ('recorded', 'acknowledged', 'rejected', 'dispatch_unknown')
     ),
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL, details_json TEXT
-CHECK (details_json IS NULL OR json_valid(details_json)), question_count INTEGER NOT NULL DEFAULT 0 CHECK (question_count >= 0), conversation_id TEXT REFERENCES conversations(id) ON DELETE CASCADE,
+    updated_at INTEGER NOT NULL,
+    details_json TEXT CHECK (details_json IS NULL OR json_valid(details_json)),
+    question_count INTEGER NOT NULL DEFAULT 0 CHECK (question_count >= 0),
+    conversation_id TEXT REFERENCES conversations(id) ON DELETE CASCADE,
     CHECK (
         (status = 'pending' AND resolution_json IS NULL)
         OR

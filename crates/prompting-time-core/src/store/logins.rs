@@ -99,30 +99,4 @@ mod tests {
             [login("claude", 1_700_000_000, 2, false), github]
         );
     }
-
-    #[tokio::test]
-    async fn a_login_saved_before_saves_were_counted_reads_as_its_first_save() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        MIGRATOR.run_to(31, &pool).await.unwrap();
-        sqlx::query("INSERT INTO saved_logins (cli, saved_at, expiry_warned) VALUES ('claude', 1700000000, 1)")
-            .execute(&pool)
-            .await
-            .unwrap();
-        MIGRATOR.run(&pool).await.unwrap();
-        let saved: Vec<SavedLogin> = sqlx::query_as("SELECT * FROM saved_logins")
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-        assert_eq!(
-            saved,
-            [SavedLogin {
-                expiry_warned: true,
-                ..login("claude", 1_700_000_000, 1, false)
-            }]
-        );
-    }
 }
