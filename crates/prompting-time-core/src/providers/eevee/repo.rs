@@ -147,8 +147,9 @@ pub struct Repos {
     /// The environment files proposed for repos with none, and the condition their answers wake
     /// the waiting sessions with.
     proposals: Arc<(Mutex<Proposals>, Condvar)>,
-    /// Taken by an answer, and by a proposal while it reads or keeps the file in the store and
-    /// shares it with its task, so an answer never misses a task about to wait on the file.
+    /// Taken by an answer, by a sync while it writes a file, and by a proposal while it reads or
+    /// keeps the file in the store and shares it with its task, so an answer never misses a task
+    /// about to wait on the file.
     answering: Arc<tokio::sync::Mutex<()>>,
     /// Builds a repo's first store once Matt approved its file; None leaves it to the next sync.
     build: Option<Builder>,
@@ -352,9 +353,9 @@ impl Repos {
     }
 
     /// Matt's answer to the environment file proposed for `repository`, whose hash is `sha256`:
-    /// approved, it's written where eevee reads it, never over a file there; either way the store
-    /// forgets it and the sessions waiting on it go on. Refused when no such proposal waits, as
-    /// when it was answered already or a new one replaced it.
+    /// approved, it's written where eevee reads it, never over another file there; either way the
+    /// sessions waiting on it go on and the store forgets it ([`Repos::settle`]). Refused when no
+    /// such proposal waits, as when it was answered already or a new one replaced it.
     pub async fn answer(
         &self,
         repository: &str,
@@ -362,6 +363,7 @@ impl Repos {
         approve: bool,
     ) -> Result<(), String> {
         let store = self.told.get().ok_or("The instance's store isn't open.")?;
+        let repository = &self.named(repository);
         let _answering = self.answering.lock().await;
         let kept = (store.environment_proposal(repository).await).map_err(|e| e.to_string())?;
         let Some(kept) = kept.filter(|kept| kept.sha256 == sha256) else {
@@ -372,14 +374,36 @@ impl Repos {
         if approve {
             write_new(&self.stores.environment_path(repository)?, &kept.text)?;
         }
-        (store.forget_environment_proposal(repository, sha256).await).map_err(|e| e.to_string())?;
+        self.settle(store, repository, sha256).await
+    }
+
+    /// Answers `repository`'s proposal whose hash is `sha256`, under `answering`, once its file
+    /// is written or Matt cancelled it: the sessions waiting on it go on, then the store forgets
+    /// it, which an answer naming it again does when that fails.
+    async fn settle(&self, store: &Store, repository: &str, sha256: &str) -> Result<(), String> {
         let (lock, answered) = &*self.proposals;
         let pending = lock.lock().unwrap().pending.remove(repository);
         answered.notify_all();
         for conversation in pending.into_iter().flat_map(|pending| pending.waiting) {
             self.changed(conversation);
         }
-        Ok(())
+        (store.forget_environment_proposal(repository, sha256).await).map_err(|e| e.to_string())
+    }
+
+    /// `repo` as the instance names it, as GitHub's names ignore case and the instance's disk
+    /// doesn't: as its environment file's path does, else as a proposal waiting for it does.
+    fn named(&self, repo: &str) -> String {
+        let pending = || {
+            let proposals = self.proposals.0.lock().unwrap();
+            (proposals.pending.keys())
+                .find(|name| name.eq_ignore_ascii_case(repo))
+                .cloned()
+        };
+        (self.stores.repos().into_iter())
+            .filter(|name| name.eq_ignore_ascii_case(repo))
+            .max_by_key(|name| name == repo)
+            .or_else(pending)
+            .unwrap_or_else(|| repo.to_owned())
     }
 
     /// Tells `store` of each change to a task's status here, so the app and Slack read it again.
@@ -408,7 +432,7 @@ impl Repos {
         image: &str,
         stopped: &Arc<AtomicBool>,
     ) -> Result<Placed, Refusal> {
-        let repo = &remote.repository;
+        let repo = &self.named(&remote.repository);
         let named = (self.stores.provider().ok().flatten()).ok_or(Refusal::NoStores)?;
         let url = self.url(repo)?;
         let environment = match self.environment(repo) {
@@ -627,13 +651,17 @@ impl Repos {
                     let text = starter.text();
                     let sha256 = format!("{:x}", Sha256::digest(&text));
                     answering = Some(self.answering.blocking_lock());
+                    // The Mac synced the repo's file meanwhile, as it writes under `answering`.
+                    if self.environment(repo).is_some() {
+                        return Ok(());
+                    }
                     let kept = store.propose_environment(repo, &text, &sha256);
                     runtime.block_on(kept).map_err(unreadable)?
                 }
             };
             let StoredProposal { text, sha256 } = proposal;
             proposals = lock.lock().unwrap();
-            // The Mac synced the repo's file meanwhile, as it writes under this lock.
+            // The file was written since the proposal was kept, which the store failed to forget.
             if self.environment(repo).is_some() {
                 return Ok(());
             }
@@ -933,13 +961,21 @@ impl Repos {
     }
 }
 
-/// Writes `text` at `path`, making its folder, but never over a file there, even one that
-/// appeared meanwhile, as `Starter::write_new` does.
+/// Writes `text` at `path` whole or not at all, making its folder, but never over a file there,
+/// even one that appeared meanwhile, as `Starter::write_new` does; one that holds `text` already
+/// counts as written.
 fn write_new(path: &Path, text: &str) -> Result<(), String> {
-    (fs::create_dir_all(path.parent().unwrap_or(Path::new("."))))
-        .and_then(|()| fs::File::create_new(path))
-        .and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()))
-        .map_err(|error| format!("couldn't write {}: {error}", path.display()))
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let partial = path.with_file_name(format!(".{name}.{}.partial", Uuid::new_v4()));
+    let linked = (fs::create_dir_all(path.parent().unwrap_or(Path::new("."))))
+        .and_then(|()| fs::write(&partial, text))
+        .and_then(|()| fs::hard_link(&partial, path));
+    let _ = fs::remove_file(&partial);
+    let kept = || fs::read_to_string(path).is_ok_and(|kept| kept == text);
+    match linked {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && kept() => Ok(()),
+        linked => linked.map_err(|error| format!("couldn't write {}: {error}", path.display())),
+    }
 }
 
 /// Whether a session of `uses` starts from the store `snapshot`.
@@ -1045,6 +1081,52 @@ fn image_of(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where [`writes_cut_off_past_16_bytes`] writes, as the test that runs it says.
+    const CUT_OFF: &str = "PT_TEST_CUT_OFF_WRITE";
+
+    /// Run alone by [`a_new_file_cut_off_partway_leaves_none_so_it_writes_again`], in a process
+    /// of its own: a write past 16 bytes fails, as on a full disk.
+    #[test]
+    fn writes_cut_off_past_16_bytes() {
+        use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+        let Some(path) = std::env::var_os(CUT_OFF) else {
+            return;
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        // Handled, SIGXFSZ fails the write instead of ending the process.
+        let xfsz = tokio::signal::unix::SignalKind::from_raw(25);
+        let _handled = runtime.block_on(async { tokio::signal::unix::signal(xfsz) });
+        let maximum = getrlimit(Resource::Fsize).maximum;
+        let current = Some(16);
+        setrlimit(Resource::Fsize, Rlimit { current, maximum }).unwrap();
+        assert!(write_new(Path::new(&path), &"x".repeat(64)).is_err());
+    }
+
+    #[test]
+    fn a_new_file_cut_off_partway_leaves_none_so_it_writes_again() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("example-org/gadgets.json");
+        let name = "providers::eevee::repo::tests::writes_cut_off_past_16_bytes";
+        let cut_off = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--test-threads=1"])
+            .env(CUT_OFF, &path)
+            .output()
+            .unwrap();
+        let ran = String::from_utf8_lossy(&cut_off.stdout).contains("1 passed");
+        assert!(cut_off.status.success() && ran, "{cut_off:?}");
+        let left = fs::read_dir(path.parent().unwrap()).unwrap().count();
+        assert_eq!(left, 0, "a cut-off write left a file");
+        let text = "x".repeat(64);
+        write_new(&path, &text).unwrap();
+        // One holding the text already counts as written; another isn't written over.
+        write_new(&path, &text).unwrap();
+        assert!(write_new(&path, "other").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    }
 
     #[test]
     fn shell_words_quote_each_word_whole() {

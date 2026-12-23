@@ -1193,7 +1193,7 @@ impl PromptingTime {
 
     /// The cloud instance's side of "Sync environment files": what each of the Mac's `files` did
     /// ([`Repos::sync`]), and the images proposed files name, which `images` replaces when given.
-    pub fn sync_environments(
+    pub async fn sync_environments(
         &self,
         files: &[FileCopy],
         images: Option<ProposalImages>,
@@ -1206,10 +1206,11 @@ impl PromptingTime {
                 .set_images(images)
                 .map_err(AppError::EnvironmentSync)?;
         }
-        Ok((
-            files.iter().map(|file| repos.sync(file)).collect(),
-            repos.images(),
-        ))
+        let mut synced = Vec::with_capacity(files.len());
+        for file in files {
+            synced.push(repos.sync(file).await);
+        }
+        Ok((synced, repos.images()))
     }
 
     pub async fn load_conversation_overview(

@@ -127,7 +127,7 @@ impl From<KeyChange> for EnvironmentKeyChange {
 }
 
 /// The cloud instance's side: writes each file it may, as `Repos::sync` says.
-pub(crate) fn sync(
+pub(crate) async fn sync(
     local: &Handler,
     request: SyncEnvironmentsRequest,
 ) -> Result<EnvironmentSyncReport, CommandError> {
@@ -140,7 +140,8 @@ pub(crate) fn sync(
         .collect();
     let (synced, images) = local
         .core()?
-        .sync_environments(&copies, request.images.map(Into::into))?;
+        .sync_environments(&copies, request.images.map(Into::into))
+        .await?;
     let files = request.files.into_iter().zip(synced);
     let files = files.map(|(file, synced)| EnvironmentSyncResult {
         repository: file.repository,

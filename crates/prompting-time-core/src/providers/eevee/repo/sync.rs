@@ -55,14 +55,16 @@ pub struct KeyChange {
 }
 
 impl Repos {
-    /// Writes `copy` where eevee reads it, unless it's refused, the same, or it would replace a
-    /// file it doesn't name; then a proposal waiting for the repo is answered by it.
-    pub fn sync(&self, copy: &FileCopy) -> Synced {
+    /// Writes `copy` where eevee reads it, under the name the instance knows its repo by
+    /// ([`Repos::named`]), unless it's refused, the same, or it would replace a file it doesn't
+    /// name; then a proposal for the repo is answered by it.
+    pub async fn sync(&self, copy: &FileCopy) -> Synced {
         let refused = |reason: String| Synced::Refused {
             reason,
             forge_secrets: Vec::new(),
         };
-        let path = match self.stores.environment_path(&copy.repository) {
+        let repository = self.named(&copy.repository);
+        let path = match self.stores.environment_path(&repository) {
             Ok(path) => path,
             Err(why) => return refused(why),
         };
@@ -70,8 +72,14 @@ impl Repos {
             Ok(value) => value,
             Err(refusal) => return refusal,
         };
-        let (lock, answered) = &*self.proposals;
-        let mut proposals = lock.lock().unwrap();
+        let _answering = self.answering.lock().await;
+        let kept = match self.told.get() {
+            Some(store) => match store.environment_proposal(&repository).await {
+                Ok(kept) => kept,
+                Err(error) => return refused(format!("the cloud's store can't be read: {error}")),
+            },
+            None => None,
+        };
         let synced = match fs::read_to_string(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Synced::Added,
             Err(error) => return refused(format!("the cloud's file can't be read: {error}")),
@@ -94,12 +102,10 @@ impl Repos {
         if let Err(error) = write(&path, &copy.text) {
             return refused(format!("the cloud couldn't write it: {error}"));
         }
-        if let Some(pending) = proposals.pending.remove(&copy.repository) {
-            answered.notify_all();
-            drop(proposals);
-            for conversation in pending.waiting {
-                self.changed(conversation);
-            }
+        if let (Some(store), Some(kept)) = (self.told.get(), kept)
+            && let Err(error) = self.settle(store, &repository, &kept.sha256).await
+        {
+            eprintln!("prompting-time: {repository}: couldn't forget its proposal: {error}");
         }
         synced
     }

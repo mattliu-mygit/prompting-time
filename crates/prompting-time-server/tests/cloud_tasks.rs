@@ -1355,8 +1355,101 @@ async fn a_synced_file_answers_the_proposal_for_its_repo_and_the_waiting_task_st
     assert_eq!(checkouts(&sandboxes).len(), 1);
     let path = sandboxes.stores().environment_path(BARE_REPO).unwrap();
     assert_eq!(std::fs::read_to_string(path).unwrap(), file);
+    // The instance's store forgot the proposal too.
     let answered = answer(&host, &proposal, &proposal.sha256, true).await;
-    assert_eq!(answered.unwrap_err().code, "environment-proposal");
+    let refused = answered.unwrap_err();
+    assert_eq!(refused.code, "environment-proposal");
+    assert!(
+        refused.message.starts_with("No environment file proposed"),
+        "{refused:?}"
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_file_synced_in_another_case_answers_the_proposal_and_is_kept_as_the_task_names_the_repo()
+{
+    let (_folder, sandboxes, host) = cloud(REPO_TURN, None).await;
+    gadgets(&sandboxes);
+    let task = create(&host, on(BARE_REPO, None)).await.unwrap();
+    submit(&host, &task.id, ProviderId::Claude, "Invented question?")
+        .await
+        .unwrap();
+    proposed(&host, &task.id).await;
+    // The Mac's disk ignores case, so its file may be named otherwise than the task's repo.
+    let file = json!({"image": IMAGE, "setup": "cd head && mkdir -p deps && echo synced > deps/x", "store": {"lockfiles": ["go.sum"]}}).to_string();
+    let report = sync(&host, &[("Example-Org/Gadgets", &file, None)], None).await;
+    assert_eq!(
+        outcomes(&report),
+        [&EnvironmentSyncOutcome::Synced { replaced: false }]
+    );
+    assert_eq!(ended(&host, &task.id).await, RollupStatus::Completed);
+    assert_eq!(task_now(&host, &task.id).await.environment_proposal, None);
+    assert_eq!(sandboxes.stores().repos(), [BARE_REPO]);
+    // A task naming the repo in another case starts from the same file and store.
+    let again = create(&host, on("EXAMPLE-ORG/gadgets", None))
+        .await
+        .unwrap();
+    assert_eq!(
+        turn(&host, &again.id, "Invented question?").await,
+        RollupStatus::Completed
+    );
+    assert_eq!(stores_of(&sandboxes, BARE_REPO).len(), 1);
+    host.shutdown().await;
+}
+
+/// Runs `sql` on the SQLite database at `database`, beside the instance's own connections.
+fn sqlite(database: &Path, sql: &str) {
+    let script = "import sqlite3, sys\nc = sqlite3.connect(sys.argv[1], timeout=30)\nc.execute(sys.argv[2])\nc.commit()";
+    let out = std::process::Command::new("python3")
+        .args(["-c", script])
+        .arg(database)
+        .arg(sql)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[tokio::test]
+async fn an_approval_the_store_fails_to_forget_still_starts_the_waiting_task_and_takes_again() {
+    let (folder, sandboxes, host) = cloud(REPO_TURN, None).await;
+    gadgets(&sandboxes);
+    let path = sandboxes.stores().environment_path(BARE_REPO).unwrap();
+    let task = create(&host, on(BARE_REPO, None)).await.unwrap();
+    submit(&host, &task.id, ProviderId::Claude, "Invented question?")
+        .await
+        .unwrap();
+    let proposal = proposed(&host, &task.id).await;
+    let database = folder.path().join("data/prompting-time.sqlite3");
+    sqlite(
+        &database,
+        "CREATE TRIGGER kept BEFORE DELETE ON environment_proposals BEGIN SELECT RAISE(FAIL, 'invented failure'); END",
+    );
+    assert!(
+        answer(&host, &proposal, &proposal.sha256, true)
+            .await
+            .is_err()
+    );
+    // The file is whole, so the task starts with it.
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), proposal.text);
+    assert_eq!(ended(&host, &task.id).await, RollupStatus::Completed);
+    assert_eq!(task_now(&host, &task.id).await.environment_proposal, None);
+    // Approving it again, with the file there already, forgets it.
+    sqlite(&database, "DROP TRIGGER kept");
+    answer(&host, &proposal, &proposal.sha256, true)
+        .await
+        .unwrap();
+    let answered = answer(&host, &proposal, &proposal.sha256, true).await;
+    assert!(
+        answered
+            .unwrap_err()
+            .message
+            .starts_with("No environment file proposed")
+    );
     host.shutdown().await;
 }
 
