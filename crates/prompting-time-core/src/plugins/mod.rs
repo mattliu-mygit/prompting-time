@@ -79,6 +79,11 @@ pub struct PluginHostConfig {
     pub plugins_dir: PathBuf,
     /// The XDG state home under which each plugin keeps its state folder.
     pub state_home: PathBuf,
+    /// The XDG cache home under which each plugin keeps what it can make again, such as
+    /// `/var/cache/prompting-time/plugins` on the cloud instance, outside the data folder
+    /// snapshots capture. With users, its parent becomes traverse-only and the parent's other
+    /// entries the server's alone, as the data folder's do.
+    pub cache_home: PathBuf,
     /// The program that downloads release archives: `curl`, found on the PATH plugin commands get,
     /// or a fake in tests.
     pub downloader: PathBuf,
@@ -103,11 +108,12 @@ pub struct PluginHostConfig {
 }
 
 impl PluginHostConfig {
-    /// State folders under `state_home`, and downloads with curl.
-    pub fn new(plugins_dir: PathBuf, state_home: PathBuf) -> Self {
+    /// State folders under `state_home`, caches under `cache_home`, and downloads with curl.
+    pub fn new(plugins_dir: PathBuf, state_home: PathBuf, cache_home: PathBuf) -> Self {
         Self {
             plugins_dir,
             state_home,
+            cache_home,
             downloader: PathBuf::from("curl"),
             withheld_variables: &[],
             plugin_users: false,
@@ -119,14 +125,23 @@ impl PluginHostConfig {
     /// `$XDG_STATE_HOME`, else `~/.local/state`, as Whooper finds its own. None without an
     /// absolute HOME or XDG_STATE_HOME.
     pub fn state_home_from_environment() -> Option<PathBuf> {
-        let absolute = |name| {
-            env::var_os(name)
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-        };
-        absolute("XDG_STATE_HOME")
-            .or_else(|| absolute("HOME").map(|home| home.join(".local/state")))
+        xdg_home("XDG_STATE_HOME", ".local/state")
     }
+
+    /// `$XDG_CACHE_HOME`, else `~/.cache`. None without an absolute HOME or XDG_CACHE_HOME.
+    pub fn cache_home_from_environment() -> Option<PathBuf> {
+        xdg_home("XDG_CACHE_HOME", ".cache")
+    }
+}
+
+/// The absolute folder `variable` names, else `default` in HOME.
+fn xdg_home(variable: &str, default: &str) -> Option<PathBuf> {
+    let absolute = |name| {
+        env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    absolute(variable).or_else(|| absolute("HOME").map(|home| home.join(default)))
 }
 
 /// Where a plugin comes from. Release and archive installs copy the plugin into PT's plugins folder;
@@ -399,6 +414,10 @@ impl PluginHost {
         if config.plugin_users {
             rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
             fs::create_dir_all(&config.state_home)?;
+            fs::create_dir_all(&config.cache_home)?;
+            if let Some(parent) = config.cache_home.parent() {
+                user::seal(parent, &[config.cache_home.as_path()], &[])?;
+            }
             let passages = [config.plugins_dir.as_path(), config.state_home.as_path()];
             let readable: Vec<&Path> = config.readable.iter().map(PathBuf::as_path).collect();
             if let Some(data) = config.plugins_dir.parent() {
@@ -415,6 +434,7 @@ impl PluginHost {
             user::seal(&config.plugins_dir, &[staging.as_path()], &[])?;
             user::seal(&staging, &[], &[])?;
             user::seal(&config.state_home, &[], &[])?;
+            user::seal(&config.cache_home, &[], &[])?;
         }
         let (changes, _) = broadcast::channel(CHANGE_CHANNEL_CAPACITY);
         let (runs, runs_finished) = mpsc::channel(1);
@@ -1003,6 +1023,7 @@ impl Inner {
         if !self.ready_users().contains(&uid) {
             user::kept_apart(uid).await.map_err(refused)?;
             user::own_folder(&self.config.state_home.join(name), uid)
+                .and_then(|()| user::own_folder(&self.config.cache_home.join(name), uid))
                 .and_then(|()| user::own_folder(&home, uid))
                 .map_err(|error| refused(format!("its folders aren't ready: {error}")))?;
             self.ready_users().insert(uid);
@@ -1205,6 +1226,7 @@ impl Inner {
             &start[1..],
             &installed.folder,
             &self.config.state_home,
+            &self.config.cache_home,
             self.config.withheld_variables,
             user,
         );
@@ -1343,6 +1365,7 @@ impl Inner {
             &args,
             folder,
             &self.config.state_home,
+            &self.config.cache_home,
             self.config.withheld_variables,
             user.as_ref(),
         );
@@ -1787,6 +1810,7 @@ mod tests {
         let host = PluginHost::new(PluginHostConfig::new(
             root.path().join("plugins"),
             root.path().join("state"),
+            root.path().join("cache"),
         ))
         .unwrap();
         let grants = Arc::downgrade(&host.inner);
@@ -1821,6 +1845,7 @@ mod tests {
         let host = PluginHost::new(PluginHostConfig::new(
             root.path().join("plugins"),
             root.path().join("state"),
+            root.path().join("cache"),
         ))
         .unwrap();
         let folder = root.path().join("cleaner");

@@ -24,8 +24,9 @@ README's Plugins section describes what the user sees.
 Every command Prompting Time runs, the start command and actions alike:
 
 - runs in the plugin's folder, in a process group of its own, with stdin closed;
-- gets Prompting Time's `PATH` (the README's Development prerequisites list it) and
-  `XDG_STATE_HOME`, the folder under which the plugin keeps its state, and the rest of Prompting
+- gets Prompting Time's `PATH` (the README's Development prerequisites list it),
+  `XDG_STATE_HOME`, the folder under which the plugin keeps its state, `XDG_CACHE_HOME`, the
+  folder under which it keeps what it can make again (Cache folder), and the rest of Prompting
   Time's environment, except, in the cloud instance, the server's own secrets (`PT_BEARER_TOKEN`,
   `PT_FORGE_KEY`, `SLACK_APP_TOKEN`, `SLACK_BOT_TOKEN`, `SLACK_USER_ID`);
 - in the cloud instance, gets `PROMPTING_TIME_STORAGE_HELPER`, the storage helper's socket, only
@@ -34,11 +35,12 @@ Every command Prompting Time runs, the start command and actions alike:
 
 In the cloud instance each plugin runs as a Linux user of its own, a uid from 20001 up that it keeps
 across replacements, with no other groups and no way to gain privileges. It owns its folder, its
-state folder, and `HOME`, a folder of its own beside its install (`<plugins folder>/<name>.home`),
-and can write `/tmp`, but nothing else of the instance's: not `XDG_STATE_HOME` beside its state
-folder, the server's process, data, or upgrade socket, or another plugin's state. Prompting Time
-creates the state folder, so a plugin there can't make it itself, and installs a plugin there only
-from a release, never a folder in place. The files Prompting Time reads from the plugin's folders
+state folder, its cache folder, and `HOME`, a folder of its own beside its install
+(`<plugins folder>/<name>.home`), and can write `/tmp`, but nothing else of the instance's: not
+`XDG_STATE_HOME` or `XDG_CACHE_HOME` beside those folders, the server's process, data, or upgrade
+socket, or another plugin's state or cache. Prompting Time creates the state and cache folders, so
+a plugin there can't make them itself, and installs a plugin there only from a release, never a
+folder in place. The files Prompting Time reads from the plugin's folders
 (its manifest and settings schema, its page's files, the files it opens, the run lock, a saved
 request, and the progress file) must be regular files of its own: Prompting Time refuses another
 user's file, a link where it reads the manifest, settings schema, run lock, or progress, and, on
@@ -184,6 +186,15 @@ connection:
 A plugin keeps its state in `$XDG_STATE_HOME/<name>`, by default `~/.local/state/<name>`.
 Prompting Time watches that folder and tells the window, and the plugin's page, which files changed;
 after a burst of more than 100 files, it says instead that anything may have changed.
+
+## Cache folder
+
+Keep regenerable data in `$XDG_CACHE_HOME/<name>`; it is not backed up. That is anything the plugin
+can make again, such as checkouts and the files of finished runs. On the Mac it is `~/.cache/<name>`
+unless `XDG_CACHE_HOME` says otherwise. On the cloud instance it is
+`/var/cache/prompting-time/plugins/<name>`, outside `/data`, so the hourly snapshots don't capture
+it: it stays while the plugin stops and starts, and is gone after the instance is replaced or
+restored from a snapshot. Its state folder, under `/data`, is what a snapshot keeps.
 
 ## Start command and run lock
 

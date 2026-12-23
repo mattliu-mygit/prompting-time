@@ -80,6 +80,7 @@ fn plugin_and_agent_commands_get_the_servers_environment_without_its_secrets() {
         let host = Host::start(HostOptions {
             data_dir: root.join("data"),
             plugin_state_dir: Some(root.join("state")),
+            plugin_cache_dir: Some(root.join("cache")),
             withheld_variables: SECRET_VARIABLES,
             plugin_users: false,
             forge_key_file: None,

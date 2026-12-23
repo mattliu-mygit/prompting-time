@@ -71,6 +71,9 @@ pub struct HostOptions {
     pub data_dir: PathBuf,
     /// The XDG state home plugins keep their state under; None leaves plugins unavailable.
     pub plugin_state_dir: Option<PathBuf>,
+    /// The XDG cache home plugins keep what they can make again under; None leaves plugins
+    /// unavailable.
+    pub plugin_cache_dir: Option<PathBuf>,
     /// Variables of this process's environment that plugin commands
     /// (`PluginHostConfig::withheld_variables`) and the agent CLIs (`withhold_from_providers`)
     /// don't get. Withholding keeps them out of what those log or hand their children; it isn't a
@@ -164,7 +167,11 @@ impl Host {
             .filter(|_| options.plugin_users)
             .map(|paths| [paths.config, paths.providers_dir]);
         // Plugins stay unavailable when their folder cannot be set up; conversations work.
-        let plugins = options.plugin_state_dir.clone().and_then(|state_home| {
+        let homes = options
+            .plugin_state_dir
+            .clone()
+            .zip(options.plugin_cache_dir.clone());
+        let plugins = homes.and_then(|(state_home, cache_home)| {
             PluginHost::new(PluginHostConfig {
                 withheld_variables: options.withheld_variables,
                 plugin_users: options.plugin_users,
@@ -179,7 +186,7 @@ impl Host {
                     }
                     helper
                 }),
-                ..PluginHostConfig::new(options.data_dir.join(PLUGINS_DIR), state_home)
+                ..PluginHostConfig::new(options.data_dir.join(PLUGINS_DIR), state_home, cache_home)
             })
             .ok()
         });
@@ -1329,6 +1336,7 @@ mod tests {
     fn options(data_dir: PathBuf) -> HostOptions {
         HostOptions {
             plugin_state_dir: None,
+            plugin_cache_dir: None,
             withheld_variables: &[],
             plugin_users: false,
             forge_key_file: None,
@@ -1410,6 +1418,7 @@ mod tests {
             storage_helper: None,
             plugins_dir: app_data_dir.join(PLUGINS_DIR),
             state_home: temporary.path().join("state"),
+            cache_home: temporary.path().join("cache"),
             downloader: PathBuf::from("/usr/bin/false"),
             withheld_variables: &[],
             plugin_users: false,
@@ -1425,6 +1434,7 @@ mod tests {
 
         let host = Host::start(HostOptions {
             plugin_state_dir: Some(temporary.path().join("state")),
+            plugin_cache_dir: Some(temporary.path().join("cache")),
             ..options(app_data_dir)
         })
         .await;

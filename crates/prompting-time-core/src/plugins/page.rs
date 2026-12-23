@@ -232,6 +232,7 @@ mod tests {
         let host = PluginHost::new(PluginHostConfig::new(
             root.join("plugins"),
             root.join("state"),
+            root.join("cache"),
         ))
         .unwrap();
         let manifest = serde_json::json!({

@@ -42,6 +42,7 @@ async fn start(root: &Path) -> Host {
     Host::start(HostOptions {
         data_dir: root.join("data"),
         plugin_state_dir: None,
+        plugin_cache_dir: None,
         withheld_variables: SECRET_VARIABLES,
         plugin_users: false,
         forge_key_file: None,

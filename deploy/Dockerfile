@@ -92,8 +92,9 @@ ARG PT_IMAGE=
 # database, config and transcripts, plugins' state, and eevee's execution settings and providers.
 # eevee reads providers from one folder, so each start copies the image's own, in
 # PT_BUILTIN_PROVIDERS, beside those installed from Settings, unless one there has the name. Its
-# clones of repos, which it makes again when missing, are under /var/cache/prompting-time. The
-# server runs as root, which each plugin's user needs (prompting-time-core's plugins/user.rs).
+# clones of repos and plugins' caches, which are made again when missing, are under
+# /var/cache/prompting-time. The server runs as root, which each plugin's user needs
+# (prompting-time-core's plugins/user.rs).
 ENV EEVEE_PROVIDERS_HOME=/data/eevee/providers \
     PT_BUILTIN_PROVIDERS=/opt/eevee/providers \
     EEVEE_CONFIG=/data/eevee/config.toml \

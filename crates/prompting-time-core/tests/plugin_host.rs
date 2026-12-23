@@ -27,6 +27,7 @@ const RUN: &str = r#"#!/bin/sh
 state="$XDG_STATE_HOME/fake-agent"
 lock="$state/run.lock"
 mkdir -p "$state"
+printf '%s' "$XDG_CACHE_HOME" > "$state/cache-home"
 if [ -f "$XDG_STATE_HOME/fail-start" ]; then
   echo "fake-run: no config at the fixture path" >&2
   exit 3
@@ -168,6 +169,7 @@ impl Fixture {
         PluginHostConfig {
             plugins_dir: self.path("plugins"),
             state_home: self.path("state"),
+            cache_home: self.path("cache"),
             downloader: self.path("fake-curl"),
             withheld_variables: &[],
             plugin_users: false,
@@ -410,6 +412,11 @@ async fn an_archive_install_unpacks_checks_starts_and_stops_its_process_group() 
         .trim()
         .parse()
         .unwrap();
+    assert_eq!(
+        fs::read_to_string(fixture.state_dir().join("cache-home")).unwrap(),
+        fixture.path("cache").display().to_string(),
+        "the start command gets the cache home"
+    );
     assert_eq!(
         changes.recv().await.unwrap(),
         PluginChange {

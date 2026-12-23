@@ -95,6 +95,7 @@ impl Pair {
             Host::start(HostOptions {
                 data_dir: folder.path().join(name).join("data"),
                 plugin_state_dir: None,
+                plugin_cache_dir: None,
                 withheld_variables: &[WITHHELD.0],
                 plugin_users: false,
                 forge_key_file: None,

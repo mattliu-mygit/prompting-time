@@ -221,6 +221,7 @@ async fn host(data: &Path, folder: &Path, max_root_runs: usize) -> Host {
     Host::start(HostOptions {
         data_dir: data.to_owned(),
         plugin_state_dir: Some(folder.join("state")),
+        plugin_cache_dir: Some(folder.join("cache")),
         withheld_variables: &[],
         plugin_users: false,
         forge_key_file: None,
@@ -387,7 +388,10 @@ async fn an_hourly_snapshot_is_skipped_when_nothing_changed_and_taken_after_a_wr
         .unwrap()
         .unwrap();
     let fingerprint = first.fingerprint.expect("the walk read the data folder");
-    // The record of the snapshot just taken and the checkpoint change nothing a snapshot needs.
+    // The record of the snapshot just taken, the checkpoint, and a plugin's cache change nothing a
+    // snapshot needs.
+    fs::create_dir_all(instance.path("cache/fixture-agent")).unwrap();
+    fs::write(instance.path("cache/fixture-agent/checkout"), "invented").unwrap();
     let idle = upkeep.snapshot(&instance.host, Some(fingerprint)).await;
     assert!(idle.unwrap().is_none());
     instance.create("after").await.unwrap();

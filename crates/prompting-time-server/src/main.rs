@@ -69,6 +69,9 @@ const STORAGE_HELD: &str = "held";
 /// Where the cloud instance clones repos: outside the data folder snapshots capture, as a clone is
 /// made again when missing (`Repos`).
 const CLONES: &str = "/var/cache/prompting-time/repos";
+/// Where the cloud instance's plugins keep what they can make again (`XDG_CACHE_HOME`): outside
+/// the data folder snapshots capture, such as Whooper's review checkouts.
+const PLUGIN_CACHE: &str = "/var/cache/prompting-time/plugins";
 /// How often the upkeep snapshots the data folder.
 const UPKEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 /// Whether each plugin runs as a Linux user of its own, kept from the server's secrets, data and
@@ -152,6 +155,9 @@ async fn main() -> ExitCode {
         Host::start(HostOptions {
             data_dir: PathBuf::from(&data),
             plugin_state_dir: PluginHostConfig::state_home_from_environment(),
+            plugin_cache_dir: PLUGIN_USERS
+                .then(|| PathBuf::from(PLUGIN_CACHE))
+                .or_else(PluginHostConfig::cache_home_from_environment),
             withheld_variables: SECRET_VARIABLES,
             plugin_users: PLUGIN_USERS,
             forge_key_file: PLUGIN_USERS.then(|| Path::new(&data).join(FORGE_KEY_FILE)),

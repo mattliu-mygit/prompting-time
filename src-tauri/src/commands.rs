@@ -977,6 +977,7 @@ mod tests {
             prompting_time_core::plugins::PluginHostConfig {
                 plugins_dir: temporary.path().join("plugins"),
                 state_home: temporary.path().join("state"),
+                cache_home: temporary.path().join("cache"),
                 downloader: PathBuf::from("/usr/bin/false"),
                 withheld_variables: &[],
                 plugin_users: false,
