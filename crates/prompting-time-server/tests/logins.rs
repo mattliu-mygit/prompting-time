@@ -19,6 +19,7 @@ use prompting_time_api::{
     CommandError, ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest,
     ProviderId, Request, Response, RoutingProfile, SubmitMessageRequest,
 };
+use prompting_time_core::forge;
 use prompting_time_core::providers::ProviderId as CoreProviderId;
 use prompting_time_server::logins::{self, Cli, Login, Logins, Notice};
 use prompting_time_server::slack::Slack;
@@ -29,6 +30,10 @@ use support::sandboxes::{CODEX_LOGIN_WRITTEN, FakeSandboxes, GITHUB_LOGIN};
 use support::*;
 
 const FORGE_KEY: &str = "invented-forge-key";
+/// The Forge secrets Claude's, Codex's and GitHub's logins are saved as.
+const CLAUDE: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+const CODEX: &str = "CODEX_AUTH_JSON";
+const GITHUB: &str = "GH_TOKEN";
 /// `api:invented-forge-key`, as HTTP basic authentication sends it.
 const FORGE_AUTH: &str = "Basic YXBpOmludmVudGVkLWZvcmdlLWtleQ==";
 /// The stand-in `claude`'s turn: it answers INVENTED-ANSWER.
@@ -184,8 +189,7 @@ async fn bot_with_forge(timeout: Duration, forge: Forge) -> (Bot, Forge) {
         executable(&clis.join(name), &body);
     }
     let logins = Logins {
-        graphql_url: forge.url.clone(),
-        forge_key: FORGE_KEY.to_owned(),
+        forge: forge::Forge::new(&forge.url, FORGE_KEY),
         cli_dir: Some(clis),
         timeout,
     };
@@ -343,8 +347,7 @@ async fn a_claude_sign_in_takes_only_a_token_the_cli_printed_and_succeeded_with(
         );
         executable(&clis.join("claude"), &claude);
         let logins = Logins {
-            graphql_url: "http://127.0.0.1:9/graphql".to_owned(),
-            forge_key: FORGE_KEY.to_owned(),
+            forge: forge::Forge::new("http://127.0.0.1:9/graphql", FORGE_KEY),
             cli_dir: Some(clis),
             timeout: WAIT,
         };
@@ -492,8 +495,7 @@ async fn a_codex_login_waits_for_a_code_printed_after_its_link_and_fails_without
         while [ ! -e \"$0.go\" ]; do sleep 0.01; done\necho 'WXYZ-5678'\n";
     executable(&clis.join("codex"), codex);
     let logins = Logins {
-        graphql_url: "http://127.0.0.1:9/graphql".to_owned(),
-        forge_key: FORGE_KEY.to_owned(),
+        forge: forge::Forge::new("http://127.0.0.1:9/graphql", FORGE_KEY),
         cli_dir: Some(clis.clone()),
         timeout: WAIT,
     };
@@ -656,9 +658,17 @@ async fn bot_with_saved_logins(claude_age: Duration) -> Bot {
     let store = host.handler().core().unwrap().store().clone();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let saved = |age: Duration| (now - age).as_secs() as i64;
-    store.save_login("claude", saved(claude_age)).await.unwrap();
     store
-        .save_login("github", saved(Duration::from_secs(400 * DAY)))
+        .save_login(CLAUDE, "claude", saved(claude_age), None)
+        .await
+        .unwrap();
+    store
+        .save_login(
+            GITHUB,
+            "github",
+            saved(Duration::from_secs(400 * DAY)),
+            None,
+        )
         .await
         .unwrap();
     Bot::start_with((folder, host), None).await
@@ -742,7 +752,7 @@ async fn a_login_saved_to_forge_but_unrecorded_lets_its_agent_work_and_says_so()
     // A store failure the code can't tell from a real one.
     let refused = std::process::Command::new("sqlite3")
         .arg(folder.path().join("data/prompting-time.sqlite3"))
-        .arg("CREATE TRIGGER refuse BEFORE INSERT ON saved_logins BEGIN SELECT RAISE(ABORT, 'invented store failure'); END;")
+        .arg("CREATE TRIGGER refuse BEFORE INSERT ON secrets BEGIN SELECT RAISE(ABORT, 'invented store failure'); END;")
         .status()
         .unwrap();
     assert!(refused.success());
@@ -750,8 +760,7 @@ async fn a_login_saved_to_forge_but_unrecorded_lets_its_agent_work_and_says_so()
     let core = host.handler().core().unwrap();
     core.set_login_failed(CoreProviderId::Claude, true);
     let logins = Logins {
-        graphql_url: forge.url.clone(),
-        forge_key: FORGE_KEY.to_owned(),
+        forge: forge::Forge::new(&forge.url, FORGE_KEY),
         cli_dir: None,
         timeout: WAIT,
     };
@@ -804,7 +813,10 @@ async fn a_login_saved_to_forge_but_unrecorded_lets_its_agent_work_and_says_so()
 async fn a_login_saved_past_system_times_range_counts_as_ended() {
     let (_folder, host) = Bot::host(ANSWERS).await;
     let core = host.handler().core().unwrap();
-    core.store().save_login("claude", i64::MAX).await.unwrap();
+    core.store()
+        .save_login(CLAUDE, "claude", i64::MAX, None)
+        .await
+        .unwrap();
     let notices = logins::check(&core, SystemTime::now(), &[]).await.unwrap();
     assert_eq!(notices, [(Notice::Ended { cli: Cli::Claude }, 1)]);
     host.shutdown().await;
@@ -816,9 +828,15 @@ async fn a_failed_check_says_nothing_of_a_login_saved_again_within_the_same_seco
     let core = host.handler().core().unwrap();
     let now = SystemTime::now();
     let second = now.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
-    core.store().save_login("codex", second).await.unwrap();
+    core.store()
+        .save_login(CODEX, "codex", second, None)
+        .await
+        .unwrap();
     let checked = core.store().saved_logins().await.unwrap();
-    core.store().save_login("codex", second).await.unwrap();
+    core.store()
+        .save_login(CODEX, "codex", second, None)
+        .await
+        .unwrap();
 
     let notices = logins::check(&core, now, &checked).await.unwrap();
 
@@ -902,7 +920,7 @@ async fn the_daily_check_runs_codex_s_and_github_s_status_in_a_sandbox_and_a_fai
     let core = host.handler().core().unwrap();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     core.store()
-        .save_login("github", now.as_secs() as i64)
+        .save_login(GITHUB, "github", now.as_secs() as i64, None)
         .await
         .unwrap();
     let bot = Bot::start_configured((folder, host), |config| {
@@ -947,8 +965,7 @@ async fn the_daily_check_runs_codex_s_and_github_s_status_in_a_sandbox_and_a_fai
     fs::remove_file(fake.folder.join("sandbox-bin/codex-revoked")).unwrap();
     let forge = Forge::start().await;
     let logins = Logins {
-        graphql_url: forge.url.clone(),
-        forge_key: FORGE_KEY.to_owned(),
+        forge: forge::Forge::new(&forge.url, FORGE_KEY),
         cli_dir: None,
         timeout: WAIT,
     };

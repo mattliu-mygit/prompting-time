@@ -5,6 +5,7 @@ pub mod context_compaction;
 pub mod domain;
 pub mod error;
 pub mod execution;
+pub mod forge;
 pub mod forge_key;
 pub mod handoff;
 mod owned_process;

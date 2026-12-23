@@ -305,7 +305,15 @@ pub async fn sign_in(host: &Host, provider: ProviderId) {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let now = now.unwrap().as_secs() as i64;
     let cli = provider.display_name().to_lowercase();
-    core.store().save_login(&cli, now).await.unwrap();
+    let secret = match provider {
+        ProviderId::Claude => "CLAUDE_CODE_OAUTH_TOKEN",
+        ProviderId::Codex => "CODEX_AUTH_JSON",
+        ProviderId::Devin => "DEVIN_CREDS",
+    };
+    core.store()
+        .save_login(secret, &cli, now, None)
+        .await
+        .unwrap();
     core.set_login_failed(provider, false);
 }
 

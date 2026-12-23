@@ -16,19 +16,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use eevee_sandbox::types::{CreateRequest, EnvironmentDefinition, ExecRequest, Network, Resources};
 use prompting_time_core::app::PromptingTime;
+use prompting_time_core::forge::Forge;
 use prompting_time_core::providers::ProviderId;
 use prompting_time_core::providers::eevee::Sandboxes;
-use prompting_time_core::store::SavedLogin;
-use serde_json::{Value, json};
+use prompting_time_core::store::{self, SavedLogin};
 use tempfile::TempDir;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, mpsc};
 
-/// W&B's GraphQL API, which saves Matt's personal Forge secrets.
-const GRAPHQL_URL: &str = "https://api.wandb.ai/graphql";
-const UPSERT_USER_SECRET: &str = "mutation UpsertUserSecret($input: UpsertUserSecretInput!) { \
-    upsertUserSecret(input: $input) { clientMutationId } }";
 /// How long a sign-in waits for Matt: a GitHub device code lasts 15 minutes, after which `gh`
 /// gives up anyway, and that's time enough to open a link on the phone and paste a code back.
 pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -232,10 +228,7 @@ impl Cli {
 
 /// Where logins are saved, and how the CLIs are found.
 pub struct Logins {
-    /// W&B's GraphQL API, or a test's stand-in.
-    pub graphql_url: String,
-    /// The Forge key secrets are saved with, Matt's (`PT_FORGE_KEY`).
-    pub forge_key: String,
+    pub forge: Forge,
     /// The folder holding `claude`, `codex`, `devin` and `gh`, such as a test's stand-ins; None
     /// finds them on PATH.
     pub cli_dir: Option<PathBuf>,
@@ -251,21 +244,16 @@ static REFUSING: Mutex<()> = Mutex::const_new(());
 impl Logins {
     /// PT_FORGE_KEY, and PT_FORGE_GRAPHQL_URL when set; None without the key.
     pub fn from_environment() -> Option<Self> {
-        let set = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
         Some(Self {
-            graphql_url: set("PT_FORGE_GRAPHQL_URL").unwrap_or_else(|| GRAPHQL_URL.to_owned()),
-            forge_key: set("PT_FORGE_KEY")?,
+            forge: Forge::from_environment()?,
             cli_dir: None,
             timeout: SIGN_IN_TIMEOUT,
         })
     }
 
     /// Saves `credential` as Matt's personal secret for `cli`, keeping it out of this instance's
-    /// backups and moves, lets `cli`'s agent take new turns again, and records when. Answers a note for Matt when it saved the login but couldn't
-    /// record when.
-    ///
-    /// The mutation names only the secret and its value; whether W&B also wants the organization
-    /// or user is to be seen against the real API.
+    /// backups and moves, lets `cli`'s agent take new turns again, and records when. Answers a
+    /// note for Matt when it saved the login but couldn't record when.
     pub async fn save(
         &self,
         core: &PromptingTime,
@@ -273,34 +261,19 @@ impl Logins {
         credential: &str,
     ) -> Result<Option<String>, String> {
         prompting_time_api::keep_out_of_backups(credential);
-        let body = json!({
-            "query": UPSERT_USER_SECRET,
-            "variables": { "input": { "secretName": cli.secret(), "secretValue": credential } },
-        });
-        let response = reqwest::Client::new()
-            .post(&self.graphql_url)
-            .basic_auth("api", Some(&self.forge_key))
-            .json(&body)
-            .send()
-            .await
-            .map_err(|error| format!("W&B's API got no answer: {}", error.without_url()))?;
-        let status = response.status();
-        let answer: Value = response.json().await.unwrap_or_default();
-        // W&B's own words go nowhere, neither Slack nor a log: they can quote part of the login.
-        if !status.is_success()
-            || !answer["errors"].is_null()
-            || answer["data"]["upsertUserSecret"].is_null()
-        {
-            return Err(format!("W&B didn't save it ({status})"));
-        }
+        self.forge.save(cli.secret(), credential).await?;
         // Forge has the new login, so its agent works whether or not the record below lands.
         let _refusing = REFUSING.lock().await;
         if let Some(provider) = cli.provider() {
             core.set_login_failed(provider, false);
         }
+        let now = unix_seconds(SystemTime::now());
+        let ends = cli
+            .lifetime()
+            .map(|lifetime| now.saturating_add(lifetime.as_secs() as i64));
         let recorded = core
             .store()
-            .save_login(cli.name(), unix_seconds(SystemTime::now()))
+            .save_login(cli.secret(), cli.name(), now, ends)
             .await;
         Ok(recorded.err().map(|error| {
             format!(
@@ -776,12 +749,13 @@ pub fn status_failures(
 /// Records that Matt was told `notice` about the login of `saves` saves, so the check doesn't tell
 /// him again; a login saved since is left as it is.
 pub async fn told(core: &PromptingTime, notice: &Notice, saves: i64) -> Result<(), String> {
-    let (cli, ended) = match notice {
-        Notice::Ending { cli, .. } => (cli, false),
-        Notice::Ended { cli } | Notice::Failed { cli } => (cli, true),
+    let (cli, told) = match notice {
+        Notice::Ending { cli, .. } => (cli, store::Notice::Ending),
+        Notice::Ended { cli } => (cli, store::Notice::Stale),
+        Notice::Failed { cli } => (cli, store::Notice::Failing),
     };
     core.store()
-        .set_login_told(cli.name(), saves, true, ended)
+        .set_secret_notice(cli.secret(), saves, told)
         .await
         .map_err(|error| format!("can't record what Matt was told: {error}"))
 }

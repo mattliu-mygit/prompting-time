@@ -2,21 +2,21 @@ use crate::tool_operation::{ToolOperation, ToolOperationDetail, ToolOperationSum
 mod backups;
 mod context_compaction;
 mod conversations;
-mod logins;
 mod moves;
 mod operations;
 mod proposals;
+mod secrets;
 mod slack;
 pub use backups::{
     BACKUP_FORMAT_VERSION, BackupRows, RestoredCopy, RestoredOrigin, StoredBackup, backup_session,
 };
 pub use conversations::{ArchivedConversation, ConversationBinding, ConversationPath};
-pub use logins::SavedLogin;
 pub use moves::{
     ConversationMove, HandoffDrive, HandoffRecord, HandoffRole, HandoffStep, MoveRefusal,
     MoveSource, Place,
 };
 pub use proposals::StoredProposal;
+pub use secrets::{Claim, LEASE, Notice, STALE_AFTER, SavedLogin, Secret, Source, Status};
 pub use slack::SlackThread;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
