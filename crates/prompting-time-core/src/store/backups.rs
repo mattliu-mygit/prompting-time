@@ -9,34 +9,12 @@ use super::*;
 /// A task's rows as a backup carries them, by table: each row its columns' values by name.
 pub type BackupRows = BTreeMap<String, Vec<Map<String, Value>>>;
 
-/// The backup format this Prompting Time writes, and the newest it reads; an older one's rows go
-/// through `UPGRADES`. A migration that changes a table a backup carries (`TABLES`) fails the test
-/// `the_tables_a_backup_carries_are_as_backup_schema_sql_holds` until it:
-/// 1. bumps this, so an earlier Prompting Time refuses the new format rather than failing to
-///    insert it;
-/// 2. adds the step from the previous format to `UPGRADES`, which the array's length asks for:
-///    it renames or drops the columns the migration renamed or dropped, and fills a new column the
-///    migration filled other than by its default, as the migration's `UPDATE` does. A new column
-///    with a default needs nothing, as a restore inserts only the columns a row has;
-/// 3. adds a task of the previous format, as an export wrote it, as the api crate's
-///    `tests/fixtures/backup-format-<version>.json`, which its backups test restores;
-/// 4. regenerates `backup-schema.sql`.
-///
-/// Format 2 adds the newest CLI's saved session and its provider session.
+/// The backup format this Prompting Time writes, and the only one it reads. A migration that
+/// changes a table a backup carries (`TABLES`) fails the test
+/// `the_tables_a_backup_carries_are_as_backup_schema_sql_holds` until it bumps this, so a
+/// Prompting Time of another format refuses the backup rather than failing to insert it, and
+/// regenerates `backup-schema.sql`.
 pub const BACKUP_FORMAT_VERSION: u32 = 2;
-
-/// The steps that bring an older backup's rows to the current format: the first takes format 1
-/// to 2, the next 2 to 3, and so on.
-const UPGRADES: [fn(&mut BackupRows); BACKUP_FORMAT_VERSION as usize - 1] = [
-    // Format 1 holds no provider session, so its copy continues from the chat's messages.
-    |_| {},
-];
-
-/// `rows`, a task of backup format `version`, as the current format holds them.
-pub fn upgrade_backup(rows: &mut BackupRows, version: u32) {
-    let from = version.saturating_sub(1) as usize;
-    UPGRADES.iter().skip(from).for_each(|upgrade| upgrade(rows));
-}
 
 /// A table a copy carries: its name, the query for its rows (`?1` is the chat), and the columns
 /// left out.
@@ -883,8 +861,7 @@ mod tests {
         assert!(
             generated == committed,
             "A migration changed a table a backup carries. Do what BACKUP_FORMAT_VERSION's doc \
-             says: bump it, add the step from the previous format to UPGRADES and that format's \
-             fixture, then regenerate crates/prompting-time-core/backup-schema.sql with \
+             says: bump it, then regenerate crates/prompting-time-core/backup-schema.sql with \
              PROMPTING_TIME_UPDATE_BINDINGS=1 cargo test -p prompting-time-core --lib \
              backup_schema. An index that changes no row a backup holds needs only the last."
         );

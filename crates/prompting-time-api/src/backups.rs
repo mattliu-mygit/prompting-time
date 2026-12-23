@@ -16,7 +16,7 @@ use prompting_time_core::app::{AppError, PromptingTime};
 use prompting_time_core::domain::ConversationId;
 use prompting_time_core::providers::{ProviderId as CoreProviderId, withheld};
 use prompting_time_core::store::{
-    BackupRows, RestoredOrigin, StoreError, StoredBackup, backup_session, upgrade_backup,
+    BackupRows, RestoredOrigin, StoreError, StoredBackup, backup_session,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -262,19 +262,32 @@ fn now_millis() -> i64 {
         .map_or(0, |since| since.as_millis() as i64)
 }
 
-/// The manifest in `bytes`, refused with "update Prompting Time" when its format is newer than
-/// this Prompting Time reads.
+/// The manifest in `bytes`, refused when its format isn't the one this Prompting Time reads: with
+/// "update Prompting Time" when it is newer.
 fn read_manifest(bytes: &[u8]) -> Result<BackupManifest, CommandError> {
     let value: Value =
         serde_json::from_slice(bytes).map_err(|_| damaged("The backup's manifest is damaged"))?;
-    if let Some(version) = value["formatVersion"].as_u64()
-        && version > u64::from(BACKUP_FORMAT_VERSION)
-    {
-        return Err(error(
-            "update-required",
-            format!("This backup was made by a newer Prompting Time (backup format {version})."),
-            Some("Update Prompting Time to restore it."),
-        ));
+    match value["formatVersion"].as_u64() {
+        Some(version) if version > u64::from(BACKUP_FORMAT_VERSION) => {
+            return Err(error(
+                "update-required",
+                format!(
+                    "This backup was made by a newer Prompting Time (backup format {version})."
+                ),
+                Some("Update Prompting Time to restore it."),
+            ));
+        }
+        Some(version) if version < u64::from(BACKUP_FORMAT_VERSION) => {
+            return Err(error(
+                "unsupported-format",
+                format!(
+                    "This backup is of format {version}, which this Prompting Time doesn't read \
+                     (it reads format {BACKUP_FORMAT_VERSION})."
+                ),
+                Some("Sync with cloud to make a new backup."),
+            ));
+        }
+        _ => {}
     }
     checked(serde_json::from_value(value).map_err(|_| damaged("The backup's manifest is damaged"))?)
 }
@@ -653,11 +666,11 @@ where
                 .map(|since| since.saturating_sub(SINCE_MARGIN));
             let request = Request::ExportBackup(ExportBackupRequest { since });
             let manifest: BackupManifest = cloud(request).await?.try_into()?;
-            if manifest.format_version > BACKUP_FORMAT_VERSION {
+            if manifest.format_version != BACKUP_FORMAT_VERSION {
                 return Err(error(
                     "update-required",
-                    "The cloud instance runs a newer Prompting Time.",
-                    Some("Update Prompting Time to sync with it."),
+                    "The cloud instance runs another version of Prompting Time.",
+                    Some("Update Prompting Time on both to sync."),
                 ));
             }
             let mut manifest = checked(manifest)?;
@@ -916,7 +929,7 @@ pub(crate) async fn restore(
         let local_id = if state == CopyState::Same {
             None
         } else {
-            let TaskFile { rows, session } = read_task(&folder, task, manifest.format_version)?;
+            let TaskFile { rows, session } = read_task(&folder, task)?;
             let replaced = if replace {
                 core.store()
                     .restored_copies(&task.conversation_id)
@@ -1011,9 +1024,8 @@ fn damaged_task(task: &BackupTask) -> CommandError {
     )
 }
 
-/// A task's file of backup format `version`, once it and its content match the manifest's
-/// SHA-256s, its rows as the current format holds them.
-fn read_task(folder: &Path, task: &BackupTask, version: u32) -> Result<TaskFile, CommandError> {
+/// A task's file, once it and its content match the manifest's SHA-256s.
+fn read_task(folder: &Path, task: &BackupTask) -> Result<TaskFile, CommandError> {
     let compressed = fs::read(folder.join(&task.file.name)).map_err(io_error)?;
     if transfer::sha256(&compressed) != task.file.sha256 {
         return Err(damaged_task(task));
@@ -1022,9 +1034,7 @@ fn read_task(folder: &Path, task: &BackupTask, version: u32) -> Result<TaskFile,
     if transfer::sha256(&content) != task.content_hash {
         return Err(damaged_task(task));
     }
-    let mut file: TaskFile = serde_json::from_slice(&content).map_err(|_| damaged_task(task))?;
-    upgrade_backup(&mut file.rows, version);
-    Ok(file)
+    serde_json::from_slice(&content).map_err(|_| damaged_task(task))
 }
 
 /// `compressed` decompressed, or None when it isn't zstd or decompresses past `limit` bytes.
@@ -1170,6 +1180,17 @@ mod tests {
         assert_eq!(length(64 * 1024), Some(content.len()));
         assert_eq!(length(64 * 1024 - 1), None);
         assert!(decompress(b"not zstd", 64 * 1024).is_none());
+    }
+
+    #[test]
+    fn an_older_manifest_is_refused_with_make_a_new_backup() {
+        let manifest = format!(r#"{{"formatVersion": {}}}"#, BACKUP_FORMAT_VERSION - 1);
+        let error = read_manifest(manifest.as_bytes()).unwrap_err();
+        assert_eq!(error.code, "unsupported-format");
+        assert_eq!(
+            error.action.as_deref(),
+            Some("Sync with cloud to make a new backup.")
+        );
     }
 
     #[test]

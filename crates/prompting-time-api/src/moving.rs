@@ -41,10 +41,7 @@ use crate::{
 };
 pub use repo::MovedRepo;
 
-/// The bundle format this Prompting Time writes, and the newest it reads. Format 2 added a task's
-/// repo, and 3 counts the messages each provider session had seen, where 1 and 2 named the
-/// sequence of the last of them, which the destination gives anew: their sessions arrive having
-/// seen none, so the CLI misses none.
+/// The bundle format this Prompting Time writes, and the only one it reads.
 pub const HANDOFF_FORMAT_VERSION: u32 = 3;
 const HANDOFFS_DIR: &str = "handoffs";
 const MANIFEST_FILE: &str = "manifest.json";
@@ -489,17 +486,21 @@ fn unpack_workspace(archive: &Path, folder: &Path) -> io::Result<()> {
     tar::Archive::new(fs::File::open(archive)?).unpack(folder)
 }
 
-/// The manifest in `bytes`, refused with "update Prompting Time" when its format is newer, and as
-/// damaged unless its IDs are UUIDs and its files the bundle's.
+/// The manifest in `bytes`, refused with "update Prompting Time" when its format isn't this one's,
+/// and as damaged unless its IDs are UUIDs and its files the bundle's.
 fn read_manifest(bytes: &[u8]) -> Result<HandoffManifest, CommandError> {
     let value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|_| damaged("The move's manifest"))?;
     if let Some(version) = value["formatVersion"].as_u64()
-        && version > u64::from(HANDOFF_FORMAT_VERSION)
+        && version != u64::from(HANDOFF_FORMAT_VERSION)
     {
+        let made_by = match version > u64::from(HANDOFF_FORMAT_VERSION) {
+            true => "a newer",
+            false => "an older",
+        };
         return Err(error(
             "update-required",
-            format!("This move was made by a newer Prompting Time (format {version})."),
+            format!("This move was made by {made_by} Prompting Time (format {version})."),
             Some("Update Prompting Time on both, then move the chat again."),
         ));
     }
@@ -523,17 +524,6 @@ fn read_manifest(bytes: &[u8]) -> Result<HandoffManifest, CommandError> {
     match valid {
         true => Ok(manifest),
         false => Err(damaged("The move's manifest")),
-    }
-}
-
-/// `rows`, a chat a bundle of format `version` moved, as format `HANDOFF_FORMAT_VERSION` holds
-/// them: before 3, a session's seen messages were the source's sequence, which can't be counted
-/// here, so it has seen none.
-fn upgrade(rows: &mut BackupRows, version: u32) {
-    if version < 3 {
-        for session in rows.get_mut("provider_sessions").into_iter().flatten() {
-            session.insert("context_through_sequence".into(), 0.into());
-        }
     }
 }
 
@@ -867,10 +857,9 @@ pub(crate) async fn accept(
         }
     }
     let compressed = fs::read(folder.join(ROWS_FILE)).map_err(io_error)?;
-    let mut rows: BackupRows = decompress(&compressed, ROWS_LIMIT)
+    let rows: BackupRows = decompress(&compressed, ROWS_LIMIT)
         .and_then(|content| serde_json::from_slice(&content).ok())
         .ok_or_else(|| damaged("The chat's history"))?;
-    upgrade(&mut rows, manifest.format_version);
     if let (Some(provider), Some(native)) = (provider, &manifest.native_session_id) {
         core.release_session(provider, native).await;
     }
@@ -1355,29 +1344,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_manifest_without_a_format_version_is_damaged_and_a_newer_one_asks_for_an_update() {
+    fn a_manifest_without_a_format_version_is_damaged_and_another_one_asks_for_an_update() {
         for version in ["", r#""formatVersion": -1,"#, r#""formatVersion": "1","#] {
             let manifest = format!(r#"{{{version} "handoffId": "invented"}}"#);
             let refused = read_manifest(manifest.as_bytes()).unwrap_err();
             assert_eq!(refused.code, "damaged", "{version}");
         }
-        let refused = read_manifest(br#"{"formatVersion": 4}"#).unwrap_err();
-        assert_eq!(refused.code, "update-required");
-    }
-
-    #[test]
-    fn a_session_moved_in_format_1_or_2_has_seen_no_message_and_one_in_format_3_its_count() {
-        let session = serde_json::json!({"provider": "claude", "context_through_sequence": 812});
-        for (version, seen) in [(1, 0), (2, 0), (3, 812)] {
-            let mut rows = BackupRows::from([(
-                "provider_sessions".to_owned(),
-                vec![session.as_object().unwrap().clone()],
-            )]);
-            upgrade(&mut rows, version);
-            assert_eq!(
-                rows["provider_sessions"][0]["context_through_sequence"],
-                seen
-            );
+        for version in [2, 4] {
+            let manifest = format!(r#"{{"formatVersion": {version}}}"#);
+            let refused = read_manifest(manifest.as_bytes()).unwrap_err();
+            assert_eq!(refused.code, "update-required", "{version}");
         }
     }
 }
