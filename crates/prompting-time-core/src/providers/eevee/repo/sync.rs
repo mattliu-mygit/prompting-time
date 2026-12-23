@@ -99,6 +99,9 @@ impl Repos {
                 Synced::Replaced
             }
         };
+        if kept.is_some() {
+            self.owe_first_build(&repository);
+        }
         if let Err(error) = write(&path, &copy.text) {
             return refused(format!("the cloud couldn't write it: {error}"));
         }

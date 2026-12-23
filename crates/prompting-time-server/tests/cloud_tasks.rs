@@ -1454,6 +1454,77 @@ async fn an_approval_the_store_fails_to_forget_still_starts_the_waiting_task_and
 }
 
 #[tokio::test]
+async fn a_task_started_while_the_approved_files_first_store_builds_waits_for_it() {
+    instance_secrets();
+    let folder = tempfile::tempdir().unwrap();
+    let sandboxes = FakeSandboxes::new(folder.path(), REPO_TURN);
+    gadgets(&sandboxes);
+    // The first build waits until the test lets it go, as a real one takes minutes.
+    let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+    let (held, root) = (Arc::clone(&gate), sandboxes.folder.clone());
+    let mut placed = sandboxes.sandboxes(None);
+    placed.repos = Some(Repos::new(
+        sandboxes.stores(),
+        &sandboxes.folder,
+        sandboxes.folder.join("repos"),
+        Some(Arc::new(move |repo: &str| {
+            let (lock, changed) = &*held;
+            let mut state = lock.lock().unwrap();
+            state.0 = true;
+            changed.notify_all();
+            let (_state, _) = changed.wait_timeout_while(state, HUNG, |s| !s.1).unwrap();
+            support::sandboxes::build(&root, repo)
+        })),
+    ));
+    let host =
+        support::sandboxes::host(folder.path(), REPO_TURN, Some(placed), SECRET_VARIABLES).await;
+    sign_in(&host, ProviderId::Claude.into()).await;
+    let first = create(&host, on(BARE_REPO, None)).await.unwrap();
+    submit(&host, &first.id, ProviderId::Claude, "Invented question?")
+        .await
+        .unwrap();
+    let proposal = proposed(&host, &first.id).await;
+    answer(&host, &proposal, &proposal.sha256, true)
+        .await
+        .unwrap();
+    let (lock, changed) = &*gate;
+    drop(
+        changed
+            .wait_timeout_while(lock.lock().unwrap(), HUNG, |s| !s.0)
+            .unwrap(),
+    );
+    // A task started while the first store builds waits for that build.
+    let second = create(&host, on(BARE_REPO, None)).await.unwrap();
+    submit(&host, &second.id, ProviderId::Claude, "Invented question?")
+        .await
+        .unwrap();
+    let waits = async {
+        loop {
+            let now = task_now(&host, &second.id).await;
+            if now.preparing_dependencies || now.rollup_status == Some(RollupStatus::Failed) {
+                return now.preparing_dependencies;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let waited = timeout(HUNG, waits).await;
+    lock.lock().unwrap().1 = true;
+    changed.notify_all();
+    let said = timeline(&host, &second.id).await;
+    assert_eq!(waited, Ok(true), "{said:?}");
+    for task in [&first, &second] {
+        let said = timeline(&host, &task.id).await;
+        assert_eq!(
+            ended(&host, &task.id).await,
+            RollupStatus::Completed,
+            "{said:?}"
+        );
+    }
+    assert_eq!(stores_of(&sandboxes, BARE_REPO).len(), 1);
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_proposed_file_names_its_owners_image_else_the_default_else_the_instances_own() {
     let (_folder, sandboxes, host) = cloud(REPO_TURN, None).await;
     gadgets(&sandboxes);

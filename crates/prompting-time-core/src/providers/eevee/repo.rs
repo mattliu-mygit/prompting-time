@@ -153,8 +153,9 @@ pub struct Repos {
     answering: Arc<tokio::sync::Mutex<()>>,
     /// Builds a repo's first store once Matt approved its file; None leaves it to the next sync.
     build: Option<Builder>,
-    /// One lock per repo, taken by its first build, so the tasks waiting on one repo's proposal
-    /// build its store once while other repos' build meanwhile.
+    /// One lock per repo whose first store is owed, as its proposal was answered with a file,
+    /// taken by its first build, so the tasks on one repo build its store once, those started
+    /// meanwhile included, while other repos' build meanwhile.
     first_builds: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     /// The images proposed files name, and the file the Mac's last sync kept them in.
     images: Arc<Mutex<ProposalImages>>,
@@ -372,6 +373,7 @@ impl Repos {
             ));
         };
         if approve {
+            self.owe_first_build(repository);
             write_new(&self.stores.environment_path(repository)?, &kept.text)?;
         }
         self.settle(store, repository, sha256).await
@@ -440,10 +442,10 @@ impl Repos {
             None => {
                 let image = self.images.lock().unwrap().for_repo(repo, image).to_owned();
                 self.propose(repo, &url, &image, conversation, stopped)?;
-                self.first_build(repo, conversation)?;
                 self.environment(repo).ok_or(Refusal::NoEnvironment)?
             }
         };
+        self.first_build(repo, conversation)?;
         let recorded = |name: &str| fs::read_to_string(carry.join(name)).ok();
         let git_lock = GIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let git = self.clone(repo, &url).map_err(Refusal::Unreadable)?;
@@ -705,21 +707,27 @@ impl Repos {
         }
     }
 
-    /// Builds `repo`'s first store, once Matt approved its file, unless it has one already, as
-    /// when another task waiting on the same file built it: `conversation`'s task says its
-    /// dependencies are prepared meanwhile.
+    /// Owes `repo` its first store, as its proposal is answered with a file, before the file is
+    /// written, so a task that finds the file waits on the build.
+    fn owe_first_build(&self, repo: &str) {
+        self.first_builds
+            .lock()
+            .unwrap()
+            .entry(repo.into())
+            .or_default();
+    }
+
+    /// Builds `repo`'s first store when it's owed, unless it has one already, as when another
+    /// task on the repo built it: `conversation`'s task says its dependencies are prepared
+    /// meanwhile.
     fn first_build(&self, repo: &str, conversation: ConversationId) -> Result<(), Refusal> {
-        let Some(build) = &self.build else {
+        let (Some(build), Some(one)) = (
+            &self.build,
+            self.first_builds.lock().unwrap().get(repo).cloned(),
+        ) else {
             return Ok(());
         };
         self.set_preparing(conversation, true);
-        let one = Arc::clone(
-            self.first_builds
-                .lock()
-                .unwrap()
-                .entry(repo.into())
-                .or_default(),
-        );
         let built = {
             let _one = one.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             match self.stores.read().iter().any(|store| store.repo == repo) {
@@ -727,6 +735,9 @@ impl Repos {
                 false => build(repo),
             }
         };
+        if built.is_ok() {
+            self.first_builds.lock().unwrap().remove(repo);
+        }
         self.set_preparing(conversation, false);
         built.map_err(Refusal::BuildFailed)
     }
