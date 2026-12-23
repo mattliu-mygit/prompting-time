@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::{env, fs};
 
+use eevee_os::agent::AGENT_VAR;
 use prompting_time_plugin::confirm::{self, Mode, Outcome, REQUEST_LIMIT_BYTES, Refusal};
 use prompting_time_plugin::run_lock::{self, Taken};
 use prompting_time_plugin::status::{Agent, Blocker, Dot, Item, MAX_ITEMS, Status};
@@ -20,9 +21,6 @@ fn a_fingerprint_is_lowercase_sha256_hex() {
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
 }
-
-/// The variable eevee-chat marks every agent's environment with (`eevee_chat::AGENT_VAR`).
-const AGENT_VAR: &str = "EEVEE_CHAT_AGENT";
 
 /// Runs the test `name` again in a child process of this test binary, with [`AGENT_VAR`] set when
 /// `agent` and unset otherwise, unless this process already is that way, and checks that it

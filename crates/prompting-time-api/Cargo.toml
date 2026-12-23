@@ -7,7 +7,7 @@ edition.workspace = true
 async-trait.workspace = true
 base64 = "0.22"
 # eevee's agent layer, which packs and unpacks a CLI's session for a move. Same rev as the core's.
-eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "b6c516b890aaf827491374f2e779d807c42ed39b" }
+eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "e5cd6a1eae7e2d09e45a91977492a40854bd38ef" }
 # A backup blanks the secrets in a CLI's saved session, which eevee keeps as a gzip tar.
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 percent-encoding = "2"
