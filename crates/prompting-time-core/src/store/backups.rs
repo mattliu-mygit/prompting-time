@@ -315,24 +315,7 @@ impl Store {
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         insert_root(&mut transaction, conversation_id, root, workspace).await?;
         insert_tables(&mut transaction, &TABLES[1..], rows, &ids).await?;
-        // The session had seen the chat's first messages, which have new sequences here.
-        for session in rows.get("provider_sessions").into_iter().flatten() {
-            sqlx::query(
-                "UPDATE provider_sessions SET context_through_sequence = coalesce((SELECT \
-                 max(sequence) FROM (SELECT sequence FROM messages WHERE conversation_id = ?1 \
-                 ORDER BY sequence LIMIT ?2)), 0) WHERE conversation_id = ?1 AND provider = ?3",
-            )
-            .bind(conversation_id.to_string())
-            .bind(
-                session
-                    .get("context_through_sequence")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(0),
-            )
-            .bind(session.get("provider").and_then(Value::as_str))
-            .execute(&mut *transaction)
-            .await?;
-        }
+        seen_through(&mut transaction, conversation_id, rows).await?;
         if let Some((_, native)) = backup_session(rows) {
             sqlx::query(
                 "UPDATE provider_sessions SET native_session_id = NULL, native_group_id = NULL, \
@@ -511,6 +494,34 @@ pub(super) async fn insert_root(
         .bind(conversation_id.to_string())
         .execute(&mut **transaction)
         .await?;
+    Ok(())
+}
+
+/// Turns the count of messages each provider session of `rows` had seen into the sequence here of
+/// the last of them, as the chat `conversation_id`'s messages, inserted from `rows`, have new
+/// sequences here.
+pub(super) async fn seen_through(
+    transaction: &mut Transaction<'_, Sqlite>,
+    conversation_id: ConversationId,
+    rows: &BackupRows,
+) -> Result<(), StoreError> {
+    for session in rows.get("provider_sessions").into_iter().flatten() {
+        sqlx::query(
+            "UPDATE provider_sessions SET context_through_sequence = coalesce((SELECT \
+             max(sequence) FROM (SELECT sequence FROM messages WHERE conversation_id = ?1 \
+             ORDER BY sequence LIMIT ?2)), 0) WHERE conversation_id = ?1 AND provider = ?3",
+        )
+        .bind(conversation_id.to_string())
+        .bind(
+            session
+                .get("context_through_sequence")
+                .and_then(Value::as_i64)
+                .unwrap_or(0),
+        )
+        .bind(session.get("provider").and_then(Value::as_str))
+        .execute(&mut **transaction)
+        .await?;
+    }
     Ok(())
 }
 

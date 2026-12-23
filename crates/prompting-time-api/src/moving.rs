@@ -41,9 +41,11 @@ use crate::{
 };
 pub use repo::MovedRepo;
 
-/// The newest bundle format this Prompting Time reads, which it writes for a task on a repo; a
-/// chat with no repo's bundle is still format 1, which an earlier build reads.
-pub const HANDOFF_FORMAT_VERSION: u32 = 2;
+/// The bundle format this Prompting Time writes, and the newest it reads. Format 2 added a task's
+/// repo, and 3 counts the messages each provider session had seen, where 1 and 2 named the
+/// sequence of the last of them, which the destination gives anew: their sessions arrive having
+/// seen none, so the CLI misses none.
+pub const HANDOFF_FORMAT_VERSION: u32 = 3;
 const HANDOFFS_DIR: &str = "handoffs";
 const MANIFEST_FILE: &str = "manifest.json";
 const ROWS_FILE: &str = "rows.json.zst";
@@ -524,6 +526,17 @@ fn read_manifest(bytes: &[u8]) -> Result<HandoffManifest, CommandError> {
     }
 }
 
+/// `rows`, a chat a bundle of format `version` moved, as format `HANDOFF_FORMAT_VERSION` holds
+/// them: before 3, a session's seen messages were the source's sequence, which can't be counted
+/// here, so it has seen none.
+fn upgrade(rows: &mut BackupRows, version: u32) {
+    if version < 3 {
+        for session in rows.get_mut("provider_sessions").into_iter().flatten() {
+            session.insert("context_through_sequence".into(), 0.into());
+        }
+    }
+}
+
 fn manifest_bytes(manifest: &HandoffManifest) -> Vec<u8> {
     serde_json::to_vec_pretty(manifest).expect("a manifest encodes as JSON")
 }
@@ -669,11 +682,7 @@ async fn build(
         .and_then(|root| root.get("title")?.as_str().map(str::to_owned))
         .unwrap_or_default();
     let manifest = HandoffManifest {
-        format_version: if repo.is_some() {
-            HANDOFF_FORMAT_VERSION
-        } else {
-            1
-        },
+        format_version: HANDOFF_FORMAT_VERSION,
         handoff_id: request.handoff_id.clone(),
         conversation_id: request.conversation_id.clone(),
         direction: request.direction,
@@ -858,9 +867,10 @@ pub(crate) async fn accept(
         }
     }
     let compressed = fs::read(folder.join(ROWS_FILE)).map_err(io_error)?;
-    let rows: BackupRows = decompress(&compressed, ROWS_LIMIT)
+    let mut rows: BackupRows = decompress(&compressed, ROWS_LIMIT)
         .and_then(|content| serde_json::from_slice(&content).ok())
         .ok_or_else(|| damaged("The chat's history"))?;
+    upgrade(&mut rows, manifest.format_version);
     if let (Some(provider), Some(native)) = (provider, &manifest.native_session_id) {
         core.release_session(provider, native).await;
     }
@@ -1351,7 +1361,23 @@ mod tests {
             let refused = read_manifest(manifest.as_bytes()).unwrap_err();
             assert_eq!(refused.code, "damaged", "{version}");
         }
-        let refused = read_manifest(br#"{"formatVersion": 3}"#).unwrap_err();
+        let refused = read_manifest(br#"{"formatVersion": 4}"#).unwrap_err();
         assert_eq!(refused.code, "update-required");
+    }
+
+    #[test]
+    fn a_session_moved_in_format_1_or_2_has_seen_no_message_and_one_in_format_3_its_count() {
+        let session = serde_json::json!({"provider": "claude", "context_through_sequence": 812});
+        for (version, seen) in [(1, 0), (2, 0), (3, 812)] {
+            let mut rows = BackupRows::from([(
+                "provider_sessions".to_owned(),
+                vec![session.as_object().unwrap().clone()],
+            )]);
+            upgrade(&mut rows, version);
+            assert_eq!(
+                rows["provider_sessions"][0]["context_through_sequence"],
+                seen
+            );
+        }
     }
 }

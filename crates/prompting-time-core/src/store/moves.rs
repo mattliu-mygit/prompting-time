@@ -6,7 +6,9 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use super::backups::{Table, checked_root, damaged, insert_root, insert_tables, keep_sessions};
+use super::backups::{
+    Table, checked_root, damaged, insert_root, insert_tables, keep_sessions, seen_through,
+};
 use super::*;
 
 /// The run columns a moved chat leaves behind: the supervisor's leases and the agent counts the
@@ -22,17 +24,13 @@ const RUN_LEFT_OUT: &[&str] = &[
     "interrupted_agent_count",
 ];
 
-/// The tables a move carries: a backup's, with its runs' handoff capsules, and its provider
-/// sessions' rows as they are.
+/// The tables a move carries: a backup's, with its runs' handoff capsules. Its provider sessions
+/// count the messages they had seen, as a backup's do, since the destination gives each message
+/// a new sequence.
 fn moved_tables() -> Vec<Table> {
     (backups::TABLES.iter())
         .map(|&(table, query, left_out)| match table {
             "provider_runs" => (table, query, RUN_LEFT_OUT),
-            "provider_sessions" => (
-                table,
-                "SELECT * FROM provider_sessions WHERE conversation_id = ?1 ORDER BY created_at, id",
-                left_out,
-            ),
             _ => (table, query, left_out),
         })
         .collect()
@@ -445,6 +443,7 @@ impl Store {
             .await?;
         insert_root(&mut transaction, conversation_id, root, workspace).await?;
         insert_tables(&mut transaction, &tables[1..], rows, &HashMap::new()).await?;
+        seen_through(&mut transaction, conversation_id, rows).await?;
         let accepted = sqlx::query(
             "UPDATE handoffs SET step = 'accepted', updated_at = ? \
              WHERE id = ? AND role = 'destination' AND step = 'receiving'",
@@ -785,6 +784,72 @@ mod tests {
             ids(&mac, "provider_runs", conversation_id).await,
             [run_id.to_string()]
         );
+    }
+
+    /// The messages of `conversation_id` its Claude session hasn't seen, by their text.
+    async fn unseen(store: &Store, conversation_id: ConversationId) -> Vec<String> {
+        let through = (store.provider_context_boundary(conversation_id, ProviderId::Claude))
+            .await
+            .unwrap();
+        let after = store.load_messages_after(conversation_id, through, 1_000);
+        (after.await.unwrap().into_iter())
+            .map(|message| message.content)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_moved_session_has_seen_the_messages_it_had_seen_by_their_sequences_there() {
+        let (mac, cloud) = (
+            Store::open_in_memory().await.unwrap(),
+            Store::open_in_memory().await.unwrap(),
+        );
+        // The cloud's own chats took its first sequences, so the moved messages get later ones.
+        for _ in 0..3 {
+            finished_chat(&cloud, ProviderId::Claude).await;
+        }
+        let (conversation_id, _) = finished_chat(&mac, ProviderId::Claude).await;
+        let (run, root) = (mac.create_run(conversation_id, ProviderId::Claude))
+            .await
+            .unwrap();
+        mac.bind_native_session(run.id, "invented-session")
+            .await
+            .unwrap();
+        for record in [
+            ProviderEventRecord::started(),
+            ProviderEventRecord::message("INVENTED-UNSEEN"),
+            ProviderEventRecord::completed(),
+        ] {
+            mac.append_run_event(run.id, root.id, record).await.unwrap();
+        }
+        // The session saw the first answer alone.
+        sqlx::query(
+            "UPDATE provider_sessions SET context_through_sequence = \
+             (SELECT min(sequence) FROM messages WHERE conversation_id = ?1) \
+             WHERE conversation_id = ?1",
+        )
+        .bind(conversation_id.to_string())
+        .execute(&mac.pool)
+        .await
+        .unwrap();
+        assert_eq!(unseen(&mac, conversation_id).await, ["INVENTED-UNSEEN"]);
+
+        let handoff = Uuid::new_v4().to_string();
+        mac.begin_move(&handoff, conversation_id, Place::Cloud)
+            .await
+            .unwrap();
+        let rows = mac
+            .export_move(conversation_id, Some(ProviderId::Claude))
+            .await
+            .unwrap();
+        cloud
+            .receive_move(&handoff, conversation_id, "invented-sha")
+            .await
+            .unwrap();
+        let destination = workspace(conversation_id, "/invented/destination");
+        (cloud.accept_move(&handoff, conversation_id, &destination, &rows))
+            .await
+            .unwrap();
+        assert_eq!(unseen(&cloud, conversation_id).await, ["INVENTED-UNSEEN"]);
     }
 
     #[tokio::test]
