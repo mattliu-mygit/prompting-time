@@ -193,7 +193,9 @@ impl Drop for WorkFolder {
 
 /// Every plugin whose record and files PT can read. A plugin whose files no longer fit, such as a
 /// development folder with a broken manifest, is left out until it is installed again; one with a
-/// user stays, `unreadable`, so the list says why it doesn't run.
+/// user stays, `unreadable`, so the list says why it doesn't run. So does a plugin whose record PT
+/// can't read, such as one a build that wrote fewer fields left: it names the record as its folder
+/// and source, and none of its commands runs until it is installed again.
 pub(crate) fn load_records(plugins_dir: &Path) -> Vec<Installed> {
     let Ok(entries) = fs::read_dir(plugins_dir) else {
         return Vec::new();
@@ -208,11 +210,30 @@ pub(crate) fn load_records(plugins_dir: &Path) -> Vec<Installed> {
         else {
             continue;
         };
-        let Some(record) = fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok())
-        else {
-            continue;
+        let read = fs::read(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).map_err(|e| e.to_string()));
+        let record = match read {
+            Ok(record) => record,
+            Err(why) => {
+                let Some(manifest) = Manifest::unreadable(name) else {
+                    continue;
+                };
+                let error = ManifestError(format!(
+                    "PT can't read its record {}: {why}; install it again",
+                    path.display()
+                ));
+                installed.push(Installed {
+                    source: PluginSource::Folder { path: path.clone() },
+                    folder: path,
+                    manifest,
+                    settings_schema: "{}".to_owned(),
+                    uid: None,
+                    unreadable: Some(error),
+                    grants: Vec::new(),
+                });
+                continue;
+            }
         };
         let (manifest, settings_schema, unreadable) =
             match manifest::load(&record.folder, record.uid) {
@@ -902,6 +923,37 @@ mod tests {
         );
         assert!(!elsewhere.allowed(Need::MachineStorage));
         assert!(installed.allowed(Need::MachineStorage));
+    }
+
+    #[test]
+    fn a_record_pt_cant_read_lists_its_plugin_as_unreadable_and_runs_nothing() {
+        let plugins = tempfile::tempdir().unwrap();
+        let folder = plugins.path().join("cleaner");
+        let source = PluginSource::Folder {
+            path: folder.clone(),
+        };
+        // A record without grants, as a build from before needs wrote.
+        let record = serde_json::json!({ "source": source, "folder": folder });
+        fs::write(plugins.path().join("cleaner.json"), record.to_string()).unwrap();
+        fs::write(plugins.path().join("broken.json"), "{").unwrap();
+        // A file whose name isn't a plugin's is no plugin's record.
+        fs::write(plugins.path().join("Not A Plugin.json"), "{").unwrap();
+
+        let mut loaded = load_records(plugins.path());
+        loaded.sort_by(|a, b| a.manifest.name.cmp(&b.manifest.name));
+        let names: Vec<&str> = loaded.iter().map(|p| p.manifest.name.as_str()).collect();
+        assert_eq!(names, ["broken", "cleaner"]);
+        for plugin in &loaded {
+            let error = plugin.unreadable.as_ref().expect("listed as unreadable");
+            let record = plugins
+                .path()
+                .join(format!("{}.json", plugin.manifest.name));
+            assert!(error.0.contains(&record.display().to_string()), "{error:?}");
+            assert!(error.0.ends_with("install it again"), "{error:?}");
+            assert!(plugin.manifest.actions.is_empty());
+            assert!(plugin.grants.is_empty());
+        }
+        assert!(loaded[1].unreadable.as_ref().unwrap().0.contains("grants"));
     }
 
     #[test]

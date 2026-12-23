@@ -5,8 +5,9 @@
 
 use std::io::{self, Write};
 use std::path::{Component, Path};
-use std::{env, fmt, fs};
+use std::{fmt, fs};
 
+use eevee_os::agent::{AGENT_VAR, started_by_agent};
 use sha2::{Digest, Sha256};
 
 /// The exit code that tells Prompting Time the request changed after the user confirmed it, so it
@@ -17,10 +18,6 @@ pub const REQUEST_LIMIT_BYTES: usize = 1 << 20;
 
 const PRINT: &str = "--print";
 const EXPECT: &str = "--expect";
-
-/// The variable eevee-chat sets in the environment of every agent it starts, which the agent's
-/// own commands inherit (`eevee_chat::AGENT_VAR`).
-const AGENT_VAR: &str = "EEVEE_CHAT_AGENT";
 
 /// `--print` or `--expect <fingerprint>`, which [`parse`] takes off an action's arguments.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -136,8 +133,9 @@ pub fn parse(args: &mut Vec<String>) -> Result<Mode, Refusal> {
 /// - `Print` saves `request` in `request_file`, a path inside the plugin's state folder `state`
 ///   and relative to it, making its folders, writes the file's path to `out`, then
 ///   `fingerprint: <hex>` as the last line.
-/// - `Expect` refuses in a process an agent started, which `EEVEE_CHAT_AGENT` marks: only the user
-///   confirms, in Prompting Time. An agent that unsets the variable first isn't stopped by this.
+/// - `Expect` refuses in a process an agent started (`eevee_os::agent::started_by_agent`): only
+///   the user confirms, in Prompting Time. An agent that unsets the variable first isn't stopped
+///   by this.
 ///   Then `request` must be the request built again now, never read back from the saved file,
 ///   since a later preview may have replaced it; a match removes the file.
 ///
@@ -191,9 +189,4 @@ pub fn confirm(
 
 fn is_fingerprint(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-/// Whether an agent eevee-chat started runs this process, or one of its commands does.
-fn started_by_agent() -> bool {
-    env::var_os(AGENT_VAR).is_some()
 }
