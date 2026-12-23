@@ -1206,7 +1206,8 @@ async fn with_plugin_users_a_host_that_isnt_root_runs_nothing_and_says_why() {
         json!({
             "source": { "kind": "release", "url": "https://example.invalid/a.tar.gz", "sha256": "0".repeat(64) },
             "folder": folder,
-            "uid": uid
+            "uid": uid,
+            "grants": []
         })
         .to_string(),
     )
@@ -1254,7 +1255,8 @@ async fn a_plugin_whose_files_arent_its_users_lists_as_not_running_and_says_why(
         json!({
             "source": { "kind": "release", "url": "https://example.invalid/a.tar.gz", "sha256": "0".repeat(64) },
             "folder": folder,
-            "uid": uid
+            "uid": uid,
+            "grants": []
         })
         .to_string(),
     )

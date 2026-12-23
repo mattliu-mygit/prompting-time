@@ -75,7 +75,6 @@ pub struct Grant {
     /// When the plugin last used it, in milliseconds since 1970, to the minute: for
     /// `machine_storage`, its last request the storage helper allowed. Kept in the record, so a
     /// restart keeps it whatever the helper's log holds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_used: Option<i64>,
 }
 
@@ -86,8 +85,6 @@ struct Record {
     folder: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     uid: Option<u32>,
-    /// Empty in a record written before PT asked for needs.
-    #[serde(default)]
     grants: Vec<Grant>,
 }
 
@@ -908,7 +905,7 @@ mod tests {
     }
 
     #[test]
-    fn a_record_from_before_needs_has_no_grant_and_a_new_record_keeps_its_answer() {
+    fn a_record_with_no_grant_allows_no_need_and_a_new_record_keeps_its_answer() {
         let plugins = tempfile::tempdir().unwrap();
         let folder = plugins.path().join("cleaner");
         fs::create_dir_all(folder.join("page")).unwrap();
@@ -927,11 +924,11 @@ mod tests {
         let source = PluginSource::Folder {
             path: folder.clone(),
         };
-        let record = serde_json::json!({ "source": source, "folder": folder });
+        let record = serde_json::json!({ "source": source, "folder": folder, "grants": [] });
         fs::write(plugins.path().join("cleaner.json"), record.to_string()).unwrap();
 
         let loaded = load_records(plugins.path());
-        assert!(loaded[0].grants.is_empty());
+        assert!(!loaded[0].allowed(Need::MachineStorage));
 
         let mut allowed = loaded[0].clone();
         let all: BTreeSet<Need> = Need::ALL.into();
