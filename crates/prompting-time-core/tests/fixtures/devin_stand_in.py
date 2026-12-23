@@ -2,7 +2,7 @@
 # A stand-in `devin` that Prompting Time's Devin chats on eevee's Session run: `devin acp`'s ACP
 # over stdio, invented data only. It answers requests until the prompt; a test appends the turn's
 # body, which runs once the prompt is read, with `prompt` set. Files beside the script steer it:
-# `version`, `auth`, `missing` (a session/load Devin doesn't have), `hold-load` and `hold-prompt`
+# `version`, `signed-out`, `missing` (a session/load Devin doesn't have), `hold-load` and `hold-prompt`
 # (barriers: `<name>.ready`, then wait for `<name>.release`), and `offered` (the models its `model`
 # config option offers, one per line, which session/set_config_option switches between).
 import json, os, pathlib, sys, time
@@ -39,10 +39,12 @@ def answer(request, result):
 if '--version' in sys.argv:
     print((root / 'version').read_text() if (root / 'version').exists() else 'devin 3000.11.234 (invented)')
     sys.exit(0)
-# Like Devin started from Devin Desktop's terminals, which set ACP_BACKEND: no login.
-if 'auth' in sys.argv:
-    signed_in = 'Not logged in' if 'ACP_BACKEND' in os.environ else 'Logged in (via Devin).'
-    print((root / 'auth').read_text() if (root / 'auth').exists() else signed_in)
+# `devin models`, eevee's sign-in check, which fails signed out.
+if sys.argv[1:] == ['models']:
+    if (root / 'signed-out').exists():
+        print('Not logged in', file=sys.stderr)
+        sys.exit(1)
+    print('invented-model')
     sys.exit(0)
 if 'ACP_BACKEND' in os.environ:
     sys.exit(1)

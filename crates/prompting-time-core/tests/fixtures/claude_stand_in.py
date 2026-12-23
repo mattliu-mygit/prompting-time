@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # A stand-in `claude` that Prompting Time's Claude chats on eevee's Session run: Claude's stdio
 # protocol, invented data only. A test appends the turn's body, which runs once the prompt is read.
-# Files beside the script steer it: `version`, `thinking-metadata`, `missing-resume`,
+# Files beside the script steer it: `version`, `signed-out`, `thinking-metadata`, `missing-resume`,
 # `hold-initialize`, `hold-prompt`.
 import json, os, pathlib, sys, time
 root = pathlib.Path(__file__).parent
@@ -52,7 +52,7 @@ if '--version' in sys.argv:
     print((root / 'version').read_text() if (root / 'version').exists() else '2.1.314 (Claude Code)')
     sys.exit(0)
 if 'auth' in sys.argv:
-    emit({'loggedIn':True,'account':'MUST-NOT-RETAIN'})
+    emit({'loggedIn':not (root / 'signed-out').exists(),'account':'MUST-NOT-RETAIN'})
     sys.exit(0)
 session = next(arg.split('=',1)[1] for arg in sys.argv if arg.startswith(('--session-id=', '--resume=')))
 record('args', sys.argv[1:])

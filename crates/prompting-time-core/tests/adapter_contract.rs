@@ -1318,6 +1318,42 @@ result()
     }
 
     #[tokio::test]
+    async fn health_reads_the_version_and_the_sign_in() {
+        let claude = Claude::new("result()");
+        assert_eq!(
+            claude.adapter.health().await.unwrap(),
+            ProviderHealth::Healthy {
+                version: "2.1.314".into()
+            }
+        );
+        claude.write("signed-out", "");
+        assert_eq!(
+            claude.adapter.health().await.unwrap(),
+            ProviderHealth::Unavailable {
+                category: "claude-login-required-run-claude-auth-login".into()
+            }
+        );
+    }
+
+    /// eevee finds the CLI on PATH, where this machine may have a real one: a configured Claude
+    /// that is missing is not installed, rather than whichever is found.
+    #[tokio::test]
+    async fn health_names_a_missing_claude_not_installed() {
+        let directory = tempfile::tempdir().unwrap();
+        let adapter = EeveeAdapter::claude(
+            directory.path().join("claude"),
+            None,
+            directory.path().join("transcripts"),
+        );
+        assert_eq!(
+            adapter.health().await.unwrap(),
+            ProviderHealth::Unavailable {
+                category: "claude-not-installed-or-inspection-failed".into()
+            }
+        );
+    }
+
+    #[tokio::test]
     async fn health_names_a_claude_older_than_eevee_runs() {
         let claude = Claude::new("result()");
         claude.write("version", "2.1.286 (Claude Code)");
@@ -1646,7 +1682,7 @@ mod devin {
                 version: "3000.11.234".into()
             }
         );
-        devin.write("auth", "Not logged in");
+        devin.write("signed-out", "");
         assert_eq!(
             devin.adapter.health().await.unwrap(),
             ProviderHealth::Unavailable {

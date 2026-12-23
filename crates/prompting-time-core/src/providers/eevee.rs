@@ -1554,44 +1554,32 @@ impl ProviderAdapter for EeveeAdapter {
         capabilities.into_iter().collect()
     }
 
-    /// The CLI's version and login (`health.rs`), with eevee's own version floor; Codex's is
-    /// whether its app-server runs.
+    /// The CLI's version and login, as eevee checks them (`health.rs`); Codex's is whether its
+    /// app-server runs.
     async fn health(&self) -> Result<ProviderHealth, ProviderError> {
         if self.inner.sandboxes.is_some() {
             return Ok(ProviderHealth::Healthy {
                 version: "sandboxed".into(),
             });
         }
-        let binary = self.inner.binary.clone();
-        let (health, minimum, category) = match self.cli() {
-            Bridged::Codex => {
-                return Ok(match self.server() {
-                    Ok(_) => ProviderHealth::Healthy {
-                        version: self.inner.user_agent.clone(),
-                    },
-                    Err(_) => ProviderHealth::Unavailable {
-                        category: "codex-app-server-exited".into(),
-                    },
-                });
+        let binary = &self.inner.binary;
+        Ok(match self.cli() {
+            Bridged::Codex => match self.server() {
+                Ok(_) => ProviderHealth::Healthy {
+                    version: self.inner.user_agent.clone(),
+                },
+                Err(_) => ProviderHealth::Unavailable {
+                    category: "codex-app-server-exited".into(),
+                },
+            },
+            Bridged::Claude => {
+                let env = native_env(binary, &["CLAUDECODE"]);
+                health::check(Cli::Claude, binary, env, EEVEE_VERSION_CATEGORY).await
             }
-            Bridged::Claude => (
-                health::claude(&binary).await,
-                Cli::Claude.minimum_version(),
-                EEVEE_VERSION_CATEGORY,
-            ),
-            Bridged::Devin => (
-                health::devin(&binary).await,
-                Cli::Devin.minimum_version(),
-                EEVEE_DEVIN_VERSION_CATEGORY,
-            ),
-        };
-        Ok(match health {
-            ProviderHealth::Healthy { version } if !at_least(&version, minimum) => {
-                ProviderHealth::Unavailable {
-                    category: category.into(),
-                }
+            Bridged::Devin => {
+                let env = native_env(binary, &["ACP_BACKEND", "DEVIN_MODEL"]);
+                health::check(Cli::Devin, binary, env, EEVEE_DEVIN_VERSION_CATEGORY).await
             }
-            health => health,
         })
     }
 
@@ -2031,17 +2019,6 @@ fn native_env(binary: &Path, removed: &[&str]) -> BTreeMap<String, String> {
         .into_owned();
     env.insert("PATH".to_owned(), path);
     env
-}
-
-/// Whether the dotted version `version` is at least `minimum`, part by part.
-fn at_least(version: &str, minimum: &str) -> bool {
-    let parts = |text: &str| -> Option<Vec<u64>> {
-        text.split('.').map(|part| part.parse().ok()).collect()
-    };
-    match (parts(version), parts(minimum)) {
-        (Some(version), Some(minimum)) => version >= minimum,
-        _ => false,
-    }
 }
 
 /// eevee's effort for a level Prompting Time names; Claude takes no `minimal`.

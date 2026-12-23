@@ -67,7 +67,7 @@ fn plugin_and_agent_commands_get_the_servers_environment_without_its_secrets() {
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path();
     let cli = root.join("cli");
-    // A stand-in `claude` that writes down its environment when the host asks its version.
+    // A stand-in `claude` that writes down its environment when the host checks it.
     executable(
         &cli.join("claude"),
         "#!/bin/sh\nenv > \"$0.env\"\necho '2.0.0 (Claude Code)'\n",
@@ -144,8 +144,14 @@ fn plugin_and_agent_commands_get_the_servers_environment_without_its_secrets() {
                     "{file}"
                 );
             }
-            let plugin = file.starts_with("state/").then_some("XDG_STATE_HOME");
-            for kept in [KEPT, "PATH", "HOME"].into_iter().chain(plugin) {
+            // The CLI's check runs with eevee's environment for it, which keeps only what the
+            // CLI needs; a plugin's commands get the server's own.
+            let plugin = file.starts_with("state/");
+            let server = plugin
+                .then_some([KEPT, "XDG_STATE_HOME"])
+                .into_iter()
+                .flatten();
+            for kept in ["PATH", "HOME"].into_iter().chain(server) {
                 assert!(names.contains(&kept), "{file} lacks {kept}: {names:?}");
             }
         }

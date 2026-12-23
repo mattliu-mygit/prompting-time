@@ -913,11 +913,6 @@ async fn provider_with(
         _ => "claude-inspection-failed",
     };
     let (installed, message, action) = match category {
-        "claude-requires-major-2-version-2.1.205-or-newer" => (
-            true,
-            "Claude Code requires major 2, version 2.1.205 or newer.",
-            "Update to a supported Claude Code version, then restart Prompting Time.",
-        ),
         prompting_time_core::providers::eevee::EEVEE_VERSION_CATEGORY => (
             true,
             "Claude Code is older than Prompting Time supports.",
@@ -985,7 +980,7 @@ async fn devin_provider(
         "devin-auth-status-unavailable-run-devin-auth-login" => (
             true,
             "Devin's sign-in could not be verified.",
-            "Run `devin auth status` and `devin auth login`, then restart Prompting Time.",
+            "Run `devin models` and `devin auth login`, then restart Prompting Time.",
         ),
         prompting_time_core::providers::eevee::EEVEE_DEVIN_VERSION_CATEGORY => (
             true,
@@ -1170,7 +1165,7 @@ mod tests {
     #[tokio::test]
     async fn claude_registration_uses_adapter_health_and_exposes_supported_capabilities() {
         let directory = tempdir().unwrap();
-        let binary = directory.path().join("claude-fixture");
+        let binary = directory.path().join("claude");
         executable(
             &binary,
             "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.314 (Claude Code)'; else echo '{\"loggedIn\":true,\"account\":\"PRIVATE\"}'; fi\n",
@@ -1203,63 +1198,44 @@ mod tests {
     #[tokio::test]
     async fn claude_registration_unavailable_diagnostics_are_actionable_and_private() {
         let directory = tempdir().unwrap();
-        let binary = directory.path().join("claude-fixture");
-        for (version, auth, installed, expected, action) in [
-            (None, "", false, "could not be inspected", "--version"),
+        let binary = directory.path().join("claude");
+        // eevee finds the CLI on PATH, where this Mac may have a real one, so a missing CLI isn't
+        // one of the cases.
+        for (version, auth, expected, action) in [
             (
-                Some("2.1.204"),
+                "2.1.313",
                 r#"{"loggedIn":true}"#,
-                true,
-                "2.1.205",
-                "Update",
-            ),
-            (
-                Some("3.0.0"),
-                r#"{"loggedIn":true}"#,
-                true,
-                "major 2",
-                "Update",
-            ),
-            (
-                Some("2.1.313"),
-                r#"{"loggedIn":true}"#,
-                true,
                 "older than Prompting Time supports",
                 "claude update",
             ),
             (
-                Some("2.1.205"),
+                "2.1.314",
                 r#"{"loggedIn":false,"account":"PRIVATE"}"#,
-                true,
                 "not authenticated",
                 "auth login",
             ),
             (
-                Some("2.1.205"),
+                "2.1.314",
                 r#"{"account":"PRIVATE"}"#,
-                true,
                 "could not be verified",
                 "auth status",
             ),
             (
-                Some("2.1.205"),
+                "2.1.314",
                 "PRIVATE malformed",
-                true,
                 "could not be verified",
                 "auth status",
             ),
         ] {
-            if let Some(version) = version {
-                executable(
-                    &binary,
-                    &format!(
-                        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '{version}'; else echo '{auth}'; fi\n"
-                    ),
-                );
-            }
+            executable(
+                &binary,
+                &format!(
+                    "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '{version}'; else echo '{auth}'; fi\n"
+                ),
+            );
             let (adapter, diagnostic) = claude_provider(binary.clone()).await;
             assert!(!diagnostic.available);
-            assert_eq!(diagnostic.installed, installed);
+            assert!(diagnostic.installed);
             assert!(
                 diagnostic.diagnostic.as_deref().unwrap().contains(expected),
                 "{diagnostic:?}"
