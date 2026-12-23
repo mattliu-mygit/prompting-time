@@ -1,9 +1,9 @@
 import { vi } from "vitest";
-import type { AppApi } from "../app/store";
+import type { AppApi, SecretActions } from "../app/store";
 import type { PluginActionResult, PluginSnapshot } from "../bridge/types";
 
 /** The plugin half of a fake bridge with no plugins installed, and no backups, for tests about other things. */
-export function noPlugins(): Pick<AppApi, "listPlugins" | "installPlugin" | "removePluginAccess" | "allowPluginAccess" | "uploadPlugin" | "pluginRequest" | "savePluginSettings" | "openUrl" | "openPluginFile" | "pickPluginFolder" | "pickPluginArchive" | "stopPlugin" | "startPlugin" | "readPluginLog" | "updateMenuBar" | "listenToMenuBar" | "loadExecutionSettings" | "saveExecutionSettings" | "installExecutionProvider" | "checkExecutionProvider" | "setExecutionProviderKey" | "pickProviderArchive" | "syncWithCloud" | "syncEnvironmentFiles" | "replaceEnvironmentFiles" | "listBackups" | "loadBackup" | "restoreBackup" | "moveConversation" | "cancelMove"> {
+export function noPlugins(): Pick<AppApi, "listPlugins" | "installPlugin" | "removePluginAccess" | "allowPluginAccess" | "uploadPlugin" | "pluginRequest" | "savePluginSettings" | "openUrl" | "openPluginFile" | "pickPluginFolder" | "pickPluginArchive" | "stopPlugin" | "startPlugin" | "readPluginLog" | "updateMenuBar" | "listenToMenuBar" | "loadExecutionSettings" | "saveExecutionSettings" | "installExecutionProvider" | "checkExecutionProvider" | "setExecutionProviderKey" | "pickProviderArchive" | "syncWithCloud" | "syncEnvironmentFiles" | "replaceEnvironmentFiles" | "listBackups" | "loadBackup" | "restoreBackup" | "moveConversation" | "cancelMove" | "listSecrets" | "saveSecretSource" | "setSecretValue" | "refreshSecret" | "deleteSecret" | "approveSecret"> {
   return {
     listPlugins: vi.fn().mockResolvedValue([]),
     installPlugin: vi.fn(),
@@ -35,7 +35,19 @@ export function noPlugins(): Pick<AppApi, "listPlugins" | "installPlugin" | "rem
     restoreBackup: vi.fn(),
     moveConversation: vi.fn(),
     cancelMove: vi.fn().mockResolvedValue(undefined),
+    listSecrets: vi.fn().mockResolvedValue({ rows: [], unmanaged: [] }),
+    saveSecretSource: vi.fn().mockResolvedValue(undefined),
+    setSecretValue: vi.fn().mockResolvedValue(undefined),
+    refreshSecret: vi.fn().mockResolvedValue(undefined),
+    deleteSecret: vi.fn().mockResolvedValue(undefined),
+    approveSecret: vi.fn().mockResolvedValue(undefined),
   };
+}
+
+/** Settings' Secrets with no secrets, which never change. */
+export function noSecrets(): SecretActions {
+  const { listSecrets, saveSecretSource, setSecretValue, refreshSecret, deleteSecret, approveSecret } = noPlugins();
+  return { listSecrets, saveSecretSource, setSecretValue, refreshSecret, deleteSecret, approveSecret, onSecretsChange: () => () => {} };
 }
 
 /** An invented settings schema with the shapes of Whooper's: groups, numbers with units and ranges, days, choices, a list, and a nested group. */

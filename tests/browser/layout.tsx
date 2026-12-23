@@ -205,6 +205,12 @@ const api: AppApi = {
   restoreBackup: unsupported,
   moveConversation: unsupported,
   cancelMove: unsupported,
+  listSecrets: async () => ({ rows: [], unmanaged: [] }),
+  saveSecretSource: unsupported,
+  setSecretValue: unsupported,
+  refreshSecret: unsupported,
+  deleteSecret: unsupported,
+  approveSecret: unsupported,
 };
 
 const fixtureExecution: ExecutionSettings = {

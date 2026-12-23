@@ -1464,6 +1464,23 @@ button.queue-count:hover {
   font-weight: var(--s-input-label-weight);
 }
 
+/* A secret's form, and what its source runs, in full, as Matt approves it. */
+.secret-form {
+  display: grid;
+  gap: var(--s-space-12);
+}
+
+.secret-source {
+  margin: 0;
+  padding: var(--s-space-8);
+  border: var(--s-border-thin) var(--s-border-style) var(--s-border);
+  border-radius: var(--s-radius-sm);
+  font-family: var(--s-font-mono);
+  font-size: var(--s-size-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .provider-key,
 .install-provider-location {
   display: flex;

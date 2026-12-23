@@ -9,6 +9,12 @@ import type {
   BackupSummary,
   EnvironmentFileCopy,
   EnvironmentSyncReport,
+  DeleteSecretRequest,
+  SaveSecretSourceRequest,
+  SecretApproval,
+  SecretNameRequest,
+  SecretsView,
+  SetSecretValueRequest,
   LoadBackupRequest,
   RestoreBackupRequest,
   MoveDirection,
@@ -139,6 +145,12 @@ export type AppApi = {
   syncWithCloud(): Promise<BackupSummary | null>;
   syncEnvironmentFiles(): Promise<EnvironmentSyncReport>;
   replaceEnvironmentFiles(files: EnvironmentFileCopy[]): Promise<EnvironmentSyncReport>;
+  listSecrets(): Promise<SecretsView>;
+  saveSecretSource(request: SaveSecretSourceRequest): Promise<void>;
+  setSecretValue(request: SetSecretValueRequest): Promise<void>;
+  refreshSecret(request: SecretNameRequest): Promise<void>;
+  deleteSecret(request: DeleteSecretRequest): Promise<void>;
+  approveSecret(request: SecretApproval): Promise<void>;
   listBackups(): Promise<BackupSummary[]>;
   loadBackup(request: LoadBackupRequest): Promise<BackupContents>;
   restoreBackup(request: RestoreBackupRequest): Promise<RestoreOutcome>;
@@ -179,6 +191,10 @@ export type BackupActions = Pick<AppApi, "syncWithCloud" | "listBackups" | "load
 
 /** What Settings' "Sync environment files" runs: sending this Mac's eevee environment files to the cloud, and replacing those that differ there, or syncing one without the setup secrets the cloud can't have, once confirmed. */
 export type EnvironmentActions = Pick<AppApi, "syncEnvironmentFiles" | "replaceEnvironmentFiles">;
+
+/** What Settings' Secrets runs on the cloud's secrets, and approving a source on this Mac; and hearing when they change. */
+export type SecretActions = Pick<AppApi, "listSecrets" | "saveSecretSource" | "setSecretValue" | "refreshSecret" | "deleteSecret" | "approveSecret">
+  & Pick<AppStore, "onSecretsChange">;
 
 /** What a background agent's controls run besides its actions: stop, start, its log, and reading its status again. */
 export type AgentControls = Pick<AppStore, "stopPlugin" | "startPlugin" | "readPluginLog" | "refreshPlugins" | "removePluginAccess" | "allowPluginAccess">;
@@ -321,6 +337,7 @@ export type AppStore = {
   readonly executionActions: ExecutionActions;
   readonly backupActions: BackupActions;
   readonly environmentActions: EnvironmentActions;
+  readonly secretActions: SecretActions;
 };
 
 const emptySnapshot: AppSnapshot = freezeSnapshot({
@@ -1376,6 +1393,18 @@ export function createAppStore(api: AppApi): AppStore {
     environmentActions: {
       syncEnvironmentFiles: () => api.syncEnvironmentFiles(),
       replaceEnvironmentFiles: (files) => api.replaceEnvironmentFiles(files),
+    },
+    secretActions: {
+      listSecrets: () => api.listSecrets(),
+      saveSecretSource: (request) => api.saveSecretSource(request),
+      setSecretValue: (request) => api.setSecretValue(request),
+      refreshSecret: (request) => api.refreshSecret(request),
+      deleteSecret: (request) => api.deleteSecret(request),
+      approveSecret: (request) => api.approveSecret(request),
+      onSecretsChange(listener) {
+        secretsListeners.add(listener);
+        return () => secretsListeners.delete(listener);
+      },
     },
   };
 }

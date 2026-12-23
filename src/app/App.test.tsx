@@ -2819,3 +2819,18 @@ function createApi(overrides: Partial<AppApi> = {}): AppApi {
     ...overrides,
   };
 }
+
+describe("the cloud's secrets in Needs you", () => {
+  it("lists a stale secret while the cloud is connected, and opens Settings' Secrets on a click", async () => {
+    const stale = { name: "EXAMPLE_TOKEN", usedBy: [], source: { kind: "paste" as const }, sourceText: null, sourceSha256: null, everySeconds: 86400,
+      savedAt: "1700000000", expiresAt: null, status: "stale" as const, error: null, approvedHere: null };
+    renderApp(createApi({
+      listConversations: vi.fn().mockResolvedValue({ items: [], nextCursor: null, cloud: "connected" as const }),
+      listSecrets: vi.fn().mockResolvedValue({ rows: [stale], unmanaged: [] }),
+    }));
+    fireEvent.click(await screen.findByRole("treeitem", { name: "EXAMPLE_TOKEN is stale, Cloud secret · Settings" }));
+    flush();
+    expect(screen.getByRole("main", { name: "Settings" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Secrets" })).toBeInTheDocument();
+  });
+});

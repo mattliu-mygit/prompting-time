@@ -8,6 +8,7 @@ import { installItems, PluginsSection, type InstallKind } from "../features/agen
 import { InstallPluginDialog } from "../features/agents/InstallPluginDialog";
 import { menuBarChats, menuBarRequest, readMenuBarEnabled, saveMenuBarEnabled } from "../features/agents/menuBar";
 import { SettingsScreen } from "../features/settings/SettingsScreen";
+import { createSecretsView, SECRETS, withSecrets } from "../features/settings/secretsWork";
 import { PluginInspector } from "../features/agents/PluginSettings";
 import { describeAgent } from "../features/agents/status";
 import { blockerKey, itemKey, NO_STATUS_V2_WORK, readStatusV2, statusV2Work, type StatusV2Work } from "../features/agents/statusV2";
@@ -152,8 +153,10 @@ export function App(props: { store: AppStore }) {
     const plugin = selectedPlugin();
     return plugin ? describeAgent(plugin, snapshot().plugins.statuses[plugin.name]) : null;
   };
-  /** What plugins that print status format 2 add to All work: blockers, and items in their declared groups. */
-  const pluginWork = createMemo(() => statusV2Work(snapshot().plugins));
+  /** The cloud's secrets while it's connected, whose stale, failing and unapproved ones Needs you lists. */
+  const secrets = createSecretsView(store.secretActions, () => snapshot().cloud);
+  /** What plugins that print status format 2 add to All work, blockers and items in their declared groups, and the secrets that need you. */
+  const pluginWork = createMemo(() => withSecrets(statusV2Work(snapshot().plugins), secrets()));
   /** The Needs you entries this device hides, until each changes or leaves Needs you. */
   const [hidden, setHidden] = createSignal<readonly HiddenEntry[]>(readHidden());
   /** Which entries the sidebar's Needs you lists, as this device chose. */
@@ -161,7 +164,7 @@ export function App(props: { store: AppStore }) {
   /** The chosen filter, or all when it names a plugin that no longer prints status format 2. */
   const filter = (): NeedsYouFilter => {
     const chosen = chosenFilter();
-    return chosen.startsWith("plugin:") && !snapshot().plugins.items.some(({ name, status }) => `plugin:${name}` === chosen && status?.format === 2) ? "all" : chosen;
+    return chosen.startsWith("plugin:") && chosen !== `plugin:${SECRETS}` && !snapshot().plugins.items.some(({ name, status }) => `plugin:${name}` === chosen && status?.format === 2) ? "all" : chosen;
   };
   /** Every root waiting on you, whatever the sidebar's status filter shows. */
   const waitingChats = () => waitingRoots(snapshot().conversationIds.flatMap((id) => snapshot().conversationsById[id] ?? []));
@@ -284,7 +287,7 @@ export function App(props: { store: AppStore }) {
 
   const openPlugin = (name: string, tab: AgentTab = "logs") => showPlugin({ kind: "agent", plugin: name, tab });
   /** A format-2 item or blocker: its plugin's page, which shows its route. */
-  const openEntry = (plugin: string, key: string, route: string) => showPlugin({ kind: "page", plugin, entry: key, target: { route } });
+  const openEntry = (plugin: string, key: string, route: string) => plugin === SECRETS ? openSettings() : showPlugin({ kind: "page", plugin, entry: key, target: { route } });
   /** The plugin's row in the sidebar, its name in the menu bar, or Open page in the header's ⋯ menu: its page at its home route. */
   const openHome = (plugin: string) => showPlugin({ kind: "page", plugin, entry: null, target: { route: "/" } });
 
@@ -900,7 +903,7 @@ export function App(props: { store: AppStore }) {
               when={!settingsOpen()}
               fallback={
                 <Show when={snapshot().instance} keyed>
-                  {(instance: Instance) => <SettingsScreen actions={store.executionActions} backups={store.backupActions} environments={store.environmentActions} cloud={snapshot().cloud} instance={instance} />}
+                  {(instance: Instance) => <SettingsScreen actions={store.executionActions} backups={store.backupActions} environments={store.environmentActions} secrets={store.secretActions} cloud={snapshot().cloud} instance={instance} />}
                 </Show>
               }
             >

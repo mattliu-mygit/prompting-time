@@ -73,6 +73,12 @@ import type {
   RestoreOutcome,
   EnvironmentFileCopy,
   EnvironmentSyncReport,
+  SecretsView,
+  SaveSecretSourceRequest,
+  SetSecretValueRequest,
+  SecretNameRequest,
+  DeleteSecretRequest,
+  SecretApproval,
 } from "./types";
 
 const APP_EVENT_NAME = "prompting-time://app-event";
@@ -383,6 +389,35 @@ export function syncEnvironmentFiles(): Promise<EnvironmentSyncReport> {
 /** Replaces the cloud's files that differ from this Mac's, each naming the cloud's file it replaces, as the report showed it, or syncs a refused file without the setup secrets it names. */
 export function replaceEnvironmentFiles(files: EnvironmentFileCopy[]): Promise<EnvironmentSyncReport> {
   return call("replace_environment_files", { files });
+}
+
+/** The cloud's secrets, each with whether this Mac approved its source; never a value. */
+export function listSecrets(): Promise<SecretsView> {
+  return call("list_secrets");
+}
+
+/** Adds a cloud secret, or changes its source and schedule; a source this Mac runs is approved here too. */
+export function saveSecretSource(request: SaveSecretSourceRequest): Promise<void> {
+  return call("save_secret_source", { request });
+}
+
+/** Saves a pasted value to Forge, through the cloud, which keeps no copy. */
+export function setSecretValue(request: SetSecretValueRequest): Promise<void> {
+  return call("set_secret_value", { request });
+}
+
+/** Runs a cloud refresher now, or makes a Mac's source due. */
+export function refreshSecret(request: SecretNameRequest): Promise<void> {
+  return call("refresh_secret", { request });
+}
+
+export function deleteSecret(request: DeleteSecretRequest): Promise<void> {
+  return call("delete_secret", { request });
+}
+
+/** Approves a secret's source on this Mac, which then refreshes it when it's due. */
+export function approveSecret(request: SecretApproval): Promise<void> {
+  return call("approve_secret", { request });
 }
 
 /** The backups on this Mac, newest first. */

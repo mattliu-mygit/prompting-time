@@ -737,6 +737,118 @@ pub async fn replace_environment_files(
         .try_into()
 }
 
+/// The cloud's secrets, each with whether this Mac approved its source; never a value.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_secrets(state: State<'_, Arc<AppState>>) -> Result<SecretsView, CommandError> {
+    let request = Request::ListSecrets;
+    state
+        .route(Instance::Cloud, request, &|_| {})
+        .await?
+        .try_into()
+}
+
+/// Adds a cloud secret, or changes its source and schedule. A source this Mac runs is approved
+/// here too: Matt wrote or read it in full before saving.
+#[tauri::command]
+#[specta::specta]
+pub async fn save_secret_source(
+    state: State<'_, Arc<AppState>>,
+    request: SaveSecretSourceRequest,
+) -> Result<(), CommandError> {
+    let approval = SecretApproval {
+        name: request.name.clone(),
+        source: request.source.clone(),
+    };
+    let saved = Request::SaveSecretSource(request);
+    state.route(Instance::Cloud, saved, &|_| {}).await?;
+    let source = prompting_time_core::store::Source::from(approval.source.clone());
+    if source.runs_on_mac() {
+        approve_secret(state, approval).await?;
+    }
+    Ok(())
+}
+
+/// Saves a value Matt pasted to Forge, through the cloud, which keeps no copy.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_secret_value(
+    state: State<'_, Arc<AppState>>,
+    request: SetSecretValueRequest,
+) -> Result<(), CommandError> {
+    let request = Request::SetSecretValue(request);
+    state
+        .route(Instance::Cloud, request, &|_| {})
+        .await?
+        .try_into()
+}
+
+/// Runs a cloud refresher now, or makes a Mac's source due, which an approving Mac refreshes.
+#[tauri::command]
+#[specta::specta]
+pub async fn refresh_secret(
+    state: State<'_, Arc<AppState>>,
+    request: SecretNameRequest,
+) -> Result<(), CommandError> {
+    let request = Request::RefreshSecret(request);
+    state
+        .route(Instance::Cloud, request, &|_| {})
+        .await?
+        .try_into()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_secret(
+    state: State<'_, Arc<AppState>>,
+    request: DeleteSecretRequest,
+) -> Result<(), CommandError> {
+    let request = Request::DeleteSecret(request);
+    state
+        .route(Instance::Cloud, request, &|_| {})
+        .await?
+        .try_into()
+}
+
+/// A source Matt approved on this Mac, as the list showed it in full.
+#[derive(Clone, Debug, serde::Deserialize, specta::Type)]
+pub struct SecretApproval {
+    pub name: String,
+    pub source: SecretSource,
+}
+
+/// Approves the source of a secret on this Mac, by the hash this Mac computes from it, so this Mac
+/// refreshes it when it's due, from now on; a changed source asks again. The cloud never hears of
+/// it.
+#[tauri::command]
+#[specta::specta]
+pub async fn approve_secret(
+    state: State<'_, Arc<AppState>>,
+    request: SecretApproval,
+) -> Result<(), CommandError> {
+    let source = prompting_time_core::store::Source::from(request.source);
+    let sha = source
+        .sha256()
+        .filter(|_| source.runs_on_mac())
+        .ok_or_else(|| CommandError {
+            code: "invalid-request".into(),
+            message: "Only a command or a Keychain item runs on this Mac.".to_owned(),
+            action: None,
+        })?;
+    let core = state.handler().core()?;
+    (core
+        .store()
+        .approve_secret(&request.name, &sha, unix_now())
+        .await)
+        .map_err(|error| CommandError {
+            code: "secrets-store".into(),
+            message: format!("This Mac couldn't record the approval: {error}"),
+            action: None,
+        })?;
+    state.wake_secrets();
+    Ok(())
+}
+
 /// "Move to cloud" or "Move to Mac": moves a chat to the other instance, which owns it from then
 /// on, and returns its copy there; a task on a repo moving to the Mac lands in a worktree of the
 /// clone `repoFolder` names, or of one the Mac's chats use. A move the connection cut off goes on
@@ -873,6 +985,12 @@ pub fn binding_builder() -> tauri_specta::Builder<tauri::Wry> {
             restore_backup,
             move_conversation,
             cancel_move,
+            list_secrets,
+            save_secret_source,
+            set_secret_value,
+            refresh_secret,
+            delete_secret,
+            approve_secret,
             update_menu_bar,
         ])
         .typ::<AppEvent>()

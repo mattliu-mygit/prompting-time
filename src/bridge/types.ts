@@ -155,6 +155,24 @@ export const commands = {
 	moveConversation: (request: MoveConversationRequest) => typedError<ConversationSummary, CommandError>(__TAURI_INVOKE("move_conversation", { request })),
 	/**  Calls off a chat's move that hasn't finished, unless the other instance already took it. */
 	cancelMove: (request: LoadConversationRequest) => typedError<null, CommandError>(__TAURI_INVOKE("cancel_move", { request })),
+	/**  The cloud's secrets, each with whether this Mac approved its source; never a value. */
+	listSecrets: () => typedError<SecretsView, CommandError>(__TAURI_INVOKE("list_secrets")),
+	/**
+	 *  Adds a cloud secret, or changes its source and schedule. A source this Mac runs is approved
+	 *  here too: Matt wrote or read it in full before saving.
+	 */
+	saveSecretSource: (request: SaveSecretSourceRequest) => typedError<null, CommandError>(__TAURI_INVOKE("save_secret_source", { request })),
+	/**  Saves a value Matt pasted to Forge, through the cloud, which keeps no copy. */
+	setSecretValue: (request: SetSecretValueRequest) => typedError<null, CommandError>(__TAURI_INVOKE("set_secret_value", { request })),
+	/**  Runs a cloud refresher now, or makes a Mac's source due, which an approving Mac refreshes. */
+	refreshSecret: (request: SecretNameRequest) => typedError<null, CommandError>(__TAURI_INVOKE("refresh_secret", { request })),
+	deleteSecret: (request: DeleteSecretRequest) => typedError<null, CommandError>(__TAURI_INVOKE("delete_secret", { request })),
+	/**
+	 *  Approves the source of a secret on this Mac, by the hash this Mac computes from it, so this Mac
+	 *  refreshes it when it's due, from now on; a changed source asks again. The cloud never hears of
+	 *  it.
+	 */
+	approveSecret: (request: SecretApproval) => typedError<null, CommandError>(__TAURI_INVOKE("approve_secret", { request })),
 	/**
 	 *  Shows the background agents' status in the menu bar extra as the window's sidebar shows it, or
 	 *  removes the extra when the request says not to show it.
@@ -435,6 +453,12 @@ export type CurrentRunSnapshot = {
 	id: string,
 	provider: ProviderId,
 	status: RunStatus,
+};
+
+export type DeleteSecretRequest = {
+	name: string,
+	/**  Also deletes Forge's value, which tasks then go without. */
+	fromForge: boolean,
 };
 
 export type DiagnosticsPage = {
@@ -1206,6 +1230,63 @@ export type SavePluginSettingsRequest = {
 	values: string,
 };
 
+/**  Adds a secret, or changes its source and schedule. */
+export type SaveSecretSourceRequest = {
+	name: string,
+	source: SecretSource,
+	/**  How often it's refreshed, at least an hour; null only by hand. */
+	everySeconds: number | null,
+};
+
+/**  A source Matt approved on this Mac, as the list showed it in full. */
+export type SecretApproval = {
+	name: string,
+	source: SecretSource,
+};
+
+export type SecretNameRequest = {
+	name: string,
+};
+
+/**  A secret as the list shows it. Never its value. */
+export type SecretRow = {
+	/**  Its Forge name. */
+	name: string,
+	/**  What uses it: the cloud instance, a sign-in's tasks, a repo's setup, a refresher. */
+	usedBy: string[],
+	source: SecretSource,
+	/**  What runs, as Matt approves it; null for a source that runs nothing. */
+	sourceText: string | null,
+	/**  What a Mac's approval names; null for a source that runs nothing. */
+	sourceSha256: string | null,
+	everySeconds: number | null,
+	/**  When a value was last saved, in seconds since 1970; for the instance's own, when it started. */
+	savedAt: string | null,
+	expiresAt: string | null,
+	status: SecretStatus,
+	/**  Why the last refresh failed, without any value. */
+	error: string | null,
+	/**
+	 *  Whether this Mac approved the source: filled by the Mac app from its own approvals after
+	 *  the cloud's reply, which never sets it.
+	 */
+	approvedHere?: boolean | null,
+};
+
+/**  Where a secret's value comes from, as `prompting_time_core::store::Source` says. */
+export type SecretSource = { kind: "paste" } | { kind: "sign_in"; cli: string } | { kind: "mac_command"; argv: string[]; jsonField: string | null } | { kind: "mac_keychain"; service: string; account: string } | { kind: "cloud_refresher"; script: string; hosts: string[]; writes: string[] } | { kind: "server" };
+
+export type SecretStatus = "fresh" | "due" | "stale" | "failing";
+
+/**  A secret's value, on its way to Forge; its `Debug` never shows it. */
+export type SecretText = string;
+
+export type SecretsView = {
+	rows: SecretRow[],
+	/**  The secrets Forge holds that no row manages, by name; none when Forge couldn't list them. */
+	unmanaged: string[],
+};
+
 export type SetContextBudgetRequest = {
 	conversationId: string,
 	preference: ContextBudget,
@@ -1218,6 +1299,12 @@ export type SetContextBudgetRequest = {
 export type SetExecutionProviderKeyRequest = {
 	provider: string,
 	key: string,
+};
+
+/**  A value Matt pasted, saved to Forge and never kept. */
+export type SetSecretValueRequest = {
+	name: string,
+	value: SecretText,
 };
 
 export type SetThinkingPreferenceRequest = {
