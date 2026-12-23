@@ -9,7 +9,7 @@ const sha256 = "c".repeat(64);
 const url = "https://github.com/example-org/cleaner/releases/download/v0.3.0/cleaner-0.3.0.tar.gz";
 
 function question(overrides: Partial<PluginAccessQuestion> = {}): PluginAccessQuestion {
-  return { name: "cleaner", title: "Cleaner", version: "0.3.0", replaces: null, asks: ["machine_storage", "forge_key"], ownUser: true, ...overrides };
+  return { name: "cleaner", title: "Cleaner", version: "0.3.0", replaces: null, asks: ["machine_storage"], ownUser: true, ...overrides };
 }
 
 type Install = (source: PluginSource, access: PluginNeed[] | null, onProgress: (step: string) => void) => Promise<PluginAccessQuestion | null>;
@@ -31,7 +31,7 @@ const source: PluginSource = { kind: "release", url, sha256 };
 
 describe("InstallPluginDialog", () => {
   it("names each thing a new plugin asks for as a risk, and installs with access, without it, or not at all", async () => {
-    for (const [button, access] of [["Install and allow", ["machine_storage", "forge_key"]], ["Install without access", []]] as const) {
+    for (const [button, access] of [["Install and allow", ["machine_storage"]], ["Install without access", []]] as const) {
       const onInstall = vi.fn<Install>().mockResolvedValueOnce(question()).mockResolvedValueOnce(null);
       await askToInstall(onInstall);
       const asked = await screen.findByRole("alertdialog", { name: "Install Cleaner 0.3.0?" });
@@ -39,7 +39,6 @@ describe("InstallPluginDialog", () => {
       const risks = within(within(asked).getByRole("list", { name: "What it asks for" })).getAllByRole("listitem");
       expect(risks.map((risk) => risk.querySelector("strong")!.textContent)).toEqual([
         "Cleaner can see and remove files anywhere on this cloud machine, except Prompting Time's secrets and database.",
-        "Cleaner can use your Forge key.",
       ]);
       expect(within(asked).getByRole("button", { name: "Cancel" })).toBeEnabled();
       expect(await axeViolations()).toEqual([]);
@@ -87,6 +86,6 @@ describe("InstallPluginDialog", () => {
     fireEvent.click(within(asked).getByRole("button", { name: "Install" }));
     flush();
     expect(await within(asked).findByRole("alert")).toHaveTextContent("The plugin's manifest is invalid: fixture reason");
-    expect(onInstall).toHaveBeenLastCalledWith(source, ["machine_storage", "forge_key"], expect.any(Function));
+    expect(onInstall).toHaveBeenLastCalledWith(source, ["machine_storage"], expect.any(Function));
   });
 });

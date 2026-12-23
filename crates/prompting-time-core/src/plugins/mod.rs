@@ -35,7 +35,6 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::forge_key;
 use crate::owned_process::OwnedProcess;
 use crate::providers::child_path;
 use install::Installed;
@@ -88,10 +87,6 @@ pub struct PluginHostConfig {
     /// from them, and sets this process's umask to 077, so the server's files made later are its
     /// own alone too.
     pub plugin_users: bool,
-    /// The file the cloud instance keeps the Forge key for plugins in (`forge_key`): with it, a
-    /// plugin whose manifest sets `needs_forge_key` gets that key as `WANDB_API_KEY`, and no other
-    /// plugin gets the variable at all. None on the Mac, where plugins get nothing new.
-    pub forge_key_file: Option<PathBuf>,
     /// Files and folders under the plugins folder's parent that plugin users may read, such as
     /// eevee's config, which says where each plugin's jobs run, and its providers folder, whose
     /// providers those jobs run: with users, each becomes 0644, or 0755 for a folder, the folders
@@ -113,7 +108,6 @@ impl PluginHostConfig {
             downloader: PathBuf::from("curl"),
             withheld_variables: &[],
             plugin_users: false,
-            forge_key_file: None,
             readable: Vec::new(),
             storage_helper: None,
         }
@@ -160,9 +154,6 @@ pub struct PluginSnapshot {
     /// Why PT could not read the settings that decide which prerequisites are needed. PT does not
     /// start a plugin whose settings it cannot read.
     pub settings_error: Option<String>,
-    /// The plugin asks for the Forge key, and this instance keeps one for plugins but has none set
-    /// yet. The plugin starts anyway, without it.
-    pub forge_key_missing: bool,
     pub process: PluginProcess,
     /// What the user allowed of the plugin's needs, for where it now comes from.
     pub grants: Vec<Grant>,
@@ -617,7 +608,7 @@ impl PluginHost {
                 installed.grants.push(Grant {
                     need,
                     origin: install::origin(&installed.source),
-                    granted_at: Some(install::now()),
+                    granted_at: install::now(),
                     last_used: None,
                 });
             }
@@ -842,21 +833,6 @@ impl PluginHost {
             .snapshot(name)
             .await
             .ok_or_else(|| PluginError::UnknownPlugin(name.to_owned()))
-    }
-
-    /// Tells the window of each plugin that asks for the Forge key that the key changed, so its
-    /// page stops asking for one. A running start command keeps the key it started with.
-    pub fn forge_key_changed(&self) {
-        let asking: Vec<String> = self
-            .inner
-            .plugins()
-            .iter()
-            .filter(|(_, plugin)| plugin.installed.allowed(Need::ForgeKey))
-            .map(|(name, _)| name.clone())
-            .collect();
-        for name in asking {
-            self.inner.notify(&name);
-        }
     }
 
     /// The end of what the plugin's start command printed since PT last started it, for its Logs
@@ -1222,7 +1198,6 @@ impl Inner {
             self.config.withheld_variables,
             user,
         );
-        // Read as it starts: a key set later reaches it only when it starts again.
         self.give_needs(installed, &mut command);
         let log = self.log_path(name);
         // The lock stays held from the spawn until Started is stored, so the supervisor cannot
@@ -1275,11 +1250,8 @@ impl Inner {
         plugin.last_exit = exit;
     }
 
-    /// Gives `command` what the user allowed the plugin. With a Forge key file, takes any
-    /// `WANDB_API_KEY` of PT's own out, and gives a plugin allowed `forge_key` the file's key, read
-    /// now, so a key set or replaced reaches the plugin's next command; without a key set, it runs
-    /// without one. Where the storage helper listens, tells a plugin allowed `machine_storage` its
-    /// socket; the helper checks the grant again at each request.
+    /// Gives `command` what the user allowed the plugin: where the storage helper listens, to a
+    /// plugin allowed `machine_storage`; the helper checks the grant again at each request.
     fn give_needs(&self, installed: &Installed, command: &mut tokio::process::Command) {
         command.env_remove(STORAGE_HELPER_VARIABLE);
         if let Some(socket) = self.storage_socket.get()
@@ -1287,17 +1259,7 @@ impl Inner {
         {
             command.env(STORAGE_HELPER_VARIABLE, socket);
         }
-        let Some(file) = &self.config.forge_key_file else {
-            return;
-        };
-        command.env_remove(forge_key::VARIABLE);
-        if installed.allowed(Need::ForgeKey)
-            && let Some(key) = forge_key::read(file)
-        {
-            command.env(forge_key::VARIABLE, key);
-        }
     }
-
     async fn check_prerequisites(
         &self,
         installed: &Installed,
@@ -1414,12 +1376,6 @@ impl Inner {
                     settings_schema: plugin.installed.settings_schema.clone(),
                     prerequisites: plugin.prerequisites.clone(),
                     settings_error: plugin.settings_error.clone(),
-                    forge_key_missing: plugin.installed.allowed(Need::ForgeKey)
-                        && self
-                            .config
-                            .forge_key_file
-                            .as_deref()
-                            .is_some_and(|file| forge_key::read(file).is_none()),
                     process: PluginProcess::NotRunning { exit: None },
                     grants: plugin.installed.grants.clone(),
                     own_user: self.config.plugin_users,
@@ -1832,7 +1788,7 @@ mod tests {
             grants: vec![Grant {
                 need: Need::MachineStorage,
                 origin: install::origin(&source),
-                granted_at: Some(1),
+                granted_at: 1,
                 last_used: None,
             }],
             source,
@@ -1917,7 +1873,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(allowed.grants.len(), 1);
-        assert!(allowed.grants[0].granted_at.is_some());
+        assert!(allowed.grants[0].granted_at > 1);
         assert_eq!(grants.allowed(20001).as_deref(), Some("cleaner"));
         let record = fs::read_to_string(root.path().join("plugins/cleaner.json")).unwrap();
         assert!(record.contains("machine_storage"), "{record}");
@@ -1927,8 +1883,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(again.grants, allowed.grants);
+        let mut plain = host.inner.plugins()["cleaner"].installed.clone();
+        plain.manifest.name = "plain".to_owned();
+        plain.manifest.needs.clear();
+        plain.grants.clear();
+        plain.uid = Some(20003);
+        host.inner.insert(plain);
         assert!(matches!(
-            host.allow_access("cleaner", Need::ForgeKey).await,
+            host.allow_access("plain", Need::MachineStorage).await,
             Err(PluginError::InvalidRequest(_))
         ));
     }

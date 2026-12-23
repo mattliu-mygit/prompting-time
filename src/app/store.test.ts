@@ -860,8 +860,8 @@ describe("app store", () => {
     const listed = vi.fn().mockResolvedValue([installed]);
     fake.api.listPlugins = listed;
 
-    const install = store.installPlugin({ kind: "folder", path: "/synthetic/whooper" }, ["forge_key"]);
-    expect(fake.api.installPlugin).toHaveBeenCalledWith({ instance: "local", source: { kind: "folder", path: "/synthetic/whooper" }, access: ["forge_key"], ask: false });
+    const install = store.installPlugin({ kind: "folder", path: "/synthetic/whooper" }, ["machine_storage"]);
+    expect(fake.api.installPlugin).toHaveBeenCalledWith({ instance: "local", source: { kind: "folder", path: "/synthetic/whooper" }, access: ["machine_storage"], ask: false });
     await expect(install).resolves.toEqual({ kind: "installed", plugin: installed });
     expect(store.getSnapshot().plugins.items).toEqual([installed]);
     await waitFor(() => expect(listed).toHaveBeenCalledTimes(1));

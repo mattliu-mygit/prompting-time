@@ -28,13 +28,6 @@ Every command Prompting Time runs, the start command and actions alike:
   `XDG_STATE_HOME`, the folder under which the plugin keeps its state, and the rest of Prompting
   Time's environment, except, in the cloud instance, the server's own secrets (`PT_BEARER_TOKEN`,
   `PT_FORGE_KEY`, `SLACK_APP_TOKEN`, `SLACK_BOT_TOKEN`, `SLACK_USER_TOKEN`);
-- in the cloud instance, gets `WANDB_API_KEY`, the Forge key the user sets for plugins in the
-  instance's Settings → Execution (the CoreWeave provider's key there), only when the manifest asks
-  for `forge_key` (or sets `needs_forge_key`) and the user allowed it (Needs and access); no other
-  plugin's command gets the variable. Prompting Time reads the key as it
-  starts each command, so a new key reaches the next action or settings read, and a running start
-  command once it starts again. Without a key set, the plugin starts without the variable and its
-  page says to set one. On the Mac nothing is passed: the provider reads its key from the Keychain;
 - in the cloud instance, gets `PROMPTING_TIME_STORAGE_HELPER`, the storage helper's socket, only
   when the manifest asks for `machine_storage` and the user allowed it (Storage helper);
 - gets SIGTERM to its process group when Prompting Time quits, and SIGKILL 5 seconds later.
@@ -58,13 +51,9 @@ doesn't run as root, it runs none of that plugin's commands and says why.
 
 ## Needs and access
 
-A plugin lists what it asks for beyond its own folders in the manifest's `needs`:
-
-- `machine_storage`: on the cloud instance, Prompting Time's storage helper measures and removes
-  files anywhere under `/data` and `/tmp` for it, except Prompting Time's secrets, database, and
-  sockets.
-- `forge_key`: the user's Forge key for plugins, as `WANDB_API_KEY`. `"needs_forge_key": true`
-  means the same and keeps working.
+A plugin lists what it asks for beyond its own folders in the manifest's `needs`. The one need is
+`machine_storage`: on the cloud instance, Prompting Time's storage helper measures and removes files
+anywhere under `/data` and `/tmp` for it, except Prompting Time's secrets, database, and sockets.
 
 Prompting Time gives a need only once the user allows it:
 
@@ -86,9 +75,8 @@ Prompting Time gives a need only once the user allows it:
   access, and each need the manifest declares but the user refused or took back as not allowed,
   with Allow…, which shows the install dialog's risk again and gives the need on confirm
   (`allow_plugin_access`, the counterpart of `remove_plugin_access`). Either takes effect at the
-  plugin's next command for the Forge key and at its next request for the helper.
+  plugin's next request to the helper.
 
-A plugin installed before Prompting Time asked keeps the Forge key it had then, and Access lists it.
 The install request (`install_plugin`) carries the user's answer as `access`, the needs allowed; a
 client that sends no `access` and no `ask: true`, such as one built before needs, installs the
 plugin with no need it wasn't allowed before.
@@ -138,7 +126,7 @@ connection:
   `sizes` or `remove` runs at a time.
 - **Holders.** Process ID, user, and name only, never a command line, which can hold secrets.
   Refused for `/data` and `/tmp` themselves (`outside`) and for what Prompting Time keeps
-  (`protected`), so a plugin can't learn what holds the Forge key or the database.
+  (`protected`), so a plugin can't learn what holds the secrets or the database.
 - **Remove.** `id` is one `sizes` listed: its device, inode, and path. `expect` is the fingerprint
   of a request of the plugin's that the user confirmed in Prompting Time's dialog (a confirm
   action's `--print` file, then its `--expect`), and that request's text must hold the id as it is,
@@ -369,17 +357,31 @@ older pages.
 
 The crate `prompting-time-plugin`, in this repository's `crates/prompting-time-plugin`, holds the
 plugin side of this contract, so a Rust plugin need not write its own. Prompting Time applies its
-run lock rule too, so both sides share one definition. It blocks and starts no async runtime.
+run lock rule too, so both sides share one definition. It blocks and starts no async runtime. What
+a plugin needs from the operating system besides, such as its state folder, stopping on a signal,
+and writing a file whole, comes from `eevee-os` in [rust-eevee](https://github.com/mattliu-mygit/rust-eevee),
+which the crate builds on.
 
-- `state_dir(name)` finds the state folder as [State folder](#state-folder) says.
-- `confirm::confirm` saves the request and prints its fingerprint for `--print`, and refuses a
-  changed request for `--expect` with `Refusal::Changed`, on which the action exits with
-  `confirm::CHANGED_EXIT` (13). The plugin parses the two flags itself and passes them as
-  `confirm::Mode`.
-- `run_lock::take` takes `run.lock` for the start command, takes a stale one over by the rule in
-  [Start command and run lock](#start-command-and-run-lock), and releases it when dropped.
+- `eevee_os::dirs::state_dir(name, None)` finds the state folder as [State folder](#state-folder)
+  says, and fails rather than guess when `HOME` is unset.
+- `confirm::parse` takes `--print` or `--expect <hex>` off the end of the action's arguments, where
+  Prompting Time adds it, and refuses arguments that end otherwise or hold either flag elsewhere,
+  so the rules in [Confirm actions](#confirm-actions) hold whatever the action's options take.
+  The action parses what is left.
+- `confirm::confirm` saves the request in a file of the state folder, making its folders, and
+  prints its path and fingerprint for `--print`; it refuses a path Prompting Time couldn't read
+  back, such as one holding whitespace. For `--expect` it refuses in a process an agent started,
+  which eevee-chat marks with `EEVEE_CHAT_AGENT`, since only the user confirms, and refuses a
+  changed request with `Refusal::Changed`, on which the action exits with `confirm::CHANGED_EXIT`
+  (13).
+- `run_lock::take(&state, RUN_LOCK, program, fill)`, eevee-os's run lock, takes `run.lock` for the
+  start command, takes a stale one over by the rule in
+  [Start command and run lock](#start-command-and-run-lock), and releases it when dropped. Two
+  copies that start together on one stale lock leave one holder: each makes or takes over the lock
+  while holding a lock on `<state folder>/locks`.
 - `progress::report` writes the action's step to `PROMPTING_TIME_PROGRESS`, whole.
-- `status::Status` is status format 2; it keeps the first 50 items and sets `truncated`.
+- `status::Status` is status format 2; it keeps the first 50 items, sets `truncated`, and writes
+  `"paused": true` only when paused.
 - `schemas::MANIFEST` and `schemas::STATUS_V2` are this folder's schemas, for a plugin's tests.
 
 It reads the schemas from this folder, so depend on it through git, pinned to a commit:

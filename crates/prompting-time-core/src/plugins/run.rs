@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use notify::Watcher;
+use prompting_time_plugin::RUN_LOCK;
 use prompting_time_plugin::run_lock::runs_program;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
@@ -302,16 +303,17 @@ pub(crate) fn log_tail(log: &Path, limit: u64) -> (String, bool) {
 }
 
 /// The process holding `<state folder>/run.lock/pid`, the lock a running start command holds,
-/// when that process is alive and still runs `start_program`: Whooper's whooper-run applies the
-/// same rule to a lock it finds, since a lock outlives a `kill -9`, and its process ID can later
-/// belong to any program. The pid file is read as `user::open_own` opens it for `owner`, the
+/// when that process is alive and still runs `start_program`: a plugin's start command applies
+/// the same rule to a lock it finds (`prompting_time_plugin::run_lock`), since a lock outlives a
+/// `kill -9`, and its process ID can later belong to any program. It reads the lock without the
+/// guard a taker holds: the pid is written last, whole, so a lock still being made has none. The pid file is read as `user::open_own` opens it for `owner`, the
 /// plugin's user, if not PT's.
 pub(crate) async fn run_lock_holder(
     state_dir: &Path,
     start_program: &str,
     owner: Option<u32>,
 ) -> Option<u32> {
-    let file = user::open_own(&state_dir.join("run.lock").join("pid"), owner).ok()?;
+    let file = user::open_own(&state_dir.join(RUN_LOCK).join("pid"), owner).ok()?;
     let mut text = String::new();
     // A pid has at most 10 digits.
     tokio::fs::File::from_std(file)

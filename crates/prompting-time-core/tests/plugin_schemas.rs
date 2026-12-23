@@ -33,7 +33,6 @@ fn manifest() -> Value {
             "item_actions": ["rerun"]
         },
         "settings": "schemas/settings.json",
-        "needs_forge_key": true,
         "needs": ["machine_storage"],
         "execution": {
             "section": "fixture-agent",
@@ -75,21 +74,7 @@ fn the_manifest_schema_agrees_with_what_prompting_time_reads() {
         "execution settings are optional"
     );
     let reads = |value: &Value| Manifest::parse(&serde_json::to_vec(value).unwrap()).unwrap();
-    assert!(reads(&valid).needs_forge_key);
-    let mut no_forge_key = manifest();
-    no_forge_key
-        .as_object_mut()
-        .unwrap()
-        .remove("needs_forge_key");
-    assert!(
-        schema.is_valid(&no_forge_key) && !reads(&no_forge_key).needs_forge_key,
-        "needs_forge_key is optional and false when left out"
-    );
-    assert_eq!(
-        reads(&valid).needs(),
-        [Need::MachineStorage, Need::ForgeKey].into(),
-        "needs_forge_key joins needs"
-    );
+    assert_eq!(reads(&valid).needs(), [Need::MachineStorage].into());
     let mut no_needs = manifest();
     no_needs.as_object_mut().unwrap().remove("needs");
     assert!(
@@ -244,8 +229,11 @@ fn the_manifest_schema_agrees_with_what_prompting_time_reads() {
         ("a need named twice", |m| {
             m["needs"] = json!(["machine_storage", "machine_storage"])
         }),
-        ("a needs_forge_key that isn't true or false", |m| {
-            m["needs_forge_key"] = "yes".into()
+        ("needs_forge_key, which is gone", |m| {
+            m["needs_forge_key"] = true.into()
+        }),
+        ("forge_key, which is no need", |m| {
+            m["needs"] = json!(["forge_key"])
         }),
     ];
     for (what, change) in refused {

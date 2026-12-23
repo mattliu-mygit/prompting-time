@@ -239,9 +239,22 @@ fn the_storage_helper_answers_a_plugin_s_user_only_while_it_is_allowed() {
         .unwrap();
         assert!(matches!(taken, Response::Plugin(_)), "{taken:?}");
         assert_eq!(
-            reply(&request("cleaner", sizes).await)["refused"],
+            reply(&request("cleaner", sizes.clone()).await)["refused"],
             "no_access"
         );
+
+        // Allowed again from Access: the next request is answered.
+        let allowed = ask(Request::AllowPluginAccess(PluginAccessRequest {
+            plugin: "cleaner".to_owned(),
+            need: PluginNeed::MachineStorage,
+        }))
+        .await
+        .unwrap();
+        let Response::Plugin(allowed) = allowed else {
+            panic!("{allowed:?}");
+        };
+        assert_eq!(allowed.grants.len(), 1);
+        assert_eq!(reply(&request("cleaner", sizes).await)["ok"], true);
 
         // The record names each allowed request's uid and plugin, the removals each confirmed
         // remove's, the refused log each refused one's, and only root reads any of them.
@@ -265,7 +278,10 @@ fn the_storage_helper_answers_a_plugin_s_user_only_while_it_is_allowed() {
         let refused = || "refused".to_owned();
         assert_eq!(
             results("storage-helper.jsonl"),
-            [(20001, "cleaner".into(), allowed())]
+            [
+                (20001, "cleaner".into(), allowed()),
+                (20001, "cleaner".into(), allowed()),
+            ]
         );
         assert_eq!(
             results("storage-helper.removals.jsonl"),

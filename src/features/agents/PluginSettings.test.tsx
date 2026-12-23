@@ -192,23 +192,6 @@ describe("a background agent's settings", () => {
     ]);
   });
 
-  it("says quietly that a plugin uses your Forge key, and where to set one when the instance has none", async () => {
-    renderSettings(fixturePlugin({ usesForgeKey: true, forgeKeyMissing: true }));
-    await screen.findByRole("spinbutton", { name: "Poll every" });
-    const about = screen.getByRole("region", { name: "About" });
-    expect(within(about).getByText("Uses your Forge key.")).toHaveClass("plugin-note");
-    expect(within(about).getByText("Set a Forge key for plugins in Settings → Execution.")).toHaveClass("plugin-note");
-    cleanup();
-    renderSettings(fixturePlugin({ usesForgeKey: true }));
-    await screen.findByRole("spinbutton", { name: "Poll every" });
-    expect(screen.getByText("Uses your Forge key.")).toBeInTheDocument();
-    expect(screen.queryByText(/Set a Forge key/)).toBeNull();
-    cleanup();
-    renderSettings(fixturePlugin());
-    await screen.findByRole("spinbutton", { name: "Poll every" });
-    expect(screen.queryByText(/Forge key/)).toBeNull();
-  });
-
   it("lists what the user allowed a plugin with its own user, and takes it back", async () => {
     const allowedAt = String(Date.UTC(2026, 11, 22, 10, 0));
     const lastUsed = String(Date.UTC(2026, 11, 23, 8, 30));
@@ -217,20 +200,16 @@ describe("a background agent's settings", () => {
     const plugin = fixturePlugin({
       title: "Cleaner",
       ownUser: true,
-      needs: ["machine_storage", "forge_key"],
+      needs: ["machine_storage"],
       grants: [{ need: "machine_storage", grantedAt: allowedAt, lastUsed }],
     });
     renderSettings(plugin, fixtureSettings, onRemoveAccess);
     await screen.findByRole("spinbutton", { name: "Poll every" });
     const access = screen.getByRole("region", { name: "Access" });
-    const [storage, key] = within(access).getAllByRole("listitem");
+    const [storage] = within(access).getAllByRole("listitem");
     expect(storage).toHaveTextContent("Cleaner can see and remove files anywhere on this cloud machine, except Prompting Time's secrets and database.");
     const date = (millis: string) => new Date(Number(millis)).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
     expect(storage).toHaveTextContent(`Allowed ${date(allowedAt)} · Last used ${date(lastUsed)}`);
-    expect(key).toHaveTextContent("Cleaner can use your Forge key.");
-    expect(key).toHaveTextContent("Not allowed.");
-    expect(key).not.toHaveTextContent("asks again");
-    expect(within(key).getByRole("button", { name: "Allow…" })).toBeEnabled();
 
     fireEvent.click(within(storage).getByRole("button", { name: "Remove access" }));
     flush();

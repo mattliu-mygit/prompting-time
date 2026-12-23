@@ -76,15 +76,8 @@ pub struct Manifest {
     /// Settings screen to list. None for a plugin that runs everything on this Mac.
     #[serde(default)]
     pub execution: Option<ExecutionConfig>,
-    /// Whether the plugin's commands need the user's Forge key, as `WANDB_API_KEY`, such as to
-    /// run jobs on eevee's CoreWeave provider. The cloud instance passes the key it keeps for
-    /// plugins only to the commands of a plugin that sets this; the Mac passes none, since the
-    /// provider there reads its key from the Keychain.
-    #[serde(default)]
-    pub needs_forge_key: bool,
     /// The capabilities the plugin asks for, each of which the user allows or refuses when
-    /// installing it (`docs/plugin-contract.md`, Access). `needs_forge_key` is the older spelling
-    /// of `forge_key` here; `Manifest::needs` joins the two.
+    /// installing it (`docs/plugin-contract.md`, Access).
     #[serde(default)]
     pub needs: Vec<Need>,
 }
@@ -97,18 +90,15 @@ pub enum Need {
     /// Measure and remove files under the cloud instance's /data and /tmp through PT's storage
     /// helper (`storage_helper.rs`), except PT's secrets, database, and sockets.
     MachineStorage,
-    /// The user's Forge key for plugins, as `WANDB_API_KEY` (`forge_key`).
-    ForgeKey,
 }
 
 impl Need {
-    pub const ALL: [Need; 2] = [Need::MachineStorage, Need::ForgeKey];
+    pub const ALL: [Need; 1] = [Need::MachineStorage];
 
     /// The word the manifest uses, such as `machine_storage`.
     pub fn as_str(self) -> &'static str {
         match self {
             Need::MachineStorage => "machine_storage",
-            Need::ForgeKey => "forge_key",
         }
     }
 }
@@ -441,18 +431,13 @@ impl Manifest {
             actions: Vec::new(),
             status: None,
             execution: None,
-            needs_forge_key: false,
             needs: Vec::new(),
         })
     }
 
-    /// What the plugin asks for: its `needs`, and `forge_key` when it sets `needs_forge_key`.
+    /// What the plugin asks for: its `needs`.
     pub fn needs(&self) -> BTreeSet<Need> {
-        let mut needs: BTreeSet<Need> = self.needs.iter().copied().collect();
-        if self.needs_forge_key {
-            needs.insert(Need::ForgeKey);
-        }
-        needs
+        self.needs.iter().copied().collect()
     }
 
     pub fn start_program(&self) -> &str {

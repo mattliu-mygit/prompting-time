@@ -1094,8 +1094,6 @@ pub enum PluginNeed {
     /// On the cloud instance, measure and remove files under /data and /tmp through Prompting
     /// Time's storage helper, except its secrets, database, and sockets.
     MachineStorage,
-    /// The user's Forge key for plugins, as WANDB_API_KEY.
-    ForgeKey,
 }
 
 /// What an install asks the user before it installs.
@@ -1127,11 +1125,10 @@ pub enum PluginInstall {
 #[serde(rename_all = "camelCase")]
 pub struct PluginGrant {
     pub need: PluginNeed,
-    /// When the user allowed it, in milliseconds since 1970; null for the Forge key of a plugin
-    /// installed before Prompting Time asked.
-    pub granted_at: Option<String>,
-    /// When the plugin last used it, in milliseconds since 1970: for machine_storage, the storage
-    /// helper's last allowed request; null when unknown, as for the Forge key.
+    /// When the user allowed it, in milliseconds since 1970.
+    pub granted_at: String,
+    /// When the plugin last used it, in milliseconds since 1970, to the minute: for
+    /// machine_storage, the storage helper's last allowed request; null before its first.
     pub last_used: Option<String>,
 }
 
@@ -1167,14 +1164,7 @@ pub struct PluginSnapshot {
     /// Why the settings that decide which programs are needed could not be read; the plugin
     /// does not start until they can be.
     pub settings_error: Option<String>,
-    /// The manifest's `needs_forge_key`: the plugin's commands use the user's Forge key.
-    #[serde(default)]
-    pub uses_forge_key: bool,
-    /// The plugin asks for the Forge key, and this instance, the cloud one, has none set for
-    /// plugins yet; it runs without one.
-    #[serde(default)]
-    pub forge_key_missing: bool,
-    /// What the manifest asks for (`needs`, with `needs_forge_key` as forge_key).
+    /// What the manifest asks for (`needs`).
     #[serde(default)]
     pub needs: Vec<PluginNeed>,
     /// What the user allowed of those, for where the plugin now comes from.
@@ -1536,8 +1526,8 @@ pub struct ExecutionProvider {
     /// True for an installed provider whose config table names a program outside its folder, set
     /// by hand, so jobs, Check, and Set key run that program instead.
     pub runs_other_program: bool,
-    /// For the provider whose key the cloud instance keeps itself, and gives to the plugins that
-    /// use the Forge key, whether a key is set; null for a provider that keeps its own key.
+    /// For the provider whose key the cloud instance keeps itself, whether a key is set; null for a
+    /// provider that keeps its own key.
     pub forge_key_set: Option<bool>,
 }
 

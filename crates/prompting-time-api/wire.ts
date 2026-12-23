@@ -601,7 +601,7 @@ export type PluginFile_Serialize = {
 
 export type PluginGrant = {
 	need: PluginNeed,
-	grantedAt: string | null,
+	grantedAt: string,
 	lastUsed: string | null,
 };
 
@@ -616,8 +616,7 @@ export type PluginNameRequest = {
 };
 
 export type PluginNeed = 
-"machine_storage" | 
-"forge_key";
+"machine_storage";
 
 export type PluginPageFileRequest = {
 	plugin: string,
@@ -649,8 +648,6 @@ export type PluginSnapshot = {
 	actions: PluginAction[],
 	prerequisites: PluginPrerequisite[],
 	settingsError: string | null,
-	usesForgeKey?: boolean,
-	forgeKeyMissing?: boolean,
 	needs?: PluginNeed[],
 	grants?: PluginGrant[],
 	ownUser?: boolean,

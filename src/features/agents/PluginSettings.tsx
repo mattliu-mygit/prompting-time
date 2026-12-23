@@ -174,12 +174,6 @@ export function PluginSettings(props: Props) {
             <h3 id="plugin-about-heading" class="section-heading">About</h3>
             <p>{props.plugin.description}</p>
             <p class="plugin-meta">Version {props.plugin.version} · {sourceText(props.plugin.source)}</p>
-            <Show when={props.plugin.usesForgeKey}>
-              <p class="plugin-note">Uses your Forge key.</p>
-              <Show when={props.plugin.forgeKeyMissing}>
-                <p class="plugin-note">Set a Forge key for plugins in Settings → Execution.</p>
-              </Show>
-            </Show>
           </section>
           <Access plugin={props.plugin} onRemove={(need) => props.onRemoveAccess(need)} onAllow={(need) => props.onAllowAccess(need)} />
           <ProcessState plugin={props.plugin} status={props.status} />
@@ -393,7 +387,7 @@ function Access(props: { plugin: PluginSnapshot; onRemove(need: PluginNeed): Pro
                     {(allowed) => (
                       <>
                         <p class="plugin-meta">
-                          {allowed().grantedAt === null ? "Allowed before Prompting Time asked" : `Allowed ${when(allowed().grantedAt!)}`}
+                          {`Allowed ${when(allowed().grantedAt)}`}
                           <Show when={need === "machine_storage"}>
                             {" · "}
                             {allowed().lastUsed === null ? "Not used yet" : `Last used ${when(allowed().lastUsed!)}`}

@@ -1010,7 +1010,6 @@ impl From<CoreNeed> for PluginNeed {
     fn from(need: CoreNeed) -> Self {
         match need {
             CoreNeed::MachineStorage => Self::MachineStorage,
-            CoreNeed::ForgeKey => Self::ForgeKey,
         }
     }
 }
@@ -1019,7 +1018,6 @@ impl From<PluginNeed> for CoreNeed {
     fn from(need: PluginNeed) -> Self {
         match need {
             PluginNeed::MachineStorage => Self::MachineStorage,
-            PluginNeed::ForgeKey => Self::ForgeKey,
         }
     }
 }
@@ -1058,12 +1056,11 @@ impl From<CorePluginSnapshot> for PluginSnapshot {
             .into_iter()
             .map(|grant| PluginGrant {
                 need: grant.need.into(),
-                granted_at: grant.granted_at.map(|at| at.to_string()),
+                granted_at: grant.granted_at.to_string(),
                 last_used: grant.last_used.map(|at| at.to_string()),
             })
             .collect();
         Self {
-            uses_forge_key: needs.contains(&CoreNeed::ForgeKey),
             needs: needs.into_iter().map(Into::into).collect(),
             grants,
             own_user: snapshot.own_user,
@@ -1098,7 +1095,6 @@ impl From<CorePluginSnapshot> for PluginSnapshot {
                 })
                 .collect(),
             settings_error: snapshot.settings_error,
-            forge_key_missing: snapshot.forge_key_missing,
             process: match snapshot.process {
                 CorePluginProcess::Started { pid } => PluginProcess::Started { pid },
                 CorePluginProcess::RunningElsewhere { pid } => {

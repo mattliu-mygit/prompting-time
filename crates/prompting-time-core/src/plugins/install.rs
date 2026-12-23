@@ -70,9 +70,8 @@ pub struct Grant {
     /// Where the plugin came from when the user allowed it (`origin`): the same name installed
     /// from elsewhere asks again.
     pub origin: String,
-    /// When the user allowed it, in milliseconds since 1970; None for the Forge key of a plugin
-    /// installed before PT asked.
-    pub granted_at: Option<i64>,
+    /// When the user allowed it, in milliseconds since 1970.
+    pub granted_at: i64,
     /// When the plugin last used it, in milliseconds since 1970, to the minute: for
     /// `machine_storage`, its last request the storage helper allowed. Kept in the record, so a
     /// restart keeps it whatever the helper's log holds.
@@ -87,9 +86,9 @@ struct Record {
     folder: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     uid: Option<u32>,
-    /// None in a record written before PT asked for needs (`legacy_grants`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    grants: Option<Vec<Grant>>,
+    /// Empty in a record written before PT asked for needs.
+    #[serde(default)]
+    grants: Vec<Grant>,
 }
 
 /// Where a plugin comes from, for its grants: a release's site and the first two folders of its
@@ -157,7 +156,7 @@ pub(crate) fn grants(
                 grants.push(Grant {
                     need,
                     origin: origin.clone(),
-                    granted_at: Some(now),
+                    granted_at: now,
                     last_used: None,
                 });
             }
@@ -171,21 +170,6 @@ pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as i64)
-}
-
-/// What a plugin installed before PT asked for needs keeps: its Forge key, which it got without
-/// asking then, so it goes on working; Settings → the plugin → Access can take it back.
-fn legacy_grants(manifest: &Manifest, source: &PluginSource) -> Vec<Grant> {
-    manifest
-        .needs_forge_key
-        .then(|| Grant {
-            need: Need::ForgeKey,
-            origin: origin(source),
-            granted_at: None,
-            last_used: None,
-        })
-        .into_iter()
-        .collect()
 }
 
 /// The uid a record holds, read from any record that names one.
@@ -245,9 +229,7 @@ pub(crate) fn load_records(plugins_dir: &Path) -> Vec<Installed> {
                 }
                 _ => continue,
             };
-        let grants = record
-            .grants
-            .unwrap_or_else(|| legacy_grants(&manifest, &record.source));
+        let grants = record.grants;
         installed.push(Installed {
             source: record.source,
             folder: record.folder,
@@ -409,7 +391,7 @@ pub(crate) fn write_record(plugins_dir: &Path, installed: &Installed) -> Result<
         source: installed.source.clone(),
         folder: installed.folder.clone(),
         uid: installed.uid,
-        grants: Some(installed.grants.clone()),
+        grants: installed.grants.clone(),
     })
     .expect("a plugin record serializes");
     let record_path = plugins_dir.join(format!("{name}.json"));
@@ -722,7 +704,7 @@ mod tests {
                 },
                 folder: plugins.path().join(name),
                 uid,
-                grants: None,
+                grants: Vec::new(),
             };
             fs::write(
                 plugins.path().join(format!("{name}.json")),
@@ -870,14 +852,9 @@ mod tests {
         );
         let installed = plugin(&v3, "0.3.0", &["machine_storage"], allowed);
         let other = "https://github.com/example-org/cleaner/../../someone-else/cleaner/releases/download/v1/cleaner.tar.gz";
-        let new = plugin(
-            other,
-            "0.4.0",
-            &["machine_storage", "forge_key"],
-            Vec::new(),
-        );
+        let new = plugin(other, "0.4.0", &["machine_storage"], Vec::new());
         let (asks, kept) = grants(&new, Some(&installed), None);
-        assert_eq!(asks, [Need::MachineStorage, Need::ForgeKey]);
+        assert_eq!(asks, [Need::MachineStorage]);
         assert!(kept.is_empty());
     }
 
@@ -888,54 +865,50 @@ mod tests {
         let v4 = format!("{RELEASES}/v0.4.0/cleaner-0.4.0.tar.gz");
 
         // A new plugin asks about everything; refused, nothing is granted.
-        let new = plugin(&v3, "0.3.0", &["forge_key"], Vec::new());
-        assert_eq!(grants(&new, None, None).0, [Need::ForgeKey]);
+        let new = plugin(&v3, "0.3.0", &["machine_storage"], Vec::new());
+        assert_eq!(grants(&new, None, None).0, [Need::MachineStorage]);
         assert!(grants(&new, None, Some(&BTreeSet::new())).1.is_empty());
         let (_, allowed) = grants(&new, None, Some(&all));
         assert_eq!(allowed.len(), 1);
-        assert_eq!(allowed[0].need, Need::ForgeKey);
+        assert_eq!(allowed[0].need, Need::MachineStorage);
         assert_eq!(allowed[0].origin, "https://github.com/example-org/cleaner");
-        assert!(allowed[0].granted_at.is_some());
 
-        // An update adding machine_storage asks only about it, and keeps the Forge key.
-        let installed = plugin(&v3, "0.3.0", &["forge_key"], allowed.clone());
-        let update = plugin(&v4, "0.4.0", &["forge_key", "machine_storage"], Vec::new());
-        let (asks, kept) = grants(&update, Some(&installed), None);
-        assert_eq!(asks, [Need::MachineStorage]);
-        assert_eq!(kept, allowed);
-        let (_, both) = grants(&update, Some(&installed), Some(&all));
-        assert!(both.iter().any(|grant| grant.need == Need::MachineStorage));
-        assert!(both.contains(&allowed[0]));
+        // An update from the same origin keeps the grant and asks nothing.
+        let installed = plugin(&v3, "0.3.0", &["machine_storage"], allowed.clone());
+        let update = plugin(&v4, "0.4.0", &["machine_storage"], Vec::new());
+        assert_eq!(
+            grants(&update, Some(&installed), None),
+            (Vec::new(), allowed.clone())
+        );
+
+        // An update adding machine_storage asks about it.
+        let without = plugin(&v3, "0.3.0", &[], Vec::new());
+        assert_eq!(
+            grants(&update, Some(&without), None).0,
+            [Need::MachineStorage]
+        );
 
         // A need refused before isn't asked again by an update that doesn't add it.
-        let refused = plugin(&v3, "0.3.0", &["forge_key"], Vec::new());
-        assert!(
-            grants(
-                &plugin(&v4, "0.4.0", &["forge_key"], Vec::new()),
-                Some(&refused),
-                None
-            )
-            .0
-            .is_empty()
-        );
+        let refused = plugin(&v3, "0.3.0", &["machine_storage"], Vec::new());
+        assert!(grants(&update, Some(&refused), None).0.is_empty());
 
         // The same name from elsewhere keeps nothing and asks about everything.
         let elsewhere = plugin(
             "https://github.com/someone-else/cleaner/releases/download/v1/c.tar.gz",
             "0.5.0",
-            &["forge_key"],
+            &["machine_storage"],
             Vec::new(),
         );
         assert_eq!(
             grants(&elsewhere, Some(&installed), None),
-            (vec![Need::ForgeKey], Vec::new())
+            (vec![Need::MachineStorage], Vec::new())
         );
-        assert!(!elsewhere.allowed(Need::ForgeKey));
-        assert!(installed.allowed(Need::ForgeKey));
+        assert!(!elsewhere.allowed(Need::MachineStorage));
+        assert!(installed.allowed(Need::MachineStorage));
     }
 
     #[test]
-    fn a_record_from_before_needs_keeps_its_forge_key_and_a_new_record_keeps_its_answer() {
+    fn a_record_from_before_needs_has_no_grant_and_a_new_record_keeps_its_answer() {
         let plugins = tempfile::tempdir().unwrap();
         let folder = plugins.path().join("cleaner");
         fs::create_dir_all(folder.join("page")).unwrap();
@@ -948,7 +921,7 @@ mod tests {
             "manifest_version": 1, "name": "cleaner", "title": "Cleaner", "version": "0.1.0",
             "description": "Invented.", "start": ["bin/run"], "prerequisites": [],
             "page": { "entry": "page/index.html", "protocol": 2 }, "settings": "settings.json",
-            "actions": [], "needs_forge_key": true
+            "actions": [], "needs": ["machine_storage"]
         });
         fs::write(folder.join(manifest::MANIFEST_FILE), manifest.to_string()).unwrap();
         let source = PluginSource::Folder {
@@ -958,12 +931,12 @@ mod tests {
         fs::write(plugins.path().join("cleaner.json"), record.to_string()).unwrap();
 
         let loaded = load_records(plugins.path());
-        assert!(loaded[0].allowed(Need::ForgeKey));
-        assert_eq!(loaded[0].grants[0].granted_at, None);
+        assert!(loaded[0].grants.is_empty());
 
-        let mut refused = loaded[0].clone();
-        refused.grants.clear();
-        write_record(plugins.path(), &refused).unwrap();
-        assert!(!load_records(plugins.path())[0].allowed(Need::ForgeKey));
+        let mut allowed = loaded[0].clone();
+        let all: BTreeSet<Need> = Need::ALL.into();
+        allowed.grants = grants(&allowed, None, Some(&all)).1;
+        write_record(plugins.path(), &allowed).unwrap();
+        assert!(load_records(plugins.path())[0].allowed(Need::MachineStorage));
     }
 }

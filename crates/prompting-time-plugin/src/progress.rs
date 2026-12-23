@@ -15,7 +15,7 @@ pub fn report(step: &str) -> io::Result<()> {
 
 fn write(file: Option<&Path>, step: &str) -> io::Result<()> {
     match file {
-        Some(file) => crate::write_atomic(file, &format!("{step}\n")),
+        Some(file) => eevee_os::fs::write_atomic(file, format!("{step}\n").as_bytes()),
         None => Ok(()),
     }
 }

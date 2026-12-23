@@ -72,9 +72,8 @@ const UPKEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 /// server that isn't root there starts no plugin and says why.
 const PLUGIN_USERS: bool = cfg!(target_os = "linux");
 /// Where, under the data folder, the instance keeps the Forge key Matt sets in Settings → Execution
-/// for its CoreWeave provider and the plugins that ask for it (`prompting_time_core::forge_key`):
-/// root's alone (0600, in a 0700 folder), kept only where plugins run as users of their own, who
-/// can't read it.
+/// for its CoreWeave provider (`prompting_time_core::forge_key`): root's alone (0600, in a 0700
+/// folder), kept only where plugins run as users of their own, who can't read it.
 const FORGE_KEY_FILE: &str = "secrets/forge-key";
 
 #[tokio::main]
