@@ -1076,6 +1076,70 @@ pub enum PluginSource {
 #[serde(rename_all = "camelCase")]
 pub struct InstallPluginRequest {
     pub source: PluginSource,
+    /// The user's answer about the plugin's needs: the needs it allows, any others refused. Null
+    /// before the user is asked.
+    #[serde(default)]
+    pub access: Option<Vec<PluginNeed>>,
+    /// With no `access`: true answers a plugin that declares a need the user hasn't answered with
+    /// the question (`PluginInstall::Asks`), installing nothing; false, as from a build that
+    /// predates needs, installs it with none it wasn't allowed before.
+    #[serde(default)]
+    pub ask: bool,
+}
+
+/// A capability a plugin's manifest asks for (its `needs`), which the user allows or refuses.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginNeed {
+    /// On the cloud instance, measure and remove files under /data and /tmp through Prompting
+    /// Time's storage helper, except its secrets, database, and sockets.
+    MachineStorage,
+    /// The user's Forge key for plugins, as WANDB_API_KEY.
+    ForgeKey,
+}
+
+/// What an install asks the user before it installs.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginAccessQuestion {
+    pub name: String,
+    pub title: String,
+    pub version: String,
+    /// The version installed now, which the install replaces; null for a new plugin.
+    pub replaces: Option<String>,
+    /// The needs to ask about: all a new plugin declares, or what an update adds.
+    pub asks: Vec<PluginNeed>,
+    /// Whether the plugin runs as a user of its own on this instance, the cloud one, so allowing a
+    /// need gives it something; false on the Mac, where it runs as the user.
+    pub own_user: bool,
+}
+
+/// How an install ended: installed, or asking the user about the plugin's needs first.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PluginInstall {
+    Installed { plugin: Box<PluginSnapshot> },
+    Asks { question: PluginAccessQuestion },
+}
+
+/// One of a plugin's needs the user allowed.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginGrant {
+    pub need: PluginNeed,
+    /// When the user allowed it, in milliseconds since 1970; null for the Forge key of a plugin
+    /// installed before Prompting Time asked.
+    pub granted_at: Option<String>,
+    /// When the plugin last used it, in milliseconds since 1970: for machine_storage, the storage
+    /// helper's last allowed request; null when unknown, as for the Forge key.
+    pub last_used: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovePluginAccessRequest {
+    pub plugin: String,
+    pub need: PluginNeed,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
@@ -1109,6 +1173,15 @@ pub struct PluginSnapshot {
     /// plugins yet; it runs without one.
     #[serde(default)]
     pub forge_key_missing: bool,
+    /// What the manifest asks for (`needs`, with `needs_forge_key` as forge_key).
+    #[serde(default)]
+    pub needs: Vec<PluginNeed>,
+    /// What the user allowed of those, for where the plugin now comes from.
+    #[serde(default)]
+    pub grants: Vec<PluginGrant>,
+    /// Whether the plugin runs as a user of its own, as on the cloud instance, so its grants matter.
+    #[serde(default)]
+    pub own_user: bool,
     pub process: PluginProcess,
     /// The manifest's `status` key: null unless the status action prints status format 2.
     pub status: Option<PluginStatusConfig>,

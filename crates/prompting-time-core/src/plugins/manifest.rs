@@ -3,14 +3,14 @@
 //! schema; this module applies the same rules and those a schema cannot state, then checks the
 //! files the manifest names.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path};
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::user;
 
@@ -82,6 +82,35 @@ pub struct Manifest {
     /// provider there reads its key from the Keychain.
     #[serde(default)]
     pub needs_forge_key: bool,
+    /// The capabilities the plugin asks for, each of which the user allows or refuses when
+    /// installing it (`docs/plugin-contract.md`, Access). `needs_forge_key` is the older spelling
+    /// of `forge_key` here; `Manifest::needs` joins the two.
+    #[serde(default)]
+    pub needs: Vec<Need>,
+}
+
+/// A capability a plugin asks for in its manifest's `needs`, which PT gives it only once the user
+/// allows it (`Grant`).
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Need {
+    /// Measure and remove files under the cloud instance's /data and /tmp through PT's storage
+    /// helper (`storage_helper.rs`), except PT's secrets, database, and sockets.
+    MachineStorage,
+    /// The user's Forge key for plugins, as `WANDB_API_KEY` (`forge_key`).
+    ForgeKey,
+}
+
+impl Need {
+    pub const ALL: [Need; 2] = [Need::MachineStorage, Need::ForgeKey];
+
+    /// The word the manifest uses, such as `machine_storage`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Need::MachineStorage => "machine_storage",
+            Need::ForgeKey => "forge_key",
+        }
+    }
 }
 
 /// The plugin's part of eevee's config (`~/.config/eevee/config.toml`): its table, the jobs whose
@@ -272,6 +301,9 @@ impl Manifest {
             ));
         }
         check_command("start", &self.start)?;
+        if self.needs.len() != self.needs.iter().collect::<HashSet<_>>().len() {
+            return invalid("needs names a capability twice".to_owned());
+        }
         for prerequisite in &self.prerequisites {
             if prerequisite.command.is_empty()
                 || !prerequisite
@@ -410,7 +442,17 @@ impl Manifest {
             status: None,
             execution: None,
             needs_forge_key: false,
+            needs: Vec::new(),
         })
+    }
+
+    /// What the plugin asks for: its `needs`, and `forge_key` when it sets `needs_forge_key`.
+    pub fn needs(&self) -> BTreeSet<Need> {
+        let mut needs: BTreeSet<Need> = self.needs.iter().copied().collect();
+        if self.needs_forge_key {
+            needs.insert(Need::ForgeKey);
+        }
+        needs
     }
 
     pub fn start_program(&self) -> &str {

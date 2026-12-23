@@ -114,6 +114,12 @@
       "description": "Whether the plugin's commands need the user's Forge key, as WANDB_API_KEY, such as to run jobs on eevee's CoreWeave provider. The cloud instance passes the key the user sets for plugins in its Settings → Execution only to the commands of a plugin that sets this, and the plugin's page says it uses the key. On the Mac nothing is passed, since the provider reads its key from the Keychain. False when left out.",
       "type": "boolean"
     },
+    "needs": {
+      "description": "The capabilities the plugin asks for. Prompting Time shows each as a risk when the plugin is installed, or when an update adds one, and gives it only once the user allows it; Settings → the plugin → Access lists what was allowed and takes it back. machine_storage: on the cloud instance, Prompting Time's storage helper measures and removes files under /data and /tmp for the plugin, except Prompting Time's secrets, database, and sockets (docs/plugin-contract.md, Storage helper). forge_key: the same as needs_forge_key. Empty when left out.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "enum": ["machine_storage", "forge_key"] }
+    },
     "execution": {
       "description": "Where the plugin reads, in eevee's config (~/.config/eevee/config.toml), which provider runs each of its jobs, so Prompting Time's Settings screen can list them under the plugin's title and write the plugin's table. Leave it out for a plugin that runs everything on this Mac.",
       "type": "object",

@@ -8,7 +8,7 @@ use std::time::Duration;
 use prompting_time_core::ai_config::AiConfig;
 use prompting_time_core::app::PromptingTime;
 use prompting_time_core::execution::{Execution, ExecutionPaths};
-use prompting_time_core::plugins::{PluginHost, PluginHostConfig};
+use prompting_time_core::plugins::{PluginHost, PluginHostConfig, StorageHelperConfig};
 use prompting_time_core::providers::eevee::{
     EeveeAdapter, Sandboxes, TRANSCRIPT_RETENTION, remove_old_transcripts,
 };
@@ -82,6 +82,10 @@ pub struct HostOptions {
     /// The file the cloud instance keeps the Forge key in for its CoreWeave provider and the
     /// plugins that ask for it (`prompting_time_core::forge_key`); None on the Mac.
     pub forge_key_file: Option<PathBuf>,
+    /// The storage helper for plugins the user allows `machine_storage`
+    /// (`PluginHostConfig::storage_helper`), with plugin users; the host adds the database and its
+    /// `-wal`, `-journal`, and `-shm` files to what it keeps. None on the Mac.
+    pub storage_helper: Option<StorageHelperConfig>,
     pub max_root_runs: usize,
     /// What `codex login status` said: whether Codex is signed in, or None when it couldn't tell.
     pub codex_signed_in: Option<bool>,
@@ -166,6 +170,16 @@ impl Host {
                 plugin_users: options.plugin_users,
                 forge_key_file: options.forge_key_file.clone(),
                 readable: eevee_paths.into_iter().flatten().collect(),
+                storage_helper: options.storage_helper.clone().map(|mut helper| {
+                    let database = options.data_dir.join(DATABASE_FILE);
+                    helper.protected.push(database.clone());
+                    for suffix in ["-wal", "-journal", "-shm"] {
+                        let mut name = database.clone().into_os_string();
+                        name.push(suffix);
+                        helper.protected.push(name.into());
+                    }
+                    helper
+                }),
                 ..PluginHostConfig::new(options.data_dir.join(PLUGINS_DIR), state_home)
             })
             .ok()
@@ -1343,6 +1357,7 @@ mod tests {
             withheld_variables: &[],
             plugin_users: false,
             forge_key_file: None,
+            storage_helper: None,
             max_root_runs: MAX_CONCURRENT_ROOT_RUNS,
             // Leaves this Mac's Codex App Server unstarted.
             codex_signed_in: Some(false),
@@ -1417,6 +1432,7 @@ mod tests {
         let run = plugin.join("bin/fixture-run");
         executable(&run, "#!/bin/sh\nexec sleep 600\n");
         let config = || PluginHostConfig {
+            storage_helper: None,
             plugins_dir: app_data_dir.join(PLUGINS_DIR),
             state_home: temporary.path().join("state"),
             downloader: PathBuf::from("/usr/bin/false"),

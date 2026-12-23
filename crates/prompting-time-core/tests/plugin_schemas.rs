@@ -3,7 +3,7 @@
 // accept the fields Prompting Time ignores. Each is read as prompting-time-plugin bundles it for
 // plugins' own tests.
 
-use prompting_time_core::plugins::Manifest;
+use prompting_time_core::plugins::{Manifest, Need};
 use prompting_time_plugin::schemas;
 use serde_json::{Value, json};
 
@@ -34,6 +34,7 @@ fn manifest() -> Value {
         },
         "settings": "schemas/settings.json",
         "needs_forge_key": true,
+        "needs": ["machine_storage"],
         "execution": {
             "section": "fixture-agent",
             "jobs": [
@@ -83,6 +84,17 @@ fn the_manifest_schema_agrees_with_what_prompting_time_reads() {
     assert!(
         schema.is_valid(&no_forge_key) && !reads(&no_forge_key).needs_forge_key,
         "needs_forge_key is optional and false when left out"
+    );
+    assert_eq!(
+        reads(&valid).needs(),
+        [Need::MachineStorage, Need::ForgeKey].into(),
+        "needs_forge_key joins needs"
+    );
+    let mut no_needs = manifest();
+    no_needs.as_object_mut().unwrap().remove("needs");
+    assert!(
+        schema.is_valid(&no_needs) && reads(&no_needs).needs.is_empty(),
+        "needs is optional and empty when left out"
     );
     let mut unlimited = manifest();
     unlimited["actions"][1]["timeout_seconds"] = Value::Null;
@@ -225,6 +237,12 @@ fn the_manifest_schema_agrees_with_what_prompting_time_reads() {
         }),
         ("an extra job field", |m| {
             m["execution"]["jobs"][0]["editable"] = true.into()
+        }),
+        ("a need Prompting Time doesn't know", |m| {
+            m["needs"] = json!(["root"])
+        }),
+        ("a need named twice", |m| {
+            m["needs"] = json!(["machine_storage", "machine_storage"])
         }),
         ("a needs_forge_key that isn't true or false", |m| {
             m["needs_forge_key"] = "yes".into()

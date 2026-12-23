@@ -16,7 +16,7 @@ use prompting_time_api::{
     InstallPluginRequest, Instance, ListConversationsRequest, LoadBackupRequest,
     LoadConversationRequest, LoadTimelineRequest, MoveConversationRequest, MoveDirection,
     MovePlace, OnChanged, OpenPluginFileRequest, PROTOCOL_VERSION, PluginActionRequest,
-    PluginActionResult, PluginFile, PluginSnapshot, ProviderId, Request, Response,
+    PluginActionResult, PluginFile, PluginInstall, PluginSnapshot, ProviderId, Request, Response,
     RestoreBackupRequest, RestoreOutcome, RollupStatus, RoutingProfile,
     SaveExecutionSettingsRequest, ServerFrame, SubmitMessageRequest, TimelinePage, UPDATE_CLOUD,
 };
@@ -106,6 +106,7 @@ fn host_options(folder: &Path, name: &str) -> HostOptions {
         withheld_variables: &[],
         plugin_users: false,
         forge_key_file: None,
+        storage_helper: None,
         max_root_runs: 4,
         codex_signed_in: Some(false),
         cli_dir: Some(cli),
@@ -950,6 +951,7 @@ async fn plugin_host_downloading(
         withheld_variables: &[],
         plugin_users: false,
         forge_key_file: forge_key_file.clone(),
+        storage_helper: None,
         readable: Vec::new(),
     })
     .unwrap();
@@ -1285,6 +1287,8 @@ async fn a_release_url_install_in_the_cloud_downloads_there_and_installs_nothing
             url: "https://releases.example.test/url-agent/url-agent-0.1.0.tar.gz".to_owned(),
             sha256: sha256.to_owned(),
         },
+        access: None,
+        ask: false,
     };
     // Connecting may take a moment; a wrong checksum installs nothing.
     let refused = timeout(WAIT, async {
@@ -1309,9 +1313,13 @@ async fn a_release_url_install_in_the_cloud_downloads_there_and_installs_nothing
             .is_empty()
     );
 
-    let installed = install_plugin(app.state(), Instance::Cloud, release(&sha256))
-        .await
-        .unwrap();
+    let PluginInstall::Installed { plugin: installed } =
+        install_plugin(app.state(), Instance::Cloud, release(&sha256))
+            .await
+            .unwrap()
+    else {
+        panic!("a plugin that needs nothing asks nothing");
+    };
     assert_eq!(installed.name, "url-agent");
     assert_eq!(
         names(&list_plugins(app.state(), Instance::Cloud).await.unwrap()),
@@ -1399,6 +1407,8 @@ async fn an_archive_uploaded_in_parts_resumes_after_a_disconnect_and_runs_in_the
         prompting_time_api::upload_plugin(
             &archive,
             &sha256.to_uppercase(),
+            None,
+            false,
             async |request| {
                 if let Request::WritePluginUploadPart(part) = &request {
                     let mut written = written.lock().unwrap();
@@ -1432,7 +1442,9 @@ async fn an_archive_uploaded_in_parts_resumes_after_a_disconnect_and_runs_in_the
 
     // Tried again, only the part that didn't arrive goes, and the plugin installs and starts.
     lines.lock().unwrap().clear();
-    let installed = upload(false).await.unwrap();
+    let PluginInstall::Installed { plugin: installed } = upload(false).await.unwrap() else {
+        panic!("a plugin that needs nothing asks nothing");
+    };
     assert_eq!(*written.lock().unwrap(), [0, 1, 1]);
     assert_eq!(
         *lines.lock().unwrap(),

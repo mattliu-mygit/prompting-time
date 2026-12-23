@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use prompting_time_core::app::PromptingTime;
 use prompting_time_core::execution::{Execution, ExecutionProduct};
-use prompting_time_core::plugins::PluginHost;
+use prompting_time_core::plugins::{InstallOutcome, PluginHost};
 use prompting_time_core::providers::ProviderCapabilities;
 use tokio::sync::{OwnedRwLockWriteGuard, RwLock, watch};
 
@@ -436,9 +436,23 @@ impl Handler {
                     .await?
                     .into(),
             ),
-            Request::InstallPlugin(request) => {
-                Response::Plugin(self.plugins()?.install(request.source.into()).await?.into())
-            }
+            Request::InstallPlugin(request) => match self
+                .plugins()?
+                .install_asking(
+                    request.source.into(),
+                    crate::conversions::access(request.access.as_deref(), request.ask),
+                )
+                .await?
+            {
+                InstallOutcome::Installed(snapshot) => Response::Plugin((*snapshot).into()),
+                InstallOutcome::Asks(question) => Response::PluginAccessQuestion(question.into()),
+            },
+            Request::RemovePluginAccess(request) => Response::Plugin(
+                self.plugins()?
+                    .remove_access(&request.plugin, request.need.into())
+                    .await?
+                    .into(),
+            ),
             Request::ReceivePluginUpload(file) => {
                 Response::PluginUploadParts(plugin_upload::receive(self.plugins()?, &file)?)
             }
@@ -446,8 +460,8 @@ impl Handler {
                 plugin_upload::write_part(self.plugins()?, &request)?;
                 Response::Unit(())
             }
-            Request::InstallPluginUpload(file) => {
-                Response::Plugin(plugin_upload::install(self.plugins()?, &file, progress).await?)
+            Request::InstallPluginUpload(request) => {
+                plugin_upload::install(self.plugins()?, &request, progress).await?
             }
             Request::ListPlugins => Response::Plugins(
                 self.plugins()?

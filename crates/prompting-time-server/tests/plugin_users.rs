@@ -17,9 +17,9 @@ use std::time::Duration;
 
 use prompting_time_api::{
     ExecutionSettingChange, Host, HostOptions, InstallExecutionProviderRequest,
-    InstallPluginRequest, PluginActionRequest, PluginActionResult, PluginNameRequest,
-    PluginProcess, PluginSnapshot, PluginSource, ProviderSource, Request, Response,
-    SaveExecutionSettingsRequest,
+    InstallPluginRequest, PluginActionRequest, PluginActionResult, PluginInstall,
+    PluginNameRequest, PluginNeed, PluginProcess, PluginSnapshot, PluginSource, ProviderSource,
+    Request, Response, SaveExecutionSettingsRequest,
 };
 use prompting_time_server::SECRET_VARIABLES;
 use prompting_time_server::upkeep::listen_for_upgrades;
@@ -195,6 +195,8 @@ async fn install(host: &Host, root: &Path, folder: &Path) -> PluginSnapshot {
     let (path, sha256) = pack(root, folder);
     let request = Request::InstallPlugin(InstallPluginRequest {
         source: PluginSource::Archive { path, sha256 },
+        access: Some(vec![PluginNeed::ForgeKey]),
+        ask: false,
     });
     match host.handler().handle(request, &|_| {}).await.unwrap() {
         Response::Plugin(snapshot) => snapshot,
@@ -232,6 +234,7 @@ fn options(data: &Path) -> HostOptions {
         withheld_variables: SECRET_VARIABLES,
         plugin_users: true,
         forge_key_file: Some(data.join("secrets/forge-key")),
+        storage_helper: None,
         max_root_runs: 5,
         codex_signed_in: Some(false),
         cli_dir: Some(data.join("no-cli")),
@@ -467,6 +470,8 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
         let uploaded = prompting_time_api::upload_plugin(
             Path::new(&path),
             &sha256,
+            Some(vec![PluginNeed::ForgeKey]),
+            false,
             async |request| {
                 if matches!(request, Request::InstallPluginUpload(_)) {
                     assert_eq!(owner_and_mode(&uploads), (0, 0o700));
@@ -477,6 +482,9 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
         )
         .await
         .unwrap();
+        let PluginInstall::Installed { plugin: uploaded } = uploaded else {
+            panic!("{uploaded:?}");
+        };
         assert!(
             matches!(uploaded.process, PluginProcess::Started { .. }),
             "{uploaded:?}"

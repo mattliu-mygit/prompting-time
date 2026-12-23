@@ -175,6 +175,7 @@ impl AppState {
             withheld_variables: &[],
             plugin_users: false,
             forge_key_file: None,
+            storage_helper: None,
             max_root_runs: MAX_CONCURRENT_ROOT_RUNS,
             codex_signed_in: codex_login_status().await.ok(),
             cli_dir: None,

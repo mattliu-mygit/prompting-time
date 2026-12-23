@@ -4,17 +4,19 @@
 //! they are) and PT's record of it in `<plugins folder>/<name>.json`, which on the cloud instance
 //! holds the uid of the plugin's user (`user.rs`).
 
+use std::collections::BTreeSet;
 use std::fs::{self, File, Permissions};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::process::Command;
 use tokio::sync::watch;
 
-use super::manifest::{self, Manifest, ManifestError};
+use super::manifest::{self, Manifest, ManifestError, Need};
 use super::run::run_to_end;
 use super::user::{self, FIRST_UID};
 use super::{PluginError, PluginHostConfig, PluginSource};
@@ -44,6 +46,33 @@ pub(crate) struct Installed {
     /// Why PT couldn't read the files of a plugin with a user as that user's, such as after a
     /// restore lost their owner: `manifest` then only names it, and none of its commands runs.
     pub(crate) unreadable: Option<ManifestError>,
+    /// The needs the user allowed, each from the origin it was allowed for.
+    pub(crate) grants: Vec<Grant>,
+}
+
+impl Installed {
+    /// Whether the plugin asks for `need` and the user allowed it for where it now comes from.
+    pub(crate) fn allowed(&self, need: Need) -> bool {
+        let origin = origin(&self.source);
+        self.manifest.needs().contains(&need)
+            && self
+                .grants
+                .iter()
+                .any(|grant| grant.need == need && grant.origin == origin)
+    }
+}
+
+/// The user's yes to one of a plugin's needs (`Manifest::needs`).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Grant {
+    pub need: Need,
+    /// Where the plugin came from when the user allowed it (`origin`): the same name installed
+    /// from elsewhere asks again.
+    pub origin: String,
+    /// When the user allowed it, in milliseconds since 1970; None for the Forge key of a plugin
+    /// installed before PT asked.
+    pub granted_at: Option<i64>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -53,6 +82,91 @@ struct Record {
     folder: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     uid: Option<u32>,
+    /// None in a record written before PT asked for needs (`legacy_grants`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grants: Option<Vec<Grant>>,
+}
+
+/// Where a plugin comes from, for its grants: a release's site and the first two folders of its
+/// URL's path, such as `https://github.com/example-org/widgets` for a GitHub release asset, so each
+/// version of a repository's releases shares it; any archive, which names no source; and a folder
+/// by its path.
+pub(crate) fn origin(source: &PluginSource) -> String {
+    match source {
+        PluginSource::Release { url, .. } => {
+            let rest = url.strip_prefix("https://").unwrap_or(url);
+            let rest = rest.split(['?', '#']).next().unwrap_or_default();
+            let mut parts: Vec<&str> = rest.split('/').collect();
+            // The file's own name, which changes with each version.
+            if parts.len() > 1 {
+                parts.pop();
+            }
+            parts.truncate(3);
+            format!("https://{}", parts.join("/"))
+        }
+        PluginSource::Archive { .. } => "an archive".to_owned(),
+        PluginSource::Folder { path } => format!("the folder {}", path.display()),
+    }
+}
+
+/// For installing `new` over `replaced`: the needs to ask the user about, and the grants the new copy
+/// records, given `access`, the needs the user allows (None: not asked yet). A copy from the same
+/// origin keeps the grants of the one it replaces, and asks only about needs its predecessor didn't
+/// declare, so one the user refused isn't asked again on each update; from another origin, it keeps
+/// none and asks about all.
+pub(crate) fn grants(
+    new: &Installed,
+    replaced: Option<&Installed>,
+    access: Option<&BTreeSet<Need>>,
+) -> (Vec<Need>, Vec<Grant>) {
+    let origin = origin(&new.source);
+    let needs = new.manifest.needs();
+    let same = replaced.filter(|old| self::origin(&old.source) == origin);
+    let mut grants: Vec<Grant> = same
+        .map(|old| {
+            old.grants
+                .iter()
+                .filter(|grant| grant.origin == origin && needs.contains(&grant.need))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let answered = same.map(|old| old.manifest.needs()).unwrap_or_default();
+    let granted = |grants: &[Grant], need: Need| grants.iter().any(|grant| grant.need == need);
+    let asks = needs
+        .iter()
+        .copied()
+        .filter(|need| !answered.contains(need) && !granted(&grants, *need))
+        .collect();
+    if let Some(allowed) = access {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as i64);
+        for need in needs.intersection(allowed).copied() {
+            if !granted(&grants, need) {
+                grants.push(Grant {
+                    need,
+                    origin: origin.clone(),
+                    granted_at: Some(now),
+                });
+            }
+        }
+    }
+    (asks, grants)
+}
+
+/// What a plugin installed before PT asked for needs keeps: its Forge key, which it got without
+/// asking then, so it goes on working; Settings → the plugin → Access can take it back.
+fn legacy_grants(manifest: &Manifest, source: &PluginSource) -> Vec<Grant> {
+    manifest
+        .needs_forge_key
+        .then(|| Grant {
+            need: Need::ForgeKey,
+            origin: origin(source),
+            granted_at: None,
+        })
+        .into_iter()
+        .collect()
 }
 
 /// The uid a record holds, read from any record that names one.
@@ -112,6 +226,9 @@ pub(crate) fn load_records(plugins_dir: &Path) -> Vec<Installed> {
                 }
                 _ => continue,
             };
+        let grants = record
+            .grants
+            .unwrap_or_else(|| legacy_grants(&manifest, &record.source));
         installed.push(Installed {
             source: record.source,
             folder: record.folder,
@@ -119,6 +236,7 @@ pub(crate) fn load_records(plugins_dir: &Path) -> Vec<Installed> {
             settings_schema,
             uid: record.uid,
             unreadable,
+            grants,
         });
     }
     installed
@@ -196,6 +314,7 @@ pub(crate) async fn prepare(
                     settings_schema,
                     uid: None,
                     unreadable: None,
+                    grants: Vec::new(),
                 },
                 _work: Some(unpacked.work),
             })
@@ -227,6 +346,7 @@ pub(crate) async fn prepare(
                     settings_schema,
                     uid: None,
                     unreadable: None,
+                    grants: Vec::new(),
                 },
                 _work: None,
             })
@@ -264,12 +384,13 @@ pub(crate) fn commit(
     Ok(installed)
 }
 
-fn write_record(plugins_dir: &Path, installed: &Installed) -> Result<(), PluginError> {
+pub(crate) fn write_record(plugins_dir: &Path, installed: &Installed) -> Result<(), PluginError> {
     let name = &installed.manifest.name;
     let record = serde_json::to_vec_pretty(&Record {
         source: installed.source.clone(),
         folder: installed.folder.clone(),
         uid: installed.uid,
+        grants: Some(installed.grants.clone()),
     })
     .expect("a plugin record serializes");
     let record_path = plugins_dir.join(format!("{name}.json"));
@@ -560,6 +681,7 @@ mod tests {
                 },
                 folder: plugins.path().join(name),
                 uid,
+                grants: None,
             };
             fs::write(
                 plugins.path().join(format!("{name}.json")),
@@ -610,5 +732,143 @@ mod tests {
                 "{max_bytes} bytes, {max_entries} entries"
             );
         }
+    }
+
+    /// A plugin `name` at `version` from `url`, asking for `needs`, allowed `grants`.
+    fn plugin(url: &str, version: &str, needs: &[&str], grants: Vec<Grant>) -> Installed {
+        let manifest = serde_json::json!({
+            "manifest_version": 1, "name": "cleaner", "title": "Cleaner", "version": version,
+            "description": "Invented.", "start": ["bin/run"], "prerequisites": [],
+            "page": { "entry": "page/index.html", "protocol": 2 }, "settings": "settings.json",
+            "actions": [], "needs": needs
+        });
+        Installed {
+            source: PluginSource::Release {
+                url: url.to_owned(),
+                sha256: "0".repeat(64),
+            },
+            folder: PathBuf::from("/invented"),
+            manifest: Manifest::parse(manifest.to_string().as_bytes()).unwrap(),
+            settings_schema: "{}".to_owned(),
+            uid: None,
+            unreadable: None,
+            grants,
+        }
+    }
+
+    const RELEASES: &str = "https://github.com/example-org/cleaner/releases/download";
+
+    #[test]
+    fn a_release_s_origin_is_its_repository_and_each_version_shares_it() {
+        let origin = |url: &str| {
+            super::origin(&PluginSource::Release {
+                url: url.to_owned(),
+                sha256: String::new(),
+            })
+        };
+        assert_eq!(
+            origin(&format!("{RELEASES}/v0.3.0/cleaner-0.3.0.tar.gz")),
+            "https://github.com/example-org/cleaner"
+        );
+        assert_eq!(
+            origin(&format!(
+                "{RELEASES}/v0.4.0/cleaner-0.4.0.tar.gz?download=1"
+            )),
+            "https://github.com/example-org/cleaner"
+        );
+        assert_eq!(
+            origin("https://example.test/cleaner.tar.gz"),
+            "https://example.test"
+        );
+        assert_ne!(
+            origin("https://github.com/someone-else/cleaner/releases/download/v1/c.tar.gz"),
+            "https://github.com/example-org/cleaner"
+        );
+    }
+
+    #[test]
+    fn an_install_asks_about_new_needs_only_and_grants_what_the_user_allows() {
+        let all: BTreeSet<Need> = Need::ALL.into();
+        let v3 = format!("{RELEASES}/v0.3.0/cleaner-0.3.0.tar.gz");
+        let v4 = format!("{RELEASES}/v0.4.0/cleaner-0.4.0.tar.gz");
+
+        // A new plugin asks about everything; refused, nothing is granted.
+        let new = plugin(&v3, "0.3.0", &["forge_key"], Vec::new());
+        assert_eq!(grants(&new, None, None).0, [Need::ForgeKey]);
+        assert!(grants(&new, None, Some(&BTreeSet::new())).1.is_empty());
+        let (_, allowed) = grants(&new, None, Some(&all));
+        assert_eq!(allowed.len(), 1);
+        assert_eq!(allowed[0].need, Need::ForgeKey);
+        assert_eq!(allowed[0].origin, "https://github.com/example-org/cleaner");
+        assert!(allowed[0].granted_at.is_some());
+
+        // An update adding machine_storage asks only about it, and keeps the Forge key.
+        let installed = plugin(&v3, "0.3.0", &["forge_key"], allowed.clone());
+        let update = plugin(&v4, "0.4.0", &["forge_key", "machine_storage"], Vec::new());
+        let (asks, kept) = grants(&update, Some(&installed), None);
+        assert_eq!(asks, [Need::MachineStorage]);
+        assert_eq!(kept, allowed);
+        let (_, both) = grants(&update, Some(&installed), Some(&all));
+        assert!(both.iter().any(|grant| grant.need == Need::MachineStorage));
+        assert!(both.contains(&allowed[0]));
+
+        // A need refused before isn't asked again by an update that doesn't add it.
+        let refused = plugin(&v3, "0.3.0", &["forge_key"], Vec::new());
+        assert!(
+            grants(
+                &plugin(&v4, "0.4.0", &["forge_key"], Vec::new()),
+                Some(&refused),
+                None
+            )
+            .0
+            .is_empty()
+        );
+
+        // The same name from elsewhere keeps nothing and asks about everything.
+        let elsewhere = plugin(
+            "https://github.com/someone-else/cleaner/releases/download/v1/c.tar.gz",
+            "0.5.0",
+            &["forge_key"],
+            Vec::new(),
+        );
+        assert_eq!(
+            grants(&elsewhere, Some(&installed), None),
+            (vec![Need::ForgeKey], Vec::new())
+        );
+        assert!(!elsewhere.allowed(Need::ForgeKey));
+        assert!(installed.allowed(Need::ForgeKey));
+    }
+
+    #[test]
+    fn a_record_from_before_needs_keeps_its_forge_key_and_a_new_record_keeps_its_answer() {
+        let plugins = tempfile::tempdir().unwrap();
+        let folder = plugins.path().join("cleaner");
+        fs::create_dir_all(folder.join("page")).unwrap();
+        fs::create_dir_all(folder.join("bin")).unwrap();
+        fs::write(folder.join("page/index.html"), "").unwrap();
+        fs::write(folder.join("settings.json"), "{}").unwrap();
+        fs::write(folder.join("bin/run"), "#!/bin/sh\n").unwrap();
+        fs::set_permissions(folder.join("bin/run"), Permissions::from_mode(0o755)).unwrap();
+        let manifest = serde_json::json!({
+            "manifest_version": 1, "name": "cleaner", "title": "Cleaner", "version": "0.1.0",
+            "description": "Invented.", "start": ["bin/run"], "prerequisites": [],
+            "page": { "entry": "page/index.html", "protocol": 2 }, "settings": "settings.json",
+            "actions": [], "needs_forge_key": true
+        });
+        fs::write(folder.join(manifest::MANIFEST_FILE), manifest.to_string()).unwrap();
+        let source = PluginSource::Folder {
+            path: folder.clone(),
+        };
+        let record = serde_json::json!({ "source": source, "folder": folder });
+        fs::write(plugins.path().join("cleaner.json"), record.to_string()).unwrap();
+
+        let loaded = load_records(plugins.path());
+        assert!(loaded[0].allowed(Need::ForgeKey));
+        assert_eq!(loaded[0].grants[0].granted_at, None);
+
+        let mut refused = loaded[0].clone();
+        refused.grants.clear();
+        write_record(plugins.path(), &refused).unwrap();
+        assert!(!load_records(plugins.path())[0].allowed(Need::ForgeKey));
     }
 }

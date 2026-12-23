@@ -382,16 +382,31 @@ pub async fn load_run_audit(
 }
 
 /// Installs a plugin in place of any plugin of the same name and starts it as Prompting Time does
-/// when it opens. Nothing changes when the download, checksum, archive, or manifest fails.
+/// when it opens. Nothing changes when the download, checksum, archive, or manifest fails, or when
+/// the install asks the user about the plugin's needs first, which it answers instead.
 #[tauri::command]
 #[specta::specta]
 pub async fn install_plugin(
     state: State<'_, Arc<AppState>>,
     instance: Instance,
     request: InstallPluginRequest,
-) -> Result<PluginSnapshot, CommandError> {
+) -> Result<PluginInstall, CommandError> {
     state
         .route(instance, Request::InstallPlugin(request), &|_| {})
+        .await?
+        .try_into()
+}
+
+/// Takes back one of a plugin's needs the user allowed, from Settings → the plugin → Access.
+#[tauri::command]
+#[specta::specta]
+pub async fn remove_plugin_access(
+    state: State<'_, Arc<AppState>>,
+    instance: Instance,
+    request: RemovePluginAccessRequest,
+) -> Result<PluginSnapshot, CommandError> {
+    state
+        .route(instance, Request::RemovePluginAccess(request), &|_| {})
         .await?
         .try_into()
 }
@@ -406,7 +421,7 @@ pub async fn upload_plugin(
     state: State<'_, Arc<AppState>>,
     request: UploadPluginRequest,
     progress: Channel<String>,
-) -> Result<PluginSnapshot, CommandError> {
+) -> Result<PluginInstall, CommandError> {
     let report = |line| {
         // A window that went away no longer needs the step.
         let _ = progress.send(line);
@@ -415,6 +430,8 @@ pub async fn upload_plugin(
     prompting_time_api::upload_plugin(
         Path::new(&request.path),
         &request.sha256,
+        request.access,
+        request.ask,
         |request| state.route(Instance::Cloud, request, &report),
         &report,
     )
@@ -820,6 +837,7 @@ pub fn binding_builder() -> tauri_specta::Builder<tauri::Wry> {
             list_run_audits,
             load_run_audit,
             install_plugin,
+            remove_plugin_access,
             upload_plugin,
             list_plugins,
             plugin_request,
@@ -950,6 +968,7 @@ mod tests {
                 plugin_users: false,
                 forge_key_file: None,
                 readable: Vec::new(),
+                storage_helper: None,
             },
         )
         .unwrap();

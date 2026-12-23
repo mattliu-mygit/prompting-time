@@ -1006,10 +1006,71 @@ impl From<CorePluginSource> for PluginSource {
     }
 }
 
+impl From<CoreNeed> for PluginNeed {
+    fn from(need: CoreNeed) -> Self {
+        match need {
+            CoreNeed::MachineStorage => Self::MachineStorage,
+            CoreNeed::ForgeKey => Self::ForgeKey,
+        }
+    }
+}
+
+impl From<PluginNeed> for CoreNeed {
+    fn from(need: PluginNeed) -> Self {
+        match need {
+            PluginNeed::MachineStorage => Self::MachineStorage,
+            PluginNeed::ForgeKey => Self::ForgeKey,
+        }
+    }
+}
+
+/// An install's `access` and `ask`, as the plugin host takes them: None to ask the user.
+pub(crate) fn access(
+    access: Option<&[PluginNeed]>,
+    ask: bool,
+) -> Option<std::collections::BTreeSet<CoreNeed>> {
+    match access {
+        Some(needs) => Some(needs.iter().copied().map(CoreNeed::from).collect()),
+        None if ask => None,
+        None => Some(std::collections::BTreeSet::new()),
+    }
+}
+
+impl From<CoreAccessQuestion> for PluginAccessQuestion {
+    fn from(question: CoreAccessQuestion) -> Self {
+        Self {
+            name: question.name,
+            title: question.title,
+            version: question.version,
+            replaces: question.replaces,
+            asks: question.asks.into_iter().map(Into::into).collect(),
+            own_user: question.own_user,
+        }
+    }
+}
+
 impl From<CorePluginSnapshot> for PluginSnapshot {
     fn from(snapshot: CorePluginSnapshot) -> Self {
         let manifest = snapshot.manifest;
+        let storage_last_used = snapshot.storage_last_used;
+        let needs = manifest.needs();
+        let grants = snapshot
+            .grants
+            .into_iter()
+            .map(|grant| PluginGrant {
+                need: grant.need.into(),
+                granted_at: grant.granted_at.map(|at| at.to_string()),
+                last_used: (grant.need == CoreNeed::MachineStorage)
+                    .then_some(storage_last_used)
+                    .flatten()
+                    .map(|at| at.to_string()),
+            })
+            .collect();
         Self {
+            uses_forge_key: needs.contains(&CoreNeed::ForgeKey),
+            needs: needs.into_iter().map(Into::into).collect(),
+            grants,
+            own_user: snapshot.own_user,
             page_url: crate::plugin_pages::page_url(&manifest.name, manifest.page.file_name()),
             open_urls: manifest.page.open_urls,
             name: manifest.name,
@@ -1041,7 +1102,6 @@ impl From<CorePluginSnapshot> for PluginSnapshot {
                 })
                 .collect(),
             settings_error: snapshot.settings_error,
-            uses_forge_key: manifest.needs_forge_key,
             forge_key_missing: snapshot.forge_key_missing,
             process: match snapshot.process {
                 CorePluginProcess::Started { pid } => PluginProcess::Started { pid },

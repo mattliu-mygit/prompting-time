@@ -284,6 +284,7 @@ pub async fn host(
             withheld_variables,
             plugin_users: false,
             forge_key_file: None,
+            storage_helper: None,
             max_root_runs: 5,
             codex_signed_in: Some(false),
             cli_dir: Some(cli),

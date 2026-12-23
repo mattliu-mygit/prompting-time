@@ -29,11 +29,14 @@ Every command Prompting Time runs, the start command and actions alike:
   Time's environment, except, in the cloud instance, the server's own secrets (`PT_BEARER_TOKEN`,
   `PT_FORGE_KEY`, `SLACK_APP_TOKEN`, `SLACK_BOT_TOKEN`, `SLACK_USER_TOKEN`);
 - in the cloud instance, gets `WANDB_API_KEY`, the Forge key the user sets for plugins in the
-  instance's Settings → Execution (the CoreWeave provider's key there), only when the manifest sets
-  `needs_forge_key`; no other plugin's command gets the variable. Prompting Time reads the key as it
+  instance's Settings → Execution (the CoreWeave provider's key there), only when the manifest asks
+  for `forge_key` (or sets `needs_forge_key`) and the user allowed it (Needs and access); no other
+  plugin's command gets the variable. Prompting Time reads the key as it
   starts each command, so a new key reaches the next action or settings read, and a running start
   command once it starts again. Without a key set, the plugin starts without the variable and its
   page says to set one. On the Mac nothing is passed: the provider reads its key from the Keychain;
+- in the cloud instance, gets `PROMPTING_TIME_STORAGE_HELPER`, the storage helper's socket, only
+  when the manifest asks for `machine_storage` and the user allowed it (Storage helper);
 - gets SIGTERM to its process group when Prompting Time quits, and SIGKILL 5 seconds later.
 
 In the cloud instance each plugin runs as a Linux user of its own, a uid from 20001 up that it keeps
@@ -52,6 +55,86 @@ session of its own included. So does the end of the last command Prompting Time 
 a start command that exits on its own, unless an action runs, or the last running action, once
 the start command doesn't run. When the instance can't keep a plugin's user apart, such as when it
 doesn't run as root, it runs none of that plugin's commands and says why.
+
+## Needs and access
+
+A plugin lists what it asks for beyond its own folders in the manifest's `needs`:
+
+- `machine_storage`: on the cloud instance, Prompting Time's storage helper measures and removes
+  files anywhere under `/data` and `/tmp` for it, except Prompting Time's secrets, database, and
+  sockets.
+- `forge_key`: the user's Forge key for plugins, as `WANDB_API_KEY`. `"needs_forge_key": true`
+  means the same and keeps working.
+
+Prompting Time gives a need only once the user allows it:
+
+- **Install.** The install dialog names each need as a risk, such as "Trubbish can see and remove
+  files anywhere on this cloud machine, except Prompting Time's secrets and database.", with
+  Cancel, Install without access, and Install and allow. On the Mac, where plugins run as the user
+  and a need gives nothing, it says so in one line instead, with Cancel and Install.
+- **Update.** An install over the plugin from the same origin keeps what the user allowed and asks
+  only about needs the installed version didn't declare, with Keep `<installed version>` and Update
+  and allow; a need the user refused before isn't asked again.
+- **Origin.** A grant holds for the plugin's name and where it came from: a release's site and the
+  first two folders of its URL's path, such as `https://github.com/example-org/widgets`; any
+  uploaded or local archive; or a folder by its path. The same name from another origin asks again.
+- **Access.** Settings → the plugin → Access lists each need allowed, when, and, for
+  `machine_storage`, when the plugin last used the helper, from the helper's log, with Remove
+  access. Removing it takes effect at the plugin's next command for the Forge key and at its next
+  request for the helper.
+
+A plugin installed before Prompting Time asked keeps the Forge key it had then, and Access lists it.
+The install request (`install_plugin`) carries the user's answer as `access`, the needs allowed; a
+client that sends no `access` and no `ask: true`, such as one built before needs, installs the
+plugin with no need it wasn't allowed before.
+
+## Storage helper
+
+On the cloud instance, where a plugin's user reads only its own folders, the server, which runs as
+root, measures and removes files for a plugin the user allowed `machine_storage`. It listens on the
+Unix socket `PROMPTING_TIME_STORAGE_HELPER` names (`/tmp/prompting-time-storage/helper.sock`), in a
+folder of root's (0711) made before any plugin starts. There is no helper on the Mac, where a
+plugin runs as the user and reads and deletes the user's files itself.
+
+Each request is one JSON line, and each reply one JSON line, on a connection that may carry several:
+
+| Request | Reply |
+| --- | --- |
+| `{"verb": "sizes", "path": "/data/state"}` | `{"ok": true, "path": …, "entries": [{"id", "path", "kind", "bytes", "files", "mtime", "dev", "ino", "protected", "other_mount"}]}`: each entry in the folder, or the file itself |
+| `{"verb": "holders", "id": "<id>"}` | `{"ok": true, "holders": [{"pid", "uid", "name", "how"}]}`: processes working in the entry (`cwd`) or holding a file in it open (`file`) |
+| `{"verb": "remove", "id": "<id>", "expect": "<fingerprint>"}` | `{"ok": true, "removed": {"bytes", "files"}}` |
+| anything refused | `{"ok": false, "refused": "<code>", "message": "<words for the user>"}` |
+
+- **Who asks.** The helper takes the caller's uid from the kernel (`SO_PEERCRED`) and finds the
+  plugin whose user that is. It checks the grant at every request, so removing access refuses the
+  next one (`no_access`).
+- **Where.** A path must be absolute and beneath `/data` or `/tmp`, never one of them itself
+  (`outside`). The helper resolves it from that folder with `openat2` and `RESOLVE_BENEATH`,
+  `RESOLVE_NO_SYMLINKS`, `RESOLVE_NO_MAGICLINKS`, and `RESOLVE_NO_XDEV`, so a link on the way
+  (`link`) or another mount (`other_mount`) is refused, and it walks below an entry only through
+  folders it opened that way. A link inside a folder is counted and removed as a link, never
+  followed.
+- **What Prompting Time keeps.** `/data/secrets`, the database with its `-wal`, `-journal`, and
+  `-shm` files, the folders of the server's sockets, and the helper's log, by device and inode,
+  read again at each request: a hard link to one of them, or a folder holding one, is refused
+  (`protected`, "Prompting Time keeps this."), and `sizes` marks them `protected` and lists no
+  name in them.
+- **Sizes.** `bytes` is the blocks an entry and everything below it use, each hard link once.
+- **Holders.** Process ID, user, and name only, never a command line, which can hold secrets.
+- **Remove.** `id` is one `sizes` listed: its device, inode, and path. `expect` is the fingerprint
+  of a request of the plugin's that the user confirmed in Prompting Time's dialog (a confirm
+  action's `--print` file, then its `--expect`), and that request's text must hold the id as it is;
+  else the helper refuses (`not_confirmed`). Prompting Time keeps the last 64 confirmed requests
+  in memory, so a request confirmed before it restarted is confirmed again. The helper refuses an
+  entry that is no longer the same file (`changed`, list it again) or gone (`gone`), and checks
+  the whole tree first: one holding something Prompting Time keeps or another mount is refused
+  before anything goes. It then removes depth first, each entry through the folder that holds it,
+  checking its device and inode again just before each `unlinkat`, so a path swapped after the
+  walk is refused rather than removed. A request refused partway leaves what it already removed
+  removed.
+- **Log.** Every request, allowed or refused, is one JSON line in `/data/storage-helper.jsonl`,
+  root's alone: the time, uid, process ID, plugin, verb, path or id, the result, and what was
+  removed or why it was refused.
 
 ## State folder
 

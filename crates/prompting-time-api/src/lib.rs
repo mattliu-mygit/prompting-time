@@ -23,8 +23,9 @@ use prompting_time_core::execution::{
 };
 use prompting_time_core::handoff::HandoffError;
 use prompting_time_core::plugins::{
-    ActionOutput as CoreActionOutput, ActionRequest as CoreActionRequest, PageFileError,
-    PluginError, PluginLog as CorePluginLog, PluginProcess as CorePluginProcess,
+    AccessQuestion as CoreAccessQuestion, ActionOutput as CoreActionOutput,
+    ActionRequest as CoreActionRequest, Need as CoreNeed, PageFileError, PluginError,
+    PluginLog as CorePluginLog, PluginProcess as CorePluginProcess,
     PluginSnapshot as CorePluginSnapshot, PluginSource as CorePluginSource,
 };
 use prompting_time_core::providers::{
@@ -88,8 +89,8 @@ pub use moving::{
     cancel_move, move_conversation, reconcile_moves,
 };
 pub use plugin_upload::{
-    ABANDONED_AFTER, PluginUploadParts, UploadPluginRequest, WritePluginUploadPartRequest,
-    remove_abandoned_uploads, upload_plugin,
+    ABANDONED_AFTER, InstallPluginUploadRequest, PluginUploadParts, UploadPluginRequest,
+    WritePluginUploadPartRequest, remove_abandoned_uploads, upload_plugin,
 };
 
 /// The version of what the Mac app and the cloud instance send each other. A server refuses a
@@ -175,7 +176,9 @@ pub enum Request {
     ReceivePluginUpload(transfer::FileManifest),
     WritePluginUploadPart(Box<WritePluginUploadPartRequest>),
     /// The cloud instance: joins an uploaded archive and installs it as an archive install.
-    InstallPluginUpload(transfer::FileManifest),
+    InstallPluginUpload(InstallPluginUploadRequest),
+    /// Takes back one of a plugin's needs the user allowed.
+    RemovePluginAccess(RemovePluginAccessRequest),
 }
 
 impl Request {
@@ -186,6 +189,7 @@ impl Request {
             || matches!(
                 self,
                 Request::InstallPlugin(_)
+                    | Request::RemovePluginAccess(_)
                     | Request::ReceivePluginUpload(_)
                     | Request::WritePluginUploadPart(_)
                     | Request::InstallPluginUpload(_)
@@ -288,6 +292,7 @@ responses! {
     RunAuditPage(RunAuditPage),
     RunAuditDetail(RunAuditDetailSnapshot),
     Plugin(PluginSnapshot),
+    PluginAccessQuestion(PluginAccessQuestion),
     Plugins(Vec<PluginSnapshot>),
     PluginActionResult(PluginActionResult),
     PluginLog(PluginLog),
@@ -304,6 +309,20 @@ responses! {
     HandoffStatus(HandoffStatus),
     EnvironmentSync(EnvironmentSyncReport),
     PluginUploadParts(PluginUploadParts),
+}
+
+/// An install's response: the plugin, or the question it asks first.
+impl TryFrom<Response> for PluginInstall {
+    type Error = CommandError;
+
+    fn try_from(response: Response) -> Result<Self, CommandError> {
+        match response {
+            Response::PluginAccessQuestion(question) => Ok(PluginInstall::Asks { question }),
+            response => PluginSnapshot::try_from(response).map(|plugin| PluginInstall::Installed {
+                plugin: Box::new(plugin),
+            }),
+        }
+    }
 }
 
 #[cfg(test)]

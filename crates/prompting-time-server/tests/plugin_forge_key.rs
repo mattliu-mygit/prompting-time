@@ -2,6 +2,8 @@
 //! provider goes to the key file, never to the provider's Keychain-only `set-key`; a plugin whose
 //! manifest asks gets it as `WANDB_API_KEY` in every command, read at each start, and no other
 //! plugin gets the variable; the provider's check gets it too; and no reply or event carries it.
+//! The plugin asks at install, gets the key only once the user allows it, and loses it at its next
+//! command when the user takes that back.
 //! This file holds one test because it sets (invented) variables for its whole process.
 
 mod support;
@@ -12,9 +14,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use prompting_time_api::{
-    ExecutionProviderRequest, Host, HostOptions, InstallPluginRequest, PluginActionRequest,
-    PluginActionResult, PluginNameRequest, PluginSnapshot, PluginSource, Request, Response,
-    SavePluginSettingsRequest, SetExecutionProviderKeyRequest,
+    ExecutionProviderRequest, Host, HostOptions, InstallPluginRequest, PluginAccessQuestion,
+    PluginActionRequest, PluginActionResult, PluginNameRequest, PluginNeed, PluginSnapshot,
+    PluginSource, RemovePluginAccessRequest, Request, Response, SavePluginSettingsRequest,
+    SetExecutionProviderKeyRequest,
 };
 use prompting_time_server::SECRET_VARIABLES;
 
@@ -141,6 +144,7 @@ fn only_a_plugin_that_asks_gets_the_forge_key_the_instance_keeps_for_plugins() {
             withheld_variables: SECRET_VARIABLES,
             plugin_users: false,
             forge_key_file: Some(key_file.clone()),
+            storage_helper: None,
             max_root_runs: 5,
             codex_signed_in: Some(false),
             cli_dir: Some(root.join("no-cli")),
@@ -181,11 +185,27 @@ fn only_a_plugin_that_asks_gets_the_forge_key_the_instance_keeps_for_plugins() {
                 .map(|plugin| (plugin.uses_forge_key, plugin.forge_key_missing))
                 .collect::<Vec<_>>()
         };
+        let source = |name: &str| PluginSource::Folder {
+            path: root.join("source").join(name).display().to_string(),
+        };
+        // Unasked, the plugin that asks for the key installs nothing and asks.
+        let asked = ask(Request::InstallPlugin(InstallPluginRequest {
+            source: source("asks-agent"),
+            access: None,
+            ask: true,
+        }))
+        .await;
+        let Response::PluginAccessQuestion(PluginAccessQuestion { asks, replaces, .. }) = asked
+        else {
+            panic!("{asked:?}");
+        };
+        assert_eq!((asks, replaces), (vec![PluginNeed::ForgeKey], None));
+        assert!(plugins().await.is_empty());
         for name in ["asks-agent", "plain-agent"] {
             ask(Request::InstallPlugin(InstallPluginRequest {
-                source: PluginSource::Folder {
-                    path: root.join("source").join(name).display().to_string(),
-                },
+                source: source(name),
+                access: Some(vec![PluginNeed::ForgeKey]),
+                ask: false,
             }))
             .await;
         }
@@ -296,6 +316,22 @@ fn only_a_plugin_that_asks_gets_the_forge_key_the_instance_keeps_for_plugins() {
                 );
             }
         }
+
+        // Access taken back: the next command gets no key, and the list shows no grant.
+        let removed = ask(Request::RemovePluginAccess(RemovePluginAccessRequest {
+            plugin: "asks-agent".to_owned(),
+            need: PluginNeed::ForgeKey,
+        }))
+        .await;
+        let Response::Plugin(removed) = removed else {
+            panic!("{removed:?}");
+        };
+        assert!(removed.grants.is_empty());
+        run("asks-agent", "env").await;
+        assert_eq!(
+            variable(&state, "asks-agent", "env", "WANDB_API_KEY").await,
+            None
+        );
 
         // No reply or event carries a key.
         let settings = serde_json::to_string(&ask(Request::LoadExecutionSettings).await).unwrap();

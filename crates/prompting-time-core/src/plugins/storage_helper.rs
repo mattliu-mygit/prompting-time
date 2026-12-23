@@ -1,0 +1,1223 @@
+//! Prompting Time's storage helper. On the cloud instance each plugin runs as a Linux user of its
+//! own that reads and writes only its own folders, so a plugin that measures and cleans the disk,
+//! such as Trubbish, can't see most of `/data` or remove what other users wrote to `/tmp`. The
+//! server runs as root, so it does that work for a plugin the user allowed `machine_storage`
+//! (`Need::MachineStorage`), over a Unix socket, and nothing more:
+//!
+//! - it takes the caller's uid from the kernel (`SO_PEERCRED`), finds the plugin whose user that
+//!   is, and checks the grant on every request, so removing access takes effect on the next one;
+//! - it works only beneath its roots, the data folder and `/tmp`, resolving each path from the
+//!   root's folder with `openat2` and `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV`, so
+//!   it never follows a link or crosses a mount, and descends only through folders it opened that
+//!   way;
+//! - it keeps PT's secrets folder, its database with the database's `-wal`, `-journal`, and `-shm`
+//!   files, its sockets, and its own log by device and inode, read again at each request, so a
+//!   hard link to one of them, or a folder holding one, is refused too;
+//! - `remove` takes an entry `sizes` listed, whose id holds its device and inode, only with the
+//!   fingerprint of a request the user confirmed in PT's dialog that names that id, and checks the
+//!   device and inode again just before each `unlinkat`, so a path swapped after the check is
+//!   refused;
+//! - it writes one JSON line per request, allowed or refused, to its log, which only root reads.
+//!
+//! The protocol is one JSON line per request and one per response (`docs/plugin-contract.md`,
+//! Storage helper). Only Linux has `openat2` and plugin users, so the helper runs only there.
+
+use std::path::PathBuf;
+
+/// Where the storage helper listens and what it guards; the server sets it on the cloud instance.
+#[derive(Clone, Debug)]
+pub struct StorageHelperConfig {
+    /// The socket plugins allowed `machine_storage` connect to. Its folder is root's, made before
+    /// any plugin starts, so no plugin's user can make it or replace what's in it first.
+    pub socket: PathBuf,
+    /// The log of every request, allowed or refused, one JSON line each; root's alone.
+    pub log: PathBuf,
+    /// The folders the helper works beneath, such as `/data` and `/tmp`, never on themselves.
+    pub roots: Vec<PathBuf>,
+    /// Files and folders it never removes, nor any folder holding one, by device and inode: PT's
+    /// secrets folder, its database and the database's `-wal`, `-journal`, and `-shm` files, and
+    /// its sockets' folders. The socket's folder and the log are added to them.
+    pub protected: Vec<PathBuf>,
+}
+
+/// The variable that tells a plugin's commands where the helper's socket is: set only for a plugin
+/// the user allowed `machine_storage`, where the helper runs.
+pub const SOCKET_VARIABLE: &str = "PROMPTING_TIME_STORAGE_HELPER";
+
+/// What the helper asks the plugin host at each request.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) trait Grants: Send + Sync + 'static {
+    /// The plugin whose user is `uid`, when the user allowed it `machine_storage`.
+    fn allowed(&self, uid: u32) -> Option<String>;
+    /// The text of a request of `plugin`'s the user confirmed, whose SHA-256 is `fingerprint`.
+    fn confirmed(&self, plugin: &str, fingerprint: &str) -> Option<String>;
+    /// Notes that `plugin` used the helper at `at`, in milliseconds since 1970, for its Access list.
+    fn used(&self, plugin: &str, at: i64);
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use linux::listen;
+
+/// Off Linux, where plugins have no users of their own, there's nothing for the helper to do.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn listen(
+    _config: &StorageHelperConfig,
+    _grants: std::sync::Arc<dyn Grants>,
+) -> std::io::Result<()> {
+    Err(std::io::Error::other(
+        "the storage helper runs only on Linux",
+    ))
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::collections::{BTreeMap, HashSet};
+    use std::ffi::{CStr, CString, OsStr};
+    use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+    use std::io::{self, ErrorKind, Write};
+    use std::os::fd::OwnedFd;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+    use std::path::{Component, Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use rustix::fs::{
+        AtFlags, Dir, FileType, Mode, OFlags, ResolveFlags, Stat, fstat, openat2, statat, unlinkat,
+    };
+    use rustix::io::Errno;
+    use serde::Deserialize;
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::{UnixListener, UnixStream};
+
+    use super::{Grants, StorageHelperConfig};
+
+    /// The longest request line the helper reads: an id is a path in hexadecimal, and a path is at
+    /// most 4 KiB.
+    const MAX_LINE: usize = 64 * 1024;
+    /// Past this, the log moves to `<log>.1` as the helper starts, replacing the one before.
+    const LOG_LIMIT: u64 = 16 * 1024 * 1024;
+    /// How every path is resolved: beneath the folder it starts from, through no link of any kind,
+    /// and onto no other mount.
+    const RESOLVE: ResolveFlags = ResolveFlags::BENEATH
+        .union(ResolveFlags::NO_SYMLINKS)
+        .union(ResolveFlags::NO_MAGICLINKS)
+        .union(ResolveFlags::NO_XDEV);
+    /// How every folder is opened: to read. `RESOLVE` refuses a link as the last component too, with
+    /// `ELOOP`, which `O_NOFOLLOW` would turn into `ENOTDIR` with `O_DIRECTORY`.
+    const FOLDER: OFlags = OFlags::RDONLY
+        .union(OFlags::DIRECTORY)
+        .union(OFlags::CLOEXEC);
+
+    /// One request: `sizes <path>`, `holders <id>`, or `remove <id> --expect <fingerprint>`.
+    #[derive(Debug, Deserialize)]
+    #[serde(tag = "verb", rename_all = "snake_case", deny_unknown_fields)]
+    enum Request {
+        Sizes { path: String },
+        Holders { id: String },
+        Remove { id: String, expect: String },
+    }
+
+    /// Why the helper refused a request: a stable `code` the plugin can act on, and words for the
+    /// user.
+    #[derive(Debug, PartialEq)]
+    pub(super) struct Refusal {
+        pub(super) code: &'static str,
+        pub(super) message: String,
+    }
+
+    fn refuse(code: &'static str, message: impl Into<String>) -> Refusal {
+        Refusal {
+            code,
+            message: message.into(),
+        }
+    }
+
+    fn protected_refusal() -> Refusal {
+        refuse("protected", "Prompting Time keeps this.")
+    }
+
+    fn changed() -> Refusal {
+        refuse("changed", "It changed since it was listed; list it again.")
+    }
+
+    fn failed(error: impl std::fmt::Display) -> Refusal {
+        refuse("failed", error.to_string())
+    }
+
+    /// An error resolving or opening a path, as the refusal it means.
+    fn resolve_refusal(errno: Errno) -> Refusal {
+        match errno {
+            Errno::LOOP => refuse(
+                "link",
+                "A link is on the way to it, and the helper never follows one.",
+            ),
+            Errno::XDEV => refuse(
+                "other_mount",
+                "It is on another mount, which the helper never crosses.",
+            ),
+            Errno::NOENT | Errno::NOTDIR => {
+                refuse("gone", "Nothing is there any more; list it again.")
+            }
+            // openat2 gives EAGAIN when a rename raced the lookup.
+            Errno::AGAIN => changed(),
+            errno => failed(io::Error::from(errno)),
+        }
+    }
+
+    /// Starts the helper: makes the socket's folder, root's and traverse-only (0711), refusing one
+    /// that's a link or another user's, so it must run before any plugin does; listens on a socket
+    /// any local user may connect to (0666), since the helper checks each caller itself; and opens
+    /// the log, from which it tells `grants` when each plugin last used it.
+    pub(crate) fn listen(config: &StorageHelperConfig, grants: Arc<dyn Grants>) -> io::Result<()> {
+        let folder = config.socket.parent().unwrap_or(Path::new("/"));
+        if let Err(error) = DirBuilder::new().mode(0o711).create(folder)
+            && error.kind() != ErrorKind::AlreadyExists
+        {
+            return Err(error);
+        }
+        let made = fs::symlink_metadata(folder)?;
+        if !made.is_dir() || made.uid() != rustix::process::geteuid().as_raw() {
+            return Err(io::Error::other(format!(
+                "{} isn't a folder of this user's",
+                folder.display()
+            )));
+        }
+        fs::set_permissions(folder, Permissions::from_mode(0o711))?;
+        let _ = fs::remove_file(&config.socket);
+        let listener = UnixListener::bind(&config.socket)?;
+        fs::set_permissions(&config.socket, Permissions::from_mode(0o666))?;
+        let helper = Arc::new(Helper::new(config, grants)?);
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(serve(stream, Arc::clone(&helper)));
+            }
+        });
+        Ok(())
+    }
+
+    /// Answers one connection's requests, one line each, until it closes.
+    async fn serve(stream: UnixStream, helper: Arc<Helper>) {
+        let Ok(caller) = stream.peer_cred() else {
+            return;
+        };
+        let (uid, pid) = (caller.uid(), caller.pid());
+        let (read, mut write) = stream.into_split();
+        let mut read = BufReader::new(read);
+        loop {
+            let mut line = Vec::new();
+            match (&mut read)
+                .take(MAX_LINE as u64)
+                .read_until(b'\n', &mut line)
+                .await
+            {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {}
+            }
+            let whole = line.last() == Some(&b'\n');
+            let helper = Arc::clone(&helper);
+            let reply = tokio::task::spawn_blocking(move || {
+                if whole {
+                    helper.answer(uid, pid, &line, &|| {})
+                } else {
+                    helper.answer_unreadable(uid, pid)
+                }
+            })
+            .await
+            .unwrap_or_else(|_| reply(Err(failed("the helper failed"))));
+            let mut reply = reply.to_string().into_bytes();
+            reply.push(b'\n');
+            if write.write_all(&reply).await.is_err() || !whole {
+                return;
+            }
+        }
+    }
+
+    pub(super) struct Helper {
+        roots: Vec<PathBuf>,
+        protected: Vec<PathBuf>,
+        log: Mutex<File>,
+        grants: Arc<dyn Grants>,
+    }
+
+    /// A folder the helper works beneath, opened for this request.
+    struct Root {
+        path: PathBuf,
+        fd: OwnedFd,
+    }
+
+    /// An entry found from a root: the folder holding it, opened from the root, and its name there.
+    struct Found {
+        path: PathBuf,
+        parent: OwnedFd,
+        /// None for the root itself.
+        name: Option<CString>,
+        stat: Stat,
+    }
+
+    /// What a walk below a folder found.
+    #[derive(Default)]
+    struct Tally {
+        bytes: u64,
+        files: u64,
+        /// Each file by device and inode, so a hard link counts once.
+        seen: HashSet<(u64, u64)>,
+        holds_protected: bool,
+        holds_mount: bool,
+    }
+
+    /// A `sizes` entry's id: its device, inode, and path, which `holders` and `remove` find and
+    /// check again. Hexadecimal, so a request file quotes it as it is.
+    #[derive(Debug, PartialEq)]
+    pub(super) struct Id {
+        dev: u64,
+        ino: u64,
+        path: PathBuf,
+    }
+
+    impl Id {
+        fn of(path: &Path, stat: &Stat) -> String {
+            let hex: String = path
+                .as_os_str()
+                .as_bytes()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            let (dev, ino) = identity(stat);
+            format!("{dev:x}.{ino:x}.{hex}")
+        }
+
+        fn parse(id: &str) -> Result<Self, Refusal> {
+            let invalid = || refuse("bad_request", "That isn't an id the helper listed.");
+            let mut parts = id.splitn(3, '.');
+            let (Some(dev), Some(ino), Some(hex)) = (parts.next(), parts.next(), parts.next())
+            else {
+                return Err(invalid());
+            };
+            let number = |text: &str| u64::from_str_radix(text, 16).map_err(|_| invalid());
+            if hex.len() % 2 != 0 || !hex.is_ascii() {
+                return Err(invalid());
+            }
+            let bytes = (0..hex.len())
+                .step_by(2)
+                .map(|at| u8::from_str_radix(&hex[at..at + 2], 16))
+                .collect::<Result<Vec<u8>, _>>()
+                .map_err(|_| invalid())?;
+            Ok(Self {
+                dev: number(dev)?,
+                ino: number(ino)?,
+                path: PathBuf::from(OsStr::from_bytes(&bytes)),
+            })
+        }
+    }
+
+    /// A file's device and inode, which `Stat` holds in types that differ by architecture.
+    #[allow(clippy::unnecessary_cast)]
+    fn identity(stat: &Stat) -> (u64, u64) {
+        (stat.st_dev as u64, stat.st_ino as u64)
+    }
+
+    fn is_folder(stat: &Stat) -> bool {
+        FileType::from_raw_mode(stat.st_mode) == FileType::Directory
+    }
+
+    fn kind(stat: &Stat) -> &'static str {
+        match FileType::from_raw_mode(stat.st_mode) {
+            FileType::Directory => "folder",
+            FileType::RegularFile => "file",
+            FileType::Symlink => "link",
+            _ => "other",
+        }
+    }
+
+    fn now() -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as i64)
+    }
+
+    /// The reply line for `outcome`.
+    fn reply(outcome: Result<Value, Refusal>) -> Value {
+        match outcome {
+            Ok(Value::Object(mut fields)) => {
+                fields.insert("ok".to_owned(), true.into());
+                Value::Object(fields)
+            }
+            Ok(other) => json!({ "ok": true, "result": other }),
+            Err(refusal) => {
+                json!({ "ok": false, "refused": refusal.code, "message": refusal.message })
+            }
+        }
+    }
+
+    impl Helper {
+        pub(super) fn new(
+            config: &StorageHelperConfig,
+            grants: Arc<dyn Grants>,
+        ) -> io::Result<Self> {
+            let rotated = config.log.with_extension("jsonl.1");
+            if let Ok(lines) = fs::read(&config.log) {
+                let mut last = BTreeMap::new();
+                for line in lines.split(|byte| *byte == b'\n') {
+                    let Ok(entry) = serde_json::from_slice::<Value>(line) else {
+                        continue;
+                    };
+                    if let (Some(plugin), Some(at), Some("allowed")) = (
+                        entry["plugin"].as_str(),
+                        entry["t"].as_i64(),
+                        entry["result"].as_str(),
+                    ) {
+                        last.insert(plugin.to_owned(), at);
+                    }
+                }
+                for (plugin, at) in last {
+                    grants.used(&plugin, at);
+                }
+                if lines.len() as u64 > LOG_LIMIT {
+                    fs::rename(&config.log, &rotated)?;
+                }
+            }
+            let log = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .mode(0o600)
+                .custom_flags(OFlags::NOFOLLOW.bits() as i32)
+                .open(&config.log)?;
+            let mut protected = config.protected.clone();
+            protected.extend([
+                config.log.clone(),
+                rotated,
+                config.socket.parent().unwrap_or(Path::new("/")).to_owned(),
+            ]);
+            Ok(Self {
+                roots: config.roots.clone(),
+                protected,
+                log: Mutex::new(log),
+                grants,
+            })
+        }
+
+        /// The reply to a line too long to read, which ends the connection.
+        fn answer_unreadable(&self, uid: u32, pid: Option<i32>) -> Value {
+            let plugin = self.grants.allowed(uid);
+            let refusal = refuse(
+                "bad_request",
+                format!("A request is one line of at most {MAX_LINE} bytes."),
+            );
+            self.log(uid, pid, plugin.as_deref(), &json!({}), &Err(&refusal));
+            reply(Err(refusal))
+        }
+
+        /// The reply to one request line from `uid`. `before_unlink` runs between `remove`'s checks
+        /// and its first `unlinkat`, for tests that swap the path there.
+        pub(super) fn answer(
+            &self,
+            uid: u32,
+            pid: Option<i32>,
+            line: &[u8],
+            before_unlink: &dyn Fn(),
+        ) -> Value {
+            let request: Result<Request, _> = serde_json::from_slice(line);
+            let asked = serde_json::from_slice::<Value>(line).unwrap_or(Value::Null);
+            let plugin = self.grants.allowed(uid);
+            let outcome = match (&plugin, request) {
+                (None, _) => Err(refuse(
+                    "no_access",
+                    "This plugin isn't allowed to measure or remove files on this machine. \
+                     Prompting Time asks when it's installed, and Settings → the plugin → Access \
+                     lists what it may do.",
+                )),
+                (Some(_), Err(error)) => Err(refuse(
+                    "bad_request",
+                    format!("The request doesn't fit the helper's protocol: {error}"),
+                )),
+                (Some(plugin), Ok(request)) => self.run(plugin, request, before_unlink),
+            };
+            self.log(uid, pid, plugin.as_deref(), &asked, &outcome.as_ref());
+            if let (Some(plugin), Ok(_)) = (&plugin, &outcome) {
+                self.grants.used(plugin, now());
+            }
+            reply(outcome)
+        }
+
+        fn run(
+            &self,
+            plugin: &str,
+            request: Request,
+            before_unlink: &dyn Fn(),
+        ) -> Result<Value, Refusal> {
+            match request {
+                Request::Sizes { path } => self.sizes(&path),
+                Request::Holders { id } => self.holders(&Id::parse(&id)?),
+                Request::Remove { id, expect } => {
+                    let confirmed = self.grants.confirmed(plugin, &expect);
+                    if !confirmed.is_some_and(|text| text.contains(&id)) {
+                        return Err(refuse(
+                            "not_confirmed",
+                            "The user didn't confirm removing it: remove takes the fingerprint of \
+                             a request the user confirmed in Prompting Time, which names its id.",
+                        ));
+                    }
+                    self.remove(&Id::parse(&id)?, before_unlink)
+                }
+            }
+        }
+
+        /// Writes the request's log line: who asked, what, and how it ended.
+        fn log(
+            &self,
+            uid: u32,
+            pid: Option<i32>,
+            plugin: Option<&str>,
+            asked: &Value,
+            outcome: &Result<&Value, &Refusal>,
+        ) {
+            let mut line = json!({
+                "t": now(),
+                "uid": uid,
+                "pid": pid,
+                "plugin": plugin,
+                "verb": asked.get("verb"),
+                "path": asked.get("path"),
+                "id": asked.get("id"),
+                "expect": asked.get("expect"),
+            });
+            match outcome {
+                Ok(value) => {
+                    line["result"] = "allowed".into();
+                    if let Some(removed) = value.get("removed") {
+                        line["removed"] = removed.clone();
+                    }
+                }
+                Err(refusal) => {
+                    line["result"] = "refused".into();
+                    line["refused"] = refusal.code.into();
+                    line["message"] = refusal.message.clone().into();
+                }
+            }
+            let mut text = line.to_string().into_bytes();
+            text.push(b'\n');
+            let mut log = self
+                .log
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Err(error) = log.write_all(&text) {
+                eprintln!("prompting-time: the storage helper can't write its log: {error}");
+            }
+        }
+
+        /// The device and inode of every protected file and folder, and of everything in a
+        /// protected folder, read now: a file rewritten since has a new inode.
+        fn protected(&self) -> HashSet<(u64, u64)> {
+            let mut kept = HashSet::new();
+            let mut pending: Vec<PathBuf> = self.protected.clone();
+            while let Some(path) = pending.pop() {
+                let Ok(metadata) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                kept.insert((metadata.dev(), metadata.ino()));
+                if metadata.is_dir()
+                    && let Ok(entries) = fs::read_dir(&path)
+                {
+                    pending.extend(entries.flatten().map(|entry| entry.path()));
+                }
+            }
+            kept
+        }
+
+        /// The refusal of a path that isn't beneath a root, or is one.
+        fn outside(&self) -> Refusal {
+            let roots: Vec<String> = self
+                .roots
+                .iter()
+                .map(|root| root.display().to_string())
+                .collect();
+            refuse(
+                "outside",
+                format!(
+                    "The helper works only beneath {}, never on those folders themselves.",
+                    roots.join(" and ")
+                ),
+            )
+        }
+
+        /// Finds `path` from the root it's beneath: refused unless it's absolute, beneath a root,
+        /// and reached through no link and onto no other mount.
+        fn find(&self, path: &Path) -> Result<Found, Refusal> {
+            let outside = || self.outside();
+            let mut components = path.components();
+            if components.next() != Some(Component::RootDir)
+                || !components.all(|component| matches!(component, Component::Normal(_)))
+            {
+                return Err(outside());
+            }
+            let root_path = self
+                .roots
+                .iter()
+                .filter(|root| path.starts_with(root))
+                .max_by_key(|root| root.components().count())
+                .ok_or_else(outside)?;
+            let root = Root {
+                path: root_path.clone(),
+                fd: rustix::fs::open(root_path, FOLDER | OFlags::NOFOLLOW, Mode::empty())
+                    .map_err(failed)?,
+            };
+            let relative = path.strip_prefix(&root.path).map_err(|_| outside())?;
+            let Some(name) = relative.file_name() else {
+                let stat = fstat(&root.fd).map_err(failed)?;
+                return Ok(Found {
+                    path: root.path,
+                    parent: root.fd,
+                    name: None,
+                    stat,
+                });
+            };
+            let folder = relative
+                .parent()
+                .filter(|folder| !folder.as_os_str().is_empty());
+            let parent = openat2(
+                &root.fd,
+                folder.unwrap_or(Path::new(".")),
+                FOLDER,
+                Mode::empty(),
+                RESOLVE,
+            )
+            .map_err(resolve_refusal)?;
+            let name = CString::new(name.as_bytes()).map_err(|_| outside())?;
+            let stat = statat(&parent, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW)
+                .map_err(resolve_refusal)?;
+            Ok(Found {
+                path: path.to_owned(),
+                parent,
+                name: Some(name),
+                stat,
+            })
+        }
+
+        /// Finds the entry `id` names, refused unless it's still the same file.
+        fn find_id(&self, id: &Id) -> Result<Found, Refusal> {
+            let found = self.find(&id.path)?;
+            if identity(&found.stat) != (id.dev, id.ino) {
+                return Err(changed());
+            }
+            Ok(found)
+        }
+
+        /// `sizes <path>`: each entry in the folder at `path`, or the file itself, with what it
+        /// holds below it, never following a link or crossing a mount, and each hard link once.
+        fn sizes(&self, path: &str) -> Result<Value, Refusal> {
+            let protected = self.protected();
+            let found = self.find(Path::new(path))?;
+            if protected.contains(&identity(&found.stat)) {
+                return Err(protected_refusal());
+            }
+            let mut tally = Tally::default();
+            let entries = if is_folder(&found.stat) {
+                let folder = match &found.name {
+                    Some(name) => openat2(
+                        &found.parent,
+                        name.as_c_str(),
+                        FOLDER,
+                        Mode::empty(),
+                        RESOLVE,
+                    )
+                    .map_err(resolve_refusal)?,
+                    None => found.parent,
+                };
+                let mut entries = Vec::new();
+                for name in names(&folder).map_err(failed)? {
+                    let Ok(stat) = statat(&folder, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW)
+                    else {
+                        continue;
+                    };
+                    let path = found.path.join(OsStr::from_bytes(name.to_bytes()));
+                    entries.push(self.entry(&folder, &name, &path, &stat, &protected, &mut tally));
+                }
+                entries
+            } else {
+                let name = found
+                    .name
+                    .as_ref()
+                    .expect("only a root has no name, and it's a folder");
+                vec![self.entry(
+                    &found.parent,
+                    name,
+                    &found.path,
+                    &found.stat,
+                    &protected,
+                    &mut tally,
+                )]
+            };
+            Ok(json!({ "path": path, "entries": entries }))
+        }
+
+        /// One `sizes` entry, measured below it.
+        fn entry(
+            &self,
+            parent: &OwnedFd,
+            name: &CStr,
+            path: &Path,
+            stat: &Stat,
+            protected: &HashSet<(u64, u64)>,
+            tally: &mut Tally,
+        ) -> Value {
+            let mut own = Tally {
+                seen: std::mem::take(&mut tally.seen),
+                ..Tally::default()
+            };
+            own.count(stat, protected);
+            if is_folder(stat) {
+                match openat2(parent, name, FOLDER, Mode::empty(), RESOLVE) {
+                    Ok(folder) => {
+                        let _ = measure(&folder, protected, &mut own);
+                    }
+                    Err(Errno::XDEV) => own.holds_mount = true,
+                    Err(_) => {}
+                }
+            }
+            tally.seen = std::mem::take(&mut own.seen);
+            json!({
+                "id": Id::of(path, stat),
+                "path": path.to_string_lossy(),
+                "kind": kind(stat),
+                "bytes": own.bytes,
+                "files": own.files,
+                "mtime": stat.st_mtime,
+                "dev": identity(stat).0,
+                "ino": identity(stat).1,
+                "protected": protected.contains(&identity(stat)) || own.holds_protected,
+                "other_mount": own.holds_mount,
+            })
+        }
+
+        /// `holders <id>`: the processes working in the entry or holding a file in it open, by
+        /// process ID, user, and name; never their command lines, which can hold secrets.
+        fn holders(&self, id: &Id) -> Result<Value, Refusal> {
+            let found = self.find_id(id)?;
+            let inside = |link: &Path| link.starts_with(&found.path);
+            let mut holders = Vec::new();
+            for process in fs::read_dir("/proc").map_err(failed)?.flatten() {
+                let Some(pid) = process
+                    .file_name()
+                    .to_str()
+                    .and_then(|pid| pid.parse::<u32>().ok())
+                else {
+                    continue;
+                };
+                let folder = process.path();
+                let mut how = None;
+                if fs::read_link(folder.join("cwd")).is_ok_and(|cwd| inside(&cwd)) {
+                    how = Some("cwd");
+                } else if let Ok(files) = fs::read_dir(folder.join("fd"))
+                    && files
+                        .flatten()
+                        .any(|file| fs::read_link(file.path()).is_ok_and(|open| inside(&open)))
+                {
+                    how = Some("file");
+                }
+                let Some(how) = how else { continue };
+                let uid = fs::metadata(&folder).map(|metadata| metadata.uid()).ok();
+                let name = fs::read_to_string(folder.join("comm"))
+                    .map(|name| name.trim_end().to_owned())
+                    .unwrap_or_default();
+                holders.push(json!({ "pid": pid, "uid": uid, "name": name, "how": how }));
+            }
+            Ok(json!({ "holders": holders }))
+        }
+
+        /// `remove <id>`: removes the entry and everything below it, refused before removing
+        /// anything when it changed since it was listed, is or holds something PT keeps, or holds
+        /// another mount; then each `unlinkat` follows a fresh check of what it removes.
+        fn remove(&self, id: &Id, before_unlink: &dyn Fn()) -> Result<Value, Refusal> {
+            let protected = self.protected();
+            let found = self.find_id(id)?;
+            let Some(name) = found.name else {
+                return Err(self.outside());
+            };
+            if protected.contains(&identity(&found.stat)) {
+                return Err(protected_refusal());
+            }
+            let mut tally = Tally::default();
+            tally.count(&found.stat, &protected);
+            let folder = if is_folder(&found.stat) {
+                let folder = openat2(
+                    &found.parent,
+                    name.as_c_str(),
+                    FOLDER,
+                    Mode::empty(),
+                    RESOLVE,
+                )
+                .map_err(resolve_refusal)?;
+                if identity(&fstat(&folder).map_err(failed)?) != (id.dev, id.ino) {
+                    return Err(changed());
+                }
+                measure(&folder, &protected, &mut tally).map_err(failed)?;
+                if tally.holds_protected {
+                    return Err(refuse("protected", "Prompting Time keeps something in it."));
+                }
+                if tally.holds_mount {
+                    return Err(refuse(
+                        "other_mount",
+                        "Another mount is inside it, which the helper never crosses.",
+                    ));
+                }
+                Some(folder)
+            } else {
+                None
+            };
+            before_unlink();
+            if let Some(folder) = &folder {
+                empty(folder, &protected)?;
+            }
+            unlink_checked(&found.parent, &name, identity(&found.stat), &protected)?;
+            Ok(json!({ "removed": { "bytes": tally.bytes, "files": tally.files } }))
+        }
+    }
+
+    impl Tally {
+        fn count(&mut self, stat: &Stat, protected: &HashSet<(u64, u64)>) {
+            let key = identity(stat);
+            self.holds_protected |= protected.contains(&key);
+            if self.seen.insert(key) {
+                self.bytes += u64::try_from(stat.st_blocks).unwrap_or(0) * 512;
+                self.files += 1;
+            }
+        }
+    }
+
+    /// The names in `folder`, but `.` and `..`, read before anything in it changes.
+    fn names(folder: &OwnedFd) -> io::Result<Vec<CString>> {
+        let mut names = Vec::new();
+        for entry in Dir::read_from(folder)? {
+            let name = entry?.file_name().to_owned();
+            if name.as_bytes() != b"." && name.as_bytes() != b".." {
+                names.push(name);
+            }
+        }
+        Ok(names)
+    }
+
+    /// Adds everything below `folder` to `tally`. Recursive: a tree deeper than the stack allows
+    /// would end the server, which no folder PT or an agent makes comes near.
+    fn measure(
+        folder: &OwnedFd,
+        protected: &HashSet<(u64, u64)>,
+        tally: &mut Tally,
+    ) -> io::Result<()> {
+        for name in names(folder)? {
+            let Ok(stat) = statat(folder, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW) else {
+                continue;
+            };
+            tally.count(&stat, protected);
+            if is_folder(&stat) {
+                match openat2(folder, name.as_c_str(), FOLDER, Mode::empty(), RESOLVE) {
+                    Ok(inner) => measure(&inner, protected, tally)?,
+                    Err(Errno::XDEV) => tally.holds_mount = true,
+                    Err(_) => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes everything in `folder`, depth first, each entry through the folder that holds it.
+    fn empty(folder: &OwnedFd, protected: &HashSet<(u64, u64)>) -> Result<(), Refusal> {
+        for name in names(folder).map_err(failed)? {
+            let stat = match statat(folder, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) => stat,
+                Err(Errno::NOENT) => continue,
+                Err(errno) => return Err(failed(io::Error::from(errno))),
+            };
+            if is_folder(&stat) {
+                let inner = openat2(folder, name.as_c_str(), FOLDER, Mode::empty(), RESOLVE)
+                    .map_err(resolve_refusal)?;
+                if identity(&fstat(&inner).map_err(failed)?) != identity(&stat) {
+                    return Err(changed());
+                }
+                empty(&inner, protected)?;
+            }
+            unlink_checked(folder, &name, identity(&stat), protected)?;
+        }
+        Ok(())
+    }
+
+    /// Unlinks `name` from `folder` once a check just before finds the same file there, and not
+    /// one PT keeps: a path swapped since the walk saw it is refused, not removed.
+    fn unlink_checked(
+        folder: &OwnedFd,
+        name: &CStr,
+        expected: (u64, u64),
+        protected: &HashSet<(u64, u64)>,
+    ) -> Result<(), Refusal> {
+        let stat = statat(folder, name, AtFlags::SYMLINK_NOFOLLOW).map_err(resolve_refusal)?;
+        if identity(&stat) != expected {
+            return Err(changed());
+        }
+        if protected.contains(&expected) {
+            return Err(protected_refusal());
+        }
+        let flags = if is_folder(&stat) {
+            AtFlags::REMOVEDIR
+        } else {
+            AtFlags::empty()
+        };
+        unlinkat(folder, name, flags).map_err(|errno| failed(io::Error::from(errno)))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::os::unix::fs::symlink;
+
+        use super::*;
+
+        /// Grants as a test sets them: which uid is allowed, and what the user confirmed.
+        #[derive(Default)]
+        struct Fake {
+            allowed: Mutex<Option<u32>>,
+            confirmed: Mutex<Vec<String>>,
+            used: Mutex<Vec<String>>,
+        }
+
+        impl Grants for Fake {
+            fn allowed(&self, uid: u32) -> Option<String> {
+                (*self.allowed.lock().unwrap() == Some(uid)).then(|| "cleaner".to_owned())
+            }
+            fn confirmed(&self, plugin: &str, fingerprint: &str) -> Option<String> {
+                assert_eq!(plugin, "cleaner");
+                self.confirmed
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|text| sha256(text) == fingerprint)
+                    .cloned()
+            }
+            fn used(&self, plugin: &str, _at: i64) {
+                self.used.lock().unwrap().push(plugin.to_owned());
+            }
+        }
+
+        fn sha256(text: &str) -> String {
+            use sha2::{Digest, Sha256};
+            format!("{:x}", Sha256::digest(text.as_bytes()))
+        }
+
+        struct World {
+            _root: tempfile::TempDir,
+            data: PathBuf,
+            tmp: PathBuf,
+            log: PathBuf,
+            grants: Arc<Fake>,
+            helper: Helper,
+            uid: u32,
+        }
+
+        /// A data folder with secrets and a database, a /tmp, and a helper allowed for this uid.
+        fn world() -> World {
+            let root = tempfile::tempdir().unwrap();
+            let base = root.path().canonicalize().unwrap();
+            let (data, tmp) = (base.join("data"), base.join("tmp"));
+            fs::create_dir_all(data.join("secrets")).unwrap();
+            fs::create_dir_all(&tmp).unwrap();
+            fs::write(data.join("secrets/forge-key"), "key").unwrap();
+            fs::write(data.join("prompting-time.sqlite3"), "database").unwrap();
+            fs::write(data.join("prompting-time.sqlite3-wal"), "wal").unwrap();
+            let database = data.join("prompting-time.sqlite3");
+            let config = StorageHelperConfig {
+                socket: base.join("sockets/helper.sock"),
+                log: data.join("storage-helper.jsonl"),
+                roots: vec![data.clone(), tmp.clone()],
+                protected: vec![
+                    data.join("secrets"),
+                    database.clone(),
+                    data.join("prompting-time.sqlite3-wal"),
+                    data.join("prompting-time.sqlite3-journal"),
+                    data.join("prompting-time.sqlite3-shm"),
+                ],
+            };
+            let uid = rustix::process::geteuid().as_raw();
+            let grants = Arc::new(Fake::default());
+            *grants.allowed.lock().unwrap() = Some(uid);
+            let helper = Helper::new(&config, Arc::clone(&grants) as Arc<dyn Grants>).unwrap();
+            World {
+                _root: root,
+                data,
+                tmp,
+                log: config.log,
+                grants,
+                helper,
+                uid,
+            }
+        }
+
+        impl World {
+            fn ask(&self, request: Value) -> Value {
+                self.ask_swapping(request, &|| {})
+            }
+
+            fn ask_swapping(&self, request: Value, before_unlink: &dyn Fn()) -> Value {
+                let line = request.to_string();
+                self.helper
+                    .answer(self.uid, Some(1), line.as_bytes(), before_unlink)
+            }
+
+            /// The id `sizes` lists for `path`.
+            fn id(&self, path: &Path) -> String {
+                let listed = self.ask(json!({ "verb": "sizes", "path": path.parent().unwrap() }));
+                listed["entries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|entry| entry["path"] == path.to_str().unwrap())
+                    .unwrap_or_else(|| panic!("{} isn't listed in {listed}", path.display()))["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            }
+
+            /// Confirms a request naming `ids`, as PT's dialog does, and returns its fingerprint.
+            fn confirm(&self, ids: &[&str]) -> String {
+                let text = json!({ "remove": ids }).to_string();
+                let fingerprint = sha256(&text);
+                self.grants.confirmed.lock().unwrap().push(text);
+                fingerprint
+            }
+
+            fn remove(&self, id: &str) -> Value {
+                let expect = self.confirm(&[id]);
+                self.ask(json!({ "verb": "remove", "id": id, "expect": expect }))
+            }
+        }
+
+        fn refused(reply: &Value) -> &str {
+            assert_eq!(reply["ok"], false, "{reply}");
+            reply["refused"].as_str().unwrap()
+        }
+
+        #[test]
+        fn the_grant_is_checked_on_every_request_and_each_is_logged() {
+            let world = world();
+            let sizes = json!({ "verb": "sizes", "path": world.tmp });
+            assert_eq!(world.ask(sizes.clone())["ok"], true);
+            // Access removed between two requests on the same connection: the next is refused.
+            *world.grants.allowed.lock().unwrap() = None;
+            assert_eq!(refused(&world.ask(sizes)), "no_access");
+            assert_eq!(*world.grants.used.lock().unwrap(), ["cleaner"]);
+            let log = fs::read_to_string(&world.log).unwrap();
+            let lines: Vec<Value> = log
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(lines.len(), 2, "{log}");
+            assert_eq!(lines[0]["result"], "allowed");
+            assert_eq!(lines[0]["plugin"], "cleaner");
+            assert_eq!(lines[0]["uid"], world.uid);
+            assert_eq!(lines[1]["result"], "refused");
+            assert_eq!(lines[1]["refused"], "no_access");
+            assert_eq!(lines[1]["plugin"], Value::Null);
+        }
+
+        #[test]
+        fn sizes_counts_a_hard_link_once_follows_no_link_and_marks_what_prompting_time_keeps() {
+            let world = world();
+            let build = world.tmp.join("build");
+            fs::create_dir(&build).unwrap();
+            fs::write(build.join("a"), vec![1; 64 * 1024]).unwrap();
+            fs::hard_link(build.join("a"), build.join("b")).unwrap();
+            symlink(&world.data, build.join("data")).unwrap();
+            let listed = world.ask(json!({ "verb": "sizes", "path": world.tmp }));
+            let build_entry = &listed["entries"][0];
+            assert_eq!(build_entry["kind"], "folder");
+            // The folder, one of the two names for the file, and the link.
+            assert_eq!(build_entry["files"], 3, "{listed}");
+            assert!(build_entry["bytes"].as_u64().unwrap() >= 64 * 1024);
+            assert!(build_entry["bytes"].as_u64().unwrap() < 2 * 64 * 1024);
+            assert_eq!(build_entry["protected"], false);
+
+            let data = world.ask(json!({ "verb": "sizes", "path": world.data }));
+            let kept = |name: &str| {
+                data["entries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|entry| entry["path"] == world.data.join(name).to_str().unwrap())
+                    .unwrap()["protected"]
+                    .clone()
+            };
+            assert_eq!(kept("secrets"), true);
+            assert_eq!(kept("prompting-time.sqlite3"), true);
+            assert_eq!(kept("storage-helper.jsonl"), true, "the log is kept too");
+            let secrets = json!({ "verb": "sizes", "path": world.data.join("secrets") });
+            assert_eq!(
+                refused(&world.ask(secrets)),
+                "protected",
+                "names in it stay hidden"
+            );
+        }
+
+        #[test]
+        fn a_link_on_the_way_is_refused() {
+            let world = world();
+            symlink(world.data.join("secrets"), world.tmp.join("link")).unwrap();
+            let through = world.tmp.join("link/forge-key");
+            let sizes = json!({ "verb": "sizes", "path": through });
+            assert_eq!(refused(&world.ask(sizes)), "link");
+            // An id made up for the secret's own device and inode, reached through the link.
+            let secret = fs::metadata(world.data.join("secrets/forge-key")).unwrap();
+            let id = format!(
+                "{:x}.{:x}.{}",
+                secret.dev(),
+                secret.ino(),
+                through
+                    .as_os_str()
+                    .as_bytes()
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>()
+            );
+            assert_eq!(refused(&world.remove(&id)), "link");
+            assert_eq!(
+                fs::read_to_string(world.data.join("secrets/forge-key")).unwrap(),
+                "key"
+            );
+            // The link itself is only a name: removing it leaves what it points to.
+            let link = world.id(&world.tmp.join("link"));
+            assert_eq!(world.remove(&link)["ok"], true);
+            assert!(world.data.join("secrets/forge-key").exists());
+        }
+
+        #[test]
+        fn a_hard_link_to_the_database_is_refused_alone_or_in_a_folder() {
+            let world = world();
+            let copy = world.tmp.join("copy.sqlite3");
+            fs::hard_link(world.data.join("prompting-time.sqlite3"), &copy).unwrap();
+            let id = world.id(&copy);
+            let reply = world.remove(&id);
+            assert_eq!(refused(&reply), "protected");
+            assert_eq!(reply["message"], "Prompting Time keeps this.");
+            assert!(copy.exists());
+
+            let folder = world.tmp.join("old");
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("notes"), "notes").unwrap();
+            fs::hard_link(
+                world.data.join("prompting-time.sqlite3-wal"),
+                folder.join("wal"),
+            )
+            .unwrap();
+            let id = world.id(&folder);
+            assert_eq!(refused(&world.remove(&id)), "protected");
+            assert!(folder.join("notes").exists(), "nothing in it was removed");
+            assert_eq!(
+                fs::read_to_string(world.data.join("prompting-time.sqlite3")).unwrap(),
+                "database"
+            );
+        }
+
+        #[test]
+        fn a_path_swapped_between_the_check_and_the_unlink_is_refused() {
+            let world = world();
+            let victim = world.tmp.join("victim");
+            fs::write(&victim, "old").unwrap();
+            let id = world.id(&victim);
+            let expect = world.confirm(&[&id]);
+            let database = world.data.join("prompting-time.sqlite3");
+            let swap = || {
+                fs::rename(&victim, world.tmp.join("moved")).unwrap();
+                fs::hard_link(&database, &victim).unwrap();
+            };
+            let reply = world.ask_swapping(
+                json!({ "verb": "remove", "id": id, "expect": expect }),
+                &swap,
+            );
+            assert_eq!(refused(&reply), "changed");
+            assert_eq!(fs::read_to_string(&victim).unwrap(), "database");
+            assert!(world.tmp.join("moved").exists());
+
+            // A folder swapped for another after the walk: the other one stays.
+            let folder = world.tmp.join("cache");
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("blob"), "cached").unwrap();
+            let id = world.id(&folder);
+            let expect = world.confirm(&[&id]);
+            let swap = || {
+                fs::rename(&folder, world.tmp.join("cache-moved")).unwrap();
+                fs::create_dir(&folder).unwrap();
+                fs::write(folder.join("work"), "keep me").unwrap();
+            };
+            let reply = world.ask_swapping(
+                json!({ "verb": "remove", "id": id, "expect": expect }),
+                &swap,
+            );
+            assert_eq!(refused(&reply), "changed");
+            assert_eq!(fs::read_to_string(folder.join("work")).unwrap(), "keep me");
+        }
+
+        #[test]
+        fn remove_takes_only_a_confirmed_listed_entry_beneath_a_root() {
+            let world = world();
+            let target = world.tmp.join("target");
+            fs::create_dir_all(target.join("debug/deps")).unwrap();
+            fs::write(target.join("debug/deps/lib.rlib"), vec![7; 8192]).unwrap();
+            symlink("/", target.join("debug/root")).unwrap();
+            let id = world.id(&target);
+
+            let unconfirmed = json!({ "verb": "remove", "id": id, "expect": "0".repeat(64) });
+            assert_eq!(refused(&world.ask(unconfirmed)), "not_confirmed");
+            let other = world.confirm(&["something else"]);
+            let elsewhere = json!({ "verb": "remove", "id": id, "expect": other });
+            assert_eq!(refused(&world.ask(elsewhere)), "not_confirmed");
+
+            let removed = world.remove(&id);
+            assert_eq!(removed["ok"], true, "{removed}");
+            assert!(removed["removed"]["bytes"].as_u64().unwrap() >= 8192);
+            assert!(!target.exists());
+            assert!(Path::new("/").exists());
+            assert_eq!(refused(&world.remove(&id)), "gone");
+
+            let root = format!(
+                "{:x}.{:x}.{}",
+                0,
+                0,
+                world
+                    .tmp
+                    .as_os_str()
+                    .as_bytes()
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>()
+            );
+            assert_eq!(refused(&world.remove(&root)), "changed");
+            let outside = json!({ "verb": "sizes", "path": "/etc" });
+            assert_eq!(refused(&world.ask(outside)), "outside");
+            let climbing = json!({ "verb": "sizes", "path": world.tmp.join("../data") });
+            assert_eq!(refused(&world.ask(climbing)), "outside");
+            let unknown = json!({ "verb": "chmod", "path": world.tmp });
+            assert_eq!(refused(&world.ask(unknown)), "bad_request");
+        }
+
+        #[test]
+        fn holders_names_a_process_working_in_the_entry_without_its_command_line() {
+            let world = world();
+            let busy = world.tmp.join("busy");
+            fs::create_dir(&busy).unwrap();
+            let mut child = std::process::Command::new("sleep")
+                .arg("30")
+                .current_dir(&busy)
+                .spawn()
+                .unwrap();
+            let id = world.id(&busy);
+            let reply = world.ask(json!({ "verb": "holders", "id": id }));
+            let _ = child.kill();
+            let _ = child.wait();
+            let holders = reply["holders"].as_array().unwrap();
+            let holder = holders
+                .iter()
+                .find(|holder| holder["pid"] == child.id())
+                .unwrap_or_else(|| panic!("{reply}"));
+            assert_eq!(holder["how"], "cwd");
+            assert_eq!(holder["name"], "sleep");
+            assert!(holder.get("cmdline").is_none());
+        }
+    }
+}

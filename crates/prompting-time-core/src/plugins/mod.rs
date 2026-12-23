@@ -16,6 +16,7 @@ pub mod manifest;
 mod page;
 mod prerequisites;
 mod run;
+mod storage_helper;
 pub(crate) mod user;
 mod watcher;
 
@@ -25,7 +26,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -38,16 +39,17 @@ use crate::forge_key;
 use crate::owned_process::OwnedProcess;
 use crate::providers::child_path;
 use install::Installed;
-pub use install::MAX_ARCHIVE_BYTES;
+pub use install::{Grant, MAX_ARCHIVE_BYTES};
 pub(crate) use install::{STAGING_DIR, fetch_and_unpack};
 use manifest::Action;
 pub use manifest::{
     ExecutionConfig, ExecutionJob, ExecutionSetting, GET_SETTINGS_ACTION, Manifest, ManifestError,
-    SAVE_SETTINGS_ACTION,
+    Need, SAVE_SETTINGS_ACTION,
 };
 pub use page::{PAGE_FILE_LIMIT, PageFileError, is_openable};
 pub use prerequisites::PrerequisiteStatus;
 pub use run::ACTION_OUTPUT_LIMIT;
+pub use storage_helper::{SOCKET_VARIABLE as STORAGE_HELPER_VARIABLE, StorageHelperConfig};
 use user::PluginUser;
 use watcher::StateWatcher;
 
@@ -64,6 +66,9 @@ const LOG_READ_LIMIT: u64 = 256 * 1024;
 const ARGUMENTS_LIMIT: usize = 256 * 1024;
 /// The flags with which PT previews a confirm action and runs what the user confirmed.
 const CONFIRM_FLAGS: [&str; 2] = ["--print", "--expect"];
+/// How many requests PT keeps, of those it showed for confirmation and of those the user
+/// confirmed, for the storage helper's `remove` (`Confirmations`).
+const CONFIRMATIONS_KEPT: usize = 64;
 
 pub struct PluginHostConfig {
     /// Where PT keeps installed plugins and its records of them, such as
@@ -92,6 +97,10 @@ pub struct PluginHostConfig {
     /// on the way to it traverse-only, and their other entries the server's alone. Empty on the
     /// Mac.
     pub readable: Vec<PathBuf>,
+    /// The storage helper (`storage_helper.rs`), which measures and removes files under the data
+    /// folder and /tmp for plugins the user allowed `machine_storage`: on the cloud instance, with
+    /// plugin users; None on the Mac, where plugins run as the user and need no helper.
+    pub storage_helper: Option<StorageHelperConfig>,
 }
 
 impl PluginHostConfig {
@@ -105,6 +114,7 @@ impl PluginHostConfig {
             plugin_users: false,
             forge_key_file: None,
             readable: Vec::new(),
+            storage_helper: None,
         }
     }
 
@@ -153,6 +163,58 @@ pub struct PluginSnapshot {
     /// yet. The plugin starts anyway, without it.
     pub forge_key_missing: bool,
     pub process: PluginProcess,
+    /// What the user allowed of the plugin's needs, for where it now comes from.
+    pub grants: Vec<Grant>,
+    /// When the plugin last used the storage helper, in milliseconds since 1970, from its log.
+    pub storage_last_used: Option<i64>,
+    /// Whether the plugin runs as a user of its own, as on the cloud instance, so what it's allowed
+    /// matters; on the Mac it runs as the user and can already do what any need would allow.
+    pub own_user: bool,
+}
+
+/// What an install did: installed the plugin, or stopped to ask the user about needs.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum InstallOutcome {
+    Installed(Box<PluginSnapshot>),
+    /// Nothing changed: install again with the user's answer (`PluginHost::install`'s `access`).
+    Asks(AccessQuestion),
+}
+
+/// The needs an install asks the user about before it installs.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AccessQuestion {
+    pub name: String,
+    pub title: String,
+    pub version: String,
+    /// The version installed now, which the install would replace.
+    pub replaces: Option<String>,
+    /// For a new plugin, or one from another origin, every need it declares; for an update, only
+    /// those its installed version didn't declare. Needs the user allowed before aren't asked again,
+    /// nor needs an earlier install was refused.
+    pub asks: Vec<Need>,
+    /// Whether the plugin runs as a user of its own here, so allowing a need gives it something;
+    /// false on the Mac, where it runs as the user.
+    pub own_user: bool,
+}
+
+/// The requests a plugin's confirm actions showed (`--print`) and those the user confirmed
+/// (`--expect`), newest last, each as its fingerprint and text: the storage helper removes only an
+/// entry a confirmed request names. Kept in memory: a request confirmed before PT restarted is
+/// confirmed again for the helper to act on it.
+#[derive(Default)]
+struct Confirmations {
+    shown: Vec<(String, String, String)>,
+    confirmed: Vec<(String, String, String)>,
+}
+
+impl Confirmations {
+    fn keep(list: &mut Vec<(String, String, String)>, entry: (String, String, String)) {
+        list.retain(|kept| kept != &entry);
+        list.push(entry);
+        if list.len() > CONFIRMATIONS_KEPT {
+            list.remove(0);
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -301,6 +363,11 @@ struct Inner {
     ready_users: Mutex<BTreeSet<u32>>,
     /// The commands PT runs as plugin users, whose last one's end kills what they left.
     commands: Arc<user::Commands>,
+    /// The storage helper's socket, once it listens.
+    storage_socket: OnceLock<PathBuf>,
+    /// When each plugin last used the storage helper, in milliseconds since 1970.
+    storage_used: Mutex<BTreeMap<String, i64>>,
+    confirmations: Mutex<Confirmations>,
 }
 
 struct Plugin {
@@ -378,9 +445,31 @@ impl PluginHost {
             unlimited_runs: Mutex::new(Vec::new()),
             ready_users: Mutex::new(BTreeSet::new()),
             commands: user::Commands::new(),
+            storage_socket: OnceLock::new(),
+            storage_used: Mutex::new(BTreeMap::new()),
+            confirmations: Mutex::new(Confirmations::default()),
         });
         for installed in installed {
             inner.insert(installed);
+        }
+        // Before any plugin starts, so no plugin's user can make the socket's folder first. A
+        // helper that can't start leaves plugins without it, which they're told by its absence.
+        if let Some(helper) = inner.config.storage_helper.as_ref() {
+            let grants: Arc<dyn storage_helper::Grants> = Arc::new(Arc::downgrade(&inner));
+            match inner
+                .config
+                .plugin_users
+                .then(|| storage_helper::listen(helper, grants))
+            {
+                Some(Ok(())) => {
+                    let _ = inner.storage_socket.set(helper.socket.clone());
+                }
+                Some(Err(error)) => eprintln!(
+                    "prompting-time: the storage helper can't listen on {}: {error}",
+                    helper.socket.display()
+                ),
+                None => {}
+            }
         }
         Ok(Self { inner })
     }
@@ -416,7 +505,17 @@ impl PluginHost {
     /// runs for minutes, such as a question to a coding agent, holds the install up that long, but
     /// no longer than its time limit. While an action with no time limit runs, the install is
     /// refused instead, since it and the reads behind it could wait for hours.
-    pub async fn install(&self, source: PluginSource) -> Result<PluginSnapshot, PluginError> {
+    ///
+    /// `access` is the user's answer about the plugin's needs (`Manifest::needs`): None when the
+    /// user hasn't been asked, which returns `InstallOutcome::Asks`, installing nothing, when the
+    /// plugin declares a need the user hasn't answered for its origin; else the needs the user
+    /// allows, any others refused. Grants of the copy it replaces carry over when it comes from
+    /// the same origin (`install::origin`); from another, none do.
+    pub async fn install_asking(
+        &self,
+        source: PluginSource,
+        access: Option<BTreeSet<Need>>,
+    ) -> Result<InstallOutcome, PluginError> {
         let _run = self.inner.begin_run()?;
         // Its user would have to own the folder, which isn't PT's to give.
         if self.inner.config.plugin_users && matches!(source, PluginSource::Folder { .. }) {
@@ -424,9 +523,24 @@ impl PluginHost {
                 "This instance runs each plugin as a user of its own, so it installs from a release, not a folder in place.".to_owned(),
             ));
         }
-        let prepared =
+        let mut prepared =
             install::prepare(&self.inner.config, source, self.inner.quitting.subscribe()).await?;
         let name = prepared.installed.manifest.name.clone();
+        let replaced = self.inner.installed(&name).ok();
+        let (asks, grants) =
+            install::grants(&prepared.installed, replaced.as_ref(), access.as_ref());
+        if access.is_none() && !asks.is_empty() {
+            let manifest = &prepared.installed.manifest;
+            return Ok(InstallOutcome::Asks(AccessQuestion {
+                name,
+                title: manifest.title.clone(),
+                version: manifest.version.clone(),
+                replaces: replaced.map(|installed| installed.manifest.version),
+                asks,
+                own_user: self.inner.config.plugin_users,
+            }));
+        }
+        prepared.installed.grants = grants;
         // The plugin's lock comes first, so waiting for its actions holds up no other plugin's
         // start or stop. Nothing takes a plugin's lock while it holds `operations`.
         if let Some(action) = self.inner.unlimited_run(&name) {
@@ -455,7 +569,42 @@ impl PluginHost {
         self.inner
             .snapshot(&name)
             .await
+            .map(|snapshot| InstallOutcome::Installed(Box::new(snapshot)))
             .ok_or(PluginError::UnknownPlugin(name))
+    }
+
+    /// `install_asking` without access: the plugin keeps what the user allowed the copy it replaces
+    /// from the same origin, and gets no need besides.
+    pub async fn install(&self, source: PluginSource) -> Result<PluginSnapshot, PluginError> {
+        match self.install_asking(source, Some(BTreeSet::new())).await? {
+            InstallOutcome::Installed(snapshot) => Ok(*snapshot),
+            InstallOutcome::Asks(_) => unreachable!("an install with an answer asks nothing"),
+        }
+    }
+
+    /// Takes back what the user allowed the plugin of `need`. The Forge key stays out of its next
+    /// command, and the storage helper refuses its next request; what runs keeps what it started
+    /// with until then.
+    pub async fn remove_access(
+        &self,
+        name: &str,
+        need: Need,
+    ) -> Result<PluginSnapshot, PluginError> {
+        let _operations = self.inner.operations.lock().await;
+        let installed = {
+            let mut plugins = self.inner.plugins();
+            let plugin = plugins
+                .get_mut(name)
+                .ok_or_else(|| PluginError::UnknownPlugin(name.to_owned()))?;
+            plugin.installed.grants.retain(|grant| grant.need != need);
+            plugin.installed.clone()
+        };
+        install::write_record(&self.inner.config.plugins_dir, &installed)?;
+        self.inner.notify(name);
+        self.inner
+            .snapshot(name)
+            .await
+            .ok_or_else(|| PluginError::UnknownPlugin(name.to_owned()))
     }
 
     pub async fn list(&self) -> Vec<PluginSnapshot> {
@@ -548,6 +697,7 @@ impl PluginHost {
                             .to_owned(),
                     ));
                 }
+                self.inner.confirmed(&request.plugin, &fingerprint);
                 args.extend(["--expect".to_owned(), fingerprint]);
                 false
             }
@@ -578,6 +728,10 @@ impl PluginHost {
             let state_dir = self.inner.config.state_home.join(&installed.manifest.name);
             let preview = saved_preview(&output.stdout, &state_dir, &fingerprint, installed.uid)
                 .ok_or(PluginError::MissingPreview(action.name))?;
+            Confirmations::keep(
+                &mut self.inner.confirmations().shown,
+                (request.plugin.clone(), fingerprint.clone(), preview.clone()),
+            );
             return Ok(ActionOutput {
                 fingerprint: Some(fingerprint),
                 preview: Some(preview),
@@ -653,7 +807,7 @@ impl PluginHost {
             .inner
             .plugins()
             .iter()
-            .filter(|(_, plugin)| plugin.installed.manifest.needs_forge_key)
+            .filter(|(_, plugin)| plugin.installed.allowed(Need::ForgeKey))
             .map(|(name, _)| name.clone())
             .collect();
         for name in asking {
@@ -828,6 +982,31 @@ impl Inner {
             self.ready_users().insert(uid);
         }
         Ok(Some(PluginUser { uid, home }))
+    }
+
+    fn storage_used(&self) -> MutexGuard<'_, BTreeMap<String, i64>> {
+        self.storage_used
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn confirmations(&self) -> MutexGuard<'_, Confirmations> {
+        self.confirmations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Notes that the user confirmed `plugin`'s request `fingerprint`, which PT showed it.
+    fn confirmed(&self, plugin: &str, fingerprint: &str) {
+        let mut confirmations = self.confirmations();
+        let shown = confirmations
+            .shown
+            .iter()
+            .position(|(name, shown, _)| name == plugin && shown == fingerprint);
+        if let Some(index) = shown {
+            let entry = confirmations.shown.remove(index);
+            Confirmations::keep(&mut confirmations.confirmed, entry);
+        }
     }
 
     fn ready_users(&self) -> MutexGuard<'_, BTreeSet<u32>> {
@@ -1006,7 +1185,7 @@ impl Inner {
             user,
         );
         // Read as it starts: a key set later reaches it only when it starts again.
-        self.give_forge_key(&installed.manifest, &mut command);
+        self.give_needs(installed, &mut command);
         let log = self.log_path(name);
         // The lock stays held from the spawn until Started is stored, so the supervisor cannot
         // record an exit before PT records the start.
@@ -1058,15 +1237,23 @@ impl Inner {
         plugin.last_exit = exit;
     }
 
-    /// With a Forge key file, takes any `WANDB_API_KEY` of PT's own out of `command`, and gives
-    /// one of a plugin whose `manifest` asks for it the file's key, read now, so a key set or
-    /// replaced reaches the plugin's next command. Without a key set, it runs without one.
-    fn give_forge_key(&self, manifest: &Manifest, command: &mut tokio::process::Command) {
+    /// Gives `command` what the user allowed the plugin. With a Forge key file, takes any
+    /// `WANDB_API_KEY` of PT's own out, and gives a plugin allowed `forge_key` the file's key, read
+    /// now, so a key set or replaced reaches the plugin's next command; without a key set, it runs
+    /// without one. Where the storage helper listens, tells a plugin allowed `machine_storage` its
+    /// socket; the helper checks the grant again at each request.
+    fn give_needs(&self, installed: &Installed, command: &mut tokio::process::Command) {
+        command.env_remove(STORAGE_HELPER_VARIABLE);
+        if let Some(socket) = self.storage_socket.get()
+            && installed.allowed(Need::MachineStorage)
+        {
+            command.env(STORAGE_HELPER_VARIABLE, socket);
+        }
         let Some(file) = &self.config.forge_key_file else {
             return;
         };
         command.env_remove(forge_key::VARIABLE);
-        if manifest.needs_forge_key
+        if installed.allowed(Need::ForgeKey)
             && let Some(key) = forge_key::read(file)
         {
             command.env(forge_key::VARIABLE, key);
@@ -1149,7 +1336,7 @@ impl Inner {
             self.config.withheld_variables,
             user.as_ref(),
         );
-        self.give_forge_key(&installed.manifest, &mut command);
+        self.give_needs(installed, &mut command);
         let staging = self.staging();
         // Declared before the run, so it outlives a run dropped at the deadline below.
         let progress =
@@ -1189,13 +1376,16 @@ impl Inner {
                     settings_schema: plugin.installed.settings_schema.clone(),
                     prerequisites: plugin.prerequisites.clone(),
                     settings_error: plugin.settings_error.clone(),
-                    forge_key_missing: plugin.installed.manifest.needs_forge_key
+                    forge_key_missing: plugin.installed.allowed(Need::ForgeKey)
                         && self
                             .config
                             .forge_key_file
                             .as_deref()
                             .is_some_and(|file| forge_key::read(file).is_none()),
                     process: PluginProcess::NotRunning { exit: None },
+                    grants: plugin.installed.grants.clone(),
+                    storage_last_used: self.storage_used().get(name).copied(),
+                    own_user: self.config.plugin_users,
                 },
                 plugin.started.as_ref().map(|started| started.pid),
                 plugin.last_exit.clone(),
@@ -1216,6 +1406,40 @@ impl Inner {
             },
         };
         Some(snapshot)
+    }
+}
+
+/// The plugin host as the storage helper sees it, which it outlives at quit.
+impl storage_helper::Grants for Weak<Inner> {
+    fn allowed(&self, uid: u32) -> Option<String> {
+        let inner = self.upgrade()?;
+        let plugins = inner.plugins();
+        plugins
+            .iter()
+            .find(|(_, plugin)| {
+                plugin.installed.uid == Some(uid)
+                    && plugin.installed.unreadable.is_none()
+                    && plugin.installed.allowed(Need::MachineStorage)
+            })
+            .map(|(name, _)| name.clone())
+    }
+
+    fn confirmed(&self, plugin: &str, fingerprint: &str) -> Option<String> {
+        let inner = self.upgrade()?;
+        let confirmations = inner.confirmations();
+        confirmations
+            .confirmed
+            .iter()
+            .find(|(name, confirmed, _)| name == plugin && confirmed == fingerprint)
+            .map(|(_, _, text)| text.clone())
+    }
+
+    fn used(&self, plugin: &str, at: i64) {
+        if let Some(inner) = self.upgrade() {
+            let mut used = inner.storage_used();
+            let last = used.entry(plugin.to_owned()).or_insert(at);
+            *last = (*last).max(at);
+        }
     }
 }
 
@@ -1497,5 +1721,78 @@ mod tests {
             None,
             "not UTF-8"
         );
+    }
+
+    /// The storage helper's view of the host: a plugin's user is allowed while its grant holds,
+    /// so taking access back refuses its next request; and `remove` acts only on a request the user
+    /// confirmed after PT showed it.
+    #[tokio::test]
+    async fn the_storage_helper_sees_each_grant_and_confirmation_as_it_is_now() {
+        use storage_helper::Grants;
+
+        let root = tempfile::tempdir().unwrap();
+        let host = PluginHost::new(PluginHostConfig::new(
+            root.path().join("plugins"),
+            root.path().join("state"),
+        ))
+        .unwrap();
+        let folder = root.path().join("cleaner");
+        let manifest = serde_json::json!({
+            "manifest_version": 1, "name": "cleaner", "title": "Cleaner", "version": "0.1.0",
+            "description": "Invented.", "start": ["bin/run"], "prerequisites": [],
+            "page": { "entry": "page/index.html", "protocol": 2 }, "settings": "settings.json",
+            "actions": [], "needs": ["machine_storage"]
+        });
+        let source = PluginSource::Folder {
+            path: folder.clone(),
+        };
+        host.inner.insert(Installed {
+            grants: vec![Grant {
+                need: Need::MachineStorage,
+                origin: install::origin(&source),
+                granted_at: Some(1),
+            }],
+            source,
+            folder,
+            manifest: Manifest::parse(manifest.to_string().as_bytes()).unwrap(),
+            settings_schema: "{}".to_owned(),
+            uid: Some(20001),
+            unreadable: None,
+        });
+        let grants = Arc::downgrade(&host.inner);
+        assert_eq!(grants.allowed(20001).as_deref(), Some("cleaner"));
+        assert_eq!(grants.allowed(20002), None);
+
+        // Shown, then confirmed: only then does the helper see the request.
+        let fingerprint = "a".repeat(64);
+        let shown = (
+            "cleaner".to_owned(),
+            fingerprint.clone(),
+            "{\"remove\":[\"id\"]}".to_owned(),
+        );
+        Confirmations::keep(&mut host.inner.confirmations().shown, shown);
+        assert_eq!(grants.confirmed("cleaner", &fingerprint), None);
+        host.inner.confirmed("cleaner", &"b".repeat(64));
+        host.inner.confirmed("cleaner", &fingerprint);
+        assert_eq!(
+            grants.confirmed("cleaner", &fingerprint).as_deref(),
+            Some("{\"remove\":[\"id\"]}")
+        );
+        assert_eq!(grants.confirmed("other", &fingerprint), None);
+
+        grants.used("cleaner", 7);
+        grants.used("cleaner", 5);
+        let snapshot = host.inner.snapshot("cleaner").await.unwrap();
+        assert_eq!(snapshot.storage_last_used, Some(7));
+        assert_eq!(snapshot.grants.len(), 1);
+
+        let removed = host
+            .remove_access("cleaner", Need::MachineStorage)
+            .await
+            .unwrap();
+        assert!(removed.grants.is_empty());
+        assert_eq!(grants.allowed(20001), None);
+        let record = fs::read_to_string(root.path().join("plugins/cleaner.json")).unwrap();
+        assert!(record.contains("\"grants\": []"), "{record}");
     }
 }

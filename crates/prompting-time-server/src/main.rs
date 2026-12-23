@@ -8,7 +8,7 @@ use eevee_sandbox::installed;
 use prompting_time_api::{Host, HostOptions};
 use prompting_time_core::execution::copy_builtin_providers;
 use prompting_time_core::forge_key;
-use prompting_time_core::plugins::PluginHostConfig;
+use prompting_time_core::plugins::{PluginHostConfig, StorageHelperConfig};
 use prompting_time_core::providers::eevee::{Repos, Sandboxes};
 use prompting_time_core::providers::provider_command;
 use prompting_time_server::slack::{Slack, SlackConfig};
@@ -54,6 +54,11 @@ eevee-env: runs eevee-env's command on this machine's dependency stores (EEVEE_S
 const MAX_ROOT_RUNS: usize = 5;
 /// Where a server with upkeep listens for `upgrade`: outside the data folder snapshots capture.
 const UPGRADE_SOCKET: &str = "/tmp/prompting-time-server/upgrade.sock";
+/// Where plugins the user allows `machine_storage` reach Prompting Time's storage helper: outside
+/// the data folder snapshots capture, in a folder of root's made before any plugin starts.
+const STORAGE_SOCKET: &str = "/tmp/prompting-time-storage/helper.sock";
+/// Where, under the data folder, the storage helper logs each request, allowed or refused.
+const STORAGE_LOG: &str = "storage-helper.jsonl";
 /// Where the cloud instance clones repos: outside the data folder snapshots capture, as a clone is
 /// made again when missing (`Repos`).
 const CLONES: &str = "/var/cache/prompting-time/repos";
@@ -144,6 +149,7 @@ async fn main() -> ExitCode {
             withheld_variables: SECRET_VARIABLES,
             plugin_users: PLUGIN_USERS,
             forge_key_file: PLUGIN_USERS.then(|| Path::new(&data).join(FORGE_KEY_FILE)),
+            storage_helper: PLUGIN_USERS.then(|| storage_helper(Path::new(&data))),
             max_root_runs: MAX_ROOT_RUNS,
             codex_signed_in: codex_login_status().await,
             cli_dir: None,
@@ -227,6 +233,25 @@ async fn main() -> ExitCode {
             eprintln!("prompting-time-server: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// The storage helper beneath the data folder and /tmp, which keeps the secrets folder and both
+/// sockets' folders; the host adds the database.
+fn storage_helper(data: &Path) -> StorageHelperConfig {
+    let folder = |socket: &str| Path::new(socket).parent().map(Path::to_owned);
+    StorageHelperConfig {
+        socket: STORAGE_SOCKET.into(),
+        log: data.join(STORAGE_LOG),
+        roots: vec![data.to_owned(), PathBuf::from("/tmp")],
+        protected: [
+            Some(data.join("secrets")),
+            folder(UPGRADE_SOCKET),
+            folder(STORAGE_SOCKET),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
     }
 }
 

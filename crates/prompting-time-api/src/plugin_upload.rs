@@ -12,13 +12,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use prompting_time_core::plugins::{
-    MAX_ARCHIVE_BYTES, PluginError, PluginHost, PluginSource as CorePluginSource, is_sha256_hex,
+    InstallOutcome, MAX_ARCHIVE_BYTES, PluginError, PluginHost, PluginSource as CorePluginSource,
+    is_sha256_hex,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::transfer::{self, FileManifest, PART_SIZE, TransferError};
-use crate::{CommandError, PluginSnapshot, Request, Response};
+use crate::{CommandError, PluginInstall, PluginNeed, Request, Response};
 
 /// How long an upload's parts stay without a new part: far longer than a connection cut off
 /// partway takes to come back.
@@ -36,6 +37,26 @@ const LOST_CONNECTION: &[&str] = &["cloud-unreachable", "outcome-unknown", "clou
 pub struct UploadPluginRequest {
     pub path: String,
     pub sha256: String,
+    /// The user's answer about the plugin's needs, as `InstallPluginRequest::access`.
+    #[serde(default)]
+    pub access: Option<Vec<PluginNeed>>,
+    /// As `InstallPluginRequest::ask`.
+    #[serde(default)]
+    pub ask: bool,
+}
+
+/// The cloud's last step: install the uploaded archive `file`, with the user's answer about its
+/// needs (`InstallPluginRequest::access`).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallPluginUploadRequest {
+    #[serde(flatten)]
+    pub file: FileManifest,
+    #[serde(default)]
+    pub access: Option<Vec<PluginNeed>>,
+    /// As `InstallPluginRequest::ask`.
+    #[serde(default)]
+    pub ask: bool,
 }
 
 /// Part `index` of the archive `file`.
@@ -152,12 +173,14 @@ pub(crate) fn write_part(
 }
 
 /// Joins the parts once the whole archive's SHA-256 is the manifest's and installs it as an
-/// archive install; the parts are gone after, whether it installed or not.
+/// archive install; the parts are gone after, whether it installed, asked about the plugin's needs,
+/// or failed, so an install with the user's answer uploads them again.
 pub(crate) async fn install(
     plugins: &PluginHost,
-    file: &FileManifest,
+    request: &InstallPluginUploadRequest,
     progress: &(dyn Fn(String) + Sync),
-) -> Result<PluginSnapshot, CommandError> {
+) -> Result<Response, CommandError> {
+    let file = &request.file;
     // Taken whole by this install, so another of the same archive at once finds no parts.
     let uploaded = folder(plugins, file)?;
     let folder = uploaded.with_file_name(format!("install-{}", uuid::Uuid::new_v4()));
@@ -170,13 +193,22 @@ pub(crate) async fn install(
                 path,
                 sha256: file.sha256.clone(),
             };
-            plugins.install(source).await.map_err(CommandError::from)
+            plugins
+                .install_asking(
+                    source,
+                    crate::conversions::access(request.access.as_deref(), request.ask),
+                )
+                .await
+                .map_err(CommandError::from)
         }
         Err(TransferError::Io(failure)) => Err(io_error("join", failure)),
         Err(_) => Err(damaged(format!("The archive {}", file.name))),
     };
     let _ = fs::remove_dir_all(&folder);
-    Ok(installed?.into())
+    Ok(match installed? {
+        InstallOutcome::Installed(snapshot) => Response::Plugin((*snapshot).into()),
+        InstallOutcome::Asks(question) => Response::PluginAccessQuestion(question.into()),
+    })
 }
 
 /// Removes the uploads in the staging folder that went `ABANDONED_AFTER` without a part, each of
@@ -204,12 +236,15 @@ pub fn remove_abandoned_uploads(plugins: &PluginHost) {
 /// isn't `sha256` or that's over the size a release install downloads before sending any of it.
 /// Only the parts the cloud lacks go, so an upload the connection cut off goes on where it stopped
 /// when tried again. `progress` gets "Sent 2 of 5 parts" as they go, then the cloud's steps.
+/// `access` is the user's answer about the plugin's needs, as an install's.
 pub async fn upload_plugin<F, Fut>(
     path: &Path,
     sha256: &str,
+    access: Option<Vec<PluginNeed>>,
+    ask: bool,
     cloud: F,
     progress: &(dyn Fn(String) + Sync),
-) -> Result<PluginSnapshot, CommandError>
+) -> Result<PluginInstall, CommandError>
 where
     F: Fn(Request) -> Fut,
     Fut: Future<Output = Result<Response, CommandError>>,
@@ -270,9 +305,13 @@ where
         }
         failure
     })?;
-    cloud(Request::InstallPluginUpload(file))
-        .await
-        .and_then(TryInto::try_into)
+    cloud(Request::InstallPluginUpload(InstallPluginUploadRequest {
+        file,
+        access,
+        ask,
+    }))
+    .await
+    .and_then(TryInto::try_into)
 }
 
 #[cfg(test)]
@@ -348,7 +387,12 @@ mod tests {
         for (index, part) in parts.iter().enumerate() {
             write(&plugins, &lying, index as u32, part).unwrap();
         }
-        let refused = install(&plugins, &lying, &|_| {}).await.unwrap_err();
+        let request = InstallPluginUploadRequest {
+            file: lying.clone(),
+            access: None,
+            ask: false,
+        };
+        let refused = install(&plugins, &request, &|_| {}).await.unwrap_err();
         assert_eq!(refused.code, "damaged");
         assert!(
             refused
@@ -384,7 +428,15 @@ mod tests {
                         .unwrap();
                     barrier.wait();
                     runtime
-                        .block_on(install(&plugins, &file, &|_| {}))
+                        .block_on(install(
+                            &plugins,
+                            &InstallPluginUploadRequest {
+                                file,
+                                access: None,
+                                ask: false,
+                            },
+                            &|_| {},
+                        ))
                         .unwrap_err()
                 })
             });
@@ -523,7 +575,7 @@ mod tests {
         let unreachable = async |request: Request| -> Result<Response, CommandError> {
             panic!("sent {request:?}")
         };
-        let refused = upload_plugin(&archive, &"0".repeat(64), unreachable, &|_| {})
+        let refused = upload_plugin(&archive, &"0".repeat(64), None, false, unreachable, &|_| {})
             .await
             .unwrap_err();
         assert_eq!(refused.code, "plugin-checksum-mismatch");
@@ -532,7 +584,7 @@ mod tests {
             .unwrap()
             .set_len(MAX_ARCHIVE_BYTES + 1)
             .unwrap();
-        let refused = upload_plugin(&archive, &"0".repeat(64), unreachable, &|_| {})
+        let refused = upload_plugin(&archive, &"0".repeat(64), None, false, unreachable, &|_| {})
             .await
             .unwrap_err();
         assert_eq!(refused.code, "plugin-archive-too-large");

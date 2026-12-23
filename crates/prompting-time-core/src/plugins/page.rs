@@ -256,6 +256,7 @@ mod tests {
             settings_schema: "{}".to_owned(),
             uid,
             unreadable: None,
+            grants: Vec::new(),
         });
         host
     }

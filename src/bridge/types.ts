@@ -48,16 +48,19 @@ export const commands = {
 	loadRunAudit: (instance: Instance, request: LoadRunAuditRequest) => typedError<RunAuditDetailSnapshot, CommandError>(__TAURI_INVOKE("load_run_audit", { instance, request })),
 	/**
 	 *  Installs a plugin in place of any plugin of the same name and starts it as Prompting Time does
-	 *  when it opens. Nothing changes when the download, checksum, archive, or manifest fails.
+	 *  when it opens. Nothing changes when the download, checksum, archive, or manifest fails, or when
+	 *  the install asks the user about the plugin's needs first, which it answers instead.
 	 */
-	installPlugin: (instance: Instance, request: InstallPluginRequest) => typedError<PluginSnapshot, CommandError>(__TAURI_INVOKE("install_plugin", { instance, request })),
+	installPlugin: (instance: Instance, request: InstallPluginRequest) => typedError<PluginInstall, CommandError>(__TAURI_INVOKE("install_plugin", { instance, request })),
+	/**  Takes back one of a plugin's needs the user allowed, from Settings → the plugin → Access. */
+	removePluginAccess: (instance: Instance, request: RemovePluginAccessRequest) => typedError<PluginSnapshot, CommandError>(__TAURI_INVOKE("remove_plugin_access", { instance, request })),
 	/**
 	 *  "Upload an archive…": sends the release archive at `path` on this Mac to the cloud instance in
 	 *  parts checked by their SHA-256, and installs it there as an archive install once its SHA-256 is
 	 *  the one given. `progress` gets "Sent 2 of 5 parts" as they go, then the cloud's install steps. An
 	 *  upload the connection cut off sends only the parts the cloud lacks when tried again.
 	 */
-	uploadPlugin: (request: UploadPluginRequest, progress: Channel<string>) => typedError<PluginSnapshot, CommandError>(__TAURI_INVOKE("upload_plugin", { request, progress })),
+	uploadPlugin: (request: UploadPluginRequest, progress: Channel<string>) => typedError<PluginInstall, CommandError>(__TAURI_INVOKE("upload_plugin", { request, progress })),
 	listPlugins: (instance: Instance) => typedError<PluginSnapshot[], CommandError>(__TAURI_INVOKE("list_plugins", { instance })),
 	/**
 	 *  Runs one of a plugin's actions to its end. A failure the plugin reports, such as a refused
@@ -649,6 +652,17 @@ export type InstallExecutionProviderRequest = {
 
 export type InstallPluginRequest = {
 	source: PluginSource,
+	/**
+	 *  The user's answer about the plugin's needs: the needs it allows, any others refused. Null
+	 *  before the user is asked.
+	 */
+	access?: PluginNeed[] | null,
+	/**
+	 *  With no `access`: true answers a plugin that declares a need the user hasn't answered with
+	 *  the question (`PluginInstall::Asks`), installing nothing; false, as from a build that
+	 *  predates needs, installs it with none it wasn't allowed before.
+	 */
+	ask?: boolean,
 };
 
 /**
@@ -836,6 +850,22 @@ export type PermissionProfile = {
 	networkEnabled: boolean | null,
 };
 
+/**  What an install asks the user before it installs. */
+export type PluginAccessQuestion = {
+	name: string,
+	title: string,
+	version: string,
+	/**  The version installed now, which the install replaces; null for a new plugin. */
+	replaces: string | null,
+	/**  The needs to ask about: all a new plugin declares, or what an update adds. */
+	asks: PluginNeed[],
+	/**
+	 *  Whether the plugin runs as a user of its own on this instance, the cloud one, so allowing a
+	 *  need gives it something; false on the Mac, where it runs as the user.
+	 */
+	ownUser: boolean,
+};
+
 export type PluginAction = {
 	name: string,
 	title: string,
@@ -876,6 +906,24 @@ export type PluginExit = {
 	output: string,
 };
 
+/**  One of a plugin's needs the user allowed. */
+export type PluginGrant = {
+	need: PluginNeed,
+	/**
+	 *  When the user allowed it, in milliseconds since 1970; null for the Forge key of a plugin
+	 *  installed before Prompting Time asked.
+	 */
+	grantedAt: string | null,
+	/**
+	 *  When the plugin last used it, in milliseconds since 1970: for machine_storage, the storage
+	 *  helper's last allowed request; null when unknown, as for the Forge key.
+	 */
+	lastUsed: string | null,
+};
+
+/**  How an install ended: installed, or asking the user about the plugin's needs first. */
+export type PluginInstall = { kind: "installed"; plugin: PluginSnapshot } | { kind: "asks"; question: PluginAccessQuestion };
+
 /**  The end of what a plugin's start command printed since Prompting Time last started it. */
 export type PluginLog = {
 	/**  The log file, which each start empties. */
@@ -890,6 +938,16 @@ export type PluginLog = {
 export type PluginNameRequest = {
 	plugin: string,
 };
+
+/**  A capability a plugin's manifest asks for (its `needs`), which the user allows or refuses. */
+export type PluginNeed = 
+/**
+ *  On the cloud instance, measure and remove files under /data and /tmp through Prompting
+ *  Time's storage helper, except its secrets, database, and sockets.
+ */
+"machine_storage" | 
+/**  The user's Forge key for plugins, as WANDB_API_KEY. */
+"forge_key";
 
 export type PluginPrerequisite = {
 	command: string,
@@ -940,6 +998,12 @@ export type PluginSnapshot = {
 	 *  plugins yet; it runs without one.
 	 */
 	forgeKeyMissing?: boolean,
+	/**  What the manifest asks for (`needs`, with `needs_forge_key` as forge_key). */
+	needs?: PluginNeed[],
+	/**  What the user allowed of those, for where the plugin now comes from. */
+	grants?: PluginGrant[],
+	/**  Whether the plugin runs as a user of its own, as on the cloud instance, so its grants matter. */
+	ownUser?: boolean,
 	process: PluginProcess,
 	/**  The manifest's `status` key: null unless the status action prints status format 2. */
 	status: PluginStatusConfig | null,
@@ -1017,6 +1081,11 @@ export type RebuildWorktreeRequest = {
 export type RemoteRepo = {
 	repository: string,
 	gitRef: string | null,
+};
+
+export type RemovePluginAccessRequest = {
+	plugin: string,
+	need: PluginNeed,
 };
 
 export type RespondToApprovalRequest = {
@@ -1275,6 +1344,10 @@ export type UpdateMenuBarRequest = {
 export type UploadPluginRequest = {
 	path: string,
 	sha256: string,
+	/**  The user's answer about the plugin's needs, as `InstallPluginRequest::access`. */
+	access?: PluginNeed[] | null,
+	/**  As `InstallPluginRequest::ask`. */
+	ask?: boolean,
 };
 
 export type UserInputOption = {

@@ -224,6 +224,7 @@ async fn host(data: &Path, folder: &Path, max_root_runs: usize) -> Host {
         withheld_variables: &[],
         plugin_users: false,
         forge_key_file: None,
+        storage_helper: None,
         max_root_runs,
         codex_signed_in: Some(false),
         cli_dir: Some(folder.join("cli")),
@@ -549,6 +550,8 @@ exec sleep 600
         source: PluginSource::Folder {
             path: plugin.display().to_string(),
         },
+        access: None,
+        ask: false,
     });
     instance
         .host
@@ -994,6 +997,8 @@ async fn a_plugin_started_during_the_turn_wait_stops_and_held_writes_refuse_plug
             source: PluginSource::Folder {
                 path: instance.path("plugin").display().to_string(),
             },
+            access: None,
+            ask: false,
         }),
         Request::SavePluginSettings(SavePluginSettingsRequest {
             plugin: "fixture-agent".to_owned(),

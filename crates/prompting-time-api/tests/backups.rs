@@ -98,6 +98,7 @@ impl Pair {
                 withheld_variables: &[WITHHELD.0],
                 plugin_users: false,
                 forge_key_file: None,
+                storage_helper: None,
                 max_root_runs: 4,
                 codex_signed_in: Some(false),
                 cli_dir: Some(cli),

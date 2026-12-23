@@ -27,7 +27,8 @@ sha2 = "0.10"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "migrate", "macros", "uuid", "time"] }
 thiserror.workspace = true
 time = "0.3"
-tokio.workspace = true
+# `net`: the storage helper's Unix socket.
+tokio = { workspace = true, features = ["net"] }
 uuid.workspace = true
 
 [dev-dependencies]

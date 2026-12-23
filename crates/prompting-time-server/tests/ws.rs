@@ -54,6 +54,7 @@ impl Server {
                 withheld_variables: &[],
                 plugin_users: false,
                 forge_key_file: None,
+                storage_helper: None,
                 max_root_runs: 5,
                 codex_signed_in: Some(false),
                 cli_dir: Some(cli),
@@ -415,6 +416,8 @@ async fn a_fast_call_replies_before_a_slow_one_that_started_first() {
             source: PluginSource::Folder {
                 path: plugin.display().to_string(),
             },
+            access: None,
+            ask: false,
         }))
         .await;
 

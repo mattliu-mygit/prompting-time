@@ -83,6 +83,7 @@ fn plugin_and_agent_commands_get_the_servers_environment_without_its_secrets() {
             withheld_variables: SECRET_VARIABLES,
             plugin_users: false,
             forge_key_file: None,
+            storage_helper: None,
             max_root_runs: 5,
             codex_signed_in: Some(false),
             cli_dir: Some(cli),
@@ -98,6 +99,8 @@ fn plugin_and_agent_commands_get_the_servers_environment_without_its_secrets() {
                     source: PluginSource::Folder {
                         path: plugin.display().to_string(),
                     },
+                    access: None,
+                    ask: false,
                 }),
                 &|_| {},
             )

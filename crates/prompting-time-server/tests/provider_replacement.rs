@@ -45,6 +45,7 @@ async fn start(root: &Path) -> Host {
         withheld_variables: SECRET_VARIABLES,
         plugin_users: false,
         forge_key_file: None,
+        storage_helper: None,
         max_root_runs: 5,
         codex_signed_in: Some(false),
         cli_dir: Some(root.join("no-cli")),
