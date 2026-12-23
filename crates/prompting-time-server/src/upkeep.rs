@@ -71,6 +71,7 @@ const UNTRACKED: &[&str] = &[
     "state/eevee/stores/usage",
     "state/eevee/stores/requests",
     "state/eevee/stores/repos/*/clone",
+    "state/eevee/stores/repos/*/*/clone",
 ];
 const DAY: u64 = 24 * 60 * 60;
 
