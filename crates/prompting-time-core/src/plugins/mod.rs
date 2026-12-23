@@ -48,7 +48,10 @@ pub use manifest::{
 pub use page::{PAGE_FILE_LIMIT, PageFileError, is_openable};
 pub use prerequisites::PrerequisiteStatus;
 pub use run::ACTION_OUTPUT_LIMIT;
-pub use storage_helper::{SOCKET_VARIABLE as STORAGE_HELPER_VARIABLE, StorageHelperConfig};
+pub use storage_helper::{
+    LogLimits as StorageHelperLogLimits, SOCKET_VARIABLE as STORAGE_HELPER_VARIABLE,
+    StorageHelperConfig,
+};
 use user::PluginUser;
 pub use user::socket_folder;
 use watcher::StateWatcher;

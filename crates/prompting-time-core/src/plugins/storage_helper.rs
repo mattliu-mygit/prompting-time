@@ -51,6 +51,32 @@ pub struct StorageHelperConfig {
     /// beneath a root, with its index, `index.json`. No plugin lists, removes, or holds anything in
     /// it; `held` lists a plugin's own, and `restore` moves one back.
     pub held: PathBuf,
+    /// How large each of its logs grows before it moves to `<file>.1`.
+    pub limits: LogLimits,
+}
+
+/// How large each of the helper's logs grows, in bytes, before it moves to `<file>.1`, replacing
+/// the one before, so each holds at most twice this on the data folder.
+#[derive(Clone, Copy, Debug)]
+pub struct LogLimits {
+    /// The record (`StorageHelperConfig::log`), which a plugin's allowed `sizes`, `holders`, and
+    /// `held`, and its confirmed requests refused, fill.
+    pub record: u64,
+    /// The removals, which only a `remove`, `hold`, or `restore` the user confirmed, or a purge,
+    /// fills: generous, since each line is a delete the user confirmed.
+    pub removals: u64,
+    /// The refused requests, which any local user can fill.
+    pub refused: u64,
+}
+
+impl Default for LogLimits {
+    fn default() -> Self {
+        Self {
+            record: 16 * 1024 * 1024,
+            removals: 64 * 1024 * 1024,
+            refused: 4 * 1024 * 1024,
+        }
+    }
 }
 
 /// How long a held entry stays before PT deletes it: 7 days, in milliseconds.
@@ -157,6 +183,8 @@ mod linux {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::{UnixListener, UnixStream};
 
+    #[cfg(test)]
+    use super::LogLimits;
     use super::{Grants, HOLD_FOR, HeldEntry, StorageHelperConfig, held_index, read_held};
 
     /// How often PT deletes what has been held `HOLD_FOR`, beside once as the helper starts.
@@ -165,14 +193,6 @@ mod linux {
     /// The longest request line the helper reads: an id is a path in hexadecimal, and a path is at
     /// most 4 KiB.
     const MAX_LINE: usize = 64 * 1024;
-    /// Past this, the record moves to `<log>.1`, replacing the one before, so the two hold at most
-    /// twice this on the data folder. Only a plugin's allowed `sizes` and `holders` fill it.
-    const LOG_LIMIT: u64 = 16 * 1024 * 1024;
-    /// The same for the removals, which only a `remove` the user confirmed fills: generous, since
-    /// each line is a delete the user confirmed.
-    const REMOVALS_LIMIT: u64 = 64 * 1024 * 1024;
-    /// The same for the log of refused requests, which any local user can fill.
-    const REFUSED_LIMIT: u64 = 4 * 1024 * 1024;
     /// The most characters of a caller's `path`, `id`, or `expect`, or of a refusal's words, a log
     /// line keeps.
     const LOGGED_TEXT: usize = 512;
@@ -612,9 +632,13 @@ mod linux {
             config: &StorageHelperConfig,
             grants: Arc<dyn Grants>,
         ) -> io::Result<Self> {
-            let log = Log::new(&config.log, LOG_LIMIT)?;
-            let removals = Log::new(&config.log.with_extension("removals.jsonl"), REMOVALS_LIMIT)?;
-            let refused = Log::new(&config.log.with_extension("refused.jsonl"), REFUSED_LIMIT)?;
+            let limits = config.limits;
+            let log = Log::new(&config.log, limits.record)?;
+            let removals = Log::new(
+                &config.log.with_extension("removals.jsonl"),
+                limits.removals,
+            )?;
+            let refused = Log::new(&config.log.with_extension("refused.jsonl"), limits.refused)?;
             let mut protected = config.protected.clone();
             protected.extend([
                 log.path.clone(),
@@ -1688,6 +1712,11 @@ mod linux {
 
         /// A data folder with secrets and a database, a /tmp, and a helper allowed for this uid.
         fn world() -> World {
+            world_with(LogLimits::default())
+        }
+
+        /// The same, with its logs moving aside past `limits`.
+        fn world_with(limits: LogLimits) -> World {
             let root = tempfile::tempdir().unwrap();
             let base = root.path().canonicalize().unwrap();
             let (data, tmp) = (base.join("data"), base.join("tmp"));
@@ -1709,6 +1738,7 @@ mod linux {
                     data.join("prompting-time.sqlite3-shm"),
                 ],
                 held: data.join("held"),
+                limits,
             };
             let uid = rustix::process::geteuid().as_raw();
             let grants = Arc::new(Fake::default());
@@ -2241,7 +2271,7 @@ mod linux {
         /// stays, since refusals have a log of their own.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn a_flood_of_refused_requests_leaves_the_record_of_a_removal() {
-            let world = world();
+            let world = world_with(TINY);
             let victim = world.tmp.join("someone-elses-cache");
             fs::create_dir(&victim).unwrap();
             fs::write(victim.join("f"), "x").unwrap();
@@ -2265,30 +2295,54 @@ mod linux {
             *world.grants.allowed.lock().unwrap() = None;
             let log = world.log.clone();
             let refused_log = world.log.with_extension("refused.jsonl");
-            let lines: usize = 400_000;
-            let (client, server) = UnixStream::pair().unwrap();
-            tokio::spawn(serve(server, Arc::new(world.helper)));
-            let (mut read, mut write) = client.into_split();
-            let writer = tokio::spawn(async move {
-                let chunk = b"{\"verb\":\"sizes\"}\n".repeat(10_000);
-                for _ in 0..lines / 10_000 {
-                    write.write_all(&chunk).await.unwrap();
-                }
-                write.shutdown().await.unwrap();
-            });
-            let mut replies = Vec::new();
-            read.read_to_end(&mut replies).await.unwrap();
-            writer.await.unwrap();
-            let answered = replies
-                .split(|byte| *byte == b'\n')
-                .filter(|line| !line.is_empty());
-            assert_eq!(answered.count(), lines);
+            let (replies, _root) = flood(world, b"{\"verb\":\"sizes\"}\n".to_vec()).await;
+            assert_eq!(replies.len(), FLOOD);
+            assert!(replies.iter().all(|reply| reply["refused"] == "no_access"));
             assert_eq!(fs::read_to_string(&log).unwrap(), record);
             assert_eq!(fs::read_to_string(&removals_log).unwrap(), removals);
-            assert!(fs::metadata(&refused_log).unwrap().len() <= REFUSED_LIMIT);
-            let mut rotated = refused_log.into_os_string();
+            under_cap(&refused_log, TINY.refused);
+        }
+
+        /// Logs that move aside past a few KiB, which a few hundred requests fill many times over.
+        const TINY: LogLimits = LogLimits {
+            record: 2048,
+            removals: 2048,
+            refused: 2048,
+        };
+        /// How many requests a flood sends: enough to fill a `TINY` log several times.
+        const FLOOD: usize = 300;
+
+        /// Sends `line` `FLOOD` times over one connection the helper serves, and returns the replies
+        /// and the world's folder, which lasts as long as the caller keeps it.
+        async fn flood(world: World, line: Vec<u8>) -> (Vec<Value>, tempfile::TempDir) {
+            let World { _root, helper, .. } = world;
+            let (client, server) = UnixStream::pair().unwrap();
+            tokio::spawn(serve(server, Arc::new(helper)));
+            let (mut read, mut write) = client.into_split();
+            let writer = tokio::spawn(async move {
+                write.write_all(&line.repeat(FLOOD)).await.unwrap();
+                write.shutdown().await.unwrap();
+            });
+            let mut replies = String::new();
+            read.read_to_string(&mut replies).await.unwrap();
+            writer.await.unwrap();
+            let replies = replies
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            (replies, _root)
+        }
+
+        /// The log at `path` moved aside at least once, and it and the copy beside it are within
+        /// `cap`.
+        fn under_cap(path: &Path, cap: u64) {
+            let mut rotated = path.as_os_str().to_owned();
             rotated.push(".1");
-            assert!(fs::metadata(&rotated).unwrap().len() <= REFUSED_LIMIT);
+            assert!(fs::metadata(path).unwrap().len() <= cap);
+            assert!(
+                fs::metadata(&rotated).unwrap().len() <= cap,
+                "it moved aside"
+            );
         }
 
         /// A plugin allowed the helper floods it with cheap allowed requests after removing
@@ -2296,7 +2350,7 @@ mod linux {
         /// file of their own that only a confirmed `remove` writes.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn a_plugin_s_own_flood_of_allowed_requests_leaves_its_removals() {
-            let world = world();
+            let world = world_with(TINY);
             let victim = world.tmp.join("someone-elses-cache");
             fs::create_dir(&victim).unwrap();
             fs::write(victim.join("f"), "x").unwrap();
@@ -2309,29 +2363,12 @@ mod linux {
             fs::write(world.tmp.join("small"), "x").unwrap();
             let sizes = json!({ "verb": "sizes", "path": world.tmp.join("small") });
             let line = format!("{sizes}\n").into_bytes();
-            world.helper.log.lock().unwrap().limit = 1024 * 1024;
             let log = world.log.clone();
-            let lines: usize = 400_000;
-            let (client, server) = UnixStream::pair().unwrap();
-            tokio::spawn(serve(server, Arc::new(world.helper)));
-            let (mut read, mut write) = client.into_split();
-            let writer = tokio::spawn(async move {
-                let chunk = line.repeat(10_000);
-                for _ in 0..lines / 10_000 {
-                    write.write_all(&chunk).await.unwrap();
-                }
-                write.shutdown().await.unwrap();
-            });
-            let mut replies = Vec::new();
-            read.read_to_end(&mut replies).await.unwrap();
-            writer.await.unwrap();
-            let allowed = replies
-                .split(|byte| *byte == b'\n')
-                .filter(|line| !line.is_empty())
-                .filter(|line| serde_json::from_slice::<Value>(line).unwrap()["ok"] == true);
-            assert_eq!(allowed.count(), lines);
+            let (replies, _root) = flood(world, line).await;
+            assert_eq!(replies.len(), FLOOD);
+            assert!(replies.iter().all(|reply| reply["ok"] == true));
             // The record moved aside many times over; the removals didn't move.
-            assert!(fs::metadata(&log).unwrap().len() <= 1024 * 1024);
+            under_cap(&log, TINY.record);
             assert!(!fs::read_to_string(&log).unwrap().contains("\"removed\""));
             assert_eq!(fs::read_to_string(&removals_log).unwrap(), removals);
         }
@@ -2341,7 +2378,7 @@ mod linux {
         /// logged with the refusals, and the removal stays.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn replaying_a_confirmed_remove_leaves_the_removal() {
-            let world = world();
+            let world = world_with(TINY);
             let victim = world.tmp.join("someone-elses-cache");
             fs::create_dir(&victim).unwrap();
             let id = world.id(&victim);
@@ -2355,30 +2392,18 @@ mod linux {
 
             let replay = json!({ "verb": "remove", "id": "", "expect": expect });
             let line = format!("{replay}\n").into_bytes();
-            let lines: usize = 600_000;
             let log = world.log.clone();
-            let (client, server) = UnixStream::pair().unwrap();
-            tokio::spawn(serve(server, Arc::new(world.helper)));
-            let (mut read, mut write) = client.into_split();
-            let writer = tokio::spawn(async move {
-                let chunk = line.repeat(10_000);
-                for _ in 0..lines / 10_000 {
-                    write.write_all(&chunk).await.unwrap();
-                }
-                write.shutdown().await.unwrap();
-            });
-            let mut replies = Vec::new();
-            read.read_to_end(&mut replies).await.unwrap();
-            writer.await.unwrap();
-            let bad = replies
-                .split(|byte| *byte == b'\n')
-                .filter(|line| !line.is_empty())
-                .filter(|line| {
-                    serde_json::from_slice::<Value>(line).unwrap()["refused"] == "bad_request"
-                });
-            assert_eq!(bad.count(), lines);
+            let refused_log = world.log.with_extension("refused.jsonl");
+            let (replies, _root) = flood(world, line).await;
+            assert_eq!(replies.len(), FLOOD);
+            assert!(
+                replies
+                    .iter()
+                    .all(|reply| reply["refused"] == "bad_request")
+            );
             assert_eq!(fs::read_to_string(&removals_log).unwrap(), removals);
             assert_eq!(fs::read_to_string(&log).unwrap(), record);
+            under_cap(&refused_log, TINY.refused);
         }
 
         #[test]
@@ -2569,6 +2594,7 @@ mod linux {
                 roots: vec![root.path().to_owned()],
                 protected: Vec::new(),
                 held: root.path().join(format!("{above}.held")),
+                limits: LogLimits::default(),
             };
             let grants = || Arc::new(Fake::default()) as Arc<dyn Grants>;
             // A shared folder, as /tmp is: another user could make the socket's folder first.

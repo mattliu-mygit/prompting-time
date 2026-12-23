@@ -15,7 +15,7 @@ use prompting_time_api::{
     Host, HostOptions, InstallPluginRequest, PluginAccessRequest, PluginActionRequest,
     PluginActionResult, PluginNeed, PluginSource, Request, Response,
 };
-use prompting_time_core::plugins::StorageHelperConfig;
+use prompting_time_core::plugins::{StorageHelperConfig, StorageHelperLogLimits};
 use prompting_time_server::SECRET_VARIABLES;
 use serde_json::Value;
 
@@ -135,6 +135,7 @@ fn the_storage_helper_answers_a_plugin_s_user_only_while_it_is_allowed() {
                 roots: vec![data.clone(), tmp.clone()],
                 protected: vec![data.join("secrets")],
                 held: data.join("held"),
+                limits: StorageHelperLogLimits::default(),
             }),
             max_root_runs: 5,
             codex_signed_in: Some(false),

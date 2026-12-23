@@ -8,7 +8,7 @@ use eevee_sandbox::installed;
 use prompting_time_api::{Host, HostOptions};
 use prompting_time_core::execution::copy_builtin_providers;
 use prompting_time_core::forge_key;
-use prompting_time_core::plugins::{PluginHostConfig, StorageHelperConfig};
+use prompting_time_core::plugins::{PluginHostConfig, StorageHelperConfig, StorageHelperLogLimits};
 use prompting_time_core::providers::eevee::{Repos, Sandboxes};
 use prompting_time_core::providers::provider_command;
 use prompting_time_server::slack::{Slack, SlackConfig};
@@ -258,6 +258,7 @@ fn storage_helper(data: &Path) -> StorageHelperConfig {
         .flatten()
         .collect(),
         held: data.join(STORAGE_HELD),
+        limits: StorageHelperLogLimits::default(),
     }
 }
 
