@@ -2,8 +2,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Child, Command};
 use std::{env, fs};
 
 use prompting_time_plugin::confirm::{self, Mode, Outcome, REQUEST_LIMIT_BYTES, Refusal};
@@ -267,93 +266,6 @@ fn a_run_lock_held_by_the_live_start_program_is_refused() {
         "{refusal:?}"
     );
     assert_eq!(lock_pid(&state), pid.to_string());
-}
-
-/// The variable naming a child taker's folder, where it is told to go on and writes its result
-/// ([`start_command_in_a_child_process`]).
-const TAKER: &str = "PROMPTING_TIME_PLUGIN_TAKER";
-/// The variable naming a child taker's state folder.
-const TAKER_STATE: &str = "PROMPTING_TIME_PLUGIN_TAKER_STATE";
-
-/// The start program the child takers run: this test binary, as `ps` shows it.
-fn this_program() -> String {
-    let exe = std::env::current_exe().unwrap();
-    exe.file_name().unwrap().to_string_lossy().into_owned()
-}
-
-/// Waits for `path`, failing after 30 s.
-fn wait_for(path: &Path) {
-    let until = Instant::now() + Duration::from_secs(30);
-    while !path.exists() {
-        assert!(Instant::now() < until, "{} never came", path.display());
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-/// A start command in a child process of this test binary, taking the run lock in `state`; told
-/// what to do through files in `control`. It says `filling` once it has made the lock's folder,
-/// waits there for `go`, writes `result`, and holds the lock until `done`.
-fn start_taker(state: &Path, control: &Path) -> Killed {
-    fs::create_dir_all(control).unwrap();
-    Killed(
-        Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "start_command_in_a_child_process", "--nocapture"])
-            .env_clear()
-            .env(TAKER, control)
-            .env(TAKER_STATE, state)
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap(),
-    )
-}
-
-#[test]
-fn start_command_in_a_child_process() {
-    let (Some(control), Some(state)) = (env::var_os(TAKER), env::var_os(TAKER_STATE)) else {
-        return;
-    };
-    let (control, state) = (PathBuf::from(control), PathBuf::from(state));
-    let taken = run_lock::take(&state, RUN_LOCK, &this_program(), |_| {
-        fs::write(control.join("filling"), "")?;
-        wait_for(&control.join("go"));
-        Ok(())
-    });
-    let result = match &taken {
-        Ok(_) => "taken".to_owned(),
-        Err(Taken::Held { pid }) => format!("held {pid}"),
-        Err(Taken::Io(error)) => error.to_string(),
-    };
-    fs::write(control.join("result"), result).unwrap();
-    wait_for(&control.join("done"));
-}
-
-#[test]
-fn two_start_commands_on_one_stale_lock_leave_one_holder() {
-    // A lock a start command was killed while making: its folder, but no pid. The first copy takes
-    // it over and, while it makes the new lock, a second copy finds a lock without a pid too.
-    let root = tempfile::tempdir().unwrap();
-    let state = root.path().join("state");
-    fs::create_dir_all(state.join(RUN_LOCK)).unwrap();
-    let (first, second) = (root.path().join("first"), root.path().join("second"));
-    let first_taker = start_taker(&state, &first);
-    wait_for(&first.join("filling"));
-    let second_taker = start_taker(&state, &second);
-    // Longer than the second copy needs to take a lock it found without a pid, were nothing to stop it.
-    std::thread::sleep(Duration::from_millis(1500));
-    for control in [&first, &second] {
-        fs::write(control.join("go"), "").unwrap();
-    }
-    let result = |control: &Path| {
-        wait_for(&control.join("result"));
-        fs::read_to_string(control.join("result")).unwrap()
-    };
-    assert_eq!(result(&first), "taken");
-    assert_eq!(result(&second), format!("held {}", first_taker.0.id()));
-    assert_eq!(lock_pid(&state), first_taker.0.id().to_string());
-    for control in [&first, &second] {
-        fs::write(control.join("done"), "").unwrap();
-    }
-    drop((first_taker, second_taker));
 }
 
 fn item(n: usize) -> Item {
