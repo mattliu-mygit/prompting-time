@@ -153,11 +153,12 @@ connection:
 - **Log.** Every request is one JSON line, root's alone: the time, uid, process ID, plugin, verb,
   the result, and what was removed or why it was refused. For a plugin allowed the helper it also
   holds the `path`, `id`, and `expect` it sent, each cut to 512 characters; for any other caller,
-  which any local user can be, only those fixed fields. `/data/storage-helper.jsonl` is the record
-  of what each plugin did: its allowed requests and every `remove` the user confirmed, whatever its
-  result. Every other refusal goes to `/data/storage-helper.refused.jsonl`, so no flood of refused
-  requests can push the record's lines out. Each moves to `<file>.1`, replacing the one before,
-  past 16 MiB for the record and 4 MiB for refusals.
+  which any local user can be, only those fixed fields. Every `remove` the user confirmed,
+  whatever its result, goes to `/data/storage-helper.removals.jsonl`, which nothing else writes; a
+  plugin's other allowed requests to `/data/storage-helper.jsonl`; and every other refusal to
+  `/data/storage-helper.refused.jsonl`. So neither a plugin's own requests nor a flood of refused
+  ones can push a removal out. Each moves to `<file>.1`, replacing the one before, past 64 MiB for
+  removals, 16 MiB for the other allowed requests, and 4 MiB for refusals.
 
 ## State folder
 

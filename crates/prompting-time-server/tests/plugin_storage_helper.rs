@@ -243,8 +243,8 @@ fn the_storage_helper_answers_a_plugin_s_user_only_while_it_is_allowed() {
             "no_access"
         );
 
-        // The record names each allowed request's uid and plugin, the refused log each refused
-        // one's, and only root reads either.
+        // The record names each allowed request's uid and plugin, the removals each confirmed
+        // remove's, the refused log each refused one's, and only root reads any of them.
         let results = |name: &str| -> Vec<(u64, Value, String)> {
             let log = data.join(name);
             assert_eq!(owner_and_mode(&log), (0, 0o600));
@@ -265,10 +265,11 @@ fn the_storage_helper_answers_a_plugin_s_user_only_while_it_is_allowed() {
         let refused = || "refused".to_owned();
         assert_eq!(
             results("storage-helper.jsonl"),
-            [
-                (20001, "cleaner".into(), allowed()),
-                (20001, "cleaner".into(), allowed()),
-            ]
+            [(20001, "cleaner".into(), allowed())]
+        );
+        assert_eq!(
+            results("storage-helper.removals.jsonl"),
+            [(20001, "cleaner".into(), allowed())]
         );
         assert_eq!(
             results("storage-helper.refused.jsonl"),

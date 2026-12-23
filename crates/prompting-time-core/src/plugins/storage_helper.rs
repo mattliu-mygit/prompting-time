@@ -30,9 +30,10 @@ pub struct StorageHelperConfig {
     /// The socket plugins allowed `machine_storage` connect to. Its folder is root's, made before
     /// any plugin starts, so no plugin's user can make it or replace what's in it first.
     pub socket: PathBuf,
-    /// The record of what each plugin did, one JSON line per request: every allowed request and
-    /// every `remove` the user confirmed, with its result; root's alone. Refused requests go to
-    /// `<log stem>.refused.jsonl` beside it, so no flood of them can push this one's lines out.
+    /// The record of what each plugin did, one JSON line per request, root's alone: every allowed
+    /// `sizes` and `holders`. Every `remove` the user confirmed, with its result, goes to
+    /// `<log stem>.removals.jsonl` beside it, and refused requests to `<log stem>.refused.jsonl`,
+    /// so neither a plugin's own requests nor a flood of refused ones can push a removal out.
     pub log: PathBuf,
     /// The folders the helper works beneath, such as `/data` and `/tmp`, never on themselves.
     pub roots: Vec<PathBuf>,
@@ -100,8 +101,11 @@ mod linux {
     /// most 4 KiB.
     const MAX_LINE: usize = 64 * 1024;
     /// Past this, the record moves to `<log>.1`, replacing the one before, so the two hold at most
-    /// twice this on the data folder. Only a plugin's allowed and confirmed requests fill it.
+    /// twice this on the data folder. Only a plugin's allowed `sizes` and `holders` fill it.
     const LOG_LIMIT: u64 = 16 * 1024 * 1024;
+    /// The same for the removals, which only a `remove` the user confirmed fills: generous, since
+    /// each line is a delete the user confirmed.
+    const REMOVALS_LIMIT: u64 = 64 * 1024 * 1024;
     /// The same for the log of refused requests, which any local user can fill.
     const REFUSED_LIMIT: u64 = 4 * 1024 * 1024;
     /// The most characters of a caller's `path`, `id`, or `expect`, or of a refusal's words, a log
@@ -317,6 +321,8 @@ mod linux {
         protected: Vec<PathBuf>,
         /// The record of what each plugin did (`StorageHelperConfig::log`).
         pub(super) log: Mutex<Log>,
+        /// Every `remove` the user confirmed, with its result, in a file of its own.
+        pub(super) removals: Mutex<Log>,
         /// Every refused request but a confirmed `remove`, in a file of its own.
         pub(super) refused: Mutex<Log>,
         grants: Arc<dyn Grants>,
@@ -443,11 +449,14 @@ mod linux {
             grants: Arc<dyn Grants>,
         ) -> io::Result<Self> {
             let log = Log::new(&config.log, LOG_LIMIT)?;
+            let removals = Log::new(&config.log.with_extension("removals.jsonl"), REMOVALS_LIMIT)?;
             let refused = Log::new(&config.log.with_extension("refused.jsonl"), REFUSED_LIMIT)?;
             let mut protected = config.protected.clone();
             protected.extend([
                 log.path.clone(),
                 log.rotated.clone(),
+                removals.path.clone(),
+                removals.rotated.clone(),
                 refused.path.clone(),
                 refused.rotated.clone(),
                 config.socket.parent().unwrap_or(Path::new("/")).to_owned(),
@@ -456,6 +465,7 @@ mod linux {
                 roots: config.roots.clone(),
                 protected,
                 log: Mutex::new(log),
+                removals: Mutex::new(removals),
                 refused: Mutex::new(refused),
                 grants,
                 walks: Mutex::new(()),
@@ -610,10 +620,12 @@ mod linux {
             }
             let mut text = line.to_string().into_bytes();
             text.push(b'\n');
-            let record = plugin.is_some() && (outcome.is_ok() || confirmed);
-            let mut log = if record { &self.log } else { &self.refused }
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let log = match (plugin.is_some(), confirmed, outcome.is_ok()) {
+                (true, true, _) => &self.removals,
+                (true, false, true) => &self.log,
+                _ => &self.refused,
+            };
+            let mut log = log.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Err(error) = log.write(&text) {
                 eprintln!("prompting-time: the storage helper can't write its log: {error}");
             }
@@ -1451,10 +1463,13 @@ mod linux {
             assert_eq!(refused(&world.ask(gone)), "gone");
             let unconfirmed = json!({ "verb": "remove", "id": id, "expect": "0".repeat(64) });
             assert_eq!(refused(&world.ask(unconfirmed)), "not_confirmed");
+            let removals_log = world.log.with_extension("removals.jsonl");
+            let removals = fs::read_to_string(&removals_log).unwrap();
+            assert!(removals.contains("\"removed\""), "{removals}");
+            assert!(removals.contains("\"gone\""), "{removals}");
+            assert!(!removals.contains("not_confirmed"), "{removals}");
             let record = fs::read_to_string(&world.log).unwrap();
-            assert!(record.contains("\"removed\""), "{record}");
-            assert!(record.contains("\"gone\""), "{record}");
-            assert!(!record.contains("not_confirmed"), "{record}");
+            assert!(!record.contains("\"remove\""), "{record}");
 
             *world.grants.allowed.lock().unwrap() = None;
             let log = world.log.clone();
@@ -1478,10 +1493,56 @@ mod linux {
                 .filter(|line| !line.is_empty());
             assert_eq!(answered.count(), lines);
             assert_eq!(fs::read_to_string(&log).unwrap(), record);
+            assert_eq!(fs::read_to_string(&removals_log).unwrap(), removals);
             assert!(fs::metadata(&refused_log).unwrap().len() <= REFUSED_LIMIT);
             let mut rotated = refused_log.into_os_string();
             rotated.push(".1");
             assert!(fs::metadata(&rotated).unwrap().len() <= REFUSED_LIMIT);
+        }
+
+        /// A plugin allowed the helper floods it with cheap allowed requests after removing
+        /// something, as one hiding its removals would: its removal stays, since removals have a
+        /// file of their own that only a confirmed `remove` writes.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_plugin_s_own_flood_of_allowed_requests_leaves_its_removals() {
+            let world = world();
+            let victim = world.tmp.join("someone-elses-cache");
+            fs::create_dir(&victim).unwrap();
+            fs::write(victim.join("f"), "x").unwrap();
+            let id = world.id(&victim);
+            assert_eq!(world.remove(&id)["ok"], true);
+            let removals_log = world.log.with_extension("removals.jsonl");
+            let removals = fs::read_to_string(&removals_log).unwrap();
+            assert!(removals.contains("\"removed\""), "{removals}");
+
+            fs::write(world.tmp.join("small"), "x").unwrap();
+            let sizes = json!({ "verb": "sizes", "path": world.tmp.join("small") });
+            let line = format!("{sizes}\n").into_bytes();
+            world.helper.log.lock().unwrap().limit = 1024 * 1024;
+            let log = world.log.clone();
+            let lines: usize = 400_000;
+            let (client, server) = UnixStream::pair().unwrap();
+            tokio::spawn(serve(server, Arc::new(world.helper)));
+            let (mut read, mut write) = client.into_split();
+            let writer = tokio::spawn(async move {
+                let chunk = line.repeat(10_000);
+                for _ in 0..lines / 10_000 {
+                    write.write_all(&chunk).await.unwrap();
+                }
+                write.shutdown().await.unwrap();
+            });
+            let mut replies = Vec::new();
+            read.read_to_end(&mut replies).await.unwrap();
+            writer.await.unwrap();
+            let allowed = replies
+                .split(|byte| *byte == b'\n')
+                .filter(|line| !line.is_empty())
+                .filter(|line| serde_json::from_slice::<Value>(line).unwrap()["ok"] == true);
+            assert_eq!(allowed.count(), lines);
+            // The record moved aside many times over; the removals didn't move.
+            assert!(fs::metadata(&log).unwrap().len() <= 1024 * 1024);
+            assert!(!fs::read_to_string(&log).unwrap().contains("\"removed\""));
+            assert_eq!(fs::read_to_string(&removals_log).unwrap(), removals);
         }
 
         #[test]
