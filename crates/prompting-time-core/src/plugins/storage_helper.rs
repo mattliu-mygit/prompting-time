@@ -30,7 +30,9 @@ pub struct StorageHelperConfig {
     /// The socket plugins allowed `machine_storage` connect to. Its folder is root's, made before
     /// any plugin starts, so no plugin's user can make it or replace what's in it first.
     pub socket: PathBuf,
-    /// The log of every request, allowed or refused, one JSON line each; root's alone.
+    /// The record of what each plugin did, one JSON line per request: every allowed request and
+    /// every `remove` the user confirmed, with its result; root's alone. Refused requests go to
+    /// `<log stem>.refused.jsonl` beside it, so no flood of them can push this one's lines out.
     pub log: PathBuf,
     /// The folders the helper works beneath, such as `/data` and `/tmp`, never on themselves.
     pub roots: Vec<PathBuf>,
@@ -96,9 +98,11 @@ mod linux {
     /// The longest request line the helper reads: an id is a path in hexadecimal, and a path is at
     /// most 4 KiB.
     const MAX_LINE: usize = 64 * 1024;
-    /// Past this, the log moves to `<log>.1`, replacing the one before, so the two hold at most
-    /// twice this on the data folder.
+    /// Past this, the record moves to `<log>.1`, replacing the one before, so the two hold at most
+    /// twice this on the data folder. Only a plugin's allowed and confirmed requests fill it.
     const LOG_LIMIT: u64 = 16 * 1024 * 1024;
+    /// The same for the log of refused requests, which any local user can fill.
+    const REFUSED_LIMIT: u64 = 4 * 1024 * 1024;
     /// How much of the end of each log file the helper reads as it starts, for when each plugin
     /// last used it.
     const LOG_TAIL: u64 = 1024 * 1024;
@@ -286,8 +290,8 @@ mod linux {
         }
     }
 
-    /// The helper's log: the file it appends to, and how much it holds, which moves to `<log>.1`
-    /// once a line would take it past `limit`.
+    /// One of the helper's logs: the file it appends to, and how much it holds, which moves to
+    /// `<path>.1` once a line would take it past `limit`.
     pub(super) struct Log {
         file: File,
         path: PathBuf,
@@ -297,6 +301,19 @@ mod linux {
     }
 
     impl Log {
+        fn new(path: &Path, limit: u64) -> io::Result<Self> {
+            let file = Self::open(path)?;
+            let mut rotated = path.as_os_str().to_owned();
+            rotated.push(".1");
+            Ok(Self {
+                size: file.metadata()?.len(),
+                file,
+                path: path.to_owned(),
+                rotated: rotated.into(),
+                limit,
+            })
+        }
+
         fn open(path: &Path) -> io::Result<File> {
             OpenOptions::new()
                 .create(true)
@@ -351,7 +368,10 @@ mod linux {
     pub(super) struct Helper {
         roots: Vec<PathBuf>,
         protected: Vec<PathBuf>,
+        /// The record of what each plugin did (`StorageHelperConfig::log`).
         pub(super) log: Mutex<Log>,
+        /// Every refused request but a confirmed `remove`, in a file of its own.
+        pub(super) refused: Mutex<Log>,
         grants: Arc<dyn Grants>,
         /// Held by each walk, `sizes` and `remove`, so one at a time holds descriptors, at most
         /// `MAX_DEPTH` of them.
@@ -495,24 +515,21 @@ mod linux {
             for (plugin, at) in last {
                 grants.used(&plugin, at);
             }
-            let file = Log::open(&config.log)?;
-            let log = Log {
-                size: file.metadata()?.len(),
-                file,
-                path: config.log.clone(),
-                rotated: rotated.clone(),
-                limit: LOG_LIMIT,
-            };
+            let log = Log::new(&config.log, LOG_LIMIT)?;
+            let refused = Log::new(&config.log.with_extension("refused.jsonl"), REFUSED_LIMIT)?;
             let mut protected = config.protected.clone();
             protected.extend([
-                config.log.clone(),
-                rotated,
+                log.path.clone(),
+                log.rotated.clone(),
+                refused.path.clone(),
+                refused.rotated.clone(),
                 config.socket.parent().unwrap_or(Path::new("/")).to_owned(),
             ]);
             Ok(Self {
                 roots: config.roots.clone(),
                 protected,
                 log: Mutex::new(log),
+                refused: Mutex::new(refused),
                 grants,
                 walks: Mutex::new(()),
             })
@@ -525,7 +542,14 @@ mod linux {
                 "bad_request",
                 format!("A request is one line of at most {MAX_LINE} bytes."),
             );
-            self.log(uid, pid, plugin.as_deref(), &Value::Null, &Err(&refusal));
+            self.log(
+                uid,
+                pid,
+                plugin.as_deref(),
+                &Value::Null,
+                &Err(&refusal),
+                false,
+            );
             reply(Err(refusal))
         }
 
@@ -541,6 +565,7 @@ mod linux {
             let request: Result<Request, _> = serde_json::from_slice(line);
             let asked = serde_json::from_slice::<Value>(line).unwrap_or(Value::Null);
             let plugin = self.grants.allowed(uid);
+            let mut confirmed = false;
             let outcome = match (&plugin, request) {
                 (None, _) => Err(refuse(
                     "no_access",
@@ -552,9 +577,18 @@ mod linux {
                     "bad_request",
                     format!("The request doesn't fit the helper's protocol: {error}"),
                 )),
-                (Some(plugin), Ok(request)) => self.run(plugin, request, before_unlink),
+                (Some(plugin), Ok(request)) => {
+                    self.run(plugin, request, before_unlink, &mut confirmed)
+                }
             };
-            self.log(uid, pid, plugin.as_deref(), &asked, &outcome.as_ref());
+            self.log(
+                uid,
+                pid,
+                plugin.as_deref(),
+                &asked,
+                &outcome.as_ref(),
+                confirmed,
+            );
             if let (Some(plugin), Ok(_)) = (&plugin, &outcome) {
                 self.grants.used(plugin, now());
             }
@@ -566,6 +600,7 @@ mod linux {
             plugin: &str,
             request: Request,
             before_unlink: &dyn Fn(),
+            confirmed_remove: &mut bool,
         ) -> Result<Value, Refusal> {
             let _walk =
                 matches!(request, Request::Sizes { .. } | Request::Remove { .. }).then(|| {
@@ -596,15 +631,17 @@ mod linux {
                              a request the user confirmed in Prompting Time, which names its id.",
                         ));
                     }
+                    *confirmed_remove = true;
                     self.remove(&Id::parse(&id)?, before_unlink)
                 }
             }
         }
 
-        /// Writes the request's log line: who asked, what, and how it ended. A caller with no
-        /// grant, which any local user can be, gets a line of fixed size, without what it sent but
-        /// its verb, so it can't fill the data folder through the log; a plugin's own fields are
-        /// cut to `LOGGED_TEXT` characters.
+        /// Writes the request's log line: who asked, what, and how it ended. An allowed request,
+        /// or a `remove` the user confirmed (`confirmed`) whatever its result, goes to the record;
+        /// any other refusal to the refused log, which can't push the record's lines out. A caller
+        /// with no grant, which any local user can be, gets a line of fixed size, without what it
+        /// sent but its verb; a plugin's own fields are cut to `LOGGED_TEXT` characters.
         fn log(
             &self,
             uid: u32,
@@ -612,6 +649,7 @@ mod linux {
             plugin: Option<&str>,
             asked: &Value,
             outcome: &Result<&Value, &Refusal>,
+            confirmed: bool,
         ) {
             let verb = asked
                 .get("verb")
@@ -645,8 +683,8 @@ mod linux {
             }
             let mut text = line.to_string().into_bytes();
             text.push(b'\n');
-            let mut log = self
-                .log
+            let record = plugin.is_some() && (outcome.is_ok() || confirmed);
+            let mut log = if record { &self.log } else { &self.refused }
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Err(error) = log.write(&text) {
@@ -1203,6 +1241,11 @@ mod linux {
                     .to_owned()
             }
 
+            /// The log of refused requests beside the record.
+            fn refused_log(&self) -> String {
+                fs::read_to_string(self.log.with_extension("refused.jsonl")).unwrap_or_default()
+            }
+
             /// Confirms a request naming `ids`, as PT's dialog does, and returns its fingerprint.
             fn confirm(&self, ids: &[&str]) -> String {
                 let text = json!({ "remove": ids }).to_string();
@@ -1231,18 +1274,21 @@ mod linux {
             *world.grants.allowed.lock().unwrap() = None;
             assert_eq!(refused(&world.ask(sizes)), "no_access");
             assert_eq!(*world.grants.used.lock().unwrap(), ["cleaner"]);
-            let log = fs::read_to_string(&world.log).unwrap();
-            let lines: Vec<Value> = log
-                .lines()
-                .map(|line| serde_json::from_str(line).unwrap())
-                .collect();
-            assert_eq!(lines.len(), 2, "{log}");
-            assert_eq!(lines[0]["result"], "allowed");
-            assert_eq!(lines[0]["plugin"], "cleaner");
-            assert_eq!(lines[0]["uid"], world.uid);
-            assert_eq!(lines[1]["result"], "refused");
-            assert_eq!(lines[1]["refused"], "no_access");
-            assert_eq!(lines[1]["plugin"], Value::Null);
+            let lines = |log: String| -> Vec<Value> {
+                log.lines()
+                    .map(|line| serde_json::from_str(line).unwrap())
+                    .collect()
+            };
+            let record = lines(fs::read_to_string(&world.log).unwrap());
+            assert_eq!(record.len(), 1, "{record:?}");
+            assert_eq!(record[0]["result"], "allowed");
+            assert_eq!(record[0]["plugin"], "cleaner");
+            assert_eq!(record[0]["uid"], world.uid);
+            let refusals = lines(world.refused_log());
+            assert_eq!(refusals.len(), 1, "{refusals:?}");
+            assert_eq!(refusals[0]["result"], "refused");
+            assert_eq!(refusals[0]["refused"], "no_access");
+            assert_eq!(refusals[0]["plugin"], Value::Null);
         }
 
         #[test]
@@ -1436,7 +1482,8 @@ mod linux {
                     .answer(stranger, Some(1), line.as_bytes(), &|| {});
                 assert_eq!(refused(&reply), "no_access");
             }
-            let log = fs::read_to_string(&world.log).unwrap();
+            assert_eq!(fs::read_to_string(&world.log).unwrap(), "");
+            let log = world.refused_log();
             assert!(log.len() < 200 * 1000, "{} bytes", log.len());
             assert!(!log.contains("xxx"));
             let first: Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
@@ -1450,7 +1497,7 @@ mod linux {
                 refused(&world.ask(json!({ "verb": "sizes", "path": path }))),
                 "outside"
             );
-            let log = fs::read_to_string(&world.log).unwrap();
+            let log = world.refused_log();
             assert!(
                 log.len() - before < 2 * LOGGED_TEXT + 512,
                 "{}",
@@ -1458,6 +1505,56 @@ mod linux {
             );
             let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
             assert!(last["path"].as_str().unwrap().ends_with("xxx…"));
+        }
+
+        /// A caller with no grant, as any local user is, floods the helper over its socket with
+        /// cheap refused requests after a plugin removed something: the record of the removal
+        /// stays, since refusals have a log of their own.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_flood_of_refused_requests_leaves_the_record_of_a_removal() {
+            let world = world();
+            let victim = world.tmp.join("someone-elses-cache");
+            fs::create_dir(&victim).unwrap();
+            fs::write(victim.join("f"), "x").unwrap();
+            let id = world.id(&victim);
+            assert_eq!(world.remove(&id)["ok"], true);
+            // A confirmed remove that's refused is in the record too, a refused one unconfirmed
+            // isn't.
+            let gone = json!({ "verb": "remove", "id": id, "expect": world.confirm(&[&id]) });
+            assert_eq!(refused(&world.ask(gone)), "gone");
+            let unconfirmed = json!({ "verb": "remove", "id": id, "expect": "0".repeat(64) });
+            assert_eq!(refused(&world.ask(unconfirmed)), "not_confirmed");
+            let record = fs::read_to_string(&world.log).unwrap();
+            assert!(record.contains("\"removed\""), "{record}");
+            assert!(record.contains("\"gone\""), "{record}");
+            assert!(!record.contains("not_confirmed"), "{record}");
+
+            *world.grants.allowed.lock().unwrap() = None;
+            let log = world.log.clone();
+            let refused_log = world.log.with_extension("refused.jsonl");
+            let lines: usize = 400_000;
+            let (client, server) = UnixStream::pair().unwrap();
+            tokio::spawn(serve(server, Arc::new(world.helper)));
+            let (mut read, mut write) = client.into_split();
+            let writer = tokio::spawn(async move {
+                let chunk = b"{\"verb\":\"sizes\"}\n".repeat(10_000);
+                for _ in 0..lines / 10_000 {
+                    write.write_all(&chunk).await.unwrap();
+                }
+                write.shutdown().await.unwrap();
+            });
+            let mut replies = Vec::new();
+            read.read_to_end(&mut replies).await.unwrap();
+            writer.await.unwrap();
+            let answered = replies
+                .split(|byte| *byte == b'\n')
+                .filter(|line| !line.is_empty());
+            assert_eq!(answered.count(), lines);
+            assert_eq!(fs::read_to_string(&log).unwrap(), record);
+            assert!(fs::metadata(&refused_log).unwrap().len() <= REFUSED_LIMIT);
+            let mut rotated = refused_log.into_os_string();
+            rotated.push(".1");
+            assert!(fs::metadata(&rotated).unwrap().len() <= REFUSED_LIMIT);
         }
 
         #[test]

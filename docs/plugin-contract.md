@@ -149,12 +149,15 @@ connection:
   checking its device and inode again just before each `unlinkat`, so a path swapped after the
   walk is refused rather than removed. A request refused partway leaves what it already removed
   removed.
-- **Log.** Every request, allowed or refused, is one JSON line in `/data/storage-helper.jsonl`,
-  root's alone: the time, uid, process ID, plugin, verb, the result, and what was removed or why
-  it was refused. For a plugin allowed the helper it also holds the `path`, `id`, and `expect` it
-  sent, each cut to 512 characters; for any other caller, which any local user can be, only those
-  fixed fields. Past 16 MiB the log moves to `storage-helper.jsonl.1`, replacing the one before, and
-  the helper reads only the last MiB of each as it starts, for Access's last-used times.
+- **Log.** Every request is one JSON line, root's alone: the time, uid, process ID, plugin, verb,
+  the result, and what was removed or why it was refused. For a plugin allowed the helper it also
+  holds the `path`, `id`, and `expect` it sent, each cut to 512 characters; for any other caller,
+  which any local user can be, only those fixed fields. `/data/storage-helper.jsonl` is the record
+  of what each plugin did: its allowed requests and every `remove` the user confirmed, whatever its
+  result. Every other refusal goes to `/data/storage-helper.refused.jsonl`, so no flood of refused
+  requests can push the record's lines out. Each moves to `<file>.1`, replacing the one before,
+  past 16 MiB for the record and 4 MiB for refusals, and the helper reads only the last MiB of the
+  record as it starts, for Access's last-used times.
 
 ## State folder
 

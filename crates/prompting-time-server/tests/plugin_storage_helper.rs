@@ -243,32 +243,39 @@ fn the_storage_helper_answers_a_plugin_s_user_only_while_it_is_allowed() {
             "no_access"
         );
 
-        // The log names each request's uid, plugin, and result, and only root reads it.
-        let log = data.join("storage-helper.jsonl");
-        assert_eq!(owner_and_mode(&log), (0, 0o600));
-        let lines: Vec<Value> = fs::read_to_string(&log)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        let results: Vec<(u64, Value, &str)> = lines
-            .iter()
-            .map(|line| {
-                (
-                    line["uid"].as_u64().unwrap(),
-                    line["plugin"].clone(),
-                    line["result"].as_str().unwrap(),
-                )
-            })
-            .collect();
+        // The record names each allowed request's uid and plugin, the refused log each refused
+        // one's, and only root reads either.
+        let results = |name: &str| -> Vec<(u64, Value, String)> {
+            let log = data.join(name);
+            assert_eq!(owner_and_mode(&log), (0, 0o600));
+            fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .map(|line| {
+                    (
+                        line["uid"].as_u64().unwrap(),
+                        line["plugin"].clone(),
+                        line["result"].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect()
+        };
+        let allowed = || "allowed".to_owned();
+        let refused = || "refused".to_owned();
         assert_eq!(
-            results,
+            results("storage-helper.jsonl"),
             [
-                (20001, "cleaner".into(), "allowed"),
-                (20002, Value::Null, "refused"),
-                (20001, "cleaner".into(), "refused"),
-                (20001, "cleaner".into(), "allowed"),
-                (20001, Value::Null, "refused"),
+                (20001, "cleaner".into(), allowed()),
+                (20001, "cleaner".into(), allowed()),
+            ]
+        );
+        assert_eq!(
+            results("storage-helper.refused.jsonl"),
+            [
+                (20002, Value::Null, refused()),
+                (20001, "cleaner".into(), refused()),
+                (20001, Value::Null, refused()),
             ]
         );
         host.shutdown().await;
