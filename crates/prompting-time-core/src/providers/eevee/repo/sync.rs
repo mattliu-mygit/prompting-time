@@ -127,9 +127,6 @@ impl Repos {
                 Synced::Replaced { without }
             }
         };
-        if kept.is_some() {
-            self.owe_first_build(&repository);
-        }
         let written = if stripped {
             write(
                 &path,

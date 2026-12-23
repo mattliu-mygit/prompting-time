@@ -837,22 +837,64 @@ async fn a_task_on_a_repo_starts_from_its_store_with_its_branch_checked_out() {
 }
 
 #[tokio::test]
-async fn a_task_on_a_repo_with_no_store_yet_fails_its_turn_saying_one_comes_with_the_next_sync() {
+async fn a_task_on_a_repo_whose_file_has_no_store_yet_builds_its_first_store_and_starts_from_it() {
     let (_folder, sandboxes, host) = cloud(REPO_TURN, None).await;
+    // The file is there, as one the Mac synced, and no store is.
     widgets(&sandboxes, false);
     let task = create(&host, on(REPO, None)).await.unwrap();
-    assert_eq!(
-        turn(&host, &task.id, "Invented question?").await,
-        RollupStatus::Failed
-    );
+    let ended = turn(&host, &task.id, "Invented question?").await;
     let said = timeline(&host, &task.id).await;
+    assert_eq!(ended, RollupStatus::Completed, "{said:?}");
+    assert_eq!(stores_of(&sandboxes, REPO).len(), 1);
+    let files = checkouts(&sandboxes)[0]["files"].clone();
     assert!(
-        said.iter()
-            .any(|text| text.contains("no dependency store of the repo fits this task yet")),
-        "{said:?}"
+        files.as_array().unwrap().contains(&json!("deps")),
+        "{files}"
     );
-    assert!(sandboxes.live().is_empty());
-    assert!(checkouts(&sandboxes).is_empty());
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_approved_files_first_store_is_built_by_the_next_task_after_a_restart() {
+    instance_secrets();
+    let folder = tempfile::tempdir().unwrap();
+    let sandboxes = FakeSandboxes::new(folder.path(), REPO_TURN);
+    gadgets(&sandboxes);
+    // Before the restart, the first build fails, so the approved file has no store.
+    let mut failing = sandboxes.sandboxes(None);
+    failing.repos = Some(Repos::new(
+        sandboxes.stores(),
+        &sandboxes.folder,
+        sandboxes.folder.join("repos"),
+        Some(Arc::new(|_: &str| Err("invented build failure".to_owned()))),
+    ));
+    let host =
+        support::sandboxes::host(folder.path(), REPO_TURN, Some(failing), SECRET_VARIABLES).await;
+    sign_in(&host, ProviderId::Claude.into()).await;
+    let task = create(&host, on(BARE_REPO, None)).await.unwrap();
+    submit(&host, &task.id, ProviderId::Claude, "Invented question?")
+        .await
+        .unwrap();
+    let proposal = proposed(&host, &task.id).await;
+    answer(&host, &proposal, &proposal.sha256, true)
+        .await
+        .unwrap();
+    assert_eq!(ended(&host, &task.id).await, RollupStatus::Failed);
+    assert!(stores_of(&sandboxes, BARE_REPO).is_empty());
+    host.shutdown().await;
+
+    let host = support::sandboxes::host(
+        folder.path(),
+        REPO_TURN,
+        Some(sandboxes.sandboxes(None)),
+        SECRET_VARIABLES,
+    )
+    .await;
+    sign_in(&host, ProviderId::Claude.into()).await;
+    let ended = turn(&host, &task.id, "Invented question again?").await;
+    let said = timeline(&host, &task.id).await;
+    assert_eq!(ended, RollupStatus::Completed, "{said:?}");
+    assert_eq!(stores_of(&sandboxes, BARE_REPO).len(), 1);
     host.shutdown().await;
 }
 

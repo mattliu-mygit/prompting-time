@@ -17,7 +17,9 @@
 //! - A hit (`Stores::find`) starts the sandbox from the store's snapshot. A near miss is topped
 //!   up first (`Stores::prepare`): a setup environment from the store installs what the task's
 //!   branch changed, minutes meanwhile, which the task's status says, and the session starts
-//!   from its snapshot, which Prompting Time keeps for the task. A miss fails the turn; the next
+//!   from its snapshot, which Prompting Time keeps for the task. A repo whose file names a store
+//!   but has none yet, as after an approval, a synced file, or a restart, gets its first store
+//!   from the task that finds it so, as above. A miss fails the turn; the next
 //!   `eevee-env store sync` builds the store.
 //! - A store stays held (`Stores::hold`) and reported in use (`Stores::report`), and a topped-up
 //!   snapshot reported as kept and in use, while a task not archived uses it, an idle-paused one
@@ -153,11 +155,12 @@ pub struct Repos {
     /// keeps the file in the store and shares it with its task, so an answer never misses a task
     /// about to wait on the file.
     answering: Arc<tokio::sync::Mutex<()>>,
-    /// Builds a repo's first store once Matt approved its file; None leaves it to the next sync.
+    /// Builds a repo's first store when its file names one and it has none; None leaves it to
+    /// the next sync.
     build: Option<Builder>,
-    /// One lock per repo whose first store is owed, as its proposal was answered with a file,
-    /// taken by its first build, so the tasks on one repo build its store once, those started
-    /// meanwhile included, while other repos' build meanwhile.
+    /// One lock per repo whose first store a task built, taken by its first build, so the tasks
+    /// on one repo build its store once, those started meanwhile included, while other repos'
+    /// build meanwhile.
     first_builds: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     /// The images proposed files name, and the file the Mac's last sync kept them in.
     images: Arc<Mutex<ProposalImages>>,
@@ -313,11 +316,13 @@ pub(super) struct Placed {
 static GIT: Mutex<()> = Mutex::new(());
 /// How often a session waiting on Matt's answer checks whether its start was given up.
 const ANSWER_POLL: Duration = Duration::from_millis(250);
+/// How often a first build checks whether a build the store sync started still runs.
+const BUILD_POLL: Duration = Duration::from_secs(1);
 
 impl Repos {
     /// The repos of `stores`, cloned under `clones`, with the images proposed files name
-    /// kept in `<data>/proposal-images.json`; `build` builds a repo's first store once Matt
-    /// approves its proposed environment file.
+    /// kept in `<data>/proposal-images.json`; `build` builds a repo's first store when a task
+    /// finds its environment file names one and it has none.
     pub fn new(stores: Stores, data: &Path, clones: PathBuf, build: Option<Builder>) -> Repos {
         let images_file = data.join("proposal-images.json");
         let images = match fs::read(&images_file) {
@@ -375,7 +380,6 @@ impl Repos {
             ));
         };
         if approve {
-            self.owe_first_build(repository);
             write_new(&self.stores.environment_path(repository)?, &kept.text)?;
         }
         self.settle(store, repository, sha256).await
@@ -447,7 +451,9 @@ impl Repos {
                 self.environment(repo).ok_or(Refusal::NoEnvironment)?
             }
         };
-        self.first_build(repo, conversation)?;
+        if environment.file.store.is_some() {
+            self.first_build(repo, conversation)?;
+        }
         let recorded = |name: &str| fs::read_to_string(carry.join(name)).ok();
         let git_lock = GIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let git = self.clone(repo, &url).map_err(Refusal::Unreadable)?;
@@ -712,37 +718,37 @@ impl Repos {
         }
     }
 
-    /// Owes `repo` its first store, as its proposal is answered with a file, before the file is
-    /// written, so a task that finds the file waits on the build.
-    fn owe_first_build(&self, repo: &str) {
-        self.first_builds
-            .lock()
-            .unwrap()
-            .entry(repo.into())
-            .or_default();
-    }
-
-    /// Builds `repo`'s first store when it's owed, unless it has one already, as when another
-    /// task on the repo built it: `conversation`'s task says its dependencies are prepared
-    /// meanwhile.
+    /// Builds `repo`'s first store when it has none, waiting for a build that runs, unless it
+    /// has one by then, as when another task on the repo or the store sync built it:
+    /// `conversation`'s task says its dependencies are prepared meanwhile.
     fn first_build(&self, repo: &str, conversation: ConversationId) -> Result<(), Refusal> {
-        let (Some(build), Some(one)) = (
-            &self.build,
-            self.first_builds.lock().unwrap().get(repo).cloned(),
-        ) else {
+        let stored = || self.stores.read().iter().any(|store| store.repo == repo);
+        let Some(build) = self.build.as_ref().filter(|_| !stored()) else {
             return Ok(());
         };
+        let one = Arc::clone(
+            self.first_builds
+                .lock()
+                .unwrap()
+                .entry(repo.into())
+                .or_default(),
+        );
         self.set_preparing(conversation, true);
-        let built = {
-            let _one = one.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            match self.stores.read().iter().any(|store| store.repo == repo) {
-                true => Ok(()),
-                false => build(repo),
+        // A build the store sync started runs in a process of its own, which `build` doesn't
+        // wait for.
+        let running = || {
+            while self.stores.building(repo) {
+                std::thread::sleep(BUILD_POLL);
             }
         };
-        if built.is_ok() {
-            self.first_builds.lock().unwrap().remove(repo);
-        }
+        let built = {
+            let _one = one.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            running();
+            match stored() {
+                true => Ok(()),
+                false => build(repo).map(|()| running()),
+            }
+        };
         self.set_preparing(conversation, false);
         built.map_err(Refusal::BuildFailed)
     }

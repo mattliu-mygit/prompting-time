@@ -107,8 +107,8 @@ impl StoreSync {
 
 /// Builds a repo's store now and waits for it, as `<command> store build <repo>`, where `command`
 /// is this server's `eevee-env`, with the sync's environment: this process's less `withheld`,
-/// plus the Forge key and GitHub's token. What builds a repo's first store once Matt approved
-/// its proposed environment file.
+/// plus the Forge key and GitHub's token. What builds a repo's first store when a task finds its
+/// environment file names one and it has none.
 pub fn builder(
     command: Vec<String>,
     withheld: &'static [&'static str],
