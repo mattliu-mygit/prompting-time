@@ -7,7 +7,8 @@ use std::time::Duration;
 use prompting_time_api::{
     AppInvalidation, CloudStatus, CommandError, ConversationCapabilities, ConversationPage,
     ConversationSummary, Handler, Host, HostEvent, HostOptions, Instance, ListConversationsRequest,
-    MoveConversationRequest, Request, Response, StartupDiagnostic, parse_conversation_id,
+    MoveConversationRequest, MoveDirection, Request, Response, StartupDiagnostic,
+    parse_conversation_id,
 };
 use prompting_time_core::ai_config::AiConfig;
 use prompting_time_core::app::{ConversationOverview, PromptingTime};
@@ -15,7 +16,7 @@ use prompting_time_core::domain::{ConversationId, RollupStatus};
 use prompting_time_core::plugins::{PluginHost, PluginHostConfig};
 use prompting_time_core::providers::provider_command;
 use prompting_time_core::runtime::MAX_CONCURRENT_ROOT_RUNS;
-use prompting_time_core::store::conversation_list_cursor;
+use prompting_time_core::store::{conversation_list_after, conversation_list_cursor};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Runtime};
 use tauri_plugin_notification::NotificationExt;
@@ -46,6 +47,13 @@ pub struct AppState {
     /// the Mac shows of them, read-only, while the cloud is unreachable. Kept in memory for every
     /// chat Matt opened, which a long run with many cloud chats would grow; cap it if that shows.
     last_reads: Mutex<HashMap<String, Response>>,
+    /// The cloud's root chats its list pages gave this run, by id, each where a move left it:
+    /// what a list of them shows, read-only, from any cursor, while the cloud is unreachable; None
+    /// until it first lists.
+    cloud_rows: Mutex<Option<HashMap<String, ConversationSummary>>>,
+    /// The chat each move to the Mac this run is of, by the move's ID, so its row leaves
+    /// `cloud_rows` once the cloud finishes the move.
+    moving_to_mac: Mutex<HashMap<String, String>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -214,6 +222,8 @@ impl AppState {
             focused: AtomicBool::new(true),
             notifications: Mutex::new(NotificationTracker::new(notifier)),
             last_reads: Mutex::default(),
+            cloud_rows: Mutex::default(),
+            moving_to_mac: Mutex::default(),
         })
     }
 
@@ -224,7 +234,8 @@ impl AppState {
     /// Runs `request` on `instance`, passing `progress` each line a plugin action reports. The
     /// cloud instance's tasks in its response are named Cloud, and its plugins' pages get URLs
     /// this Mac makes the tokens of. A read of the cloud's chats it can't reach answers what the
-    /// same read last did this run, its chats read-only (`last_read`).
+    /// same read last did this run, its chats read-only (`last_read`), and a list what its pages
+    /// gave this run (`kept_cloud_rows`).
     pub async fn route(
         &self,
         instance: Instance,
@@ -238,10 +249,17 @@ impl AppState {
             })?,
         };
         let read = reads_chats(&request).then(|| request_key(&request));
+        let told = Told::of(&request);
         let mut response = match cloud.call(request, progress).await {
             Ok(response) => response,
             Err(error) if matches!(&*error.code, "cloud-unreachable" | "outcome-unknown") => {
-                return read.and_then(|key| self.last_read(&key)).ok_or(error);
+                let kept = match told {
+                    Some(Told::Listed(list)) => {
+                        self.kept_cloud_rows(&list).map(Response::ConversationPage)
+                    }
+                    _ => read.and_then(|key| self.last_read(&key)),
+                };
+                return kept.ok_or(error);
             }
             Err(error) => return Err(error),
         };
@@ -274,7 +292,80 @@ impl AppState {
             let mut last_reads = self.last_reads.lock().unwrap_or_else(|e| e.into_inner());
             last_reads.insert(key, response.clone());
         }
+        if let Some(told) = told {
+            self.keep_cloud_rows(told, &response);
+        }
         Ok(response)
+    }
+
+    /// Keeps what the cloud's `response` to a request that `told` of its root chats says: a page
+    /// it listed stands for the span of its list it covers, from after the cursor to its last
+    /// row, or to the end; a move it accepted gives the chat's row there; a move to the Mac it
+    /// finished takes the chat's row out.
+    fn keep_cloud_rows(&self, told: Told, response: &Response) {
+        let mut rows = self.cloud_rows.lock().unwrap_or_else(|e| e.into_inner());
+        let mut to_mac = self.moving_to_mac.lock().unwrap_or_else(|e| e.into_inner());
+        match (told, response) {
+            (Told::Listed(list), Response::ConversationPage(page)) => {
+                let Ok(after) = (list.cursor.as_deref().map(conversation_list_after)).transpose()
+                else {
+                    return;
+                };
+                let last = match page.next_cursor {
+                    Some(_) => page.items.last().and_then(|row| sort_key(row).ok()),
+                    None => Some((i64::MIN, "")),
+                };
+                let covered = |key: (i64, &str)| {
+                    listed_after(key, after.as_ref()) && last.is_some_and(|last| key >= last)
+                };
+                let given: HashSet<&str> = page.items.iter().map(|row| row.id.as_str()).collect();
+                let rows = rows.get_or_insert_default();
+                rows.retain(|id, row| {
+                    given.contains(id.as_str()) || !sort_key(row).is_ok_and(covered)
+                });
+                let placed = page.items.iter().filter(|row| sort_key(row).is_ok());
+                rows.extend(placed.map(|row| (row.id.clone(), row.clone())));
+            }
+            (Told::Accepted, Response::ConversationSummary(moved)) if sort_key(moved).is_ok() => {
+                (rows.get_or_insert_default()).insert(moved.id.clone(), moved.clone());
+            }
+            (Told::Exported(handoff_id, conversation_id), _) => {
+                to_mac.insert(handoff_id, conversation_id);
+            }
+            (Told::Finished(handoff_id), _) => {
+                if let (Some(moved), Some(rows)) = (to_mac.remove(&handoff_id), rows.as_mut()) {
+                    rows.remove(&moved);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The cloud's page of root chats from `list`'s cursor, as its pages gave them this run,
+    /// read-only, as it is unreachable; None before it first listed.
+    fn kept_cloud_rows(&self, list: &ListConversationsRequest) -> Option<ConversationPage> {
+        let after = (list.cursor.as_deref().map(conversation_list_after))
+            .transpose()
+            .ok()?;
+        let rows = self.cloud_rows.lock().unwrap_or_else(|e| e.into_inner());
+        let mut items: Vec<_> = (rows.as_ref()?.values())
+            .filter(|row| sort_key(row).is_ok_and(|key| listed_after(key, after.as_ref())))
+            .cloned()
+            .collect();
+        drop(rows);
+        items.sort_by(|a, b| sort_key(b).ok().cmp(&sort_key(a).ok()));
+        let more = items.len() > list.limit as usize;
+        items.truncate(list.limit as usize);
+        let next_cursor = match more {
+            true => Some(cursor_after(items.last()?).ok()?),
+            false => None,
+        };
+        items.iter_mut().for_each(offline);
+        Some(ConversationPage {
+            items,
+            next_cursor,
+            cloud: CloudStatus::Unreachable,
+        })
     }
 
     /// What the read `key` of the cloud's chats last answered this run, its chats read-only, as
@@ -282,16 +373,6 @@ impl AppState {
     fn last_read(&self, key: &str) -> Option<Response> {
         let last_reads = self.last_reads.lock().unwrap_or_else(|e| e.into_inner());
         let mut response = last_reads.get(key)?.clone();
-        let offline = |summary: &mut ConversationSummary| {
-            summary.capabilities = ConversationCapabilities {
-                can_send: false,
-                can_interrupt: false,
-                can_archive: false,
-                can_route: false,
-                can_rebuild_worktree: false,
-                unavailable_reason: Some("The cloud instance is unreachable.".to_owned()),
-            };
-        };
         match &mut response {
             Response::ConversationSummary(summary) => offline(summary),
             Response::ConversationPage(page) => {
@@ -380,17 +461,25 @@ impl AppState {
             (Some(_), Ok(Ok(None))) => (None, CloudStatus::Connected),
             // A cloud too slow to answer lists the rows it last listed from there, read-only.
             (Some(_), Err(_)) => {
-                let request = list_request(cloud_from, request.limit);
-                let last = request.and_then(|request| self.last_read(&request_key(&request)));
-                let page = last.and_then(|response| ConversationPage::try_from(response).ok());
+                let list = list_request(cloud_from, request.limit);
+                let page = list.and_then(|list| self.kept_cloud_rows(&list));
                 (page.and_then(placeable), CloudStatus::Unreachable)
             }
             (Some(_), _) => (None, CloudStatus::Unreachable),
         };
         // With both instances listed, a chat that moved shows once, where it is now: its marker
-        // where it was is left out.
-        let merged =
-            instance == Instance::Local && (status == CloudStatus::Connected || cloud.is_some());
+        // where it was is left out, unless the cloud is unreachable and lists no row of it.
+        let kept: HashSet<String> = match status {
+            CloudStatus::Connected => HashSet::new(),
+            _ => {
+                let rows = self.cloud_rows.lock().unwrap_or_else(|e| e.into_inner());
+                rows.iter().flat_map(HashMap::keys).cloned().collect()
+            }
+        };
+        let merged = |row: &ConversationSummary| {
+            instance == Instance::Local
+                && (status == CloudStatus::Connected || kept.contains(&row.id))
+        };
         let mut sources = [
             Source::new(local, &cursor.local),
             Source::new(cloud, &cursor.cloud),
@@ -409,11 +498,8 @@ impl AppState {
                 .rows
                 .pop_front()
                 .expect("the chosen source has a row");
-            source.position = ListPosition::After(
-                conversation_list_cursor(sort_key(&row)?.0, parse_conversation_id(&row.id)?)
-                    .map_err(|_| unexpected_response())?,
-            );
-            if !(merged && row.handoff.is_some_and(|handoff| handoff.moved)) {
+            source.position = ListPosition::After(cursor_after(&row)?);
+            if !(merged(&row) && row.handoff.is_some_and(|handoff| handoff.moved)) {
                 items.push(row);
             }
         }
@@ -435,10 +521,10 @@ impl AppState {
         position: &ListPosition,
         limit: u32,
     ) -> Result<Option<ConversationPage>, CommandError> {
-        let Some(request) = list_request(position, limit) else {
+        let Some(list) = list_request(position, limit) else {
             return Ok(None);
         };
-        self.route(instance, request, &|_| {})
+        self.route(instance, Request::ListConversations(list), &|_| {})
             .await?
             .try_into()
             .map(Some)
@@ -728,16 +814,62 @@ fn placeable(mut page: ConversationPage) -> Option<ConversationPage> {
 }
 
 /// The request for an instance's page of root chats from `position`; None once it gave them all.
-fn list_request(position: &ListPosition, limit: u32) -> Option<Request> {
+fn list_request(position: &ListPosition, limit: u32) -> Option<ListConversationsRequest> {
     let cursor = match position {
         ListPosition::Start => None,
         ListPosition::After(cursor) => Some(cursor.clone()),
         ListPosition::End => return None,
     };
-    Some(Request::ListConversations(ListConversationsRequest {
-        cursor,
-        limit,
-    }))
+    Some(ListConversationsRequest { cursor, limit })
+}
+
+/// What a request to the cloud tells of its root chats once it answers (`keep_cloud_rows`).
+enum Told {
+    /// A page of its list, from the request's cursor.
+    Listed(ListConversationsRequest),
+    /// A move to it accepted, whose answer is the chat there.
+    Accepted,
+    /// A move from it to the Mac, by its ID, of the chat.
+    Exported(String, String),
+    /// A move from it finished, by its ID.
+    Finished(String),
+}
+
+impl Told {
+    fn of(request: &Request) -> Option<Told> {
+        match request {
+            Request::ListConversations(list) => Some(Told::Listed(list.clone())),
+            Request::AcceptHandoff(_) => Some(Told::Accepted),
+            Request::ExportHandoff(export) if export.direction == MoveDirection::ToMac => Some(
+                Told::Exported(export.handoff_id.clone(), export.conversation_id.clone()),
+            ),
+            Request::FinishHandoff(finish) => Some(Told::Finished(finish.handoff_id.clone())),
+            _ => None,
+        }
+    }
+}
+
+/// A cloud chat as the Mac shows it while the cloud is unreachable: read-only, saying so.
+fn offline(summary: &mut ConversationSummary) {
+    summary.capabilities = ConversationCapabilities {
+        can_send: false,
+        can_interrupt: false,
+        can_archive: false,
+        can_route: false,
+        can_rebuild_worktree: false,
+        unavailable_reason: Some("The cloud instance is unreachable.".to_owned()),
+    };
+}
+
+/// Whether a row at `key` comes after `cursor`'s row in a list, as any does with no cursor.
+fn listed_after(key: (i64, &str), cursor: Option<&(i64, String)>) -> bool {
+    cursor.is_none_or(|(at, id)| key < (*at, id.as_str()))
+}
+
+/// The cursor of the list's page that starts after `row`.
+fn cursor_after(row: &ConversationSummary) -> Result<String, CommandError> {
+    conversation_list_cursor(sort_key(row)?.0, parse_conversation_id(&row.id)?)
+        .map_err(|_| unexpected_response())
 }
 
 /// Whether `request` reads what the app shows of chats, which the cloud's last answer stands in for
@@ -745,8 +877,7 @@ fn list_request(position: &ListPosition, limit: u32) -> Option<Request> {
 fn reads_chats(request: &Request) -> bool {
     matches!(
         request,
-        Request::ListConversations(_)
-            | Request::ListChildConversations(_)
+        Request::ListChildConversations(_)
             | Request::LoadConversation(_)
             | Request::LoadConversationPath(_)
             | Request::LoadTimeline(_)

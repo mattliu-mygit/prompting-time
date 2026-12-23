@@ -6987,6 +6987,13 @@ pub fn conversation_list_cursor(updated_at: i64, id: ConversationId) -> Result<S
     })
 }
 
+/// The `updated_at` and id of the conversation a list's `cursor` continues after
+/// ([`conversation_list_cursor`]).
+pub fn conversation_list_after(cursor: &str) -> Result<(i64, String), StoreError> {
+    let cursor = decode_cursor(cursor)?;
+    Ok((cursor_sequence_i64(&cursor)?, cursor.id.to_string()))
+}
+
 fn decode_cursor(value: &str) -> Result<Cursor, StoreError> {
     let json = URL_SAFE_NO_PAD
         .decode(value)

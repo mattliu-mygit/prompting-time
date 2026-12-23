@@ -395,6 +395,45 @@ async fn a_stopped_cloud_leaves_its_last_rows_and_chats_read_only_and_a_restarte
     server.stop().await;
 }
 
+#[tokio::test]
+async fn an_unreachable_clouds_later_pages_keep_its_rows_after_the_macs_list_changes() {
+    let folder = tempfile::tempdir().unwrap();
+    let server = CloudServer::start(folder.path()).await;
+    let url = Arc::new(Mutex::new(server.url()));
+    let state = mac(folder.path(), Some(connection(&url))).await;
+    let (_app, mut events) = window_events(&state);
+    next_reload(&mut events).await;
+    for title in ["C1", "C2", "C3"] {
+        create(&state, Instance::Cloud, title).await;
+    }
+    let all = |state: Arc<AppState>| async move {
+        let (mut titles, mut cursor) = (Vec::new(), None);
+        loop {
+            let page = list(&state, cursor, 2).await;
+            titles.extend(page.items.iter().map(|row| row.title.clone()));
+            match page.next_cursor {
+                Some(next) => cursor = Some(next),
+                None => return (titles, page.cloud),
+            }
+        }
+    };
+    let (connected, _) = all(Arc::clone(&state)).await;
+
+    // A new Mac chat moves the cloud's cursor for page 2 to one no page was listed from.
+    server.stop().await;
+    next_reload(&mut events).await;
+    assert_eq!(
+        all(Arc::clone(&state)).await,
+        (connected, CloudStatus::Unreachable)
+    );
+    create(&state, Instance::Local, "M").await;
+    let (mut titles, cloud) = all(Arc::clone(&state)).await;
+    titles.sort();
+    assert_eq!(cloud, CloudStatus::Unreachable);
+    assert_eq!(titles, ["C1", "C2", "C3", "M"]);
+    state.shutdown().await;
+}
+
 /// A stand-in cloud instance at the returned URL that answers each connection with `respond`.
 async fn stand_in<F, Fut>(respond: F) -> String
 where
@@ -2090,6 +2129,46 @@ async fn a_chat_moves_to_the_cloud_in_parts_resumes_after_a_disconnect_and_goes_
     assert_eq!(refused.code, "handoff-accepted");
     state.shutdown().await;
     server.stop().await;
+}
+
+/// The rows `state`'s list shows of `chat` while the cloud is stopped just after it moved
+/// `direction`: its instance, and whether it can be sent to.
+async fn listed_after_a_move_and_a_stop(
+    direction: MoveDirection,
+    from: Instance,
+) -> Vec<(Instance, bool)> {
+    let folder = tempfile::tempdir().unwrap();
+    let (state, server) = moving_pair(folder.path()).await;
+    let chat = create(&state, from, "Invented chat").await;
+    turn_in(&state, from, &chat.id, "Hello?").await;
+    let before = list(&state, None, 20).await;
+    assert!(before.items.iter().any(|row| row.id == chat.id));
+    let request = MoveConversationRequest {
+        conversation_id: chat.id.clone(),
+        direction,
+        repo_folder: None,
+    };
+    state.move_conversation(request).await.unwrap();
+    server.stop().await;
+    let page = list(&state, None, 20).await;
+    assert_eq!(page.cloud, CloudStatus::Unreachable);
+    state.shutdown().await;
+    (page.items.iter())
+        .filter(|row| row.id == chat.id)
+        .map(|row| (row.instance, row.capabilities.can_send))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_chat_moved_to_the_cloud_just_before_it_stops_shows_once_there() {
+    let rows = listed_after_a_move_and_a_stop(MoveDirection::ToCloud, Instance::Local).await;
+    assert_eq!(rows, [(Instance::Cloud, false)]);
+}
+
+#[tokio::test]
+async fn a_chat_moved_to_the_mac_just_before_the_cloud_stops_shows_once_there() {
+    let rows = listed_after_a_move_and_a_stop(MoveDirection::ToMac, Instance::Cloud).await;
+    assert_eq!(rows, [(Instance::Local, true)]);
 }
 
 #[tokio::test]
