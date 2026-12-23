@@ -297,11 +297,12 @@ export function installPlugin(request: Routed<InstallPluginRequest>): Promise<Pl
   return routedCall("install_plugin", request);
 }
 
-/** Takes back one of a plugin's needs the user allowed. */
+/** Gives a plugin one of the needs its manifest declares, from Settings → the plugin → Access. */
 export function allowPluginAccess(request: Routed<PluginAccessRequest>): Promise<PluginSnapshot> {
   return routedCall("allow_plugin_access", request);
 }
 
+/** Takes back one of a plugin's needs the user allowed. */
 export function removePluginAccess(request: Routed<PluginAccessRequest>): Promise<PluginSnapshot> {
   return routedCall("remove_plugin_access", request);
 }
