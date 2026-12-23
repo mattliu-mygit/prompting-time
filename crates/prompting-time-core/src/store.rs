@@ -70,7 +70,6 @@ pub const MAX_TIMELINE_PAGE_CONTENT_BYTES: usize =
     MAX_MESSAGE_PREVIEW_BYTES * MAX_PAGE_SIZE as usize;
 pub const MAX_EVENT_DETAIL_BYTES: usize = 256 * 1_024;
 pub const MAX_CONVERSATION_TITLE_BYTES: usize = 256;
-const UNTITLED_CONVERSATION_TITLE: &str = "Untitled conversation";
 const MAX_APPROVAL_DETAIL_SOURCE_BYTES: i64 = 256 * 1_024;
 const MAX_APPROVAL_QUESTION_PAGE_SIZE: u32 = 50;
 const MAX_APPROVAL_QUESTION_SOURCE_BYTES: i64 = 4 * 1_024;
@@ -7548,14 +7547,6 @@ fn normalize_conversation_title(title: String) -> Result<String, StoreError> {
     Ok(title.to_owned())
 }
 
-fn normalize_legacy_conversation_title(title: String) -> String {
-    let title = title.trim();
-    if title.is_empty() {
-        return UNTITLED_CONVERSATION_TITLE.to_owned();
-    }
-    truncate_utf8(title.to_owned(), MAX_CONVERSATION_TITLE_BYTES)
-}
-
 fn truncate_utf8(mut value: String, max_bytes: usize) -> String {
     if value.len() <= max_bytes {
         return value;
@@ -7600,7 +7591,7 @@ impl ConversationRow {
                 .parent_id
                 .map(|id| parse_uuid("conversation parent", &id).map(Into::into))
                 .transpose()?,
-            title: normalize_legacy_conversation_title(self.title),
+            title: self.title,
             workspace_id,
             archived,
             updated_at: self.updated_at,
@@ -9058,50 +9049,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(multibyte.title.len(), 255);
-
-        let legacy_id = ConversationId::new();
-        sqlx::query(
-            "INSERT INTO conversations \
-             (id, title, workspace_id, status, created_at, updated_at) \
-             VALUES (?, ?, NULL, 'active', 1, 1)",
-        )
-        .bind(legacy_id.to_string())
-        .bind("界".repeat(1_000))
-        .execute(&store.pool)
-        .await
-        .unwrap();
-        let legacy = store.load_conversation(legacy_id).await.unwrap();
-        assert!(legacy.title.len() <= 256);
-        assert!(legacy.title.is_char_boundary(legacy.title.len()));
-
-        let blank_legacy_id = ConversationId::new();
-        sqlx::query(
-            "INSERT INTO conversations \
-             (id, title, workspace_id, status, created_at, updated_at) \
-             VALUES (?, '   ', NULL, 'active', 2, 2)",
-        )
-        .bind(blank_legacy_id.to_string())
-        .execute(&store.pool)
-        .await
-        .unwrap();
-        assert_eq!(
-            store
-                .load_conversation(blank_legacy_id)
-                .await
-                .unwrap()
-                .title,
-            "Untitled conversation"
-        );
-        let sidebar = store.list_conversations(None, 20).await.unwrap();
-        assert_eq!(
-            sidebar
-                .items
-                .iter()
-                .find(|conversation| conversation.id == blank_legacy_id)
-                .unwrap()
-                .title,
-            "Untitled conversation"
-        );
     }
 
     #[tokio::test]
