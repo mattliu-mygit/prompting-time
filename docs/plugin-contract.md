@@ -116,8 +116,8 @@ connection:
 - **Who asks.** The helper takes the caller's uid from the kernel (`SO_PEERCRED`) and finds the
   plugin whose user that is. It checks the grant at every request, so removing access refuses the
   next one (`no_access`).
-- **Where.** A path must be absolute and beneath `/data` or `/tmp`, never one of them itself
-  (`outside`). The helper resolves it from that folder with `openat2` and `RESOLVE_BENEATH`,
+- **Where.** A path must be absolute and `/data`, `/tmp`, or beneath one of them (`outside`).
+  `sizes` lists `/data` and `/tmp` themselves; `remove` and `holders` refuse them (`outside`). The helper resolves it from that folder with `openat2` and `RESOLVE_BENEATH`,
   `RESOLVE_NO_SYMLINKS`, `RESOLVE_NO_MAGICLINKS`, and `RESOLVE_NO_XDEV`, so a link on the way
   (`link`) or another mount (`other_mount`) is refused, and it walks below an entry only through
   folders it opened that way. A link inside a folder is counted and removed as a link, never

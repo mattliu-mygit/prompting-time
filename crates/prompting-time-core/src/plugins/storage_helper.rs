@@ -673,7 +673,8 @@ mod linux {
             kept
         }
 
-        /// The refusal of a path that isn't beneath a root, or is one.
+        /// The refusal of a path that is neither a root nor beneath one, and of `remove` or
+        /// `holders` on a root itself; `sizes` lists a root's entries.
         fn outside(&self) -> Refusal {
             let roots: Vec<String> = self
                 .roots
@@ -683,7 +684,7 @@ mod linux {
             refuse(
                 "outside",
                 format!(
-                    "The helper works only beneath {}, never on those folders themselves.",
+                    "The helper works only in {}: it lists them, but never removes them or says what holds them.",
                     roots.join(" and ")
                 ),
             )
