@@ -202,6 +202,7 @@ describe("a background agent's settings", () => {
       ownUser: true,
       needs: ["machine_storage"],
       grants: [{ need: "machine_storage", grantedAt: allowedAt, lastUsed }],
+      held: { count: 3, bytes: "1500000000" },
     });
     renderSettings(plugin, fixtureSettings, onRemoveAccess);
     await screen.findByRole("spinbutton", { name: "Poll every" });
@@ -210,6 +211,7 @@ describe("a background agent's settings", () => {
     expect(storage).toHaveTextContent("Cleaner can see and remove files anywhere on this cloud machine, except Prompting Time's secrets and database.");
     const date = (millis: string) => new Date(Number(millis)).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
     expect(storage).toHaveTextContent(`Allowed ${date(allowedAt)} · Last used ${date(lastUsed)}`);
+    expect(storage).toHaveTextContent("Holding 3 items (1.5 GB) it moved aside. Prompting Time deletes each 7 days after it was held, even if you remove access.");
 
     fireEvent.click(within(storage).getByRole("button", { name: "Remove access" }));
     flush();

@@ -317,13 +317,27 @@ function when(millis: string): string {
   return new Date(Number(millis)).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
+/** `bytes` for reading, such as "1.5 GB". */
+function byteSize(bytes: number): string {
+  const units = ["bytes", "KB", "MB", "GB", "TB"];
+  let size = bytes;
+  let unit = 0;
+  while (size >= 1000 && unit < units.length - 1) {
+    size /= 1000;
+    unit += 1;
+  }
+  return unit === 0 ? `${size} bytes` : `${size.toFixed(size < 10 ? 1 : 0)} ${units[unit]}`;
+}
+
 /**
  * Access: for a plugin that asks for more than its own folders, each need the user allowed, as its
  * risk, when it was allowed, and, for files on the machine, when the plugin last used them, with
  * Remove access, which takes effect at its next command or request. A need the user refused or took
  * back is listed as not allowed, with Allow…, which shows the same risk the install dialog did and
- * gives it on confirm; an update asks only about needs the installed version didn't declare. On the
- * Mac, where the plugin runs as the user, one line says so instead.
+ * gives it on confirm; an update asks only about needs the installed version didn't declare. For
+ * files on the machine it also says what the storage helper holds for the plugin, which Prompting
+ * Time deletes 7 days after each was held, access or not. On the Mac, where the plugin runs as the
+ * user, one line says so instead.
  */
 function Access(props: { plugin: PluginSnapshot; onRemove(need: PluginNeed): Promise<void>; onAllow(need: PluginNeed): Promise<void> }) {
   const [removing, setRemoving] = createSignal<PluginNeed | null>(null);
@@ -397,6 +411,13 @@ function Access(props: { plugin: PluginSnapshot; onRemove(need: PluginNeed): Pro
                           {removing() === need ? "Removing…" : "Remove access"}
                         </Button>
                       </>
+                    )}
+                  </Show>
+                  <Show when={need === "machine_storage" && props.plugin.held}>
+                    {(held) => (
+                      <p class="plugin-meta">
+                        {`Holding ${held().count === 1 ? "1 item" : `${held().count} items`} (${byteSize(Number(held().bytes))}) it moved aside. Prompting Time deletes each 7 days after it was held, even if you remove access.`}
+                      </p>
                     )}
                   </Show>
                 </li>

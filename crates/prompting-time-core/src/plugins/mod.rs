@@ -160,6 +160,9 @@ pub struct PluginSnapshot {
     /// Whether the plugin runs as a user of its own, as on the cloud instance, so what it's allowed
     /// matters; on the Mac it runs as the user and can already do what any need would allow.
     pub own_user: bool,
+    /// How many entries the storage helper holds for the plugin, and the bytes they use, from the
+    /// holding folder's index; none on the Mac.
+    pub held: (u64, u64),
 }
 
 /// What an install did: installed the plugin, or stopped to ask the user about needs.
@@ -1379,6 +1382,12 @@ impl Inner {
                     process: PluginProcess::NotRunning { exit: None },
                     grants: plugin.installed.grants.clone(),
                     own_user: self.config.plugin_users,
+                    held: self
+                        .config
+                        .storage_helper
+                        .as_ref()
+                        .filter(|_| self.config.plugin_users)
+                        .map_or((0, 0), |helper| storage_helper::held_by(&helper.held, name)),
                 },
                 plugin.started.as_ref().map(|started| started.pid),
                 plugin.last_exit.clone(),

@@ -111,7 +111,7 @@
     },
     "settings": { "description": "The path of the JSON Schema of the settings, from which Prompting Time draws its settings form.", "type": "string" },
     "needs": {
-      "description": "The capabilities the plugin asks for. Prompting Time shows each as a risk when the plugin is installed, or when an update adds one, and gives it only once the user allows it; Settings → the plugin → Access lists what was allowed, takes it back, and allows it later. machine_storage: on the cloud instance, Prompting Time's storage helper measures and removes files under /data and /tmp for the plugin, except Prompting Time's secrets, database, and sockets (docs/plugin-contract.md, Storage helper). Empty when left out.",
+      "description": "The capabilities the plugin asks for. Prompting Time shows each as a risk when the plugin is installed, or when an update adds one, and gives it only once the user allows it; Settings → the plugin → Access lists what was allowed, takes it back, and allows it later. machine_storage: on the cloud instance, Prompting Time's storage helper measures, removes, and holds (for 7 days, then deletes) files under /data and /tmp for the plugin, except Prompting Time's secrets, database, and sockets (docs/plugin-contract.md, Storage helper). Empty when left out.",
       "type": "array",
       "uniqueItems": true,
       "items": { "enum": ["machine_storage"] }

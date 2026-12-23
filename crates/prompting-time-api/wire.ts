@@ -605,6 +605,11 @@ export type PluginGrant = {
 	lastUsed: string | null,
 };
 
+export type PluginHeld = {
+	count: number,
+	bytes: string,
+};
+
 export type PluginLog = {
 	path: string,
 	text: string,
@@ -651,6 +656,7 @@ export type PluginSnapshot = {
 	needs?: PluginNeed[],
 	grants?: PluginGrant[],
 	ownUser?: boolean,
+	held?: PluginHeld | null,
 	process: PluginProcess,
 	status: PluginStatusConfig | null,
 };

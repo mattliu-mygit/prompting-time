@@ -1064,6 +1064,10 @@ impl From<CorePluginSnapshot> for PluginSnapshot {
             needs: needs.into_iter().map(Into::into).collect(),
             grants,
             own_user: snapshot.own_user,
+            held: (snapshot.held.0 > 0).then(|| PluginHeld {
+                count: u32::try_from(snapshot.held.0).unwrap_or(u32::MAX),
+                bytes: snapshot.held.1.to_string(),
+            }),
             page_url: crate::plugin_pages::page_url(&manifest.name, manifest.page.file_name()),
             open_urls: manifest.page.open_urls,
             name: manifest.name,

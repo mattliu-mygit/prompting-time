@@ -62,6 +62,9 @@ const UPGRADE_SOCKET: &str = "/run/prompting-time/upgrade/upgrade.sock";
 const STORAGE_SOCKET: &str = "/run/prompting-time/storage-helper.sock";
 /// Where, under the data folder, the storage helper logs each request, allowed or refused.
 const STORAGE_LOG: &str = "storage-helper.jsonl";
+/// The storage helper's holding folder in the data folder, where `hold` moves what a plugin's
+/// user confirmed and PT deletes it 7 days later.
+const STORAGE_HELD: &str = "held";
 /// Where the cloud instance clones repos: outside the data folder snapshots capture, as a clone is
 /// made again when missing (`Repos`).
 const CLONES: &str = "/var/cache/prompting-time/repos";
@@ -254,6 +257,7 @@ fn storage_helper(data: &Path) -> StorageHelperConfig {
         .into_iter()
         .flatten()
         .collect(),
+        held: data.join(STORAGE_HELD),
     }
 }
 

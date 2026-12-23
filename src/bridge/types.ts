@@ -926,6 +926,16 @@ export type PluginGrant = {
 	lastUsed: string | null,
 };
 
+/**
+ *  What the storage helper holds for a plugin (`hold`), until Prompting Time deletes each entry 7
+ *  days after it was held.
+ */
+export type PluginHeld = {
+	count: number,
+	/**  The bytes they use, as a decimal number. */
+	bytes: string,
+};
+
 /**  How an install ended: installed, or asking the user about the plugin's needs first. */
 export type PluginInstall = { kind: "installed"; plugin: PluginSnapshot } | { kind: "asks"; question: PluginAccessQuestion };
 
@@ -1000,6 +1010,11 @@ export type PluginSnapshot = {
 	grants?: PluginGrant[],
 	/**  Whether the plugin runs as a user of its own, as on the cloud instance, so its grants matter. */
 	ownUser?: boolean,
+	/**
+	 *  What the storage helper holds for the plugin, which Prompting Time deletes 7 days after each
+	 *  was held; null when nothing is held.
+	 */
+	held?: PluginHeld | null,
 	process: PluginProcess,
 	/**  The manifest's `status` key: null unless the status action prints status format 2. */
 	status: PluginStatusConfig | null,

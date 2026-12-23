@@ -52,8 +52,8 @@ doesn't run as root, it runs none of that plugin's commands and says why.
 ## Needs and access
 
 A plugin lists what it asks for beyond its own folders in the manifest's `needs`. The one need is
-`machine_storage`: on the cloud instance, Prompting Time's storage helper measures and removes files
-anywhere under `/data` and `/tmp` for it, except Prompting Time's secrets, database, and sockets.
+`machine_storage`: on the cloud instance, Prompting Time's storage helper measures, removes, and
+holds files anywhere under `/data` and `/tmp` for it, except Prompting Time's secrets, database, and sockets.
 
 Prompting Time gives a need only once the user allows it:
 
@@ -76,6 +76,9 @@ Prompting Time gives a need only once the user allows it:
   with Allow…, which shows the install dialog's risk again and gives the need on confirm
   (`allow_plugin_access`, the counterpart of `remove_plugin_access`). Either takes effect at the
   plugin's next request to the helper.
+  For `machine_storage` it also says how many entries the helper holds for the plugin (`hold`) and
+  their size: Prompting Time deletes each 7 days after it was held, whether or not the plugin still
+  has access.
 
 The install request (`install_plugin`) carries the user's answer as `access`, the needs allowed; a
 client that sends no `access` and no `ask: true`, such as one built before needs, installs the
@@ -84,7 +87,7 @@ plugin with no need it wasn't allowed before.
 ## Storage helper
 
 On the cloud instance, where a plugin's user reads only its own folders, the server, which runs as
-root, measures and removes files for a plugin the user allowed `machine_storage`. It listens on the
+root, measures, removes, and holds files for a plugin the user allowed `machine_storage`. It listens on the
 Unix socket `PROMPTING_TIME_STORAGE_HELPER` names (`/run/prompting-time/storage-helper.sock`), in a
 folder of root's (0711) made before any plugin starts, under `/run`, which only root writes, so no
 plugin's user can make that folder first. A plugin reads the variable rather than the path. There is no helper on the Mac, where a
@@ -100,6 +103,9 @@ connection:
 | `{"verb": "sizes", "path": "/data/state"}` or `{"verb": "sizes", "id": "<id>"}` | `{"ok": true, "path": …, "entries": [{"id", "path", "lossy", "kind", "bytes", "files", "mtime", "dev", "ino", "protected", "other_mount", "too_deep"}]}`: each entry in the folder, or the file itself |
 | `{"verb": "holders", "id": "<id>"}` | `{"ok": true, "holders": [{"pid", "uid", "name", "how"}]}`: processes working in the entry (`cwd`) or holding a file in it open (`file`) |
 | `{"verb": "remove", "id": "<id>", "expect": "<fingerprint>"}` | `{"ok": true, "removed": {"bytes", "files"}}` |
+| `{"verb": "hold", "id": "<id>", "expect": "<fingerprint>"}` | `{"ok": true, "held": {"held_id", "path", "lossy", "bytes", "files", "held_at", "deletes_at"}}`: moved into the holding folder |
+| `{"verb": "held"}` | `{"ok": true, "entries": [{"held_id", "path", "lossy", "bytes", "files", "held_at", "deletes_at"}]}`: the plugin's held entries |
+| `{"verb": "restore", "held_id": "<held id>", "expect": "<fingerprint>"}` | `{"ok": true, "restored": {"held_id", "path", "bytes", "files"}}`: moved back |
 | anything refused | `{"ok": false, "refused": "<code>", "message": "<words for the user>"}` |
 
 - **Who asks.** The helper takes the caller's uid from the kernel (`SO_PEERCRED`) and finds the
@@ -141,12 +147,33 @@ connection:
   checking its device and inode again just before each `unlinkat`, so a path swapped after the
   walk is refused rather than removed. A request refused partway leaves what it already removed
   removed.
+- **Hold.** `hold` takes an id and a confirmation as `remove` does, under the same rules (whole,
+  used once), checks the entry and the tree below it as `remove` does, and moves it with one
+  `renameat2(RENAME_NOREPLACE)` into Prompting Time's holding folder, `/data/held`, root's alone
+  (0700), as `/data/held/<plugin>/<YYYY-MM-DD>/<n>/<its name>`, keeping its device and inode. An
+  entry on another mount than `/data` is refused (`other_mount`), so a hold is never a copy: on an
+  instance whose `/tmp` is a mount of its own, `/tmp`'s entries can only be removed. The helper
+  checks the entry's device and inode again just before the rename and after it, and moves back
+  what a swap put there (`changed`). `/data/held/index.json` records each held entry: its
+  `held_id`, plugin, path, device and inode, bytes, files, and when it was held. A plugin can't
+  list, remove, hold, or ask `holders` of anything in the holding folder (`protected`); `sizes` of
+  `/data` lists it as `protected`.
+- **Held and restore.** `held` lists the plugin's own held entries, with `deletes_at`, when
+  Prompting Time deletes each (`held_at` plus 7 days). `restore` takes a `held_id` and a
+  confirmation whose text names it, used once, and moves the entry back to its path with
+  `RENAME_NOREPLACE`: refused when something is there now (`occupied`) or its folder is gone
+  (`gone`). Both need the grant: once the user removes a plugin's access, its held entries stay
+  until they expire, and Settings → the plugin → Access says how many there are.
+- **Purge.** Prompting Time deletes each entry held 7 days or longer, as it starts and every hour,
+  as `remove` deletes: never following a link, checking each file's device and inode just before
+  its `unlinkat`. One that fails stays held and is tried again at the next purge.
 - **Log.** Every request is one JSON line, root's alone: the time, uid, process ID, plugin, verb,
   the result, and what was removed or why it was refused. For a plugin allowed the helper it also
   holds the `path`, `id`, and `expect` it sent, each cut to 512 characters; for any other caller,
-  which any local user can be, only those fixed fields. A `remove` the user confirmed that
-  deleted something goes to `/data/storage-helper.removals.jsonl`, which nothing else writes; a
-  plugin's other allowed requests, and its confirmed `remove`s refused, to
+  which any local user can be, only those fixed fields. A `remove`, `hold`, or `restore` the user
+  confirmed that did what it asked, and each purge, goes to
+  `/data/storage-helper.removals.jsonl`, which nothing else writes; a plugin's other allowed
+  requests, and its confirmed requests refused, to
   `/data/storage-helper.jsonl`; and every other refusal to
   `/data/storage-helper.refused.jsonl`. So neither a plugin's own requests nor a flood of refused
   ones can push a removal out. Each moves to `<file>.1`, replacing the one before, past 64 MiB for

@@ -134,6 +134,7 @@ fn the_storage_helper_answers_a_plugin_s_user_only_while_it_is_allowed() {
                 log: data.join("storage-helper.jsonl"),
                 roots: vec![data.clone(), tmp.clone()],
                 protected: vec![data.join("secrets")],
+                held: data.join("held"),
             }),
             max_root_runs: 5,
             codex_signed_in: Some(false),

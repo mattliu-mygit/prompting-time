@@ -17,12 +17,18 @@
 //!   fingerprint of a request the user confirmed in PT's dialog that names that id, and checks the
 //!   device and inode again just before each `unlinkat`, so a path swapped after the check is
 //!   refused;
+//! - `hold` moves an entry, confirmed as `remove` is, into a holding folder of root's beneath the
+//!   data folder with one `renameat2(RENAME_NOREPLACE)`, `restore` moves it back where nothing is,
+//!   and PT deletes what's held 7 days after it was held (`HOLD_FOR`), so a delete the user
+//!   confirmed can be taken back until then;
 //! - it writes one JSON line per request, allowed or refused, to its log, which only root reads.
 //!
 //! The protocol is one JSON line per request and one per response (`docs/plugin-contract.md`,
 //! Storage helper). Only Linux has `openat2` and plugin users, so the helper runs only there.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
 
 /// Where the storage helper listens and what it guards; the server sets it on the cloud instance.
 #[derive(Clone, Debug)]
@@ -41,6 +47,58 @@ pub struct StorageHelperConfig {
     /// secrets folder, its database and the database's `-wal`, `-journal`, and `-shm` files, and
     /// its sockets' folders. The socket's folder and the log are added to them.
     pub protected: Vec<PathBuf>,
+    /// The holding folder `hold` moves entries into, such as `/data/held`: root's alone (0700),
+    /// beneath a root, with its index, `index.json`. No plugin lists, removes, or holds anything in
+    /// it; `held` lists a plugin's own, and `restore` moves one back.
+    pub held: PathBuf,
+}
+
+/// How long a held entry stays before PT deletes it: 7 days, in milliseconds.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) const HOLD_FOR: i64 = 7 * 24 * 60 * 60 * 1000;
+
+/// One entry `hold` moved into the holding folder, as its index (`<held>/index.json`) keeps it.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub(crate) struct HeldEntry {
+    /// What `restore` takes, unique in the index, such as `held-1766400000000-3`.
+    pub(crate) held_id: String,
+    pub(crate) plugin: String,
+    /// The path it had, its bytes in hexadecimal, as an id holds it, so a name that isn't UTF-8
+    /// goes back as it was.
+    pub(crate) original: String,
+    /// Its device and inode, which it keeps in the holding folder.
+    pub(crate) dev: u64,
+    pub(crate) ino: u64,
+    pub(crate) bytes: u64,
+    pub(crate) files: u64,
+    /// When it was held, in milliseconds since 1970; PT deletes it `HOLD_FOR` after.
+    pub(crate) held_at: i64,
+    /// The folder beneath the holding folder that holds it under its own name, such as
+    /// `trubbish/2026-12-23/3`.
+    pub(crate) folder: String,
+}
+
+/// The holding folder's index file.
+pub(crate) fn held_index(held: &Path) -> PathBuf {
+    held.join("index.json")
+}
+
+/// The entries held in the holding folder `held`, none when its index is missing or unreadable.
+pub(crate) fn read_held(held: &Path) -> Vec<HeldEntry> {
+    std::fs::read(held_index(held))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// How many entries `plugin` holds and how many bytes they use, for its Access list.
+pub(crate) fn held_by(held: &Path, plugin: &str) -> (u64, u64) {
+    read_held(held)
+        .iter()
+        .filter(|entry| entry.plugin == plugin)
+        .fold((0, 0), |(count, bytes), entry| {
+            (count + 1, bytes + entry.bytes)
+        })
 }
 
 /// The variable that tells a plugin's commands where the helper's socket is: set only for a plugin
@@ -80,17 +138,18 @@ pub(crate) fn listen(
 mod linux {
     use std::collections::HashSet;
     use std::ffi::{CStr, CString, OsStr};
-    use std::fs::{self, File, OpenOptions, Permissions};
+    use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
     use std::io::{self, Write};
     use std::os::fd::OwnedFd;
     use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
     use std::path::{Component, Path, PathBuf};
     use std::sync::{Arc, Mutex};
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use rustix::fs::{
-        AtFlags, Dir, FileType, Mode, OFlags, ResolveFlags, Stat, fstat, openat2, statat, unlinkat,
+        AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, ResolveFlags, Stat, fstat, openat2,
+        renameat_with, statat, unlinkat,
     };
     use rustix::io::Errno;
     use serde::Deserialize;
@@ -98,7 +157,10 @@ mod linux {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::{UnixListener, UnixStream};
 
-    use super::{Grants, StorageHelperConfig};
+    use super::{Grants, HOLD_FOR, HeldEntry, StorageHelperConfig, held_index, read_held};
+
+    /// How often PT deletes what has been held `HOLD_FOR`, beside once as the helper starts.
+    const PURGE_EVERY: Duration = Duration::from_secs(60 * 60);
 
     /// The longest request line the helper reads: an id is a path in hexadecimal, and a path is at
     /// most 4 KiB.
@@ -131,7 +193,8 @@ mod linux {
         .union(OFlags::DIRECTORY)
         .union(OFlags::CLOEXEC);
 
-    /// One request: `sizes <path or id>`, `holders <id>`, or `remove <id> --expect <fingerprint>`.
+    /// One request: `sizes <path or id>`, `holders <id>`, `remove <id> --expect <fingerprint>`,
+    /// `hold <id> --expect <fingerprint>`, `held`, or `restore <held id> --expect <fingerprint>`.
     #[derive(Debug, Deserialize)]
     #[serde(tag = "verb", rename_all = "snake_case", deny_unknown_fields)]
     enum Request {
@@ -147,6 +210,18 @@ mod linux {
         },
         Remove {
             id: String,
+            expect: String,
+        },
+        /// Moves the entry into the holding folder, from which PT deletes it after `HOLD_FOR`.
+        Hold {
+            id: String,
+            expect: String,
+        },
+        /// Lists the plugin's held entries.
+        Held,
+        /// Moves a held entry back where it was, when nothing is there.
+        Restore {
+            held_id: String,
             expect: String,
         },
     }
@@ -180,6 +255,13 @@ mod linux {
             format!(
                 "Folders inside it go more than {MAX_DEPTH} deep, further than the helper walks."
             ),
+        )
+    }
+
+    fn held_refusal() -> Refusal {
+        refuse(
+            "protected",
+            "It's in Prompting Time's holding folder: held lists it, and restore moves it back.",
         )
     }
 
@@ -218,6 +300,14 @@ mod linux {
         let listener = UnixListener::bind(&config.socket)?;
         fs::set_permissions(&config.socket, Permissions::from_mode(0o666))?;
         let helper = Arc::new(Helper::new(config, grants)?);
+        let purging = Arc::clone(&helper);
+        tokio::spawn(async move {
+            loop {
+                let helper = Arc::clone(&purging);
+                let _ = tokio::task::spawn_blocking(move || helper.purge(now())).await;
+                tokio::time::sleep(PURGE_EVERY).await;
+            }
+        });
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 tokio::spawn(serve(stream, Arc::clone(&helper)));
@@ -322,6 +412,8 @@ mod linux {
     pub(super) struct Helper {
         roots: Vec<PathBuf>,
         protected: Vec<PathBuf>,
+        /// The holding folder (`StorageHelperConfig::held`).
+        held: PathBuf,
         /// The record of what each plugin did (`StorageHelperConfig::log`).
         pub(super) log: Mutex<Log>,
         /// Every `remove` the user confirmed, with its result, in a file of its own.
@@ -329,8 +421,8 @@ mod linux {
         /// Every refused request but a confirmed `remove`, in a file of its own.
         pub(super) refused: Mutex<Log>,
         grants: Arc<dyn Grants>,
-        /// Held by each walk, `sizes` and `remove`, so one at a time holds descriptors, at most
-        /// `MAX_DEPTH` of them.
+        /// Held by each walk, `sizes`, `remove`, `hold`, `restore`, and a purge, so one at a time
+        /// holds descriptors, at most `MAX_DEPTH` of them, and changes the holding folder's index.
         walks: Mutex<()>,
     }
 
@@ -373,14 +465,8 @@ mod linux {
 
     impl Id {
         fn of(path: &Path, stat: &Stat) -> String {
-            let hex: String = path
-                .as_os_str()
-                .as_bytes()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
             let (dev, ino) = identity(stat);
-            format!("{dev:x}.{ino:x}.{hex}")
+            format!("{dev:x}.{ino:x}.{}", hex(path))
         }
 
         fn parse(id: &str) -> Result<Self, Refusal> {
@@ -414,6 +500,53 @@ mod linux {
             }
             Ok(parsed)
         }
+    }
+
+    /// `path`'s bytes in lowercase hexadecimal.
+    fn hex(path: &Path) -> String {
+        path.as_os_str()
+            .as_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// The path whose bytes `hex` spells, as `hex` gave it.
+    fn unhex(hex: &str) -> Option<PathBuf> {
+        if !hex.len().is_multiple_of(2) || !hex.is_ascii() {
+            return None;
+        }
+        let bytes = (0..hex.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).ok())
+            .collect::<Option<Vec<u8>>>()?;
+        Some(PathBuf::from(OsStr::from_bytes(&bytes)))
+    }
+
+    /// The day `millis` falls on, in UTC, as `YYYY-MM-DD`, for the holding folder's day folders.
+    fn day(millis: i64) -> String {
+        let date = time::OffsetDateTime::from_unix_timestamp(millis.div_euclid(1000))
+            .map_or(time::Date::MIN, |at| at.date());
+        format!(
+            "{:04}-{:02}-{:02}",
+            date.year(),
+            u8::from(date.month()),
+            date.day()
+        )
+    }
+
+    /// What `held` and `hold` say of a held entry.
+    fn held_json(entry: &HeldEntry) -> Value {
+        let path = unhex(&entry.original).unwrap_or_default();
+        json!({
+            "held_id": entry.held_id,
+            "path": path.to_string_lossy(),
+            "lossy": path.to_str().is_none(),
+            "bytes": entry.bytes,
+            "files": entry.files,
+            "held_at": entry.held_at,
+            "deletes_at": entry.held_at + HOLD_FOR,
+        })
     }
 
     /// Whether `text` names `id` as a whole: not inside a longer id, number, or word, so an
@@ -492,9 +625,22 @@ mod linux {
                 refused.rotated.clone(),
                 config.socket.parent().unwrap_or(Path::new("/")).to_owned(),
             ]);
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&config.held)?;
+            let made = fs::symlink_metadata(&config.held)?;
+            if !made.is_dir() || made.uid() != rustix::process::geteuid().as_raw() {
+                return Err(io::Error::other(format!(
+                    "{} isn't a folder of this user's",
+                    config.held.display()
+                )));
+            }
+            fs::set_permissions(&config.held, Permissions::from_mode(0o700))?;
             Ok(Self {
                 roots: config.roots.clone(),
                 protected,
+                held: config.held.clone(),
                 log: Mutex::new(log),
                 removals: Mutex::new(removals),
                 refused: Mutex::new(refused),
@@ -570,12 +716,11 @@ mod linux {
             before_unlink: &dyn Fn(),
             confirmed_remove: &mut bool,
         ) -> Result<Value, Refusal> {
-            let _walk =
-                matches!(request, Request::Sizes { .. } | Request::Remove { .. }).then(|| {
-                    self.walks
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                });
+            let _walk = (!matches!(request, Request::Holders { .. } | Request::Held)).then(|| {
+                self.walks
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+            });
             match request {
                 Request::Sizes {
                     path: Some(path),
@@ -592,25 +737,53 @@ mod linux {
                 Request::Holders { id } => self.holders(&Id::parse(&id)?),
                 Request::Remove { id, expect } => {
                     let parsed = Id::parse(&id)?;
-                    let confirmed = self.grants.confirmed(plugin, &expect);
-                    if !confirmed.is_some_and(|text| names_id(&text, &id)) {
-                        return Err(refuse(
-                            "not_confirmed",
-                            "The user didn't confirm removing it: remove takes the fingerprint of \
-                             a request the user confirmed in Prompting Time, which names its id.",
-                        ));
-                    }
-                    if !self.grants.spend(plugin, &expect, &id) {
-                        return Err(refuse(
-                            "not_confirmed",
-                            "That confirmation was used for this id already: each confirmed id \
-                             is removed once, so list it again and ask the user again.",
-                        ));
-                    }
+                    self.confirm(plugin, &expect, &id)?;
                     *confirmed_remove = true;
                     self.remove(&parsed, before_unlink)
                 }
+                Request::Hold { id, expect } => {
+                    let parsed = Id::parse(&id)?;
+                    self.confirm(plugin, &expect, &id)?;
+                    *confirmed_remove = true;
+                    self.hold(plugin, &parsed, before_unlink)
+                }
+                Request::Held => Ok(json!({
+                    "entries": read_held(&self.held)
+                        .iter()
+                        .filter(|entry| entry.plugin == plugin)
+                        .map(held_json)
+                        .collect::<Vec<_>>(),
+                })),
+                Request::Restore { held_id, expect } => {
+                    if held_id.is_empty() {
+                        return Err(refuse("bad_request", "That isn't a held id."));
+                    }
+                    self.confirm(plugin, &expect, &held_id)?;
+                    *confirmed_remove = true;
+                    self.restore(plugin, &held_id)
+                }
             }
+        }
+
+        /// Refuses unless the user confirmed `plugin`'s request `expect`, whose text names `id`
+        /// whole, and `id` of it wasn't used yet; then uses it up.
+        fn confirm(&self, plugin: &str, expect: &str, id: &str) -> Result<(), Refusal> {
+            let confirmed = self.grants.confirmed(plugin, expect);
+            if !confirmed.is_some_and(|text| names_id(&text, id)) {
+                return Err(refuse(
+                    "not_confirmed",
+                    "The user didn't confirm it: remove, hold, and restore take the fingerprint \
+                     of a request the user confirmed in Prompting Time, which names its id.",
+                ));
+            }
+            if !self.grants.spend(plugin, expect, id) {
+                return Err(refuse(
+                    "not_confirmed",
+                    "That confirmation was used for this id already: each confirmed id is used \
+                     once, so list it again and ask the user again.",
+                ));
+            }
+            Ok(())
         }
 
         /// Writes the request's log line: who asked, what, and how it ended. A `remove` the user
@@ -628,14 +801,13 @@ mod linux {
             outcome: &Result<&Value, &Refusal>,
             confirmed: bool,
         ) {
-            let verb = asked
-                .get("verb")
-                .and_then(Value::as_str)
-                .filter(|verb| ["sizes", "holders", "remove"].contains(verb));
+            let verb = asked.get("verb").and_then(Value::as_str).filter(|verb| {
+                ["sizes", "holders", "remove", "hold", "held", "restore"].contains(verb)
+            });
             let mut line =
                 json!({ "t": now(), "uid": uid, "pid": pid, "plugin": plugin, "verb": verb });
             if plugin.is_some() {
-                for field in ["path", "id", "expect"] {
+                for field in ["path", "id", "held_id", "expect"] {
                     line[field] = match asked.get(field) {
                         Some(Value::String(text)) => clip(text).into(),
                         Some(_) => "(not text)".into(),
@@ -646,8 +818,10 @@ mod linux {
             match outcome {
                 Ok(value) => {
                     line["result"] = "allowed".into();
-                    if let Some(removed) = value.get("removed") {
-                        line["removed"] = removed.clone();
+                    for field in ["removed", "held", "restored"] {
+                        if let Some(done) = value.get(field) {
+                            line[field] = done.clone();
+                        }
                     }
                 }
                 Err(refusal) => {
@@ -665,8 +839,12 @@ mod linux {
                 (true, true, false) | (true, false, true) => &self.log,
                 _ => &self.refused,
             };
+            Self::write_line(log, &text);
+        }
+
+        fn write_line(log: &Mutex<Log>, text: &[u8]) {
             let mut log = log.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Err(error) = log.write(&text) {
+            if let Err(error) = log.write(text) {
                 eprintln!("prompting-time: the storage helper can't write its log: {error}");
             }
         }
@@ -728,6 +906,9 @@ mod linux {
                 fd: rustix::fs::open(root_path, FOLDER | OFlags::NOFOLLOW, Mode::empty())
                     .map_err(failed)?,
             };
+            if path.starts_with(&self.held) {
+                return Err(held_refusal());
+            }
             let relative = path.strip_prefix(&root.path).map_err(|_| outside())?;
             let Some(name) = relative.file_name() else {
                 let stat = fstat(&root.fd).map_err(failed)?;
@@ -854,7 +1035,9 @@ mod linux {
                 "mtime": stat.st_mtime,
                 "dev": identity(stat).0,
                 "ino": identity(stat).1,
-                "protected": protected.contains(&identity(stat)) || own.holds_protected,
+                "protected": protected.contains(&identity(stat))
+                    || own.holds_protected
+                    || path.starts_with(&self.held),
                 "other_mount": own.holds_mount,
                 "too_deep": own.too_deep,
             })
@@ -930,18 +1113,7 @@ mod linux {
                     return Err(changed());
                 }
                 measure(&folder, &protected, &mut tally).map_err(failed)?;
-                if tally.holds_protected {
-                    return Err(refuse("protected", "Prompting Time keeps something in it."));
-                }
-                if tally.holds_mount {
-                    return Err(refuse(
-                        "other_mount",
-                        "Another mount is inside it, which the helper never crosses.",
-                    ));
-                }
-                if tally.too_deep {
-                    return Err(too_deep());
-                }
+                tally.check()?;
                 Some(folder)
             } else {
                 None
@@ -953,9 +1125,358 @@ mod linux {
             unlink_checked(&found.parent, &name, identity(&found.stat), &protected)?;
             Ok(json!({ "removed": { "bytes": tally.bytes, "files": tally.files } }))
         }
+
+        /// The holding folder, opened.
+        fn held_folder(&self) -> Result<OwnedFd, Refusal> {
+            rustix::fs::open(&self.held, FOLDER | OFlags::NOFOLLOW, Mode::empty()).map_err(failed)
+        }
+
+        /// Writes the holding folder's index whole, through a file beside it renamed over it.
+        fn write_held(&self, entries: &[HeldEntry]) -> Result<(), Refusal> {
+            let index = held_index(&self.held);
+            let temporary = index.with_extension("json.tmp");
+            let text = serde_json::to_vec_pretty(entries).map_err(failed)?;
+            OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .mode(0o600)
+                .custom_flags(OFlags::NOFOLLOW.bits() as i32)
+                .open(&temporary)
+                .and_then(|mut file| file.write_all(&text).and_then(|()| file.sync_all()))
+                .and_then(|()| fs::rename(&temporary, &index))
+                .map_err(failed)
+        }
+
+        /// Removes a held entry's folders once they're empty: its own, its day's, its plugin's.
+        fn tidy(&self, folder: &str) {
+            let mut path = self.held.join(folder);
+            while path.starts_with(&self.held) && path != self.held {
+                if fs::remove_dir(&path).is_err() {
+                    break;
+                }
+                path.pop();
+            }
+        }
+
+        /// `hold <id>`: moves the entry, checked as `remove` checks it, into
+        /// `<held>/<plugin>/<day>/<n>/<its name>` with one `renameat2(RENAME_NOREPLACE)`, and
+        /// indexes it. Refused when it's on another mount than the holding folder, so holding is
+        /// never a copy. `before_rename` runs between the last check and the rename, for tests.
+        fn hold(&self, plugin: &str, id: &Id, before_rename: &dyn Fn()) -> Result<Value, Refusal> {
+            let protected = self.protected();
+            let found = self.find_id(id)?;
+            let Some(name) = found.name else {
+                return Err(self.outside());
+            };
+            let expected = identity(&found.stat);
+            if protected.contains(&expected) {
+                return Err(protected_refusal());
+            }
+            let mut tally = Tally::default();
+            tally.count(&found.stat, &protected);
+            if is_folder(&found.stat) {
+                let folder = openat2(
+                    &found.parent,
+                    name.as_c_str(),
+                    FOLDER,
+                    Mode::empty(),
+                    RESOLVE,
+                )
+                .map_err(resolve_refusal)?;
+                if identity(&fstat(&folder).map_err(failed)?) != expected {
+                    return Err(changed());
+                }
+                measure(&folder, &protected, &mut tally).map_err(failed)?;
+                tally.check()?;
+            }
+            let other_mount = || {
+                refuse(
+                    "other_mount",
+                    "It's on another mount than Prompting Time's holding folder, so holding it \
+                     would copy it; remove it instead.",
+                )
+            };
+            let held = self.held_folder()?;
+            if identity(&fstat(&held).map_err(failed)?).0 != expected.0 {
+                return Err(other_mount());
+            }
+            let mut entries = read_held(&self.held);
+            let held_at = now();
+            let n = entries
+                .iter()
+                .filter_map(|entry| entry.folder.rsplit('/').next()?.parse::<u64>().ok())
+                .max()
+                .map_or(1, |n| n + 1);
+            let folder = format!("{plugin}/{}/{n}", day(held_at));
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(self.held.join(&folder))
+                .map_err(failed)?;
+            let undo = || self.tidy(&folder);
+            let target =
+                openat2(&held, &folder, FOLDER, Mode::empty(), RESOLVE).map_err(|errno| {
+                    undo();
+                    failed(io::Error::from(errno))
+                })?;
+            before_rename();
+            let now_there = statat(&found.parent, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW);
+            if !now_there.is_ok_and(|stat| identity(&stat) == expected) {
+                undo();
+                return Err(changed());
+            }
+            if let Err(errno) = renameat_with(
+                &found.parent,
+                name.as_c_str(),
+                &target,
+                name.as_c_str(),
+                RenameFlags::NOREPLACE,
+            ) {
+                undo();
+                return Err(match errno {
+                    Errno::XDEV => other_mount(),
+                    errno => resolve_refusal(errno),
+                });
+            }
+            // Swapped between the check and the rename: what moved goes back, and isn't held.
+            let moved = statat(&target, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW);
+            if !moved.is_ok_and(|stat| identity(&stat) == expected) {
+                let _ = renameat_with(
+                    &target,
+                    name.as_c_str(),
+                    &found.parent,
+                    name.as_c_str(),
+                    RenameFlags::NOREPLACE,
+                );
+                undo();
+                return Err(changed());
+            }
+            let entry = HeldEntry {
+                held_id: format!("held-{held_at}-{n}"),
+                plugin: plugin.to_owned(),
+                original: hex(&found.path),
+                dev: expected.0,
+                ino: expected.1,
+                bytes: tally.bytes,
+                files: tally.files,
+                held_at,
+                folder: folder.clone(),
+            };
+            entries.push(entry.clone());
+            if let Err(refusal) = self.write_held(&entries) {
+                let _ = renameat_with(
+                    &target,
+                    name.as_c_str(),
+                    &found.parent,
+                    name.as_c_str(),
+                    RenameFlags::NOREPLACE,
+                );
+                undo();
+                return Err(refusal);
+            }
+            Ok(json!({ "held": held_json(&entry) }))
+        }
+
+        /// A held entry's folder in the holding folder, opened, and its name there.
+        fn held_item(&self, entry: &HeldEntry) -> Result<(OwnedFd, CString, PathBuf), Refusal> {
+            let original = unhex(&entry.original).ok_or_else(|| failed("a held entry's path"))?;
+            let name = original
+                .file_name()
+                .and_then(|name| CString::new(name.as_bytes()).ok())
+                .ok_or_else(|| failed("a held entry's name"))?;
+            let item = openat2(
+                self.held_folder()?,
+                entry.folder.as_str(),
+                FOLDER,
+                Mode::empty(),
+                RESOLVE,
+            )
+            .map_err(resolve_refusal)?;
+            Ok((item, name, original))
+        }
+
+        /// `restore <held id>`: moves the plugin's held entry back to its path, with one
+        /// `renameat2(RENAME_NOREPLACE)` into its folder, found again from its root: refused when
+        /// something is there now (`occupied`) or its folder is gone.
+        fn restore(&self, plugin: &str, held_id: &str) -> Result<Value, Refusal> {
+            let mut entries = read_held(&self.held);
+            let Some(at) = entries
+                .iter()
+                .position(|entry| entry.plugin == plugin && entry.held_id == held_id)
+            else {
+                return Err(refuse(
+                    "gone",
+                    "Nothing of this plugin's is held under that id.",
+                ));
+            };
+            let entry = entries[at].clone();
+            let (item, name, original) = self.held_item(&entry)?;
+            let stat = statat(&item, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW)
+                .map_err(resolve_refusal)?;
+            if identity(&stat) != (entry.dev, entry.ino) {
+                return Err(changed());
+            }
+            let folder_gone = || {
+                refuse(
+                    "gone",
+                    "The folder it was in is gone, so there's nowhere to put it back.",
+                )
+            };
+            let above = self
+                .find(original.parent().unwrap_or(Path::new("/")))
+                .map_err(|refusal| {
+                    if refusal.code == "gone" {
+                        folder_gone()
+                    } else {
+                        refusal
+                    }
+                })?;
+            if !is_folder(&above.stat) {
+                return Err(folder_gone());
+            }
+            let parent = match &above.name {
+                None => above.parent,
+                Some(folder) => openat2(
+                    &above.parent,
+                    folder.as_c_str(),
+                    FOLDER,
+                    Mode::empty(),
+                    RESOLVE,
+                )
+                .map_err(resolve_refusal)?,
+            };
+            if let Err(errno) = renameat_with(
+                &item,
+                name.as_c_str(),
+                &parent,
+                name.as_c_str(),
+                RenameFlags::NOREPLACE,
+            ) {
+                return Err(match errno {
+                    Errno::EXIST => refuse(
+                        "occupied",
+                        "Something is at its path now; move that away first.",
+                    ),
+                    Errno::XDEV => refuse(
+                        "other_mount",
+                        "Its folder is on another mount now, so restoring it would copy it.",
+                    ),
+                    errno => resolve_refusal(errno),
+                });
+            }
+            entries.remove(at);
+            self.write_held(&entries)?;
+            self.tidy(&entry.folder);
+            Ok(json!({
+                "restored": {
+                    "held_id": entry.held_id,
+                    "path": original.to_string_lossy(),
+                    "bytes": entry.bytes,
+                    "files": entry.files,
+                }
+            }))
+        }
+
+        /// Deletes each held entry held `HOLD_FOR` before `now` or longer, as `remove` deletes:
+        /// through the folder holding each file, never following a link, checking each file's
+        /// device and inode just before its `unlinkat`. Each purge is a line in the removals file;
+        /// one that fails stays held, to be tried again at the next purge.
+        pub(super) fn purge(&self, now_ms: i64) {
+            let _walk = self
+                .walks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let entries = read_held(&self.held);
+            if !entries
+                .iter()
+                .any(|entry| entry.held_at + HOLD_FOR <= now_ms)
+            {
+                return;
+            }
+            let protected = self.protected();
+            let mut kept = Vec::new();
+            for entry in entries {
+                if entry.held_at + HOLD_FOR > now_ms {
+                    kept.push(entry);
+                    continue;
+                }
+                let outcome = self.delete_held(&entry, &protected);
+                let path = unhex(&entry.original).unwrap_or_default();
+                let mut line = json!({
+                    "t": now(), "plugin": entry.plugin, "verb": "purge", "held_id": entry.held_id,
+                    "path": clip(&path.to_string_lossy()), "held_at": entry.held_at,
+                });
+                match &outcome {
+                    Ok(()) => {
+                        line["result"] = "allowed".into();
+                        line["removed"] = json!({ "bytes": entry.bytes, "files": entry.files });
+                        self.tidy(&entry.folder);
+                    }
+                    Err(refusal) => {
+                        line["result"] = "refused".into();
+                        line["refused"] = refusal.code.into();
+                        line["message"] = clip(&refusal.message).into();
+                        if refusal.code != "gone" {
+                            kept.push(entry);
+                        }
+                    }
+                }
+                let mut text = line.to_string().into_bytes();
+                text.push(b'\n');
+                Self::write_line(&self.removals, &text);
+            }
+            if let Err(refusal) = self.write_held(&kept) {
+                eprintln!(
+                    "prompting-time: the storage helper can't write its holding folder's index: {}",
+                    refusal.message
+                );
+            }
+        }
+
+        /// Deletes one held entry and everything below it.
+        fn delete_held(
+            &self,
+            entry: &HeldEntry,
+            protected: &HashSet<(u64, u64)>,
+        ) -> Result<(), Refusal> {
+            let (item, name, _) = self.held_item(entry)?;
+            let stat = statat(&item, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW)
+                .map_err(resolve_refusal)?;
+            if identity(&stat) != (entry.dev, entry.ino) {
+                return Err(changed());
+            }
+            if is_folder(&stat) {
+                let folder = openat2(&item, name.as_c_str(), FOLDER, Mode::empty(), RESOLVE)
+                    .map_err(resolve_refusal)?;
+                if identity(&fstat(&folder).map_err(failed)?) != identity(&stat) {
+                    return Err(changed());
+                }
+                empty(&folder, protected)?;
+            }
+            unlink_checked(&item, &name, identity(&stat), protected)
+        }
     }
 
     impl Tally {
+        /// Refuses a tree that holds something PT keeps, another mount, or folders deeper than
+        /// the helper walks, before anything in it is removed or held.
+        fn check(&self) -> Result<(), Refusal> {
+            if self.holds_protected {
+                return Err(refuse("protected", "Prompting Time keeps something in it."));
+            }
+            if self.holds_mount {
+                return Err(refuse(
+                    "other_mount",
+                    "Another mount is inside it, which the helper never crosses.",
+                ));
+            }
+            if self.too_deep {
+                return Err(too_deep());
+            }
+            Ok(())
+        }
+
         fn count(&mut self, stat: &Stat, protected: &HashSet<(u64, u64)>) {
             let key = identity(stat);
             self.holds_protected |= protected.contains(&key);
@@ -1187,6 +1708,7 @@ mod linux {
                     data.join("prompting-time.sqlite3-journal"),
                     data.join("prompting-time.sqlite3-shm"),
                 ],
+                held: data.join("held"),
             };
             let uid = rustix::process::geteuid().as_raw();
             let grants = Arc::new(Fake::default());
@@ -1414,6 +1936,224 @@ mod linux {
             );
             assert_eq!(refused(&reply), "changed");
             assert_eq!(fs::read_to_string(folder.join("work")).unwrap(), "keep me");
+        }
+
+        /// Holds `path` with a fresh confirmation and returns the reply.
+        fn hold(world: &World, path: &Path) -> Value {
+            let id = world.id(path);
+            let expect = world.confirm(&[&id]);
+            world.ask(json!({ "verb": "hold", "id": id, "expect": expect }))
+        }
+
+        /// Restores `held_id` with a fresh confirmation and returns the reply.
+        fn restore(world: &World, held_id: &str) -> Value {
+            let expect = world.confirm(&[held_id]);
+            world.ask(json!({ "verb": "restore", "held_id": held_id, "expect": expect }))
+        }
+
+        /// A cache folder with one file in `/tmp`.
+        fn cache(world: &World, name: &str) -> PathBuf {
+            let folder = world.tmp.join(name);
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("blob"), "cached").unwrap();
+            folder
+        }
+
+        #[test]
+        fn hold_moves_an_entry_into_the_holding_folder_and_indexes_it() {
+            let world = world();
+            let folder = cache(&world, "cache");
+            let inode = fs::metadata(&folder).unwrap().ino();
+            let reply = hold(&world, &folder);
+            assert_eq!(reply["ok"], true, "{reply}");
+            let held = &reply["held"];
+            assert!(!folder.exists());
+            assert_eq!(held["path"], folder.to_str().unwrap());
+            assert!(held["bytes"].as_u64().unwrap() > 0);
+            assert_eq!(held["files"], 2);
+            let held_at = held["held_at"].as_i64().unwrap();
+            assert_eq!(held["deletes_at"], held_at + HOLD_FOR);
+
+            // In a folder of root's alone, by the same inode: a rename, not a copy.
+            let holding = world.data.join("held");
+            assert_eq!(fs::metadata(&holding).unwrap().mode() & 0o777, 0o700);
+            let entries = read_held(&holding);
+            assert_eq!(entries.len(), 1);
+            let entry = &entries[0];
+            assert_eq!(entry.plugin, "cleaner");
+            assert_eq!(entry.held_id, held["held_id"]);
+            assert_eq!(unhex(&entry.original).unwrap(), folder);
+            assert_eq!(entry.folder, format!("cleaner/{}/1", day(held_at)));
+            let moved = holding.join(&entry.folder).join("cache");
+            assert_eq!(fs::metadata(&moved).unwrap().ino(), inode);
+            assert_eq!(fs::read_to_string(moved.join("blob")).unwrap(), "cached");
+            assert_eq!(super::super::held_by(&holding, "cleaner").0, 1);
+
+            // `held` lists it for this plugin, and the hold is in the removals file.
+            let listed = world.ask(json!({ "verb": "held" }));
+            assert_eq!(listed["entries"], json!([held]));
+            let removals = fs::read_to_string(world.log.with_extension("removals.jsonl")).unwrap();
+            assert!(removals.contains("\"verb\":\"hold\""), "{removals}");
+        }
+
+        #[test]
+        fn a_held_entry_can_t_be_listed_removed_or_held_again_but_through_held() {
+            let world = world();
+            let folder = cache(&world, "cache");
+            let old_id = world.id(&folder);
+            assert_eq!(hold(&world, &folder)["ok"], true);
+            let entry = read_held(&world.data.join("held")).remove(0);
+            let moved = world.data.join("held").join(&entry.folder).join("cache");
+
+            // By its old id: nothing is there.
+            for verb in ["remove", "hold"] {
+                let expect = world.confirm(&[&old_id]);
+                let asked = json!({ "verb": verb, "id": old_id, "expect": expect });
+                assert_eq!(refused(&world.ask(asked)), "gone", "{verb}");
+            }
+            // By its path or an id of it in the holding folder: Prompting Time keeps it.
+            let held_id = Id::of(
+                &moved,
+                &statat(rustix::fs::CWD, moved.as_path(), AtFlags::SYMLINK_NOFOLLOW).unwrap(),
+            );
+            for verb in ["remove", "hold"] {
+                let expect = world.confirm(&[&held_id]);
+                let asked = json!({ "verb": verb, "id": held_id, "expect": expect });
+                assert_eq!(refused(&world.ask(asked)), "protected", "{verb}");
+            }
+            for path in [world.data.join("held"), moved.clone()] {
+                let asked = json!({ "verb": "sizes", "path": path });
+                assert_eq!(refused(&world.ask(asked)), "protected");
+            }
+            let listed = world.ask(json!({ "verb": "sizes", "path": world.data }));
+            let holding = listed["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|listed| listed["path"] == world.data.join("held").to_str().unwrap())
+                .unwrap();
+            assert_eq!(holding["protected"], true);
+            assert!(moved.join("blob").exists());
+        }
+
+        #[test]
+        fn restore_puts_it_back_only_where_nothing_is() {
+            let world = world();
+            let folder = cache(&world, "cache");
+            let inode = fs::metadata(&folder).unwrap().ino();
+            let held_id = hold(&world, &folder)["held"]["held_id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("new"), "made since").unwrap();
+            assert_eq!(refused(&restore(&world, &held_id)), "occupied");
+            assert_eq!(
+                fs::read_to_string(folder.join("new")).unwrap(),
+                "made since"
+            );
+            assert_eq!(read_held(&world.data.join("held")).len(), 1);
+
+            fs::remove_dir_all(&folder).unwrap();
+            let reply = restore(&world, &held_id);
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert_eq!(reply["restored"]["path"], folder.to_str().unwrap());
+            assert_eq!(fs::metadata(&folder).unwrap().ino(), inode);
+            assert_eq!(fs::read_to_string(folder.join("blob")).unwrap(), "cached");
+            assert!(read_held(&world.data.join("held")).is_empty());
+            assert_eq!(world.ask(json!({ "verb": "held" }))["entries"], json!([]));
+            // Its folders in the holding folder go with it.
+            assert!(!world.data.join("held/cleaner").exists());
+            assert_eq!(refused(&restore(&world, &held_id)), "gone");
+        }
+
+        #[test]
+        fn a_purge_deletes_only_what_was_held_seven_days_ago() {
+            let world = world();
+            let old = cache(&world, "old");
+            let new = cache(&world, "new");
+            assert_eq!(hold(&world, &old)["ok"], true);
+            assert_eq!(hold(&world, &new)["ok"], true);
+            let holding = world.data.join("held");
+            let mut entries = read_held(&holding);
+            entries[0].held_at -= HOLD_FOR;
+            world.helper.write_held(&entries).unwrap();
+            let [old_entry, new_entry] = [entries[0].clone(), entries[1].clone()];
+
+            world.helper.purge(now());
+            let left = read_held(&holding);
+            assert_eq!(left, std::slice::from_ref(&new_entry));
+            assert!(!holding.join(&old_entry.folder).exists());
+            assert!(holding.join(&new_entry.folder).join("new/blob").exists());
+            let removals = fs::read_to_string(world.log.with_extension("removals.jsonl")).unwrap();
+            let purged: Vec<Value> = removals
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .filter(|line| line["verb"] == "purge")
+                .collect();
+            assert_eq!(purged.len(), 1, "{removals}");
+            assert_eq!(purged[0]["held_id"], old_entry.held_id);
+            assert_eq!(purged[0]["result"], "allowed");
+            assert_eq!(purged[0]["removed"]["files"], 2);
+
+            // A moment before its seventh day the other stays; at it, it goes.
+            world.helper.purge(new_entry.held_at + HOLD_FOR - 1);
+            assert_eq!(read_held(&holding).len(), 1);
+            world.helper.purge(new_entry.held_at + HOLD_FOR);
+            assert!(read_held(&holding).is_empty());
+            assert!(!holding.join("cleaner").exists());
+        }
+
+        #[test]
+        fn a_link_swapped_in_before_hold_is_refused() {
+            let world = world();
+            let folder = cache(&world, "cache");
+            let id = world.id(&folder);
+            let expect = world.confirm(&[&id]);
+            let swap = || {
+                fs::rename(&folder, world.tmp.join("cache-moved")).unwrap();
+                symlink(world.data.join("secrets"), &folder).unwrap();
+            };
+            let reply =
+                world.ask_swapping(json!({ "verb": "hold", "id": id, "expect": expect }), &swap);
+            assert_eq!(refused(&reply), "changed");
+            assert!(fs::symlink_metadata(&folder).unwrap().is_symlink());
+            assert!(world.data.join("secrets/forge-key").exists());
+            assert!(read_held(&world.data.join("held")).is_empty());
+            assert!(!world.data.join("held/cleaner").exists());
+
+            // Swapped before it's asked: the link isn't what was listed.
+            let expect = world.confirm(&[&id]);
+            let asked = json!({ "verb": "hold", "id": id, "expect": expect });
+            assert_eq!(refused(&world.ask(asked)), "changed");
+        }
+
+        #[test]
+        fn a_hold_or_restore_confirmation_is_used_once() {
+            let world = world();
+            let folder = cache(&world, "cache");
+            let id = world.id(&folder);
+            let expect = world.confirm(&[&id]);
+            let asked = json!({ "verb": "hold", "id": id, "expect": expect });
+            let held_id = world.ask(asked.clone())["held"]["held_id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let back = world.confirm(&[&held_id]);
+            let restoring = json!({ "verb": "restore", "held_id": held_id, "expect": back });
+            assert_eq!(world.ask(restoring.clone())["ok"], true);
+            // The same entry is back where it was, with the same id: the replay is refused.
+            assert_eq!(world.id(&folder), id);
+            assert_eq!(refused(&world.ask(asked)), "not_confirmed");
+            assert!(folder.join("blob").exists());
+            assert_eq!(refused(&world.ask(restoring)), "not_confirmed");
+            for unconfirmed in [
+                json!({ "verb": "hold", "id": id, "expect": "0".repeat(64) }),
+                json!({ "verb": "restore", "held_id": "", "expect": back }),
+            ] {
+                assert_ne!(world.ask(unconfirmed)["ok"], true);
+            }
         }
 
         #[test]
@@ -1828,6 +2568,7 @@ mod linux {
                 log: root.path().join(format!("{above}.jsonl")),
                 roots: vec![root.path().to_owned()],
                 protected: Vec::new(),
+                held: root.path().join(format!("{above}.held")),
             };
             let grants = || Arc::new(Fake::default()) as Arc<dyn Grants>;
             // A shared folder, as /tmp is: another user could make the socket's folder first.

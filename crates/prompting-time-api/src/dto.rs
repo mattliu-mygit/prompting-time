@@ -1132,6 +1132,16 @@ pub struct PluginGrant {
     pub last_used: Option<String>,
 }
 
+/// What the storage helper holds for a plugin (`hold`), until Prompting Time deletes each entry 7
+/// days after it was held.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginHeld {
+    pub count: u32,
+    /// The bytes they use, as a decimal number.
+    pub bytes: String,
+}
+
 /// One of a plugin's needs, to allow or take back.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -1173,6 +1183,10 @@ pub struct PluginSnapshot {
     /// Whether the plugin runs as a user of its own, as on the cloud instance, so its grants matter.
     #[serde(default)]
     pub own_user: bool,
+    /// What the storage helper holds for the plugin, which Prompting Time deletes 7 days after each
+    /// was held; null when nothing is held.
+    #[serde(default)]
+    pub held: Option<PluginHeld>,
     pub process: PluginProcess,
     /// The manifest's `status` key: null unless the status action prints status format 2.
     pub status: Option<PluginStatusConfig>,
