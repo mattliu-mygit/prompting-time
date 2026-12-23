@@ -143,6 +143,7 @@ fn the_storage_helper_answers_a_plugin_s_user_only_while_it_is_allowed() {
             claude_health: None,
             sandboxes: None,
             cli_home: None,
+            forge: None,
         })
         .await;
         let ask = async |request: Request| host.handler().handle(request, &|_| {}).await;

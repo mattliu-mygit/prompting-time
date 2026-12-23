@@ -113,6 +113,7 @@ fn host_options(folder: &Path, name: &str) -> HostOptions {
         claude_health: None,
         sandboxes: None,
         cli_home: None,
+        forge: None,
     }
 }
 

@@ -184,7 +184,9 @@ export type AppEvent = { kind: "conversationChanged"; sequence: string; instance
  *  it, checked its prerequisites, or its start command started or ended. Null when more
  *  files changed than one event lists.
  */
-files: string[] | null };
+files: string[] | null } | 
+/**  The cloud's secrets changed: a row, a status, or a refresh due. */
+{ kind: "secretsChanged"; sequence: string };
 
 export type ApprovalDetailSnapshot = {
 	id: string,

@@ -62,6 +62,7 @@ mod host;
 mod moving;
 pub mod plugin_pages;
 mod plugin_upload;
+mod secrets;
 pub mod transfer;
 
 pub use backups::{
@@ -92,6 +93,12 @@ pub use plugin_upload::{
     ABANDONED_AFTER, InstallPluginUploadRequest, PluginUploadParts, UploadPluginRequest,
     WritePluginUploadPartRequest, remove_abandoned_uploads, upload_plugin,
 };
+pub use secrets::{
+    ClaimSecretRefreshRequest, CompleteSecretRefreshRequest, DeleteSecretRequest,
+    SaveSecretSourceRequest, SecretClaim, SecretNameRequest, SecretRefreshOutcome, SecretRow,
+    SecretSource, SecretStatus, SecretText, SecretsView, SetSecretValueRequest, first_line,
+    is_secret_name, unix_now,
+};
 
 /// The version of what the Mac app and the cloud instance send each other. A server refuses a
 /// client on another version (`ClientFrame::Hello`), so a change that a peer on an earlier or later
@@ -104,7 +111,7 @@ pub use plugin_upload::{
 /// Anything else bumps it: a field removed, renamed, retyped or made required; a variant added to
 /// an enum the server sends, such as a status or a kind of change; a new frame; or a request that
 /// means something else. `wire.ts` snapshots these types so that such a change isn't missed.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(tag = "command", content = "request", rename_all = "snake_case")]
@@ -181,6 +188,19 @@ pub enum Request {
     RemovePluginAccess(PluginAccessRequest),
     /// Gives a plugin one of the needs its manifest declares, from Settings → the plugin → Access.
     AllowPluginAccess(PluginAccessRequest),
+    /// The cloud instance: its secrets, the instance's own, and Forge's others.
+    ListSecrets,
+    /// The cloud instance: adds a secret, or changes its source and schedule.
+    SaveSecretSource(SaveSecretSourceRequest),
+    /// The cloud instance: saves a pasted value to Forge.
+    SetSecretValue(SetSecretValueRequest),
+    /// The cloud instance: runs a cloud refresher now, or makes a Mac's source due.
+    RefreshSecret(SecretNameRequest),
+    DeleteSecret(DeleteSecretRequest),
+    /// The cloud instance: a Mac's claim on a due refresh of a source it approved.
+    ClaimSecretRefresh(ClaimSecretRefreshRequest),
+    /// The cloud instance: the value a Mac's claimed refresh made, saved to Forge, or why not.
+    CompleteSecretRefresh(CompleteSecretRefreshRequest),
 }
 
 impl Request {
@@ -205,6 +225,21 @@ impl Request {
                     | Request::AnswerEnvironmentProposal(_)
                     | Request::SyncEnvironments(_)
             )
+            || self.is_secrets() && !matches!(self, Request::ListSecrets)
+    }
+
+    /// Whether the request is about the cloud's secrets (`secrets.rs`).
+    fn is_secrets(&self) -> bool {
+        matches!(
+            self,
+            Request::ListSecrets
+                | Request::SaveSecretSource(_)
+                | Request::SetSecretValue(_)
+                | Request::RefreshSecret(_)
+                | Request::DeleteSecret(_)
+                | Request::ClaimSecretRefresh(_)
+                | Request::CompleteSecretRefresh(_)
+        )
     }
 
     /// Whether the request runs a plugin's action, which can write the plugin's state. Actions
@@ -312,6 +347,8 @@ responses! {
     HandoffStatus(HandoffStatus),
     EnvironmentSync(EnvironmentSyncReport),
     PluginUploadParts(PluginUploadParts),
+    Secrets(SecretsView),
+    SecretClaim(SecretClaim),
 }
 
 /// An install's response: the plugin, or the question it asks first.

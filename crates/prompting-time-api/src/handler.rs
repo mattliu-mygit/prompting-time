@@ -2,9 +2,10 @@ use std::sync::{Arc, Mutex};
 
 use prompting_time_core::app::PromptingTime;
 use prompting_time_core::execution::{Execution, ExecutionProduct};
+use prompting_time_core::forge::Forge;
 use prompting_time_core::plugins::{InstallOutcome, PluginHost};
 use prompting_time_core::providers::ProviderCapabilities;
-use tokio::sync::{OwnedRwLockWriteGuard, RwLock, watch};
+use tokio::sync::{Notify, OwnedRwLockWriteGuard, RwLock, broadcast, watch};
 
 use super::*;
 
@@ -104,6 +105,15 @@ pub struct Handler {
     pub(crate) sessions: crate::moving::SessionPlace,
     /// The folder holding the CLIs this instance runs, None for PATH (`HostOptions::cli_dir`).
     pub(crate) cli_dir: Option<std::path::PathBuf>,
+    /// Where the cloud instance saves secrets; None on the Mac (`HostOptions::forge`).
+    pub(crate) forge: Option<Forge>,
+    /// The instance's own secrets, listed read-only (`HostOptions::withheld_variables`).
+    pub(crate) server_secrets: &'static [&'static str],
+    /// When this instance started, in seconds since 1970: when its own secrets were last set.
+    pub(crate) started_at: i64,
+    /// Sent each time the secrets change, which the host passes on as `AppInvalidation::Secrets`.
+    pub(crate) secrets: broadcast::Sender<()>,
+    pub(crate) refresh_asked: Arc<Notify>,
 }
 
 impl Handler {
@@ -128,6 +138,11 @@ impl Handler {
             driving: tokio::sync::Mutex::default(),
             sessions: crate::moving::SessionPlace::Home(None),
             cli_dir: None,
+            forge: None,
+            server_secrets: &[],
+            started_at: crate::unix_now(),
+            secrets: broadcast::channel(16).0,
+            refresh_asked: Arc::default(),
         }
     }
 
@@ -594,7 +609,24 @@ impl Handler {
                     .await?;
                 Response::Unit(())
             }
+            request @ (Request::ListSecrets
+            | Request::SaveSecretSource(_)
+            | Request::SetSecretValue(_)
+            | Request::RefreshSecret(_)
+            | Request::DeleteSecret(_)
+            | Request::ClaimSecretRefresh(_)
+            | Request::CompleteSecretRefresh(_)) => crate::secrets::handle(self, request).await?,
         })
+    }
+
+    /// Tells the Macs the secrets changed (`AppInvalidation::Secrets`).
+    pub fn secrets_changed(&self) {
+        let _ = self.secrets.send(());
+    }
+
+    /// Woken when Matt asks for a cloud refresher to run, or saves one.
+    pub fn refresh_asked(&self) -> Arc<Notify> {
+        Arc::clone(&self.refresh_asked)
     }
 
     /// The products whose jobs the Settings screen lists: Prompting Time's own, then each installed

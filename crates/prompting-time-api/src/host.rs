@@ -65,6 +65,8 @@ pub enum AppInvalidation {
         plugin: String,
         files: Option<Vec<String>>,
     },
+    /// The cloud's secrets: a row, a status, or a refresh due.
+    Secrets,
 }
 
 pub struct HostOptions {
@@ -105,6 +107,9 @@ pub struct HostOptions {
     /// unpacks one into: a test's own; None is `$HOME` (Codex's `CODEX_HOME`, else `~/.codex`).
     /// With `sandboxes`, moves use the sandboxes' session archives instead.
     pub cli_home: Option<PathBuf>,
+    /// Where the cloud instance saves Matt's secrets (`PT_FORGE_KEY`); None on the Mac, where
+    /// secrets requests are refused.
+    pub forge: Option<prompting_time_core::forge::Forge>,
 }
 
 /// Why Devin doesn't run on the cloud instance, where nothing runs but in a sandbox: eevee runs
@@ -192,6 +197,8 @@ impl Host {
                     None => SessionPlace::Home(options.cli_home.clone()),
                 };
                 handler.cli_dir = options.cli_dir.clone();
+                handler.forge = options.forge.clone();
+                handler.server_secrets = options.withheld_variables;
                 Self::new(handler)
             }
             Err(diagnostic) => Self::failed_with(diagnostic, plugins, execution),
@@ -298,6 +305,7 @@ impl Host {
         }
         let mut changes = service.as_ref().map(|service| service.subscribe_changes());
         let mut plugin_changes = plugins.map(PluginHost::subscribe);
+        let mut secrets = self.handler.secrets.subscribe();
         // Plugins start once the window can hear about them, as Prompting Time opens.
         let mut plugin_start = plugins
             .cloned()
@@ -350,6 +358,9 @@ impl Host {
                             None => std::future::pending().await,
                         }
                     } => plugin_start = None,
+                    Ok(()) = secrets.recv() => {
+                        let _ = events.send(HostEvent::Changed(AppInvalidation::Secrets));
+                    }
                     change = async {
                         match &mut plugin_changes {
                             Some(changes) => changes.recv().await,
@@ -1341,6 +1352,7 @@ mod tests {
             claude_health: None,
             sandboxes: None,
             cli_home: None,
+            forge: None,
             data_dir,
         }
     }

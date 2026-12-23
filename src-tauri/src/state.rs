@@ -182,6 +182,7 @@ impl AppState {
             claude_health: None,
             sandboxes: None,
             cli_home: None,
+            forge: None,
         })
         .await;
         Self::with_host(host, cloud, notifier)
@@ -583,7 +584,7 @@ impl AppState {
                             | AppInvalidation::Run {
                                 conversation_id, ..
                             } => Some(*conversation_id),
-                            AppInvalidation::Plugin { .. } => None,
+                            AppInvalidation::Plugin { .. } | AppInvalidation::Secrets => None,
                         };
                         events.emit(&app, Instance::Local, invalidation);
                         if let Some(service) = &service
@@ -710,6 +711,9 @@ impl AppEventSequencer {
                 instance,
                 plugin,
                 files,
+            },
+            AppInvalidation::Secrets => AppEvent::SecretsChanged {
+                sequence: sequence.to_string(),
             },
         }
     }

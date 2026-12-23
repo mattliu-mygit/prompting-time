@@ -233,12 +233,9 @@ where
     F: FnOnce(Request) -> Fut,
     Fut: Future<Output = Result<Response, CommandError>>,
 {
-    let folder = (eevee_config.parent())
-        .unwrap_or(Path::new("."))
-        .join("environments");
-    let files = read_environments(&folder).map_err(|error| CommandError {
+    let files = environment_files(eevee_config).map_err(|error| CommandError {
         code: "environment-sync".into(),
-        message: format!("Prompting Time couldn't read {}: {error}", folder.display()),
+        message: format!("Prompting Time couldn't read the environment files: {error}"),
         action: None,
     })?;
     let images = AiConfig::load(app_data).map_err(|message| CommandError {
@@ -249,6 +246,26 @@ where
     let images = Some(images.proposal_images().clone().into());
     let request = SyncEnvironmentsRequest { files, images };
     cloud(Request::SyncEnvironments(request)).await?.try_into()
+}
+
+/// The environment files in the folder of eevee's config at `eevee_config`, in order.
+pub(crate) fn environment_files(eevee_config: &Path) -> std::io::Result<Vec<EnvironmentFileCopy>> {
+    let folder = (eevee_config.parent()).unwrap_or(Path::new("."));
+    read_environments(&folder.join("environments"))
+}
+
+/// The secrets an environment file's setup names, by name: each entry of `setup_secrets`, a name
+/// alone or an object's `name`; none when it isn't JSON.
+pub(crate) fn setup_secret_names(text: &str) -> Vec<String> {
+    let file: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+    let entries = file["setup_secrets"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    (entries.iter())
+        .filter_map(|entry| entry.as_str().or_else(|| entry["name"].as_str()))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The files `<folder>/<owner>/<name>.json`, as eevee names a repo's, in order; none when there's

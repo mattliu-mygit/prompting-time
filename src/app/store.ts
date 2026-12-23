@@ -298,6 +298,8 @@ export type AppStore = {
   pickPluginArchive(): Promise<string | null>;
   /** Calls the listener with each change to a plugin's state folder, until the returned function is called. */
   onPluginFilesChange(listener: (change: PluginFilesChange) => void): () => void;
+  /** Calls the listener each time the cloud's secrets may have changed, until the returned function is called. */
+  onSecretsChange(listener: () => void): () => void;
   /** Stops the copy of a plugin Prompting Time started; a refusal, such as for a copy started elsewhere, is thrown. */
   stopPlugin(name: string): Promise<void>;
   /** Starts a stopped or exited plugin unless something keeps it from starting, which its snapshot then shows. */
@@ -374,6 +376,7 @@ export function createAppStore(api: AppApi): AppStore {
   }> = [];
   let pluginRefreshPromise: Promise<void> | null = null;
   const pluginFilesListeners = new Set<(change: PluginFilesChange) => void>();
+  const secretsListeners = new Set<() => void>();
   let pluginRefreshRequested = false;
   // Each plugin's status read in progress, and whether a refresh asked for another once it ends, so
   // a status that hangs until Prompting Time stops it holds up neither the list nor another plugin.
@@ -957,6 +960,9 @@ export function createAppStore(api: AppApi): AppStore {
       void requestRefresh();
       // Events may have been missed, so any plugin file may have changed.
       snapshot.plugins.items.forEach(({ name }) => pluginFilesListeners.forEach((listener) => listener({ plugin: name, files: null })));
+      secretsListeners.forEach((listener) => listener());
+    } else if (event.kind === "secretsChanged") {
+      secretsListeners.forEach((listener) => listener());
     } else if (event.kind === "pluginChanged") {
       // Plugins are the instance's the app is in.
       if (event.instance !== snapshot.instance) return;
@@ -1279,6 +1285,10 @@ export function createAppStore(api: AppApi): AppStore {
       pluginFilesListeners.add(listener);
       return () => pluginFilesListeners.delete(listener);
     },
+    onSecretsChange(listener) {
+      secretsListeners.add(listener);
+      return () => secretsListeners.delete(listener);
+    },
     stopPlugin: async (plugin) => replacePlugin(await api.stopPlugin({ instance: snapshot.instance, plugin })),
     startPlugin: async (plugin) => {
       await startPlugin({ plugin });
@@ -1306,6 +1316,7 @@ export function createAppStore(api: AppApi): AppStore {
       unlisten = null;
       listeners.clear();
       pluginFilesListeners.clear();
+      secretsListeners.clear();
       update({ draftsById: {}, composerViewsById: {}, submissionsById: {}, thinkingSavesById: {}, contextBudgetSavesById: {} });
     },
     setStatusFilter(statusFilter) {

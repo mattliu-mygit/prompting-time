@@ -294,6 +294,7 @@ pub async fn host(
             claude_health: None,
             sandboxes,
             cli_home: Some(folder.join("home")),
+            forge: None,
         })
         .await,
     )

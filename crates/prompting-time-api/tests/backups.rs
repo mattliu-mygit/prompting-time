@@ -109,6 +109,7 @@ impl Pair {
                 }),
                 sandboxes: None,
                 cli_home: Some(home),
+                forge: None,
             })
         };
         let (cloud, mac) = tokio::join!(host("cloud"), host("mac"));

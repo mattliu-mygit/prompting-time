@@ -236,6 +236,7 @@ fn options(data: &Path) -> HostOptions {
         claude_health: None,
         sandboxes: None,
         cli_home: None,
+        forge: None,
     }
 }
 

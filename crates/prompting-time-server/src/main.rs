@@ -7,6 +7,7 @@ use eevee_env::shared::Stores;
 use eevee_sandbox::installed;
 use prompting_time_api::{Host, HostOptions};
 use prompting_time_core::execution::copy_builtin_providers;
+use prompting_time_core::forge::Forge;
 use prompting_time_core::forge_key;
 use prompting_time_core::plugins::{PluginHostConfig, StorageHelperConfig, StorageHelperLogLimits};
 use prompting_time_core::providers::eevee::{Repos, Sandboxes};
@@ -162,6 +163,7 @@ async fn main() -> ExitCode {
             claude_health: None,
             sandboxes: sandboxes.clone(),
             cli_home: None,
+            forge: Forge::from_environment(),
         })
         .await,
     );

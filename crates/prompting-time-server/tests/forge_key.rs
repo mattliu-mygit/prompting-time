@@ -83,6 +83,7 @@ fn the_coreweave_key_goes_to_the_instances_file_and_reaches_the_providers_check(
             claude_health: None,
             sandboxes: None,
             cli_home: None,
+            forge: None,
         })
         .await;
         let mut events = host.subscribe();

@@ -296,7 +296,7 @@ impl Bot {
                         AppInvalidation::Conversation { conversation_id }
                         | AppInvalidation::Run { conversation_id, .. },
                     )) => self.refresh(conversation_id, false).await,
-                    Ok(HostEvent::Changed(AppInvalidation::Plugin { .. })) => {}
+                    Ok(HostEvent::Changed(AppInvalidation::Plugin { .. } | AppInvalidation::Secrets)) => {}
                     Ok(HostEvent::Lagged) | Err(broadcast::error::RecvError::Lagged(_)) => {
                         self.refresh_all().await;
                     }

@@ -90,6 +90,7 @@ fn plugin_and_agent_commands_get_the_servers_environment_without_its_secrets() {
             claude_health: None,
             sandboxes: None,
             cli_home: None,
+            forge: None,
         })
         .await;
         let handler = host.handler();

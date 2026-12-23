@@ -1060,6 +1060,10 @@ pub enum AppEvent {
         /// files changed than one event lists.
         files: Option<Vec<String>>,
     },
+    /// The cloud's secrets changed: a row, a status, or a refresh due.
+    SecretsChanged {
+        sequence: String,
+    },
 }
 
 /// Where a plugin comes from. A release or archive must match its SHA-256 (64 hexadecimal

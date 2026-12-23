@@ -231,6 +231,7 @@ async fn host(data: &Path, folder: &Path, max_root_runs: usize) -> Host {
         claude_health: None,
         sandboxes: None,
         cli_home: None,
+        forge: None,
     })
     .await
 }

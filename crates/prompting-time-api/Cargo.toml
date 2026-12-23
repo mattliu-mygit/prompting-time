@@ -24,6 +24,8 @@ uuid.workspace = true
 zstd = "0.14"
 
 [dev-dependencies]
+# A stand-in for W&B's GraphQL API in the secrets tests.
+axum = "0.8.9"
 specta-serde = "=0.0.12"
 specta-typescript = "=0.0.12"
 tempfile = "3"
