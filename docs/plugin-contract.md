@@ -103,7 +103,7 @@ connection:
 
 | Request | Reply |
 | --- | --- |
-| `{"verb": "sizes", "path": "/data/state"}` | `{"ok": true, "path": …, "entries": [{"id", "path", "kind", "bytes", "files", "mtime", "dev", "ino", "protected", "other_mount", "too_deep"}]}`: each entry in the folder, or the file itself |
+| `{"verb": "sizes", "path": "/data/state"}` or `{"verb": "sizes", "id": "<id>"}` | `{"ok": true, "path": …, "entries": [{"id", "path", "lossy", "kind", "bytes", "files", "mtime", "dev", "ino", "protected", "other_mount", "too_deep"}]}`: each entry in the folder, or the file itself |
 | `{"verb": "holders", "id": "<id>"}` | `{"ok": true, "holders": [{"pid", "uid", "name", "how"}]}`: processes working in the entry (`cwd`) or holding a file in it open (`file`) |
 | `{"verb": "remove", "id": "<id>", "expect": "<fingerprint>"}` | `{"ok": true, "removed": {"bytes", "files"}}` |
 | anything refused | `{"ok": false, "refused": "<code>", "message": "<words for the user>"}` |
@@ -123,6 +123,9 @@ connection:
   (`protected`, "Prompting Time keeps this."), and `sizes` marks them `protected` and lists no
   name in them.
 - **Sizes.** `bytes` is the blocks an entry and everything below it use, each hard link once.
+  `sizes` takes a `path`, or the `id` of an entry it listed. A path that isn't UTF-8 shows with
+  U+FFFD in place of the bytes it can't show, and `lossy: true`: two such entries can look alike,
+  and only the `id`, which holds the path exactly, can ask for one again.
 - **Depth.** The helper walks at most 256 folders deep below an entry, one level at a time on a
   stack of its own: `sizes` counts no further and marks the entry `too_deep`, and `remove` refuses
   it (`too_deep`), since anyone who can write `/tmp` can make a tree as deep as they like. One

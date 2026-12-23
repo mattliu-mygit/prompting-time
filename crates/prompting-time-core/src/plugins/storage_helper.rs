@@ -122,13 +122,24 @@ mod linux {
         .union(OFlags::DIRECTORY)
         .union(OFlags::CLOEXEC);
 
-    /// One request: `sizes <path>`, `holders <id>`, or `remove <id> --expect <fingerprint>`.
+    /// One request: `sizes <path or id>`, `holders <id>`, or `remove <id> --expect <fingerprint>`.
     #[derive(Debug, Deserialize)]
     #[serde(tag = "verb", rename_all = "snake_case", deny_unknown_fields)]
     enum Request {
-        Sizes { path: String },
-        Holders { id: String },
-        Remove { id: String, expect: String },
+        /// By `path`, or by the `id` of an entry listed before, whose path may not be UTF-8.
+        Sizes {
+            #[serde(default)]
+            path: Option<String>,
+            #[serde(default)]
+            id: Option<String>,
+        },
+        Holders {
+            id: String,
+        },
+        Remove {
+            id: String,
+            expect: String,
+        },
     }
 
     /// Why the helper refused a request: a stable `code` the plugin can act on, and words for the
@@ -546,7 +557,18 @@ mod linux {
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                 });
             match request {
-                Request::Sizes { path } => self.sizes(&path),
+                Request::Sizes {
+                    path: Some(path),
+                    id: None,
+                } => self.sizes(self.find(Path::new(&path))?),
+                Request::Sizes {
+                    path: None,
+                    id: Some(id),
+                } => self.sizes(self.find_id(&Id::parse(&id)?)?),
+                Request::Sizes { .. } => Err(refuse(
+                    "bad_request",
+                    "sizes takes a path or an id, one of them.",
+                )),
                 Request::Holders { id } => self.holders(&Id::parse(&id)?),
                 Request::Remove { id, expect } => {
                     let confirmed = self.grants.confirmed(plugin, &expect);
@@ -712,14 +734,14 @@ mod linux {
             Ok(found)
         }
 
-        /// `sizes <path>`: each entry in the folder at `path`, or the file itself, with what it
-        /// holds below it, never following a link or crossing a mount, and each hard link once.
-        fn sizes(&self, path: &str) -> Result<Value, Refusal> {
+        /// `sizes`: each entry in the folder `found`, or the file itself, with what it holds below
+        /// it, never following a link or crossing a mount, and each hard link once.
+        fn sizes(&self, found: Found) -> Result<Value, Refusal> {
             let protected = self.protected();
-            let found = self.find(Path::new(path))?;
             if protected.contains(&identity(&found.stat)) {
                 return Err(protected_refusal());
             }
+            let found_path = found.path.to_string_lossy().into_owned();
             let mut tally = Tally::default();
             let entries = if is_folder(&found.stat) {
                 let folder = match &found.name {
@@ -757,7 +779,7 @@ mod linux {
                     &mut tally,
                 )]
             };
-            Ok(json!({ "path": path, "entries": entries }))
+            Ok(json!({ "path": found_path, "entries": entries }))
         }
 
         /// One `sizes` entry, measured below it.
@@ -788,6 +810,9 @@ mod linux {
             json!({
                 "id": Id::of(path, stat),
                 "path": path.to_string_lossy(),
+                // A path that isn't UTF-8 shows with U+FFFD in place of its bytes, so two can look
+                // alike and neither can be asked for by path; its id holds it exactly.
+                "lossy": path.to_str().is_none(),
                 "kind": kind(stat),
                 "bytes": own.bytes,
                 "files": own.files,
@@ -1522,6 +1547,43 @@ mod linux {
             assert_eq!(replies.len(), 1, "{replies:?}");
             assert_eq!(refused(&replies[0]), "bad_request");
             assert!(replies[0]["message"].as_str().unwrap().contains("at most"));
+        }
+
+        #[test]
+        fn a_name_that_isn_t_utf_8_is_marked_and_asked_for_by_id() {
+            let world = world();
+            for byte in [0xffu8, 0xfe] {
+                let folder = world.tmp.join(OsStr::from_bytes(&[byte]));
+                fs::create_dir(&folder).unwrap();
+                fs::write(folder.join("inside"), [byte]).unwrap();
+            }
+            let listed = world.ask(json!({ "verb": "sizes", "path": world.tmp }));
+            let entries = listed["entries"].as_array().unwrap();
+            assert_eq!(entries.len(), 2);
+            assert!(
+                entries.iter().all(|entry| entry["lossy"] == true),
+                "{listed}"
+            );
+            assert_eq!(entries[0]["path"], entries[1]["path"]);
+            for entry in entries {
+                let inside = world.ask(json!({ "verb": "sizes", "id": entry["id"] }));
+                assert_eq!(inside["ok"], true, "{inside}");
+                assert_eq!(inside["entries"].as_array().unwrap().len(), 1);
+            }
+            let both = json!({ "verb": "sizes", "path": world.tmp, "id": entries[0]["id"] });
+            assert_eq!(refused(&world.ask(both)), "bad_request");
+            assert_eq!(
+                refused(&world.ask(json!({ "verb": "sizes" }))),
+                "bad_request"
+            );
+            let plain = world.ask(json!({ "verb": "sizes", "path": world.data }));
+            assert!(
+                plain["entries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|entry| entry["lossy"] == false)
+            );
         }
 
         #[test]
