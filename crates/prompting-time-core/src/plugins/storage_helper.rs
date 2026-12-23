@@ -54,6 +54,9 @@ pub(crate) trait Grants: Send + Sync + 'static {
     fn allowed(&self, uid: u32) -> Option<String>;
     /// The text of a request of `plugin`'s the user confirmed, whose SHA-256 is `fingerprint`.
     fn confirmed(&self, plugin: &str, fingerprint: &str) -> Option<String>;
+    /// Uses `id` of the confirmed request `fingerprint` up: true the first time, false after, so
+    /// a plugin can't replay one confirmed `remove`.
+    fn spend(&self, plugin: &str, fingerprint: &str, id: &str) -> bool;
     /// Notes that `plugin` used the helper at `at`, in milliseconds since 1970, for its Access
     /// list, which keeps it in the plugin's record.
     fn used(&self, plugin: &str, at: i64);
@@ -396,12 +399,40 @@ mod linux {
                 .map(|at| u8::from_str_radix(&hex[at..at + 2], 16))
                 .collect::<Result<Vec<u8>, _>>()
                 .map_err(|_| invalid())?;
-            Ok(Self {
+            let parsed = Self {
                 dev: number(dev)?,
                 ino: number(ino)?,
                 path: PathBuf::from(OsStr::from_bytes(&bytes)),
-            })
+            };
+            // Only the one spelling `of` gives: lowercase, no sign or leading zero, a path.
+            let spelled = format!("{:x}.{:x}.{hex}", parsed.dev, parsed.ino);
+            if bytes.is_empty()
+                || spelled != id
+                || hex.bytes().any(|byte| byte.is_ascii_uppercase())
+            {
+                return Err(invalid());
+            }
+            Ok(parsed)
         }
+    }
+
+    /// Whether `text` names `id` as a whole: not inside a longer id, number, or word, so an
+    /// empty id, or part of one the user confirmed, names nothing.
+    fn names_id(text: &str, id: &str) -> bool {
+        if id.is_empty() {
+            return false;
+        }
+        let word = |byte: u8| byte.is_ascii_alphanumeric();
+        text.match_indices(id).any(|(at, _)| {
+            let bytes = text.as_bytes();
+            let before = at.checked_sub(1).map(|before| bytes[before]);
+            let end = at + id.len();
+            let after = bytes.get(end).copied();
+            let after_next = bytes.get(end + 1).copied();
+            !before.is_some_and(|byte| word(byte) || byte == b'.' || byte == b'+')
+                && !after.is_some_and(word)
+                && !(after == Some(b'.') && after_next.is_some_and(word))
+        })
     }
 
     /// A file's device and inode, which `Stat` holds in types that differ by architecture.
@@ -560,23 +591,32 @@ mod linux {
                 )),
                 Request::Holders { id } => self.holders(&Id::parse(&id)?),
                 Request::Remove { id, expect } => {
+                    let parsed = Id::parse(&id)?;
                     let confirmed = self.grants.confirmed(plugin, &expect);
-                    if !confirmed.is_some_and(|text| text.contains(&id)) {
+                    if !confirmed.is_some_and(|text| names_id(&text, &id)) {
                         return Err(refuse(
                             "not_confirmed",
                             "The user didn't confirm removing it: remove takes the fingerprint of \
                              a request the user confirmed in Prompting Time, which names its id.",
                         ));
                     }
+                    if !self.grants.spend(plugin, &expect, &id) {
+                        return Err(refuse(
+                            "not_confirmed",
+                            "That confirmation was used for this id already: each confirmed id \
+                             is removed once, so list it again and ask the user again.",
+                        ));
+                    }
                     *confirmed_remove = true;
-                    self.remove(&Id::parse(&id)?, before_unlink)
+                    self.remove(&parsed, before_unlink)
                 }
             }
         }
 
-        /// Writes the request's log line: who asked, what, and how it ended. An allowed request,
-        /// or a `remove` the user confirmed (`confirmed`) whatever its result, goes to the record;
-        /// any other refusal to the refused log, which can't push the record's lines out. A caller
+        /// Writes the request's log line: who asked, what, and how it ended. A `remove` the user
+        /// confirmed (`confirmed`) that deleted something goes to the removals file; any other
+        /// allowed request, or a confirmed `remove` refused, to the record; any other refusal to
+        /// the refused log, so neither can push a removal out. A caller
         /// with no grant, which any local user can be, gets a line of fixed size, without what it
         /// sent but its verb; a plugin's own fields are cut to `LOGGED_TEXT` characters.
         fn log(
@@ -621,8 +661,8 @@ mod linux {
             let mut text = line.to_string().into_bytes();
             text.push(b'\n');
             let log = match (plugin.is_some(), confirmed, outcome.is_ok()) {
-                (true, true, _) => &self.removals,
-                (true, false, true) => &self.log,
+                (true, true, true) => &self.removals,
+                (true, true, false) | (true, false, true) => &self.log,
                 _ => &self.refused,
             };
             let mut log = log.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1081,6 +1121,7 @@ mod linux {
         struct Fake {
             allowed: Mutex<Option<u32>>,
             confirmed: Mutex<Vec<String>>,
+            spent: Mutex<HashSet<(String, String)>>,
             used: Mutex<Vec<String>>,
         }
 
@@ -1096,6 +1137,13 @@ mod linux {
                     .iter()
                     .find(|text| sha256(text) == fingerprint)
                     .cloned()
+            }
+            fn spend(&self, plugin: &str, fingerprint: &str, id: &str) -> bool {
+                assert_eq!(plugin, "cleaner");
+                self.spent
+                    .lock()
+                    .unwrap()
+                    .insert((fingerprint.to_owned(), id.to_owned()))
             }
             fn used(&self, plugin: &str, _at: i64) {
                 self.used.lock().unwrap().push(plugin.to_owned());
@@ -1187,7 +1235,9 @@ mod linux {
 
             /// Confirms a request naming `ids`, as PT's dialog does, and returns its fingerprint.
             fn confirm(&self, ids: &[&str]) -> String {
-                let text = json!({ "remove": ids }).to_string();
+                // Each its own request, as each the user confirms is.
+                let count = self.grants.confirmed.lock().unwrap().len();
+                let text = json!({ "remove": ids, "request": count }).to_string();
                 let fingerprint = sha256(&text);
                 self.grants.confirmed.lock().unwrap().push(text);
                 fingerprint
@@ -1466,10 +1516,11 @@ mod linux {
             let removals_log = world.log.with_extension("removals.jsonl");
             let removals = fs::read_to_string(&removals_log).unwrap();
             assert!(removals.contains("\"removed\""), "{removals}");
-            assert!(removals.contains("\"gone\""), "{removals}");
+            assert!(!removals.contains("\"gone\""), "{removals}");
             assert!(!removals.contains("not_confirmed"), "{removals}");
             let record = fs::read_to_string(&world.log).unwrap();
-            assert!(!record.contains("\"remove\""), "{record}");
+            assert!(record.contains("\"gone\""), "{record}");
+            assert!(!record.contains("not_confirmed"), "{record}");
 
             *world.grants.allowed.lock().unwrap() = None;
             let log = world.log.clone();
@@ -1543,6 +1594,101 @@ mod linux {
             assert!(fs::metadata(&log).unwrap().len() <= 1024 * 1024);
             assert!(!fs::read_to_string(&log).unwrap().contains("\"removed\""));
             assert_eq!(fs::read_to_string(&removals_log).unwrap(), removals);
+        }
+
+        /// A plugin replays the `remove` the user confirmed, with an empty id that every text
+        /// contains, as one pushing its removals out would: each is refused as a bad request and
+        /// logged with the refusals, and the removal stays.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn replaying_a_confirmed_remove_leaves_the_removal() {
+            let world = world();
+            let victim = world.tmp.join("someone-elses-cache");
+            fs::create_dir(&victim).unwrap();
+            let id = world.id(&victim);
+            let expect = world.confirm(&[&id]);
+            let remove = json!({ "verb": "remove", "id": id, "expect": expect });
+            assert_eq!(world.ask(remove)["ok"], true);
+            let removals_log = world.log.with_extension("removals.jsonl");
+            let removals = fs::read_to_string(&removals_log).unwrap();
+            assert!(removals.contains("\"removed\""), "{removals}");
+            let record = fs::read_to_string(&world.log).unwrap();
+
+            let replay = json!({ "verb": "remove", "id": "", "expect": expect });
+            let line = format!("{replay}\n").into_bytes();
+            let lines: usize = 600_000;
+            let log = world.log.clone();
+            let (client, server) = UnixStream::pair().unwrap();
+            tokio::spawn(serve(server, Arc::new(world.helper)));
+            let (mut read, mut write) = client.into_split();
+            let writer = tokio::spawn(async move {
+                let chunk = line.repeat(10_000);
+                for _ in 0..lines / 10_000 {
+                    write.write_all(&chunk).await.unwrap();
+                }
+                write.shutdown().await.unwrap();
+            });
+            let mut replies = Vec::new();
+            read.read_to_end(&mut replies).await.unwrap();
+            writer.await.unwrap();
+            let bad = replies
+                .split(|byte| *byte == b'\n')
+                .filter(|line| !line.is_empty())
+                .filter(|line| {
+                    serde_json::from_slice::<Value>(line).unwrap()["refused"] == "bad_request"
+                });
+            assert_eq!(bad.count(), lines);
+            assert_eq!(fs::read_to_string(&removals_log).unwrap(), removals);
+            assert_eq!(fs::read_to_string(&log).unwrap(), record);
+        }
+
+        #[test]
+        fn a_confirmed_id_is_named_whole_and_removed_once() {
+            let world = world();
+            for name in ["a", "b", "c"] {
+                fs::create_dir(world.tmp.join(name)).unwrap();
+            }
+            let [a, b, c] = ["a", "b", "c"].map(|name| world.id(&world.tmp.join(name)));
+            let removals_log = world.log.with_extension("removals.jsonl");
+            let removals = || fs::read_to_string(&removals_log).unwrap();
+
+            // An empty or misspelled id is a bad request, before any confirmation.
+            let expect = world.confirm(&[&a, &b]);
+            for id in [
+                String::new(),
+                a.to_uppercase(),
+                format!("+{a}"),
+                format!("0{a}"),
+            ] {
+                let asked = json!({ "verb": "remove", "id": id, "expect": expect });
+                assert_eq!(refused(&world.ask(asked)), "bad_request", "{id}");
+            }
+            // An id only inside one the user confirmed names nothing: here `c` followed by more.
+            let longer = world.confirm(&[&format!("{c}00")]);
+            let asked = json!({ "verb": "remove", "id": c, "expect": longer });
+            assert_eq!(refused(&world.ask(asked)), "not_confirmed");
+            let prose = world.confirm(&[&format!("remove {c}. It is a cache.")]);
+            let asked = json!({ "verb": "remove", "id": c, "expect": prose });
+            assert_eq!(
+                world.ask(asked)["ok"],
+                true,
+                "an id ending a sentence is whole"
+            );
+            assert!(!world.tmp.join("c").exists());
+
+            // Each confirmed id once: a second use is refused, even after it's gone.
+            let remove = |id: &str| json!({ "verb": "remove", "id": id, "expect": expect });
+            assert_eq!(world.ask(remove(&a))["ok"], true);
+            assert_eq!(refused(&world.ask(remove(&a))), "not_confirmed");
+            assert_eq!(world.ask(remove(&b))["ok"], true);
+            assert_eq!(refused(&world.ask(remove(&b))), "not_confirmed");
+            assert_eq!(removals().lines().count(), 3, "{}", removals());
+            assert!(
+                fs::read_to_string(&world.log)
+                    .unwrap()
+                    .lines()
+                    .all(|line| !line.contains("\"remove\""))
+            );
+            assert!(world.refused_log().contains("bad_request"));
         }
 
         #[test]

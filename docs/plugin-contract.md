@@ -141,8 +141,11 @@ connection:
   (`protected`), so a plugin can't learn what holds the Forge key or the database.
 - **Remove.** `id` is one `sizes` listed: its device, inode, and path. `expect` is the fingerprint
   of a request of the plugin's that the user confirmed in Prompting Time's dialog (a confirm
-  action's `--print` file, then its `--expect`), and that request's text must hold the id as it is;
-  else the helper refuses (`not_confirmed`). Prompting Time keeps the last 64 confirmed requests
+  action's `--print` file, then its `--expect`), and that request's text must hold the id as it is,
+  whole, not inside a longer id, number, or word; else the helper refuses (`not_confirmed`). An id
+  spelled other than as `sizes` gave it, or empty, is refused first (`bad_request`). Each id of a
+  confirmed request is used once: a second `remove` of it with that fingerprint is refused
+  (`not_confirmed`), whatever the first's result. Prompting Time keeps the last 64 confirmed requests
   in memory, so a request confirmed before it restarted is confirmed again. The helper refuses an
   entry that is no longer the same file (`changed`, list it again) or gone (`gone`), and checks
   the whole tree first: one holding something Prompting Time keeps or another mount is refused
@@ -153,9 +156,10 @@ connection:
 - **Log.** Every request is one JSON line, root's alone: the time, uid, process ID, plugin, verb,
   the result, and what was removed or why it was refused. For a plugin allowed the helper it also
   holds the `path`, `id`, and `expect` it sent, each cut to 512 characters; for any other caller,
-  which any local user can be, only those fixed fields. Every `remove` the user confirmed,
-  whatever its result, goes to `/data/storage-helper.removals.jsonl`, which nothing else writes; a
-  plugin's other allowed requests to `/data/storage-helper.jsonl`; and every other refusal to
+  which any local user can be, only those fixed fields. A `remove` the user confirmed that
+  deleted something goes to `/data/storage-helper.removals.jsonl`, which nothing else writes; a
+  plugin's other allowed requests, and its confirmed `remove`s refused, to
+  `/data/storage-helper.jsonl`; and every other refusal to
   `/data/storage-helper.refused.jsonl`. So neither a plugin's own requests nor a flood of refused
   ones can push a removal out. Each moves to `<file>.1`, replacing the one before, past 64 MiB for
   removals, 16 MiB for the other allowed requests, and 4 MiB for refusals.

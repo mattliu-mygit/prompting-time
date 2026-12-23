@@ -204,6 +204,9 @@ pub struct AccessQuestion {
 struct Confirmations {
     shown: Vec<(String, String, String)>,
     confirmed: Vec<(String, String, String)>,
+    /// Each (plugin, fingerprint, id) the storage helper removed or tried to, once each: only for
+    /// requests still in `confirmed`.
+    spent: BTreeSet<(String, String, String)>,
 }
 
 impl Confirmations {
@@ -1475,6 +1478,22 @@ impl storage_helper::Grants for Weak<Inner> {
     /// minute (`USED_EVERY`), so Access shows it after a restart. It writes under the lock installs
     /// and access changes hold, so it never writes over theirs; while one runs, it leaves this use
     /// to the next.
+    fn spend(&self, plugin: &str, fingerprint: &str, id: &str) -> bool {
+        let Some(inner) = self.upgrade() else {
+            return false;
+        };
+        let mut confirmations = inner.confirmations();
+        let Confirmations {
+            confirmed, spent, ..
+        } = &mut *confirmations;
+        spent.retain(|(name, kept, _)| {
+            confirmed
+                .iter()
+                .any(|(other, fingerprint, _)| other == name && fingerprint == kept)
+        });
+        spent.insert((plugin.to_owned(), fingerprint.to_owned(), id.to_owned()))
+    }
+
     fn used(&self, plugin: &str, at: i64) {
         let Some(inner) = self.upgrade() else {
             return;
@@ -1843,6 +1862,9 @@ mod tests {
             Some("{\"remove\":[\"id\"]}")
         );
         assert_eq!(grants.confirmed("other", &fingerprint), None);
+        assert!(grants.spend("cleaner", &fingerprint, "id"));
+        assert!(!grants.spend("cleaner", &fingerprint, "id"));
+        assert!(grants.spend("cleaner", &fingerprint, "other-id"));
 
         // Its last use goes to its record, at most once a minute, so a restart keeps it however
         // much another plugin used the helper since.
