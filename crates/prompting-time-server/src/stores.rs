@@ -3,15 +3,22 @@
 //! evicts, run every 15 minutes as `prompting-time-server eevee-env store sync --quiet`, each
 //! after the instance reports again the stores its tasks use.
 
+use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use eevee_env::shared;
 use eevee_sandbox::config::{Config, Document};
 use prompting_time_core::forge_key;
 use prompting_time_core::providers::eevee::{Builder, CREDENTIAL_HELPER, Repos};
+use rustix::io::Errno;
+use rustix::process::{
+    Pid, Signal, WaitId, WaitIdOptions, kill_process, kill_process_group, waitid,
+};
 
 /// How often the stores sync: the 15 minutes eevee-env suggests.
 pub const SYNC_EVERY: Duration = Duration::from_secs(15 * 60);
@@ -23,6 +30,12 @@ const BUILD_PROVIDER: &str = "coreweave";
 /// Where eevee keeps its clones of repos (`[stores] clones`): outside the data folder snapshots
 /// capture, as eevee makes a clone again when missing.
 const CLONES: &str = "/var/cache/prompting-time/eevee-clones";
+/// How long a stopped build gets to end on its own, deleting the sandbox it made on the provider,
+/// before what is left of its process group is killed: eevee's longest provider call a stop
+/// doesn't cut short, a create or a snapshot (10 minutes), the delete (2 minutes), and a minute.
+const STOP_WAIT: Duration = Duration::from_secs(13 * 60);
+/// How often a build's wait checks whether it ended or was stopped.
+const BUILD_POLL: Duration = Duration::from_millis(100);
 
 /// Adds to eevee's config at `path` what it lacks of the stores' settings: `[stores] build` on
 /// the installed CoreWeave provider, whose command is `provider`, `remote`, GitHub, and `clones`,
@@ -108,23 +121,68 @@ impl StoreSync {
 /// Builds a repo's store now and waits for it, as `<command> store build <repo>`, where `command`
 /// is this server's `eevee-env`, with the sync's environment: this process's less `withheld`,
 /// plus the Forge key and GitHub's token. What builds a repo's first store when a task finds its
-/// environment file names one and it has none.
+/// environment file names one and it has none. Its process group is its own, killed once it
+/// ends; a stop sends it SIGTERM first (`wait`).
 pub fn builder(
     command: Vec<String>,
     withheld: &'static [&'static str],
     forge_key: Option<String>,
     github_token: Option<String>,
 ) -> Builder {
-    Arc::new(move |repo| {
+    Arc::new(move |repo, stop| {
         let (forge, github) = (forge_key.as_deref(), github_token.as_deref());
         let mut build = eevee_env(&command, &["store", "build", repo], withheld, forge, github)?;
-        let output = (build.output()).map_err(|error| format!("can't run the build: {error}"))?;
-        if output.status.success() {
+        build
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null());
+        let mut child = (build.stderr(Stdio::piped()).spawn())
+            .map_err(|error| format!("can't run the build: {error}"))?;
+        let mut stderr = child.stderr.take().expect("stderr is piped");
+        let said = std::thread::spawn(move || {
+            let mut said = Vec::new();
+            let _ = stderr.read_to_end(&mut said);
+            said
+        });
+        let status = wait(&mut child, stop).map_err(|error| format!("the build: {error}"))?;
+        if status.success() {
             return Ok(());
         }
-        let said = String::from_utf8_lossy(&output.stderr);
-        Err(format!("{}: {}", output.status, said.trim()))
+        let said = said.join().unwrap_or_default();
+        Err(format!(
+            "{status}: {}",
+            String::from_utf8_lossy(&said).trim()
+        ))
     })
+}
+
+/// Waits for `child`, the leader of its own process group, to exit, then kills what is left of the
+/// group. Once `stop` is set, sends `child` alone SIGTERM, on which eevee-env stops and deletes the
+/// sandbox it made through its provider, a child of its own that SIGTERM to the group would end
+/// first; the group is killed after [`STOP_WAIT`] even if `child` still runs.
+fn wait(child: &mut Child, stop: &AtomicBool) -> std::io::Result<ExitStatus> {
+    let leader = Pid::from_child(child);
+    let mut deadline = None;
+    loop {
+        // Seen without reaping it, so the group's ID stays the leader's until the group is killed.
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        match waitid(WaitId::Pid(leader), options) {
+            Ok(Some(_)) => break,
+            Ok(None) | Err(Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
+        }
+        if deadline.is_none() && stop.load(Ordering::Acquire) {
+            let _ = kill_process(leader, Signal::TERM);
+            deadline = Some(Instant::now() + STOP_WAIT);
+        }
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            break;
+        }
+        std::thread::sleep(BUILD_POLL);
+    }
+    // A group with no member left, or only its leader's zombie, refuses this, which is fine.
+    let _ = kill_process_group(leader, Signal::KILL);
+    child.wait()
 }
 
 /// `command` with `args`, with the environment eevee-env's commands get: this process's less

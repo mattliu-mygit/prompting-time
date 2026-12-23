@@ -7,7 +7,7 @@
 mod support;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Once};
 use std::time::Duration;
 
@@ -16,14 +16,14 @@ use prompting_time_api::{
     AnswerEnvironmentProposalRequest, ArchiveConversationRequest, CommandError,
     ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest,
     EnvironmentFileCopy, EnvironmentImages, EnvironmentKeyChange, EnvironmentMacSecret,
-    EnvironmentProposal, EnvironmentSyncOutcome, EnvironmentSyncReport, Host,
+    EnvironmentProposal, EnvironmentSyncOutcome, EnvironmentSyncReport, Host, InterruptRunRequest,
     LoadConversationRequest, LoadTimelineRequest, MoveDirection, ProviderId, Request, Response,
     RollupStatus, RoutingProfile, SubmitMessageRequest, SyncEnvironmentsRequest,
     ThinkingPreference, TimelinePage,
 };
 use prompting_time_core::providers::eevee::Repos;
 use prompting_time_server::SECRET_VARIABLES;
-use prompting_time_server::stores::StoreSync;
+use prompting_time_server::stores::{self, StoreSync};
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
@@ -866,7 +866,9 @@ async fn an_approved_files_first_store_is_built_by_the_next_task_after_a_restart
         sandboxes.stores(),
         &sandboxes.folder,
         sandboxes.folder.join("repos"),
-        Some(Arc::new(|_: &str| Err("invented build failure".to_owned()))),
+        Some(Arc::new(|_: &str, _: &AtomicBool| {
+            Err("invented build failure".to_owned())
+        })),
     ));
     let host =
         support::sandboxes::host(folder.path(), REPO_TURN, Some(failing), SECRET_VARIABLES).await;
@@ -1218,7 +1220,7 @@ async fn approving_two_repos_files_builds_both_at_once_and_each_repos_tasks_shar
         sandboxes.stores(),
         &sandboxes.folder,
         sandboxes.folder.join("repos"),
-        Some(Arc::new(move |repo: &str| {
+        Some(Arc::new(move |repo: &str, _: &AtomicBool| {
             let (lock, changed) = &*built;
             let mut repos = lock.lock().unwrap();
             repos.push(repo.to_owned());
@@ -1647,7 +1649,7 @@ async fn a_task_started_while_the_approved_files_first_store_builds_waits_for_it
         sandboxes.stores(),
         &sandboxes.folder,
         sandboxes.folder.join("repos"),
-        Some(Arc::new(move |repo: &str| {
+        Some(Arc::new(move |repo: &str, _: &AtomicBool| {
             let (lock, changed) = &*held;
             let mut state = lock.lock().unwrap();
             state.0 = true;
@@ -1709,7 +1711,7 @@ async fn a_task_started_while_the_approved_files_first_store_builds_waits_for_it
 async fn counting(
     folder: &Path,
     sandboxes: &FakeSandboxes,
-    build: impl Fn(&str) -> Result<(), String> + Send + Sync + 'static,
+    build: impl Fn(&str, &AtomicBool) -> Result<(), String> + Send + Sync + 'static,
 ) -> (Arc<Host>, Arc<AtomicUsize>) {
     let builds = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&builds);
@@ -1718,9 +1720,9 @@ async fn counting(
         sandboxes.stores(),
         &sandboxes.folder,
         sandboxes.folder.join("repos"),
-        Some(Arc::new(move |repo: &str| {
+        Some(Arc::new(move |repo: &str, stop: &AtomicBool| {
             counted.fetch_add(1, Ordering::SeqCst);
-            build(repo)
+            build(repo, stop)
         })),
     ));
     let host = support::sandboxes::host(folder, REPO_TURN, Some(placed), SECRET_VARIABLES).await;
@@ -1740,7 +1742,7 @@ async fn a_repo_whose_first_build_failed_fails_its_next_turns_at_once_until_its_
     let folder = tempfile::tempdir().unwrap();
     let sandboxes = FakeSandboxes::new(folder.path(), REPO_TURN);
     widgets(&sandboxes, false);
-    let failed = |_: &str| Err("invented build failure".to_owned());
+    let failed = |_: &str, _: &AtomicBool| Err("invented build failure".to_owned());
     let (host, builds) = counting(folder.path(), &sandboxes, failed).await;
     for _ in 0..3 {
         let task = create(&host, on(REPO, None)).await.unwrap();
@@ -1770,7 +1772,7 @@ async fn tasks_waiting_on_a_first_build_that_fails_share_its_failure() {
     // The build fails once the test lets it go, after every task waits on it.
     let gate = Arc::new((Mutex::new(false), Condvar::new()));
     let held = Arc::clone(&gate);
-    let (host, builds) = counting(folder.path(), &sandboxes, move |_: &str| {
+    let (host, builds) = counting(folder.path(), &sandboxes, move |_: &str, _: &AtomicBool| {
         let (lock, changed) = &*held;
         drop(
             changed
@@ -1808,6 +1810,205 @@ async fn tasks_waiting_on_a_first_build_that_fails_share_its_failure() {
     host.shutdown().await;
 }
 
+/// A stand-in `eevee-env` a host's first builds run as the instance's do (`stores::builder`),
+/// before they build the store on the fake: it starts a child, notes its own and the child's
+/// process IDs and each SIGTERM, and waits for the test to let it go.
+struct GatedBuild {
+    script: PathBuf,
+}
+
+impl GatedBuild {
+    fn path(&self, suffix: &str) -> PathBuf {
+        PathBuf::from(format!("{}.{suffix}", self.script.display()))
+    }
+
+    /// Lets the build that waits, and each one after it, go on.
+    fn go(&self) {
+        std::fs::write(self.path("gate"), "").unwrap();
+    }
+
+    /// The process IDs of the build that waits and its child, once it started.
+    async fn started(&self) -> Vec<String> {
+        until("a build started", || self.path("ids").exists()).await;
+        let ids = std::fs::read_to_string(self.path("ids")).unwrap();
+        ids.split_whitespace().map(str::to_owned).collect()
+    }
+
+    /// The SIGTERMs the builds got.
+    fn signals(&self) -> String {
+        std::fs::read_to_string(self.path("signals")).unwrap_or_default()
+    }
+}
+
+/// Whether process `id` still runs: a zombie counts as gone once reaped.
+fn runs(id: &str) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", id])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+/// A host whose first builds count themselves and run a [`GatedBuild`].
+async fn gated(
+    folder: &Path,
+    sandboxes: &FakeSandboxes,
+) -> (Arc<Host>, Arc<AtomicUsize>, GatedBuild) {
+    let build = GatedBuild {
+        script: folder.join("stand-in-eevee-env"),
+    };
+    executable(
+        &build.script,
+        r#"#!/bin/sh
+trap 'echo TERM >> "$0.signals"; exit 143' TERM
+sleep 600 &
+echo "$$ $!" > "$0.ids"
+while [ ! -e "$0.gate" ]; do sleep 0.05; done
+"#,
+    );
+    let script = vec![build.script.display().to_string()];
+    let (stand_in, root) = (
+        stores::builder(script, &[], None, None),
+        sandboxes.folder.clone(),
+    );
+    let built = move |repo: &str, stop: &AtomicBool| {
+        stand_in(repo, stop)?;
+        support::sandboxes::build(&root, repo)
+    };
+    let (host, builds) = counting(folder, sandboxes, built).await;
+    (host, builds, build)
+}
+
+/// Stops the task's turn once it runs, as Matt's Stop does, and waits until it ended.
+async fn stop(host: &Host, conversation_id: &str) {
+    let run_id = timeout(HUNG, async {
+        loop {
+            match task_now(host, conversation_id).await.current_run_id {
+                Some(run_id) => return run_id,
+                None => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        }
+    })
+    .await
+    .expect("the turn never ran");
+    let interrupt = Request::InterruptRun(InterruptRunRequest {
+        conversation_id: conversation_id.to_owned(),
+        run_id,
+    });
+    host.handler().handle(interrupt, &|_| {}).await.unwrap();
+    let stopped = async {
+        while task_now(host, conversation_id).await.rollup_status != Some(RollupStatus::Interrupted)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    timeout(HUNG, stopped)
+        .await
+        .expect("the turn never stopped");
+}
+
+/// Waits until each task's dependencies are being prepared.
+async fn preparing(host: &Host, tasks: &[&ConversationSummary]) {
+    let waiting = async {
+        for task in tasks {
+            while !task_now(host, &task.id).await.preparing_dependencies {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    };
+    timeout(HUNG, waiting)
+        .await
+        .expect("the tasks never waited");
+}
+
+#[tokio::test]
+async fn a_task_stopped_while_its_repos_first_store_builds_stops_the_build() {
+    instance_secrets();
+    let folder = tempfile::tempdir().unwrap();
+    let sandboxes = FakeSandboxes::new(folder.path(), REPO_TURN);
+    widgets(&sandboxes, false);
+    let (host, builds, build) = gated(folder.path(), &sandboxes).await;
+    let task = create(&host, on(REPO, None)).await.unwrap();
+    submit(&host, &task.id, ProviderId::Claude, "Invented question?")
+        .await
+        .unwrap();
+    let ids = build.started().await;
+    preparing(&host, &[&task]).await;
+    stop(&host, &task.id).await;
+    // eevee-env got the SIGTERM it stops on, and its process group, its child included, ended.
+    until("the build's processes ended", || {
+        !ids.iter().any(|id| runs(id))
+    })
+    .await;
+    assert_eq!(build.signals(), "TERM\n");
+    let said = timeline(&host, &task.id).await;
+    assert_eq!(said, ["Invented question?", "Provider run interrupted"]);
+    assert!(!task_now(&host, &task.id).await.preparing_dependencies);
+    assert!(stores_of(&sandboxes, REPO).is_empty());
+    assert_eq!(builds.load(Ordering::SeqCst), 1);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_first_build_goes_on_while_another_task_waits_on_it() {
+    instance_secrets();
+    let folder = tempfile::tempdir().unwrap();
+    let sandboxes = FakeSandboxes::new(folder.path(), REPO_TURN);
+    widgets(&sandboxes, false);
+    let (host, builds, build) = gated(folder.path(), &sandboxes).await;
+    let mut tasks = Vec::new();
+    for _ in 0..2 {
+        let task = create(&host, on(REPO, None)).await.unwrap();
+        submit(&host, &task.id, ProviderId::Claude, "Invented question?")
+            .await
+            .unwrap();
+        tasks.push(task);
+    }
+    let ids = build.started().await;
+    preparing(&host, &[&tasks[0], &tasks[1]]).await;
+    stop(&host, &tasks[0].id).await;
+    assert!(ids.iter().all(|id| runs(id)), "the build ended");
+    build.go();
+    let said = timeline(&host, &tasks[1].id).await;
+    assert_eq!(
+        ended(&host, &tasks[1].id).await,
+        RollupStatus::Completed,
+        "{said:?}"
+    );
+    assert_eq!(build.signals(), "");
+    assert_eq!(stores_of(&sandboxes, REPO).len(), 1);
+    assert_eq!(builds.load(Ordering::SeqCst), 1);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_next_task_after_a_stopped_first_build_builds_again_at_once() {
+    instance_secrets();
+    let folder = tempfile::tempdir().unwrap();
+    let sandboxes = FakeSandboxes::new(folder.path(), REPO_TURN);
+    widgets(&sandboxes, false);
+    let (host, builds, build) = gated(folder.path(), &sandboxes).await;
+    let stopped = create(&host, on(REPO, None)).await.unwrap();
+    submit(&host, &stopped.id, ProviderId::Claude, "Invented question?")
+        .await
+        .unwrap();
+    let ids = build.started().await;
+    stop(&host, &stopped.id).await;
+    until("the build's processes ended", || {
+        !ids.iter().any(|id| runs(id))
+    })
+    .await;
+    build.go();
+    let next = create(&host, on(REPO, None)).await.unwrap();
+    let ended = turn(&host, &next.id, "Invented question?").await;
+    let said = timeline(&host, &next.id).await;
+    assert_eq!(ended, RollupStatus::Completed, "{said:?}");
+    assert_eq!(stores_of(&sandboxes, REPO).len(), 1);
+    assert_eq!(builds.load(Ordering::SeqCst), 2);
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn an_unreadable_index_of_stores_fails_each_task_at_once_and_builds_nothing() {
     instance_secrets();
@@ -1815,7 +2016,7 @@ async fn an_unreadable_index_of_stores_fails_each_task_at_once_and_builds_nothin
     let sandboxes = FakeSandboxes::new(folder.path(), REPO_TURN);
     widgets(&sandboxes, true);
     cut_index(&sandboxes);
-    let (host, builds) = counting(folder.path(), &sandboxes, |_: &str| {
+    let (host, builds) = counting(folder.path(), &sandboxes, |_: &str, _: &AtomicBool| {
         Err("invented build".to_owned())
     })
     .await;
@@ -1861,7 +2062,7 @@ async fn a_topped_up_task_reopened_with_an_unreadable_index_resumes_without_a_bu
 
     // Opened again after a restart, it resumes from its own topped-up snapshot, needing no store.
     cut_index(&sandboxes);
-    let built = |_: &str| Err("invented build".to_owned());
+    let built = |_: &str, _: &AtomicBool| Err("invented build".to_owned());
     let (host, builds) = counting(folder.path(), &sandboxes, built).await;
     let ended = turn(&host, &task.id, "Invented question again?").await;
     let said = timeline(&host, &task.id).await;

@@ -50,10 +50,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eevee::spec::Mount;
@@ -156,9 +157,9 @@ pub struct Repos {
     /// Builds a repo's first store when its file names one and it has none; None leaves it to
     /// the next sync.
     build: Option<Builder>,
-    /// One lock per repo whose first store a task built, taken by its first build, so the tasks
-    /// on one repo build its store once, those started meanwhile included, while other repos'
-    /// build meanwhile; it holds the last build's failure, which the tasks after it share.
+    /// The first builds of each repo whose first store a task built, so the tasks on one repo
+    /// build its store once, those started meanwhile included, while other repos' build
+    /// meanwhile; it holds the last build's failure, which the tasks after it share.
     first_builds: Arc<Mutex<HashMap<String, FirstBuild>>>,
     /// The images proposed files name, and the file the Mac's last sync kept them in.
     images: Arc<Mutex<ProposalImages>>,
@@ -227,7 +228,7 @@ pub(super) enum Refusal {
     NoLockfile,
     /// Matt cancelled the environment file proposed for the repo.
     Cancelled,
-    /// The task's start was given up while it waited on Matt's answer.
+    /// The task's start was given up while it waited on Matt's answer or its repo's first build.
     GivenUp,
     /// The repo's first store's build failed, and why.
     BuildFailed(String),
@@ -283,17 +284,61 @@ pub struct EnvironmentProposal {
     pub image: String,
 }
 
-/// Builds a repo's store now, waiting for it, as `eevee-env store build <repo>` does.
-pub type Builder = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+/// Builds a repo's store now, waiting for it, as `eevee-env store build <repo>` does, until the
+/// flag says every task waiting on it stopped, which stops it.
+pub type Builder = Arc<dyn Fn(&str, &AtomicBool) -> Result<(), String> + Send + Sync>;
 
-/// The lock a repo's first build takes, holding its failure.
-type FirstBuild = Arc<Mutex<Option<FailedBuild>>>;
+/// A repo's first builds, and the condition a build's end wakes its tasks with.
+type FirstBuild = Arc<(Mutex<FirstBuilds>, Condvar)>;
+
+/// A repo's first builds: the one that runs, and the last that failed.
+#[derive(Default)]
+struct FirstBuilds {
+    running: Option<Running>,
+    failed: Option<FailedBuild>,
+}
+
+/// A build that runs, or ended and is not yet read by each task that waited on it.
+struct Running {
+    waiting: usize,
+    /// Set once no task waits on it, which stops it.
+    stop: Arc<AtomicBool>,
+    built: Option<Result<(), String>>,
+}
 
 /// A repo's first build that failed: the environment file it built from, when, and why.
 struct FailedBuild {
     file: EnvironmentFile,
     at: Instant,
     why: String,
+}
+
+/// Runs `build` of `repo` from `file`, `one`'s build that runs, until `stop` says, and leaves
+/// what it did to the tasks waiting on it: a failure, unless it was stopped, for the tasks after
+/// them too.
+fn run_build(
+    one: &FirstBuild,
+    build: &Builder,
+    repo: &str,
+    file: EnvironmentFile,
+    stop: &AtomicBool,
+) {
+    let built = catch_unwind(AssertUnwindSafe(|| build(repo, stop)))
+        .unwrap_or_else(|_| Err("the build panicked".into()));
+    let (lock, ended) = &**one;
+    let mut builds = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let stopped = stop.load(Ordering::Acquire);
+    builds.failed = (built.as_ref().err().filter(|_| !stopped)).map(|why| FailedBuild {
+        file,
+        at: Instant::now(),
+        why: why.clone(),
+    });
+    let running = builds.running.as_mut().expect("it runs");
+    match running.waiting {
+        0 => builds.running = None,
+        _ => running.built = Some(built),
+    }
+    ended.notify_all();
 }
 
 /// The environment files proposed and not answered yet, by repo.
@@ -469,7 +514,7 @@ impl Repos {
             recorded("topped.json").and_then(|text| serde_json::from_str(&text).ok());
         // A task that resumes from its own topped-up snapshot needs no store.
         if topped.is_none() && environment.file.store.is_some() {
-            self.first_build(repo, &environment.file, conversation)?;
+            self.first_build(repo, &environment.file, conversation, stopped)?;
         }
         let git_lock = GIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let git = self.clone(repo, &url).map_err(Refusal::Unreadable)?;
@@ -738,12 +783,14 @@ impl Repos {
     /// runs and takes its result. A build from the same file that failed less than
     /// [`RETRY_AFTER`] ago fails it at once, unless the store sync builds again; an index eevee
     /// can't read fails it too, as eevee would record no store built. `conversation`'s task says
-    /// its dependencies are prepared meanwhile.
+    /// its dependencies are prepared meanwhile. Gives up once `stopped` says, which stops the
+    /// build when no other task waits on it; a stopped build is no failure.
     fn first_build(
         &self,
         repo: &str,
         file: &EnvironmentFile,
         conversation: ConversationId,
+        stopped: &AtomicBool,
     ) -> Result<(), Refusal> {
         let stored = || -> Result<bool, Refusal> {
             let stores = self.stores.read().map_err(Refusal::NoIndex)?;
@@ -763,31 +810,84 @@ impl Repos {
                 .or_default(),
         );
         self.set_preparing(conversation, true);
-        let built = {
-            let mut failed = one.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            match (stored(), &*failed) {
-                (Err(refusal), _) => Err(refusal),
-                (Ok(true), _) => Ok(()),
-                (_, Some(last))
-                    if last.file == *file
-                        && last.at.elapsed() < RETRY_AFTER
-                        && !self.stores.building(repo) =>
-                {
-                    Err(Refusal::BuildFailed(last.why.clone()))
-                }
-                _ => {
-                    let built = build(repo);
-                    *failed = built.as_ref().err().map(|why| FailedBuild {
-                        file: file.clone(),
-                        at: Instant::now(),
-                        why: why.clone(),
-                    });
-                    built.map_err(Refusal::BuildFailed)
-                }
-            }
-        };
+        let built = self.join_build(repo, file, build, &one, stopped, stored);
         self.set_preparing(conversation, false);
         built
+    }
+
+    /// Waits on the build of `repo` that runs, starting one from `file` with `build` when none
+    /// does, as [`Repos::first_build`] says, until it ends or `stopped` says.
+    fn join_build(
+        &self,
+        repo: &str,
+        file: &EnvironmentFile,
+        build: &Builder,
+        one: &FirstBuild,
+        stopped: &AtomicBool,
+        stored: impl Fn() -> Result<bool, Refusal>,
+    ) -> Result<(), Refusal> {
+        let (lock, ended) = &**one;
+        let mut builds = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            match &mut builds.running {
+                Some(running) if !running.stop.load(Ordering::Acquire) => {
+                    running.waiting += 1;
+                    break;
+                }
+                // A stopped build ends before the next starts.
+                Some(_) => {}
+                None => {
+                    match (stored(), &builds.failed) {
+                        (Err(refusal), _) => return Err(refusal),
+                        (Ok(true), _) => return Ok(()),
+                        (_, Some(last))
+                            if last.file == *file
+                                && last.at.elapsed() < RETRY_AFTER
+                                && !self.stores.building(repo) =>
+                        {
+                            return Err(Refusal::BuildFailed(last.why.clone()));
+                        }
+                        _ => {}
+                    }
+                    let stop = Arc::<AtomicBool>::default();
+                    builds.running = Some(Running {
+                        waiting: 1,
+                        stop: Arc::clone(&stop),
+                        built: None,
+                    });
+                    let (one, build) = (Arc::clone(one), Arc::clone(build));
+                    let (repo, file) = (repo.to_owned(), file.clone());
+                    std::thread::spawn(move || run_build(&one, &build, &repo, file, &stop));
+                    break;
+                }
+            }
+            if stopped.load(Ordering::Acquire) {
+                return Err(Refusal::GivenUp);
+            }
+            builds = (ended.wait_timeout(builds, ANSWER_POLL))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        loop {
+            let running = builds.running.as_mut().expect("it waits for this task");
+            if let Some(built) = running.built.clone() {
+                running.waiting -= 1;
+                if running.waiting == 0 {
+                    builds.running = None;
+                }
+                return built.map_err(Refusal::BuildFailed);
+            }
+            if stopped.load(Ordering::Acquire) {
+                running.waiting -= 1;
+                if running.waiting == 0 {
+                    running.stop.store(true, Ordering::Release);
+                }
+                return Err(Refusal::GivenUp);
+            }
+            builds = (ended.wait_timeout(builds, ANSWER_POLL))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
     }
 
     /// Tops up `from`, a near miss of `conversation`'s task branched from `base` in `git`, with

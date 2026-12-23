@@ -10,6 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use eevee_env::shared::Stores;
@@ -219,7 +220,9 @@ exec env -u WANDB_API_KEY -u {INSTANCE_VARIABLE} '{fake}' \"$@\"
                 self.stores(),
                 &self.folder,
                 self.folder.join("repos"),
-                Some(Arc::new(move |repo: &str| build(&folder, repo))),
+                Some(Arc::new(move |repo: &str, _: &AtomicBool| {
+                    build(&folder, repo)
+                })),
             )),
         }
     }
