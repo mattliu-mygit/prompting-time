@@ -22,6 +22,20 @@ bash scripts/privacy-scan.sh
 node scripts/check-browser.js   # the browser checks in the installed Google Chrome
 ```
 
+## Taking a new eevee or Ditto
+
+Prompting Time and the plugins move to the same eevee commit and Ditto version in one pass.
+
+- **eevee:** set the one rev on every eevee crate (`eevee`, `eevee-sandbox`, `eevee-env` in the
+  core, api, and server crates, `eevee-os` in the plugin crate) and on `deploy/Dockerfile`'s
+  `EEVEE_REV`, then `cargo update -p eevee -p eevee-sandbox -p eevee-env -p eevee-os`. Read
+  `git log --oneline <old>..<new>` in rust-eevee: a subject with `!` says what to change.
+- **Ditto:** set `solid-ditto` in `package.json`, and update `pnpm-lock.yaml` with the pnpm that
+  `packageManager` names (`npx pnpm@<version> install`). A release younger than a week goes in
+  `pnpm-workspace.yaml`'s `minimumReleaseAgeExclude`. The page protocol, which `pageHost.ts`
+  speaks, comes from `solid-ditto/plugin-page`; read the release commits' breaking changes.
+- Run the checks above.
+
 ## Install a new build on Matt's Mac
 
 The installed app is `~/Applications/Prompting Time.app` (not `/Applications`). pnpm is not on
