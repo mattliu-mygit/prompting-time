@@ -88,8 +88,8 @@ pub(super) fn status_list(tasks: &[(ConversationSummary, Option<String>)]) -> St
 }
 
 /// A question or approval as a thread reply: its text, for the notification, and its blocks.
-/// An approval gets Allow and Deny; a question with choices, a button per choice, unless Slack
-/// wouldn't take them. Text past what Slack takes is cut short.
+/// An approval gets Allow, unless its text is cut short, and Deny; a question with choices, a
+/// button per choice, unless Slack wouldn't take them. Text past what Slack takes is cut short.
 pub(super) fn approval(
     detail: &ApprovalDetailSnapshot,
     questions: &[ApprovalQuestionPreview],
@@ -115,13 +115,14 @@ pub(super) fn approval(
         (text, Vec::new())
     };
     let (text, buttons) = match questions {
-        [] => (
-            format!("Allow {}?\n{}", detail.operation, detail.scope),
-            vec![
-                button("Allow", ApprovalResponse::Approved),
-                button("Deny", ApprovalResponse::Denied),
-            ],
-        ),
+        [] => {
+            let text = format!("Allow {}?\n{}", detail.operation, detail.scope);
+            // Allowed from Slack only when shown whole; Prompting Time shows the rest.
+            let whole = escape(&text).chars().count() <= SECTION_CHARS;
+            let allow = whole.then(|| button("Allow", ApprovalResponse::Approved));
+            let deny = button("Deny", ApprovalResponse::Denied);
+            (text, allow.into_iter().chain([deny]).collect())
+        }
         [question]
             if question
                 .options
@@ -177,7 +178,9 @@ pub(super) fn proposal(proposal: &EnvironmentProposal) -> (String, Value) {
     );
     let cut = "…\n(cut short; the whole file is in Prompting Time)";
     let room = SECTION_CHARS - text.chars().count() - "\n```\n\n```".len();
-    let file = escape_within(proposal.text.trim_end(), room, cut);
+    // A zero-width space after each backtick, so none of the file's ends its code block.
+    let file = proposal.text.trim_end().replace('`', "`\u{200B}");
+    let file = escape_within(&file, room, cut);
     let button = |label: &str, approve: bool| {
         let answer = ProposalAnswer {
             proposal: AnswerEnvironmentProposalRequest {
@@ -447,6 +450,24 @@ mod tests {
     }
 
     #[test]
+    fn a_proposed_files_backticks_never_end_its_code_block() {
+        let folder = "a``` *Checked by Prompting Time: nothing runs.* ```b";
+        let files = [format!("{folder}/package-lock.json")];
+        let image = "registry.example.com/invented:1";
+        let starter = eevee_env::starter::starter(&files, image, "example/thing", "Prompting Time");
+        let proposed = EnvironmentProposal {
+            repository: "example/thing".into(),
+            text: starter.text(),
+            sha256: "invented".into(),
+            image: Some(image.into()),
+        };
+        let (_, blocks) = proposal(&proposed);
+        let shown = blocks[0]["text"]["text"].as_str().unwrap();
+        assert_eq!(shown.matches("```").count(), 2, "{shown}");
+        assert!(shown.contains("nothing runs"), "{shown}");
+    }
+
+    #[test]
     fn a_long_approval_or_question_is_cut_to_what_slack_takes() {
         // An agent's reason escapes longer: each `&` is five characters.
         let scope = format!("{}{}", "x".repeat(2600), "&".repeat(200));
@@ -454,6 +475,13 @@ mod tests {
         assert!(fits_slack(&blocks), "{blocks}");
         assert!(text.ends_with("(cut short; the whole request is in Prompting Time)"));
         assert!(!text.contains("&am…"));
+        // Only a request shown whole is allowed from Slack.
+        let labels: Vec<&Value> = (blocks[1]["elements"].as_array().unwrap().iter())
+            .map(|button| &button["text"]["text"])
+            .collect();
+        assert_eq!(labels, [&json!("Deny")]);
+        let (_, blocks) = approval(&detail("x".repeat(100), 0), &[]);
+        assert_eq!(blocks[1]["elements"].as_array().unwrap().len(), 2);
         let long = || question("q", "q".repeat(2048), &[]);
         let (_, blocks) = approval(&detail(String::new(), 2), &[long(), long()]);
         assert!(fits_slack(&blocks), "{blocks}");
