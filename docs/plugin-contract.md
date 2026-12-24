@@ -424,8 +424,9 @@ Time doesn't enforce it, but recommends this convention:
   with `next_cursor` null after the last item. The page passes the cursor back unread.
 - A page runs one read of the same action and arguments at a time: a `changed` that comes while that
   read runs waits for it and starts one more read after it, rather than another at once, so ten
-  notices during one read cost two reads. solid-ditto 0.18.0's `createReader`
-  (`solid-ditto/plugin-page`) does this for a page's read actions.
+  notices during one read cost two reads. `solid-ditto/plugin-page`'s `createReader` does this for
+  a page's read actions from solid-ditto 0.18.0, which Prompting Time and its plugins take together
+  (AGENTS.md); a page on an older Ditto keeps the same rule itself.
 
 The frame cannot open links itself. A page that links out, such as to a pull request, lists the
 origins it links to in `page.open_urls` and sends `open_url {id, url}`. Prompting Time opens the URL

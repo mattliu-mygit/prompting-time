@@ -174,8 +174,8 @@ and forms' submit events (a submit handler runs; the CSP blocks the submission i
   printing the chat with a window of `items`, newest last, and `first_seq`, `has_older`,
   `has_newer`, and `total` (eevee-chat's `actions::read_window`); lists with
   `--limit N [--cursor <c>]` printing `{"items", "next_cursor"}`; and one read of the same action
-  and arguments at a time, as solid-ditto 0.18.0's `createReader` runs them
-  (docs/plugin-contract.md, "Reads that grow").
+  and arguments at a time, as `createReader` runs them from solid-ditto 0.18.0, which the plugins
+  take when Prompting Time does (docs/plugin-contract.md, "Reads that grow").
 
 ## Install and try it
 

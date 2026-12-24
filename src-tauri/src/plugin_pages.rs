@@ -32,7 +32,9 @@ pub const PAGE_CSP: &str = "default-src 'none'; script-src pt-plugin: 'wasm-unsa
 /// How long the window may reuse a page file whose name carries its content's hash, as Vite names
 /// what it builds: `assets/index-B7NvPNne.js`. A new build names changed files anew, so the window
 /// never reuses an old one; it takes the page's `index.html`, which names them, from the plugin
-/// each time.
+/// each time. WKWebView honors it for a scheme handler's responses: loading a frame three times
+/// under this policy and sandbox asked the handler for a hashed file once and for a `no-cache` one
+/// each time, and with `no-cache` on both, for each every time.
 const HASHED_CACHE: &str = "public, max-age=31536000, immutable";
 /// How the window takes every other page file: from the plugin each time it loads one, since an
 /// update replaces it under the same name.
