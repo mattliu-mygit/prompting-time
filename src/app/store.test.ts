@@ -727,7 +727,88 @@ describe("app store", () => {
     await waitFor(() => expect(fake.api.loadConversation).toHaveBeenCalledTimes(2));
     expect(store.getSnapshot().lastSequence).toBe("3");
     expect(fake.calls.conversations).toBe(listedAtStart);
+    expect(fake.api.listPlugins).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads again only the status of the plugin whose files changed, and the list when it may have changed", async () => {
+    const fake = createFakeApi();
+    const reads: string[] = [];
+    fake.api.listPlugins = vi.fn().mockResolvedValue([fixturePlugin(), fixturePlugin({ name: "other-agent" })]);
+    fake.api.pluginRequest = vi.fn(async ({ plugin }: { plugin: string }) => {
+      reads.push(plugin);
+      return actionResult({ stdout: JSON.stringify(fixtureStatus()) });
+    });
+    const store = createAppStore(fake.api);
+    await store.initialize();
+    await waitFor(() => expect(reads.toSorted()).toEqual(["other-agent", "whooper"]));
+    reads.length = 0;
+
+    // Whooper writes a review's files: only its status is read, and not the list.
+    fake.emit({ kind: "pluginChanged", sequence: "1", instance: "local", plugin: "whooper", files: ["runs/run-1/drafts.json"] });
+    await waitFor(() => expect(reads).toEqual(["whooper"]));
+    expect(fake.api.listPlugins).toHaveBeenCalledTimes(1);
+
+    // Its run lock says whether it runs, which the list shows; the other plugin's status still isn't read.
+    fake.emit({ kind: "pluginChanged", sequence: "2", instance: "local", plugin: "other-agent", files: ["run.lock/pid"] });
     await waitFor(() => expect(fake.api.listPlugins).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(reads).toEqual(["whooper", "other-agent"]));
+
+    // Events were missed, so every plugin's status is read again, once the list's last read is
+    // 2 seconds old.
+    reads.length = 0;
+    fake.emit({ kind: "pluginChanged", sequence: "4", instance: "local", plugin: "whooper", files: ["runs/run-1/drafts.json"] });
+    await waitFor(() => expect(reads.toSorted()).toEqual(["other-agent", "whooper"]), { timeout: 3000 });
+    store.dispose();
+  });
+
+  it("lists the plugins again after a change Prompting Time made, and reads a newly listed plugin's status", async () => {
+    const fake = createFakeApi();
+    const reads: string[] = [];
+    fake.api.listPlugins = vi.fn().mockResolvedValue([fixturePlugin()]);
+    fake.api.pluginRequest = vi.fn(async ({ plugin }: { plugin: string }) => {
+      reads.push(plugin);
+      return actionResult({ stdout: JSON.stringify(fixtureStatus()) });
+    });
+    const store = createAppStore(fake.api);
+    await store.initialize();
+    await waitFor(() => expect(reads).toEqual(["whooper"]));
+
+    fake.api.listPlugins = vi.fn().mockResolvedValue([fixturePlugin(), fixturePlugin({ name: "new-agent" })]);
+    fake.emit({ kind: "pluginChanged", sequence: "1", instance: "local", plugin: "new-agent", files: [] });
+    await waitFor(() => expect(store.getSnapshot().plugins.items.map(({ name }) => name)).toEqual(["whooper", "new-agent"]));
+    await waitFor(() => expect(reads).toEqual(["whooper", "new-agent"]));
+    store.dispose();
+  });
+
+  it("reads a plugin that keeps changing at most once every 2 seconds", async () => {
+    const fake = createFakeApi();
+    let finishRead: () => void = () => {};
+    fake.api.listPlugins = vi.fn().mockResolvedValue([fixturePlugin()]);
+    fake.api.pluginRequest = vi.fn().mockResolvedValue(actionResult({ stdout: JSON.stringify(fixtureStatus()) }));
+    const store = createAppStore(fake.api);
+    await store.initialize();
+    await waitFor(() => expect(fake.api.pluginRequest).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(store.getSnapshot().plugins.statuses.whooper).toBeDefined());
+
+    vi.useFakeTimers();
+    try {
+      vi.mocked(fake.api.pluginRequest).mockImplementationOnce(() => new Promise((resolve) => {
+        finishRead = () => resolve(actionResult({ stdout: JSON.stringify(fixtureStatus()) }));
+      }));
+      fake.emit({ kind: "pluginChanged", sequence: "1", instance: "local", plugin: "whooper", files: ["a.json"] });
+      fake.emit({ kind: "pluginChanged", sequence: "2", instance: "local", plugin: "whooper", files: ["b.json"] });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(fake.api.pluginRequest).toHaveBeenCalledTimes(2);
+      finishRead();
+      // The change during the read reads again 2 seconds after the read started, not as it ends.
+      await vi.advanceTimersByTimeAsync(1499);
+      expect(fake.api.pluginRequest).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fake.api.pluginRequest).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+      store.dispose();
+    }
   });
 
   it("lists plugins and reads the status of each one that can run it, stopped or not", async () => {
@@ -766,11 +847,11 @@ describe("app store", () => {
     expect(store.getSnapshot().plugins.items.map(({ name }) => name)).toEqual(["whooper", "stuck-agent"]);
     expect(store.getSnapshot().plugins.statuses["stuck-agent"]).toBeUndefined();
 
-    // A change while stuck-agent's status still runs lists the plugins and reads whooper again, and
-    // asks stuck-agent's status nothing more until its read ends.
+    // Changes while stuck-agent's status still runs read whooper's again, and ask stuck-agent's
+    // nothing more until its read ends.
     fake.emit({ kind: "pluginChanged", sequence: "1", instance: "local", plugin: "whooper", files: ["runs/run-1/drafts.json"] });
+    fake.emit({ kind: "pluginChanged", sequence: "2", instance: "local", plugin: "stuck-agent", files: ["runs/run-1/drafts.json"] });
     await waitFor(() => expect(store.getSnapshot().plugins.statuses.whooper?.value).toMatchObject({ read: 2 }));
-    expect(fake.api.listPlugins).toHaveBeenCalledTimes(2);
     expect(vi.mocked(fake.api.pluginRequest).mock.calls.filter(([request]) => request.plugin === "stuck-agent")).toHaveLength(1);
 
     finishStuck(new Error("status took longer than 120 s and was stopped."));
@@ -887,6 +968,7 @@ describe("app store", () => {
 
     const allowed = fixturePlugin({ name: "cleaner", grants: [{ need: "machine_storage", grantedAt: "1", lastUsed: null }] });
     fake.api.allowPluginAccess = vi.fn().mockResolvedValue(allowed);
+    fake.api.listPlugins = vi.fn().mockResolvedValue([allowed]);
     await store.allowPluginAccess("cleaner", "machine_storage");
     expect(fake.api.allowPluginAccess).toHaveBeenCalledWith({ instance: "local", plugin: "cleaner", need: "machine_storage" });
     expect(store.getSnapshot().plugins.items).toEqual([allowed]);

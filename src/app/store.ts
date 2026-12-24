@@ -75,11 +75,14 @@ const MAX_SEQUENCE = (1n << 64n) - 1n;
 /** The action a plugin, such as Whooper, names `status`: it prints its status as JSON. */
 const STATUS_ACTION = "status";
 /**
- * While a plugin's state folder keeps changing, plugins are read again at most this often. A
- * review writes its transcript several times a second, and each read runs the status action as a
- * process; if that costs too much, read again only for changes to the files the status reads.
+ * While plugins keep changing, the plugin list, and each plugin's status, are read again at most
+ * this often. A review writes its transcript several times a second, and each status read runs the
+ * status action as a process; if that costs too much, read again only for changes to the files the
+ * status reads.
  */
 const PLUGIN_REFRESH_INTERVAL_MS = 2000;
+/** The folder in a plugin's state folder whose `pid` says its start command runs (docs/plugin-contract.md). */
+const RUN_LOCK = "run.lock";
 
 export type EffectiveStatus = "idle" | RunStatus;
 export type StatusFilter = "all" | EffectiveStatus;
@@ -396,6 +399,8 @@ export function createAppStore(api: AppApi): AppStore {
   const pluginFilesListeners = new Set<(change: PluginFilesChange) => void>();
   const secretsListeners = new Set<() => void>();
   let pluginRefreshRequested = false;
+  // Whether the next plugin refresh reads every plugin's status, not only those of plugins it newly lists.
+  let pluginRefreshReadsAll = false;
   // Each plugin's status read in progress, and whether a refresh asked for another once it ends, so
   // a status that hangs until Prompting Time stops it holds up neither the list nor another plugin.
   const pluginStatusReads = new Map<string, { again: boolean }>();
@@ -554,25 +559,35 @@ export function createAppStore(api: AppApi): AppStore {
     }
   }
 
-  /** Reads the plugins again and asks for each status; requests during a read wait for the next one. */
-  function requestPluginRefresh(): Promise<void> {
+  /**
+   * Reads the plugins again, and the status of each, or with "new" only of each plugin the last list
+   * didn't say to read; requests during a read wait for the next one.
+   */
+  function requestPluginRefresh(statuses: "all" | "new" = "all"): Promise<void> {
     pluginRefreshRequested = true;
+    if (statuses === "all") pluginRefreshReadsAll = true;
     if (pluginRefreshPromise) return pluginRefreshPromise;
     pluginRefreshPromise = (async () => {
-      while (pluginRefreshRequested && !disposed) {
-        pluginRefreshRequested = false;
-        await refreshPlugins();
-        if (pluginRefreshRequested && !disposed) {
-          await new Promise((resolve) => setTimeout(resolve, PLUGIN_REFRESH_INTERVAL_MS));
+      try {
+        while (pluginRefreshRequested && !disposed) {
+          pluginRefreshRequested = false;
+          const readAll = pluginRefreshReadsAll;
+          pluginRefreshReadsAll = false;
+          await refreshPlugins(readAll);
+          if (pluginRefreshRequested && !disposed) {
+            await new Promise((resolve) => setTimeout(resolve, PLUGIN_REFRESH_INTERVAL_MS));
+          }
         }
+      } finally {
+        // Here, not in a .finally() after the loop: a request in the turns before that would find
+        // this refresh still set, though its loop had ended, and be lost.
+        pluginRefreshPromise = null;
       }
-    })().finally(() => {
-      pluginRefreshPromise = null;
-    });
+    })();
     return pluginRefreshPromise;
   }
 
-  async function refreshPlugins() {
+  async function refreshPlugins(readAll: boolean) {
     const { instance } = snapshot;
     // Where the plugins' jobs run, for their cloud marks; a plugin's install or removal changes the jobs.
     void api.loadExecutionSettings({ instance }).catch(() => null).then((execution) => {
@@ -593,14 +608,20 @@ export function createAppStore(api: AppApi): AppStore {
     const readable = items.filter((plugin) => plugin.actions.some((action) => action.name === STATUS_ACTION && !action.confirm)
       && (plugin.process.kind !== "notRunning" || (!plugin.settingsError && !plugin.prerequisites.some((program) => program.needed && program.path === null))));
     if (disposed || instance !== snapshot.instance) return;
+    const wanted = pluginStatusesWanted;
     pluginStatusesWanted = new Set(readable.map(({ name }) => name));
     const statuses = Object.fromEntries(Object.entries(snapshot.plugins.statuses).filter(([name]) => pluginStatusesWanted.has(name)));
     update({ plugins: { loaded: true, error: null, items, statuses } });
-    for (const name of pluginStatusesWanted) requestPluginStatus(name);
+    for (const name of pluginStatusesWanted) if (readAll || !wanted.has(name)) requestPluginStatus(name);
   }
 
-  /** Reads a plugin's status and shows it; a request while a read runs gets one more read after it. */
+  /**
+   * Reads a plugin's status and shows it; a request while a read runs gets one more read after it,
+   * at most PLUGIN_REFRESH_INTERVAL_MS after the last one started.
+   */
   function requestPluginStatus(plugin: string) {
+    // A plugin the list doesn't say to read, such as one just installed, is read once the list says so.
+    if (!pluginStatusesWanted.has(plugin)) return;
     const running = pluginStatusReads.get(plugin);
     if (running) {
       running.again = true;
@@ -609,15 +630,24 @@ export function createAppStore(api: AppApi): AppStore {
     const read = { again: true };
     pluginStatusReads.set(plugin, read);
     void (async () => {
-      while (read.again && !disposed && pluginStatusesWanted.has(plugin)) {
-        read.again = false;
-        const { instance } = snapshot;
-        const status = await readPluginStatus(plugin);
-        if (!disposed && pluginStatusesWanted.has(plugin) && instance === snapshot.instance) {
-          update({ plugins: { ...snapshot.plugins, statuses: { ...snapshot.plugins.statuses, [plugin]: status } } });
+      try {
+        while (read.again && !disposed && pluginStatusesWanted.has(plugin)) {
+          read.again = false;
+          const { instance } = snapshot;
+          const started = Date.now();
+          const status = await readPluginStatus(plugin);
+          if (!disposed && pluginStatusesWanted.has(plugin) && instance === snapshot.instance) {
+            update({ plugins: { ...snapshot.plugins, statuses: { ...snapshot.plugins.statuses, [plugin]: status } } });
+          }
+          if (read.again && !disposed) {
+            await new Promise((resolve) => setTimeout(resolve, started + PLUGIN_REFRESH_INTERVAL_MS - Date.now()));
+          }
         }
+      } finally {
+        // As the loop ends, so a request just after it starts a new read rather than marking this one.
+        pluginStatusReads.delete(plugin);
       }
-    })().finally(() => pluginStatusReads.delete(plugin));
+    })();
   }
 
   async function readPluginStatus(plugin: string): Promise<PluginStatusRead> {
@@ -636,13 +666,14 @@ export function createAppStore(api: AppApi): AppStore {
     }
   }
 
-  /** Puts a plugin's new snapshot in the list, then reads the plugins and their statuses again. */
+  /** Puts a plugin's new snapshot in the list, then reads the plugins and the plugin's status again. */
   function replacePlugin(plugin: PluginSnapshot) {
     if (disposed) return;
     const items = [...snapshot.plugins.items.filter(({ name }) => name !== plugin.name), plugin]
       .sort((left, right) => left.name.localeCompare(right.name));
     update({ plugins: { ...snapshot.plugins, items } });
-    void requestPluginRefresh();
+    void requestPluginRefresh("new");
+    requestPluginStatus(plugin.name);
   }
 
   function updateMenuBar(request: UpdateMenuBarRequest) {
@@ -984,7 +1015,14 @@ export function createAppStore(api: AppApi): AppStore {
     } else if (event.kind === "pluginChanged") {
       // Plugins are the instance's the app is in.
       if (event.instance !== snapshot.instance) return;
-      void requestPluginRefresh();
+      // A change of the plugin's files changes only its status, unless it is its run lock, which
+      // says whether its start command runs. A change Prompting Time made (no files: an install,
+      // a prerequisite check, the start command starting or ending), or one that may be any file
+      // (null), can change the list too.
+      if (event.files === null || event.files.length === 0 || event.files.some((file) => file === RUN_LOCK || file.startsWith(`${RUN_LOCK}/`))) {
+        void requestPluginRefresh("new");
+      }
+      requestPluginStatus(event.plugin);
       pluginFilesListeners.forEach((listener) => listener({ plugin: event.plugin, files: event.files }));
     } else {
       // In the cloud, the Mac's chats are hidden.
