@@ -396,14 +396,16 @@ impl Store {
     }
 
     /// Takes the claim `lease_id` back to complete its refresh: the secret it holds, unless the
-    /// claim ended before `now` or was completed already.
+    /// claim ended before `now` or was completed already. The lease's end stays, so no other Mac
+    /// claims the secret while its new value is saved to Forge: `secret_saved` or `secret_failed`
+    /// clears it, and a save cut off frees it when the lease ends.
     pub async fn complete_secret_refresh(
         &self,
         lease_id: &str,
         now: i64,
     ) -> Result<Option<Secret>, StoreError> {
         let row = sqlx::query_as::<_, SecretRow>(
-            "UPDATE secrets SET lease_id = NULL, lease_until = NULL \
+            "UPDATE secrets SET lease_id = NULL \
              WHERE lease_id = ? AND lease_until > ? RETURNING *",
         )
         .bind(lease_id)
@@ -722,6 +724,14 @@ mod tests {
                 .unwrap(),
             None,
             "a lease completes once"
+        );
+        assert_eq!(
+            store
+                .claim_secret_refresh("EXAMPLE_TOKEN", &sha, later + 2)
+                .await
+                .unwrap(),
+            Claim::Taken,
+            "a refresh whose value is being saved can't be claimed"
         );
         store
             .secret_saved("EXAMPLE_TOKEN", &Source::Paste, later + 2, None)
