@@ -52,7 +52,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -62,7 +61,7 @@ use eevee_env::from_store::{self, FromStore, Report, SessionPlacement, TopUp, To
 use eevee_env::runner::{Hooks, Labels, PUT_PART, Role, Runner};
 use eevee_env::shared::{self, Environment, Stores};
 use eevee_env::starter;
-use eevee_env::stores::{Git, Kept, Lookup, PACK_MOST, ROOT, Target};
+use eevee_env::stores::{CLONE_LIMIT, Git, Kept, Lookup, PACK_MOST, ROOT, Target};
 use eevee_env::{Format, Minted};
 use eevee_sandbox::client::Provider;
 use eevee_sandbox::error::Error as SandboxError;
@@ -1093,17 +1092,24 @@ impl Repos {
             let owner = path.parent().unwrap_or(&self.clones);
             fs::create_dir_all(owner).map_err(|error| error.to_string())?;
             let _ = fs::remove_dir_all(&path);
-            let cloned = Command::new("git")
-                .args(["-c", &format!("credential.helper={CREDENTIAL_HELPER}")])
-                .args(["clone", "--quiet", "--bare", "--filter=blob:none", url])
-                .arg(&path)
-                .env("GIT_TERMINAL_PROMPT", "0")
-                .output()
-                .map_err(|error| format!("can't run git: {error}"))?;
-            if !cloned.status.success() {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let helper = format!("credential.helper={CREDENTIAL_HELPER}");
+            let clone = [
+                "clone",
+                "--quiet",
+                "--bare",
+                "--filter=blob:none",
+                url,
+                &name,
+            ];
+            // In `owner`, within eevee's limit on a first clone, as eevee-env's own clone is: the
+            // clone holds `GIT`, so one that stalled would hold up every task on a repo.
+            let cloned = Git::new(owner)
+                .limit(CLONE_LIMIT)
+                .run(&[&["-c", &helper][..], &clone].concat(), None);
+            if let Err(why) = cloned {
                 let _ = fs::remove_dir_all(&path);
-                let said = String::from_utf8_lossy(&cloned.stderr);
-                return Err(format!("couldn't clone {repo}: {}", said.trim()));
+                return Err(format!("couldn't clone {repo}: {why}"));
             }
         }
         let git = Git::new(path);
@@ -1231,6 +1237,8 @@ fn image_of(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use super::*;
 
     /// Where [`writes_cut_off_past_16_bytes`] writes, as the test that runs it says.
