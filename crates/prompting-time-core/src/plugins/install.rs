@@ -752,6 +752,22 @@ mod tests {
         );
     }
 
+    /// `examples/plugin-record.example.json` reads as the record `load_records` reads, and holds
+    /// exactly what `write_record` writes: no key PT would ignore, and a grant for where the
+    /// plugin comes from.
+    #[test]
+    fn the_example_record_is_the_record_pt_writes() {
+        let text = include_str!("../../../../examples/plugin-record.example.json");
+        let record: Record = serde_json::from_str(text).unwrap();
+        assert_eq!(
+            serde_json::to_value(&record).unwrap(),
+            serde_json::from_str::<serde_json::Value>(text).unwrap()
+        );
+        assert!(matches!(record.source, PluginSource::Release { .. }));
+        assert_eq!(record.grants.len(), 1);
+        assert_eq!(record.grants[0].origin, origin(&record.source));
+    }
+
     #[test]
     fn an_unpacked_archive_over_the_size_or_entry_limit_is_refused() {
         let root = tempfile::tempdir().unwrap();
