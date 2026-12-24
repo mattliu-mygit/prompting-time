@@ -396,10 +396,11 @@ fn sandboxes(data: &Path) -> Option<Sandboxes> {
 
 /// `eevee-env …`: eevee-env's command on this machine's stores, which the sync's builds run too.
 /// Its git runs without the server's secrets but `GH_TOKEN`: the sync and builds the server starts
-/// get none of them already, but a command run by hand in the sandbox would have them all.
+/// get none of them already, but a command run by hand in the sandbox would have them all. Nor does
+/// it get `WANDB_API_KEY`, the Forge key under the name the sync's provider reads it by.
 fn eevee_env(args: &[String]) -> ExitCode {
     let stores = match Stores::open() {
-        Ok(stores) => stores.git_without(GIT_WITHHELD),
+        Ok(stores) => stores.git_without(&[GIT_WITHHELD, &["WANDB_API_KEY"]].concat()),
         Err(error) => {
             eprintln!("eevee-env: {error}");
             return ExitCode::FAILURE;
