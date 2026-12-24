@@ -20,7 +20,7 @@ use prompting_time_server::upkeep::{
     REPLACE_AFTER, Replaced, TURNS_WAIT, Upkeep, listen_for_upgrades, request_upgrade,
     sandbox_started,
 };
-use prompting_time_server::{MIN_TOKEN_LENGTH, SECRET_VARIABLES};
+use prompting_time_server::{GIT_WITHHELD, MIN_TOKEN_LENGTH, SECRET_VARIABLES};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
@@ -379,7 +379,7 @@ fn sandboxes(data: &Path) -> Option<Sandboxes> {
                 set("PT_FORGE_KEY"),
                 set("GH_TOKEN"),
             );
-            Repos::new(stores, data, CLONES.into(), Some(build))
+            Repos::new(stores, data, CLONES.into(), Some(build), GIT_WITHHELD)
         });
     if let Err(error) = &repos {
         eprintln!("prompting-time-server: tasks on a repo can't start: {error}");
@@ -395,9 +395,11 @@ fn sandboxes(data: &Path) -> Option<Sandboxes> {
 }
 
 /// `eevee-env …`: eevee-env's command on this machine's stores, which the sync's builds run too.
+/// Its git runs without the server's secrets but `GH_TOKEN`: the sync and builds the server starts
+/// get none of them already, but a command run by hand in the sandbox would have them all.
 fn eevee_env(args: &[String]) -> ExitCode {
     let stores = match Stores::open() {
-        Ok(stores) => stores,
+        Ok(stores) => stores.git_without(GIT_WITHHELD),
         Err(error) => {
             eprintln!("eevee-env: {error}");
             return ExitCode::FAILURE;

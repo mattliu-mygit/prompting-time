@@ -33,6 +33,17 @@ pub const SECRET_VARIABLES: &[&str] = &[
     "GH_TOKEN",
 ];
 
+/// The secrets the git this server runs doesn't get, nor the credential helper and hooks git runs:
+/// every one of [`SECRET_VARIABLES`] but `GH_TOKEN`, which the credential helper
+/// (`CREDENTIAL_HELPER`) clones and fetches with.
+pub const GIT_WITHHELD: &[&str] = &[
+    "PT_BEARER_TOKEN",
+    "PT_FORGE_KEY",
+    "SLACK_APP_TOKEN",
+    "SLACK_BOT_TOKEN",
+    "SLACK_USER_ID",
+];
+
 #[cfg(test)]
 mod tests {
     /// Every secret the sandbox is given is one plugins don't get.
@@ -49,5 +60,13 @@ mod tests {
             .map(|pair| pair[1])
             .collect();
         assert_eq!(given, super::SECRET_VARIABLES);
+    }
+
+    #[test]
+    fn git_gets_no_secret_but_the_github_token() {
+        let others: Vec<&str> = (super::SECRET_VARIABLES.iter().copied())
+            .filter(|name| *name != "GH_TOKEN")
+            .collect();
+        assert_eq!(others, super::GIT_WITHHELD);
     }
 }

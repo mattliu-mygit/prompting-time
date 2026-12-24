@@ -23,8 +23,8 @@ use prompting_time_api::{
     ThinkingPreference, TimelinePage,
 };
 use prompting_time_core::providers::eevee::{NotBuilt, Repos};
-use prompting_time_server::SECRET_VARIABLES;
 use prompting_time_server::stores::{self, StoreSync};
+use prompting_time_server::{GIT_WITHHELD, SECRET_VARIABLES};
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
@@ -870,6 +870,7 @@ async fn an_approved_files_first_store_is_built_by_the_next_task_after_a_restart
         Some(Arc::new(|_: &str, _: &AtomicBool| {
             Err(NotBuilt::Failed("invented build failure".to_owned()))
         })),
+        GIT_WITHHELD,
     ));
     let host =
         support::sandboxes::host(folder.path(), REPO_TURN, Some(failing), SECRET_VARIABLES).await;
@@ -1234,6 +1235,7 @@ async fn approving_two_repos_files_builds_both_at_once_and_each_repos_tasks_shar
             drop(repos);
             support::sandboxes::build(&root, repo)
         })),
+        GIT_WITHHELD,
     ));
     let host =
         support::sandboxes::host(folder.path(), REPO_TURN, Some(placed), SECRET_VARIABLES).await;
@@ -1658,6 +1660,7 @@ async fn a_task_started_while_the_approved_files_first_store_builds_waits_for_it
             let (_state, _) = changed.wait_timeout_while(state, HUNG, |s| !s.1).unwrap();
             support::sandboxes::build(&root, repo)
         })),
+        GIT_WITHHELD,
     ));
     let host =
         support::sandboxes::host(folder.path(), REPO_TURN, Some(placed), SECRET_VARIABLES).await;
@@ -1725,6 +1728,7 @@ async fn counting(
             counted.fetch_add(1, Ordering::SeqCst);
             build(repo, stop)
         })),
+        GIT_WITHHELD,
     ));
     let host = support::sandboxes::host(folder, REPO_TURN, Some(placed), SECRET_VARIABLES).await;
     sign_in(&host, ProviderId::Claude.into()).await;

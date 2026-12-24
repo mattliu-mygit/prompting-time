@@ -20,6 +20,7 @@ use eevee_os::spawn::Spawn;
 use prompting_time_api::{Host, HostOptions};
 use prompting_time_core::providers::ProviderId;
 use prompting_time_core::providers::eevee::{NotBuilt, Repos, Sandboxes};
+use prompting_time_server::GIT_WITHHELD;
 use serde_json::Value;
 
 use super::{CLAUDE, executable};
@@ -224,6 +225,7 @@ exec env -u WANDB_API_KEY -u {INSTANCE_VARIABLE} '{fake}' \"$@\"
                 Some(Arc::new(move |repo: &str, _: &AtomicBool| {
                     build(&folder, repo)
                 })),
+                GIT_WITHHELD,
             )),
         }
     }

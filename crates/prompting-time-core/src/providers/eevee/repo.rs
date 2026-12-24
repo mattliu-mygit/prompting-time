@@ -163,6 +163,9 @@ pub struct Repos {
     /// The images proposed files name, and the file the Mac's last sync kept them in.
     images: Arc<Mutex<ProposalImages>>,
     images_file: PathBuf,
+    /// The variables of this process its git doesn't get, nor the credential helper and hooks
+    /// git runs ([`Repos::git`]).
+    git_without: &'static [&'static str],
 }
 
 /// The images files proposed for repos name, as the Mac's config.json says (`cloud.defaultImage`
@@ -381,8 +384,15 @@ const ANSWER_POLL: Duration = Duration::from_millis(250);
 impl Repos {
     /// The repos of `stores`, cloned under `clones`, with the images proposed files name
     /// kept in `<data>/proposal-images.json`; `build` builds a repo's first store when a task
-    /// finds its environment file names one and it has none.
-    pub fn new(stores: Stores, data: &Path, clones: PathBuf, build: Option<Builder>) -> Repos {
+    /// finds its environment file names one and it has none. Its git runs without the variables
+    /// `git_without` names, such as the server's secrets.
+    pub fn new(
+        stores: Stores,
+        data: &Path,
+        clones: PathBuf,
+        build: Option<Builder>,
+        git_without: &'static [&'static str],
+    ) -> Repos {
         let images_file = data.join("proposal-images.json");
         let images = match fs::read(&images_file) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
@@ -403,6 +413,7 @@ impl Repos {
             first_builds: Arc::default(),
             images: Arc::new(Mutex::new(images)),
             images_file,
+            git_without,
         }
     }
 
@@ -1104,7 +1115,8 @@ impl Repos {
             ];
             // In `owner`, within eevee's limit on a first clone, as eevee-env's own clone is: the
             // clone holds `GIT`, so one that stalled would hold up every task on a repo.
-            let cloned = Git::new(owner)
+            let cloned = self
+                .git(owner)
                 .limit(CLONE_LIMIT)
                 .run(&[&["-c", &helper][..], &clone].concat(), None);
             if let Err(why) = cloned {
@@ -1112,9 +1124,14 @@ impl Repos {
                 return Err(format!("couldn't clone {repo}: {why}"));
             }
         }
-        let git = Git::new(path);
+        let git = self.git(path);
         git.run(&["config", "credential.helper", CREDENTIAL_HELPER], None)?;
         Ok(git)
+    }
+
+    /// git in `at`, without the variables `git_without` names.
+    fn git(&self, at: impl Into<PathBuf>) -> Git {
+        Git::new(at).without(self.git_without)
     }
 }
 
@@ -1286,6 +1303,53 @@ mod tests {
         write_new(&path, &text).unwrap();
         assert!(write_new(&path, "other").is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    }
+
+    /// A secret [`the_repos_git_gets_github_token_but_no_secret_it_is_kept_from`] keeps from
+    /// git, set by the test that runs it.
+    const GIT_SECRET: &str = "PT_TEST_GIT_SECRET";
+
+    /// Run alone by [`a_repos_git_runs_without_the_variables_named`], in a process of its own
+    /// holding [`GIT_SECRET`] and `GH_TOKEN`: git in the clone the repos make (made by the same
+    /// `Repos::git`) sees `GH_TOKEN`, which the credential helper fetches with, and not the secret.
+    #[test]
+    fn the_repos_git_gets_github_token_but_no_secret_it_is_kept_from() {
+        if std::env::var_os(GIT_SECRET).is_none() {
+            return;
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let origin = folder.path().join("origin");
+        let init = Command::new("git")
+            .args(["init", "-q", "--bare"])
+            .arg(&origin)
+            .output_locked()
+            .unwrap();
+        assert!(init.status.success(), "{init:?}");
+        let config = eevee_sandbox::config::Config::load_from(&folder.path().join("config.toml"));
+        let stores = Stores::new(folder.path(), config.unwrap());
+        let clones = folder.path().join("clones");
+        let repos = Repos::new(stores, folder.path(), clones, None, &[GIT_SECRET]);
+        let url = format!("file://{}", origin.display());
+        let git = repos.clone("example-org/gadgets", &url).unwrap();
+        let env = git.run(&["-c", "alias.probe=!env", "probe"], None).unwrap();
+        let env = String::from_utf8(env).unwrap();
+        let named =
+            |line: &&str| [GIT_SECRET, "GH_TOKEN"].contains(&line.split('=').next().unwrap());
+        let seen: Vec<&str> = env.lines().filter(named).collect();
+        assert_eq!(seen, ["GH_TOKEN=invented-token"]);
+    }
+
+    #[test]
+    fn a_repos_git_runs_without_the_variables_named() {
+        let name = "providers::eevee::repo::tests::the_repos_git_gets_github_token_but_no_secret_it_is_kept_from";
+        let probed = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--test-threads=1"])
+            .env(GIT_SECRET, "invented-secret")
+            .env("GH_TOKEN", "invented-token")
+            .output_locked()
+            .unwrap();
+        let ran = String::from_utf8_lossy(&probed.stdout).contains("1 passed");
+        assert!(probed.status.success() && ran, "{probed:?}");
     }
 
     #[test]
