@@ -446,7 +446,12 @@ checks, starts, and stops them, and the window shows them.
   open as a document, are served under a policy that runs no script. Prompting Time serves only files inside
   that folder (403 for `..` or a symlink out of it), of at most 64 MiB each, each with `Access-Control-Allow-Origin: null`,
   for the page's module scripts and fonts, and a Content Security Policy that allows the page's own
-  files, inline styles, and data URLs, and no fetches. The window has its own policy, in
+  files, inline styles, data URLs, compiling WebAssembly, and workers from `blob:` URLs the page
+  makes, and no fetches. A file whose name carries Vite's content hash, such as
+  `assets/index-B7NvPNne.js`, is kept for as long as the window runs, and every other file, the HTML
+  entry included, is read again at each load, so an update shows at the next load. The window keeps
+  the 3 pages the user opened last loaded, hiding the ones not shown (`PluginPages`); a page closes
+  when its plugin is updated or installed again. The window has its own policy, in
   `tauri.conf.json`, which frames only `pt-plugin:`; the Vite server sends it too, so development
   and the browser fixture run under it.
 - **Page messages.** The page talks to Prompting Time only through postMessage, in page protocol 2,
@@ -467,7 +472,7 @@ checks, starts, and stops them, and the window shows them.
   `--print` and `--expect` (or `--print=…`, `--expect=…`) among a confirm action's arguments,
   whoever passes them: a page, or an item ID a row action passes. Unasked, the page gets `open {route}` for the item or blocker the user opened,
   `changed {files}` when files in the plugin's state folder change, null when more changed than
-  one event lists, and `theme {mode}`, `"light"` or `"dark"`, once it is ready and whenever the
+  one event lists (a hidden page gets those that came while it hid as one, when it shows), and `theme {mode}`, `"light"` or `"dark"`, once it is ready and whenever the
   window switches, which a page passes to `solid-ditto`'s `applyTheme`. A page ignores a
   type it does not know. A call holds at most 64 arguments of at most 64 KiB together; a call past
   either limit gets an `error` at once that names the limit, and nothing runs. A page runs at most 16

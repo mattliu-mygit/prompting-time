@@ -159,6 +159,21 @@ and forms' submit events (a submit handler runs; the CSP blocks the submission i
 `solid-ditto/plugin-page` for the messages and `solid-ditto` for the components (the
 `use-solid-ditto` skill).
 
+- The page may compile WebAssembly (`'wasm-unsafe-eval'`; still no `eval`) and start Web Workers,
+  but only from a `blob:` URL it makes (Vite's `?worker&inline`): the frame's origin is opaque, so a
+  worker from a `pt-plugin:` or `data:` URL is refused. A worker fetches nothing either.
+- Hashed build files (`assets/index-B7NvPNne.js`) are kept for as long as the window runs, and the
+  HTML entry and every other file are read again at each load, so never rewrite a hashed file in
+  place.
+- Prompting Time keeps the last 3 pages the user opened loaded and hides the others: a hidden page
+  keeps running and gets answers and `theme`, but its `changed` notices wait and arrive merged into
+  one when it shows again. An update or reinstall loads the page anew.
+- An action's output past 8 MiB reaches the page as an error (`truncated: true`), with none of it.
+  Read what grows in windows: `chat-read <chat> [--limit N] [--before <seq>] [--after <seq>]`
+  printing `{"items", "has_older"}` newest last, lists with `--limit N [--cursor <c>]` printing
+  `{"items", "next_cursor"}`, and one read of the same action and arguments at a time
+  (docs/plugin-contract.md, "Reads that grow").
+
 ## Install and try it
 
 During development, in Prompting Time: **Add plugin…** → "Run a plugin folder in place", and pick

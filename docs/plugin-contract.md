@@ -366,8 +366,10 @@ and the plugin reads the config itself when a job starts, refusing a provider th
 The manifest's `page.entry` is an HTML file in a folder of its own, such as `page/dist/index.html`.
 Prompting Time serves the files of that folder, each up to 64 MiB, at `pt-plugin://<name>/…` to a
 frame sandboxed to scripts and forms' submit events, under a Content Security Policy that allows the
-page's own files, inline styles, and data URLs, and no fetches and no form submissions (`form-action
-'none'`), so a form's submit handler runs and must call `preventDefault`. HTML files load only at the address Prompting Time
+page's own files, inline styles, data URLs, compiling WebAssembly (`'wasm-unsafe-eval'`, which still
+evaluates no string as JavaScript), and Web Workers started from a `blob:` URL the page makes, and no
+fetches and no form submissions (`form-action 'none'`), so a form's submit handler runs and must call
+`preventDefault`. HTML files load only at the address Prompting Time
 gives the frame, which carries a token in its query (`?pt=…`), so a page can reload itself but
 cannot load another plugin's page, and another of its own HTML files loads only with the same
 query. SVG files run no script, also when opened as a document. Build the page as one HTML file with relative asset paths (Vite's `base: "./"`). The page speaks page protocol 2, which the README's Page messages describe:
@@ -377,6 +379,44 @@ wait and run oldest first as running calls end (a call past those gets an error 
 and the queued calls never run once the page goes away or loads again, and a page that loads again
 hears no answer to what its last load asked), and a call whose output
 passes 8 MiB gets an error instead of a cut-off part.
+
+The frame's origin is opaque, so WebKit starts a worker only from a `blob:` URL the page made, and
+refuses one from a `pt-plugin:` or `data:` URL. Build the worker into one file the page holds as
+text, as Vite's `?worker&inline` does. A worker keeps the page's policy, so it fetches nothing
+either; it can load the page's other files with `importScripts` or `import()`, but in a module
+worker a static `import` of another file fails.
+
+Prompting Time's window keeps a page file whose name carries a hash of its content, as Vite names
+what it builds (`assets/<name>-<8 letters, digits, - or _>.<extension>`, such as
+`assets/index-B7NvPNne.js`, though not a hash of lowercase letters alone, which could be a word), for
+as long as the window runs. It takes every other file, the HTML entry included, from the plugin each
+time the page loads it. So a new build shows at the page's next load, through the entry that names
+its new files: never rewrite a hashed file in place under the same name.
+
+Prompting Time keeps the 3 pages the user opened last loaded. Switching to another plugin, a chat,
+or Settings hides a page instead of closing it, and switching back shows it as it was, without
+loading it again; opening an item or the plugin's row still sends `open` with that route. A hidden
+page keeps running: its calls are answered and it gets `theme`. The `changed` notices that come
+while it hides wait, and reach it as one `changed` when it shows again, listing every file that
+changed, or `null` for more than 100 files or an unknown set, so a hidden page doesn't read its
+files again at every change. Past 3, the page shown longest ago closes. A page also closes when its
+plugin is updated or installed again, and loads the new build the next time it shows.
+
+### Reads that grow
+
+An action's output past 8 MiB never reaches the page: the call gets an error saying the output was
+larger than 8 MiB (`truncated: true`), with none of it. A read whose output grows with the plugin's
+history, such as a chat's transcript or a list of runs, should read a window of it instead. Prompting
+Time doesn't enforce it, but recommends this convention:
+
+- A chat read takes `chat-read <chat> [--limit N] [--before <seq>] [--after <seq>]` and prints
+  `{"items": [...], "has_older": true}`, at most N items, oldest first and newest last, each with its
+  `seq`. With neither flag it prints the newest N; `--before` the N just before an item, for scrolling
+  up; `--after` those after one, for what came since the page last read.
+- A list takes `--limit N [--cursor <cursor>]` and prints `{"items": [...], "next_cursor": "<cursor>"}`,
+  with `next_cursor` null after the last item. The page passes the cursor back unread.
+- A page runs one read of the same action and arguments at a time: a `changed` that comes while that
+  read runs waits for it and starts one more read after it, rather than another at once.
 
 The frame cannot open links itself. A page that links out, such as to a pull request, lists the
 origins it links to in `page.open_urls` and sends `open_url {id, url}`. Prompting Time opens the URL
