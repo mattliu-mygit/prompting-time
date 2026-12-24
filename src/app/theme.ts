@@ -1,5 +1,4 @@
-import type { ThemeMode } from "solid-ditto";
-import { readPreference, savePreference } from "./preferences";
+import { readStorage, writeStorage, type ThemeMode } from "solid-ditto";
 
 /** Light or dark as the user chose it in Appearance, or "system" to follow macOS. */
 export type ThemeChoice = "system" | ThemeMode;
@@ -11,10 +10,10 @@ export const SYSTEM_DARK = "(prefers-color-scheme: dark)";
 
 /** The user's choice, or "system" until they choose. */
 export function readThemeChoice(): ThemeChoice {
-  const value = readPreference(THEME_PREFERENCE);
+  const value = readStorage(THEME_PREFERENCE);
   return value === "light" || value === "dark" ? value : "system";
 }
 
 export function saveThemeChoice(choice: ThemeChoice): void {
-  savePreference(THEME_PREFERENCE, choice);
+  writeStorage(THEME_PREFERENCE, choice);
 }

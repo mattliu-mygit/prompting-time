@@ -1,4 +1,4 @@
-import { readPreference, savePreference } from "./preferences";
+import { readStorage, writeStorage } from "solid-ditto";
 
 /** The sidebar's width in CSS pixels: dragging keeps it within these, and this device keeps it across launches. */
 export const SIDEBAR_WIDTH = { min: 220, max: 520, initial: 300 } as const;
@@ -10,7 +10,7 @@ const clamp = (width: number) => Math.round(Math.min(SIDEBAR_WIDTH.max, Math.max
 
 /** The width a past launch left, or the initial width. */
 export function readSidebarWidth(): number {
-  const saved = Number(readPreference(WIDTH_PREFERENCE));
+  const saved = Number(readStorage(WIDTH_PREFERENCE));
   return Number.isFinite(saved) && saved > 0 ? clamp(saved) : SIDEBAR_WIDTH.initial;
 }
 
@@ -28,7 +28,7 @@ export function SidebarResizer(props: Props) {
     latest = clamp(width);
     props.onResize(latest);
   }
-  const save = () => savePreference(WIDTH_PREFERENCE, String(latest ?? props.width));
+  const save = () => writeStorage(WIDTH_PREFERENCE, String(latest ?? props.width));
   const end = () => {
     if (!start) return;
     start = null;

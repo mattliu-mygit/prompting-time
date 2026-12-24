@@ -310,7 +310,6 @@ export function Composer(props: ComposerProps) {
           onSubmit under the same label, and the running hint, which would say Enter steers, stays off. */}
       <ChatComposer
         class="composer"
-        layout="box"
         label="Message composer"
         fieldLabel="Message"
         sendKey="enter"

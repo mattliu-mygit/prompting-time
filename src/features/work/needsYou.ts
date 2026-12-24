@@ -1,5 +1,5 @@
+import { readStorage, writeStorage } from "solid-ditto";
 import type { ConversationSummary } from "../../bridge/types";
-import { readPreference, savePreference } from "../../app/preferences";
 import { blockerKey, itemKey, type StatusV2Blocker, type StatusV2Item, type StatusV2Work } from "../agents/statusV2";
 
 /**
@@ -88,7 +88,7 @@ const isHiddenEntry = (value: unknown): value is HiddenEntry => typeof value ===
 
 export function readHidden(): HiddenEntry[] {
   try {
-    const value: unknown = JSON.parse(readPreference(HIDDEN_PREFERENCE) ?? "[]");
+    const value: unknown = JSON.parse(readStorage(HIDDEN_PREFERENCE) ?? "[]");
     return Array.isArray(value) ? value.filter(isHiddenEntry).map(({ key, plugin, version }) => ({ key, plugin, version })) : [];
   } catch {
     return [];
@@ -96,16 +96,16 @@ export function readHidden(): HiddenEntry[] {
 }
 
 export function saveHidden(hidden: readonly HiddenEntry[]): void {
-  savePreference(HIDDEN_PREFERENCE, JSON.stringify(hidden));
+  writeStorage(HIDDEN_PREFERENCE, JSON.stringify(hidden));
 }
 
 export function readFilter(): NeedsYouFilter {
-  const value = readPreference(FILTER_PREFERENCE);
+  const value = readStorage(FILTER_PREFERENCE);
   return value === "chats" || (value?.startsWith("plugin:") && value.length > "plugin:".length) ? value as NeedsYouFilter : "all";
 }
 
 export function saveFilter(filter: NeedsYouFilter): void {
-  savePreference(FILTER_PREFERENCE, filter);
+  writeStorage(FILTER_PREFERENCE, filter);
 }
 
 /**

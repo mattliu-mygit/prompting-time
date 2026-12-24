@@ -1,5 +1,5 @@
 import { createSignal, For, onSettled, Show, untrack } from "solid-js";
-import { Button, Checkbox, Select } from "solid-ditto";
+import { Button, Checkbox, formatLocalTime, Select } from "solid-ditto";
 import type { BackupActions } from "../../app/store";
 import type { BackupContents, BackupSummary, CloudStatus, CopyState, OnChanged, RestoreOutcome } from "../../bridge/types";
 
@@ -12,7 +12,7 @@ type Note = { text: string; error: boolean };
 
 /** When a backup was made, as "Dec 20, 2026, 6:50 PM". */
 export function backupDate(millis: string): string {
-  return new Date(Number(millis)).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  return formatLocalTime(Number(millis));
 }
 
 /** Where a restored chat came from: "Restored from cloud, Dec 20, 2026". */

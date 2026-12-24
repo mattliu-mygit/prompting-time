@@ -1,5 +1,5 @@
+import { readStorage, writeStorage } from "solid-ditto";
 import type { PluginsSnapshot } from "../../app/store";
-import { readPreference, savePreference } from "../../app/preferences";
 import type { CloudStatus, ConversationSummary, MenuBarAction, MenuBarChat, MenuBarControl, MenuBarSection, UpdateMenuBarRequest } from "../../bridge/types";
 import { conversationState } from "../work/AllWork";
 import { menuBarButtons, type AgentAction } from "./agentMenu";
@@ -11,11 +11,11 @@ const MENU_BAR_PREFERENCE = "prompting-time.menu-bar";
 
 /** On unless the user turned it off. */
 export function readMenuBarEnabled(): boolean {
-  return readPreference(MENU_BAR_PREFERENCE) !== "off";
+  return readStorage(MENU_BAR_PREFERENCE) !== "off";
 }
 
 export function saveMenuBarEnabled(enabled: boolean): void {
-  savePreference(MENU_BAR_PREFERENCE, enabled ? "on" : "off");
+  writeStorage(MENU_BAR_PREFERENCE, enabled ? "on" : "off");
 }
 
 /** How many of the other chats Recent lists. */

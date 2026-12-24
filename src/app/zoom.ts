@@ -1,9 +1,9 @@
-import { readPreference, savePreference } from "./preferences";
+import { readStorage, writeStorage } from "solid-ditto";
 
 const preferenceKey = "prompting-time.zoom";
 
 function readZoom(): number {
-  const value = Number(readPreference(preferenceKey));
+  const value = Number(readStorage(preferenceKey));
   return Number.isFinite(value) && value >= 0.75 && value <= 2 ? value : 1;
 }
 
@@ -19,7 +19,7 @@ export function installAppZoom(setZoom: (factor: number) => Promise<void>): () =
     await setZoom(next);
     zoom = next;
     // A storage failure must not undo a successful native change, so the save never throws.
-    if (!disposed) savePreference(preferenceKey, String(zoom));
+    if (!disposed) writeStorage(preferenceKey, String(zoom));
   }
 
   // Each shortcut uses the last successful scale, after earlier requests finish.

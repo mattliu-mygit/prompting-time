@@ -1,9 +1,8 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { AlertIcon, BotIcon, ChatIcon, ChevronDownIcon, ChevronRightIcon, EllipsisIcon, ListRow, Menu, type Status } from "solid-ditto";
+import { AlertIcon, BotIcon, ChatIcon, ChevronDownIcon, ChevronRightIcon, EllipsisIcon, ListRow, Menu, readStorage, writeStorage, type Status } from "solid-ditto";
 import type { CloudStatus, ConversationSummary, Instance } from "../../bridge/types";
 import { effectiveConversationStatus, type ChildPageSnapshot, type EffectiveStatus, type SelectedPath } from "../../app/store";
-import { readPreference, savePreference } from "../../app/preferences";
 import { blockerKey, itemKey, type PluginBlocker, type PluginGroup, type StatusV2Blocker, type StatusV2Item, type StatusV2Work } from "../agents/statusV2";
 import { blockerVersion, chatVersion, inFilter, isHidden, itemVersion, narrowWork, needsYouEntries, type HiddenEntry, type NeedsYouFilter } from "./needsYou";
 import { providerNames } from "../../bridge/providerNames";
@@ -189,7 +188,7 @@ function emptyText(filter: NeedsYouFilter, pluginTitle: (plugin: string) => stri
 
 function readOpenSections(): Record<string, boolean> {
   try {
-    const value: unknown = JSON.parse(readPreference(SECTIONS_PREFERENCE) ?? "{}");
+    const value: unknown = JSON.parse(readStorage(SECTIONS_PREFERENCE) ?? "{}");
     return typeof value === "object" && value !== null && !Array.isArray(value)
       ? Object.fromEntries(Object.entries(value).filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean"))
       : {};
@@ -237,7 +236,7 @@ export function AllWork(props: Props) {
     if (document.activeElement === heading) refocus = key;
     opened = { ...opened, [key]: !openIn(opened, key) };
     setOpenSections(opened);
-    savePreference(SECTIONS_PREFERENCE, JSON.stringify(opened));
+    writeStorage(SECTIONS_PREFERENCE, JSON.stringify(opened));
   }
 
   // A new search shows its results from the top, as the sections do after one.

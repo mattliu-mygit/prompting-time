@@ -1,5 +1,5 @@
 import { createMemo, createSignal, createUniqueId, flush, For, onSettled, Show, untrack } from "solid-js";
-import { Button, changedSettings, Checkbox, ConfirmDialog, fieldKey, formValue, Highlight, leafFields, NumberField, rangeError, searchSettingFields, Select, settingFields, SettingsSearch, SettingsSearchNotes, StatusDot, Textarea, TextField, valueAt, type FormValue, type LeafField, type SettingField } from "solid-ditto";
+import { Button, changedSettings, Checkbox, ConfirmDialog, fieldKey, formatLocalTime, formValue, Highlight, leafFields, NumberField, rangeError, searchSettingFields, Select, settingFields, SettingsSearch, SettingsSearchNotes, StatusDot, Textarea, TextField, valueAt, type FormValue, type LeafField, type SettingField } from "solid-ditto";
 import type { PluginGrant, PluginNeed, PluginSnapshot, PluginSource } from "../../bridge/types";
 import type { PluginActions, PluginStatusRead } from "../../app/store";
 import { needRisk } from "./needs";
@@ -314,7 +314,7 @@ function FieldView(props: FieldProps & { field: SettingField }) {
 
 /** A time the host sends, in milliseconds since 1970, as the reader's date and time. */
 function when(millis: string): string {
-  return new Date(Number(millis)).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  return formatLocalTime(Number(millis));
 }
 
 /** `bytes` for reading, such as "1.5 GB". */
