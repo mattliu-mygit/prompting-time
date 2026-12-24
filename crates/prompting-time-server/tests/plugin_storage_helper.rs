@@ -11,6 +11,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::process::Command;
 
+use eevee_os::spawn::Spawn;
 use prompting_time_api::{
     Host, HostOptions, InstallPluginRequest, PluginAccessRequest, PluginActionRequest,
     PluginActionResult, PluginNeed, PluginSource, Request, Response,
@@ -87,10 +88,13 @@ fn pack(root: &Path, folder: &Path) -> (String, String) {
         .arg("-C")
         .arg(folder.parent().unwrap())
         .arg(folder.file_name().unwrap())
-        .status()
+        .status_locked()
         .unwrap();
     assert!(packed.success());
-    let sum = Command::new("sha256sum").arg(&archive).output().unwrap();
+    let sum = Command::new("sha256sum")
+        .arg(&archive)
+        .output_locked()
+        .unwrap();
     let sha256 = String::from_utf8(sum.stdout).unwrap()[..64].to_owned();
     (archive.display().to_string(), sha256)
 }

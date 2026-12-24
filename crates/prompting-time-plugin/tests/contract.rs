@@ -1,5 +1,6 @@
 // The plugin side of docs/plugin-contract.md as a plugin uses it.
 
+use eevee_os::spawn::Spawn;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -37,7 +38,7 @@ fn rerun(name: &str, agent: bool) -> bool {
     } else {
         command.env_remove(AGENT_VAR);
     }
-    let output = command.output().unwrap();
+    let output = command.output_locked().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success() && stdout.contains("1 passed"),
@@ -210,7 +211,7 @@ fn fake_start(root: &Path) -> Killed {
     let script = root.join("fake-run");
     fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    Killed(Command::new(&script).spawn().unwrap())
+    Killed(Command::new(&script).spawn_locked().unwrap())
 }
 
 /// A lock as a start command written in another language leaves it.
@@ -241,7 +242,7 @@ fn a_run_lock_is_taken_where_prompting_time_reads_it_and_released_on_drop() {
 fn a_run_lock_whose_process_ended_is_taken_over() {
     let root = tempfile::tempdir().unwrap();
     let state = root.path();
-    let mut ended = Command::new("/usr/bin/true").spawn().unwrap();
+    let mut ended = Command::new("/usr/bin/true").spawn_locked().unwrap();
     ended.wait().unwrap();
     lock(state, &ended.id().to_string());
     let taken = run_lock::take(state, RUN_LOCK, "fake-run", |_| Ok(())).unwrap();

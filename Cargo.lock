@@ -3478,6 +3478,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "eevee-env",
+ "eevee-os",
  "futures-util",
  "percent-encoding",
  "prompting-time-api",
@@ -3509,6 +3510,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "eevee",
+ "eevee-os",
  "flate2",
  "percent-encoding",
  "prompting-time-core",
@@ -3535,6 +3537,7 @@ dependencies = [
  "base64 0.22.1",
  "eevee",
  "eevee-env",
+ "eevee-os",
  "eevee-sandbox",
  "jsonschema 0.33.0",
  "notify",

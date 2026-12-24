@@ -22,6 +22,15 @@ bash scripts/privacy-scan.sh
 node scripts/check-browser.js   # the browser checks in the installed Google Chrome
 ```
 
+## Child processes
+
+Every child process, tests' included, starts under eevee-os's spawn lock, which eevee takes for
+the agents it starts in the same process: std's `Command` through `eevee_os::spawn::Spawn`
+(`spawn_locked`, `output_locked`, `status_locked`), tokio's through
+`prompting_time_core::spawn::TokioSpawn`, the same three. Otherwise, on macOS, a child started at
+the same moment can inherit another's pipes and keep its reader waiting until it exits.
+`clippy.toml` refuses std's and tokio's own `spawn`, `output`, and `status`.
+
 ## Taking a new eevee or Ditto
 
 Prompting Time and the plugins move to the same eevee commit and Ditto version in one pass.

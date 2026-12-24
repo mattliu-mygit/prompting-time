@@ -3,6 +3,8 @@ use std::{io, process::ExitStatus, time::Duration};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 
+use crate::spawn::TokioSpawn;
+
 /// Owns one isolated process group, exposing only its pipes to callers.
 /// Observing exit with WNOWAIT keeps the leader's PID reserved until the group is signaled,
 /// including when descendants outlive the leader. No group ID is used after reaping.
@@ -20,7 +22,7 @@ pub(crate) struct OwnedProcess {
 impl OwnedProcess {
     pub(crate) fn spawn(command: &mut Command) -> io::Result<Self> {
         command.process_group(0).kill_on_drop(true);
-        let mut child = command.spawn()?;
+        let mut child = command.spawn_locked()?;
         let group = child
             .id()
             .and_then(|id| i32::try_from(id).ok())

@@ -4270,7 +4270,9 @@ fn is_terminal(status: RunStatus) -> bool {
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use crate::spawn::TokioSpawn;
     use async_trait::async_trait;
+    use eevee_os::spawn::Spawn;
     use tokio::process::Command;
 
     use super::*;
@@ -5177,7 +5179,7 @@ mod tests {
                 command.arg("-c").arg("sleep 30");
                 let process = command
                     .kill_on_drop(true)
-                    .spawn()
+                    .spawn_locked()
                     .map_err(|_| ProviderError::ProcessExited)?;
                 owned_pid.store(process.id().unwrap() as usize, Ordering::SeqCst);
                 Ok(ProviderTurn::new(receiver, ProcessOwner(process)))
@@ -7340,7 +7342,7 @@ mod tests {
             !std::process::Command::new("/bin/kill")
                 .args(["-0", &pid.to_string()])
                 .stderr(std::process::Stdio::null())
-                .status()
+                .status_locked()
                 .is_ok_and(|status| status.success()),
             "supervisor shutdown must reap the turn owner's child process"
         );

@@ -15,6 +15,8 @@ eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "aef17f324e
 # The machine's dependency stores, which a cloud task on a repo starts from (providers/eevee/repo.rs).
 # Same rev as eevee-sandbox.
 eevee-env = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "aef17f324e4df531fc3f7bb38aa1ebe90c7f8373" }
+# The spawn lock every child starts under (spawn.rs). Same rev as eevee-sandbox.
+eevee-os = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "aef17f324e4df531fc3f7bb38aa1ebe90c7f8373" }
 # File-system events for plugin state folders (FSEvents on macOS).
 notify = "=8.2.2"
 # The plugin side of the contract; PT applies its run lock rule from here, so both sides share it.

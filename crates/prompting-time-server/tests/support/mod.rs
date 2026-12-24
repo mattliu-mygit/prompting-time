@@ -19,6 +19,7 @@ use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::{get, post};
+use eevee_os::spawn::Spawn;
 use prompting_time_api::{ConversationPage, Host, HostOptions, ListConversationsRequest, Request};
 use prompting_time_server::logins::{CHECK_EVERY, Logins};
 use prompting_time_server::slack::{Slack, SlackConfig};
@@ -568,7 +569,7 @@ pub fn executable(path: &Path, body: &str) {
         .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
         .arg(path)
         .stdin(std::process::Stdio::piped())
-        .spawn()
+        .spawn_locked()
         .unwrap();
     sh.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
     assert!(sh.wait().unwrap().success());

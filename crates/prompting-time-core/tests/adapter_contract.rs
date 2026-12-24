@@ -314,6 +314,8 @@ mod claude {
     use tokio::time::timeout;
 
     use super::executable;
+    use eevee_os::spawn::Spawn;
+    use prompting_time_core::spawn::TokioSpawn;
 
     const STAND_IN: &str = include_str!("fixtures/claude_stand_in.py");
 
@@ -556,7 +558,7 @@ mod claude {
                 ])
                 .env("CLAUDECODE", "1")
                 .env("INVENTED_VARIABLE", "kept")
-                .output()
+                .output_locked()
                 .await
                 .unwrap();
             let output = String::from_utf8_lossy(&run.stdout);
@@ -1137,7 +1139,7 @@ result()
         !std::process::Command::new("kill")
             .args(["-0", &pid.to_string()])
             .stderr(std::process::Stdio::null())
-            .status()
+            .status_locked()
             .unwrap()
             .success()
     }
@@ -1510,6 +1512,8 @@ mod devin {
     use tokio::time::timeout;
 
     use super::executable;
+    use eevee_os::spawn::Spawn;
+    use prompting_time_core::spawn::TokioSpawn;
 
     const STAND_IN: &str = include_str!("fixtures/devin_stand_in.py");
 
@@ -1648,7 +1652,7 @@ mod devin {
         !std::process::Command::new("kill")
             .args(["-0", &pid.to_string()])
             .stderr(std::process::Stdio::null())
-            .status()
+            .status_locked()
             .unwrap()
             .success()
     }
@@ -1718,7 +1722,7 @@ mod devin {
                 .env("ACP_BACKEND", "windsurf")
                 .env("DEVIN_MODEL", "invented-other-model")
                 .env("INVENTED_VARIABLE", "kept")
-                .output()
+                .output_locked()
                 .await
                 .unwrap();
             let output = String::from_utf8_lossy(&run.stdout);
@@ -2624,7 +2628,7 @@ time.sleep(120)
             .args(["rm", &session.native_id, "--force"])
             .current_dir(&work)
             .env_remove("ACP_BACKEND")
-            .status()
+            .status_locked()
             .unwrap();
         assert!(removed.success());
         assert_eq!(last, Some(ProviderEvent::TurnCompleted));
@@ -2661,6 +2665,7 @@ mod codex {
     use tokio::time::timeout;
 
     use super::executable;
+    use eevee_os::spawn::Spawn;
 
     const STAND_IN: &str = include_str!("fixtures/codex_stand_in.py");
 
@@ -2840,7 +2845,7 @@ mod codex {
         !std::process::Command::new("kill")
             .args(["-0", &pid.to_string()])
             .stderr(std::process::Stdio::null())
-            .status()
+            .status_locked()
             .unwrap()
             .success()
     }

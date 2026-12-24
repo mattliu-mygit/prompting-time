@@ -26,6 +26,7 @@ use tokio::sync::mpsc;
 use crate::cloud::{self, CloudConnection, PtCloud};
 use crate::commands::{APP_EVENT_NAME, AppEvent};
 use crate::plugin_pages::cloud_page_url;
+use prompting_time_core::spawn::TokioSpawn;
 
 const NOTIFICATION_RESYNC_PAGE_SIZE: u32 = 200;
 /// How long the merged list waits for the cloud instance's page before listing without it.
@@ -942,7 +943,7 @@ fn unexpected_response() -> CommandError {
 async fn codex_login_status() -> Result<bool, ()> {
     let mut command = provider_command("codex");
     command.args(["login", "status"]).kill_on_drop(true);
-    let output = tokio::time::timeout(Duration::from_secs(5), command.output())
+    let output = tokio::time::timeout(Duration::from_secs(5), command.output_locked())
         .await
         .map_err(|_| ())?
         .map_err(|_| ())?;

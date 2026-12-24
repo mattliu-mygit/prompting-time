@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use eevee_os::spawn::Spawn;
 use prompting_time_api::{
     ABANDONED_AFTER, ApprovalListKind, ApprovalPage, ApprovalResponse, ArchiveConversationRequest,
     ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest,
@@ -877,7 +878,7 @@ async fn a_replacement_whose_pt_cloud_is_killed_deletes_the_successor_it_reporte
     let pid = fs::read_to_string(instance.path("pid")).unwrap();
     let killed = std::process::Command::new("kill")
         .args(["-9", pid.trim()])
-        .status()
+        .status_locked()
         .unwrap();
     assert!(killed.success());
     let replaced = tokio::time::timeout(WAIT, replacing)

@@ -39,6 +39,7 @@ use crate::{
     BackupChunk, CommandError, ConversationSummary, Handler, LoadConversationRequest, ProviderId,
     Request, Response, parse_conversation_id,
 };
+use prompting_time_core::spawn::TokioSpawn;
 pub use repo::MovedRepo;
 
 /// The bundle format this Prompting Time writes, and the only one it reads.
@@ -556,7 +557,7 @@ pub(crate) async fn cli_version(handler: &Handler, provider: CoreProviderId) -> 
         (handler.cli_dir.as_ref()).map_or_else(|| PathBuf::from(name), |dir| dir.join(name));
     let mut command = provider_command(binary);
     command.arg("--version").kill_on_drop(true);
-    let output = tokio::time::timeout(VERSION_TIMEOUT, command.output())
+    let output = tokio::time::timeout(VERSION_TIMEOUT, command.output_locked())
         .await
         .ok()?
         .ok()?;

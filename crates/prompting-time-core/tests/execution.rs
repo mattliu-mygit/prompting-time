@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use eevee_os::spawn::Spawn;
 use prompting_time_core::execution::{
     CHECK_LIMIT, Execution, ExecutionError, ExecutionPaths, ExecutionProduct, ExecutionSettings,
     ExecutionSettingsChange, JobSetting, SettingChange,
@@ -95,7 +96,7 @@ impl Fixture {
             .arg("-C")
             .arg(folder.parent().unwrap())
             .arg(folder.file_name().unwrap())
-            .status()
+            .status_locked()
             .unwrap();
         assert!(status.success());
         let sha256 = format!("{:x}", Sha256::digest(fs::read(&archive).unwrap()));
@@ -111,7 +112,7 @@ fn executable(path: &Path, body: &str) {
         .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
         .arg(path)
         .stdin(Stdio::piped())
-        .spawn()
+        .spawn_locked()
         .unwrap();
     sh.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
     assert!(sh.wait().unwrap().success());
@@ -121,7 +122,7 @@ fn alive(pid: u32) -> bool {
     std::process::Command::new("/bin/kill")
         .args(["-0", &pid.to_string()])
         .stderr(Stdio::null())
-        .status()
+        .status_locked()
         .is_ok_and(|status| status.success())
 }
 
@@ -467,7 +468,7 @@ async fn check_gives_initialize_and_check_each_the_contracts_limit() {
     assert!(
         std::process::Command::new("mkfifo")
             .arg(&gate)
-            .status()
+            .status_locked()
             .unwrap()
             .success()
     );

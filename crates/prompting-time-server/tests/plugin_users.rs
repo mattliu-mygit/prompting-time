@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use eevee_os::spawn::Spawn;
 use prompting_time_api::{
     ExecutionSettingChange, Host, HostOptions, InstallExecutionProviderRequest,
     InstallPluginRequest, PluginAccessRequest, PluginActionRequest, PluginActionResult,
@@ -151,10 +152,13 @@ fn pack(root: &Path, folder: &Path) -> (String, String) {
         .arg("-C")
         .arg(folder.parent().unwrap())
         .arg(folder.file_name().unwrap())
-        .status()
+        .status_locked()
         .unwrap();
     assert!(packed.success());
-    let sum = Command::new("sha256sum").arg(&archive).output().unwrap();
+    let sum = Command::new("sha256sum")
+        .arg(&archive)
+        .output_locked()
+        .unwrap();
     let sha256 = String::from_utf8(sum.stdout).unwrap()[..64].to_owned();
     (archive.display().to_string(), sha256)
 }
@@ -178,7 +182,7 @@ async fn install_provider(host: &Host, root: &Path, owner: u32) {
     let chown = Command::new("chown")
         .args(["-R", &format!("{owner}:{owner}")])
         .arg(&folder)
-        .status()
+        .status_locked()
         .unwrap();
     assert!(chown.success());
     let (path, sha256) = pack(root, &folder);
@@ -595,7 +599,7 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
         .args(["-R", &format!("{NOBODY}:{NOBODY}")])
         .arg(&data)
         .arg(root.join("cache"))
-        .status()
+        .status_locked()
         .unwrap();
     assert!(chown.success());
     // The records name nobody, who now owns the plugins' files, as their user: PT reads a plugin's
@@ -612,7 +616,7 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
         Command::new("cp")
             .arg(std::env::current_exe().unwrap())
             .arg(&binary)
-            .status()
+            .status_locked()
             .unwrap()
             .success()
     );
@@ -633,7 +637,7 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
         ])
         .env(CHILD, &data)
         .env("HOME", &data)
-        .output()
+        .output_locked()
         .unwrap();
     let printed = String::from_utf8_lossy(&child.stdout).into_owned()
         + &String::from_utf8_lossy(&child.stderr);

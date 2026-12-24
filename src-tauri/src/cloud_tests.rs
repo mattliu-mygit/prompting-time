@@ -39,6 +39,7 @@ use crate::commands::{
 };
 use crate::plugin_pages;
 use crate::state::{AppState, Cloud, NoopNotifier, NotificationMessage, NotificationSink};
+use eevee_os::spawn::Spawn;
 
 const TOKEN: &str = "invented-bearer-token";
 const WAIT: Duration = Duration::from_secs(20);
@@ -927,7 +928,7 @@ fn executable(path: &Path, body: &str) {
         .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
         .arg(path)
         .stdin(std::process::Stdio::piped())
-        .spawn()
+        .spawn_locked()
         .unwrap();
     sh.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
     assert!(sh.wait().unwrap().success());
@@ -1258,7 +1259,7 @@ async fn a_release_url_install_in_the_cloud_downloads_there_and_installs_nothing
         .arg("-C")
         .arg(root.join("release"))
         .arg("url-agent")
-        .status()
+        .status_locked()
         .unwrap();
     assert!(packed.success());
     let bytes = std::fs::read(&archive).unwrap();
@@ -1380,7 +1381,7 @@ async fn an_archive_uploaded_in_parts_resumes_after_a_disconnect_and_runs_in_the
         .arg("-C")
         .arg(root.join("source"))
         .arg("upload-agent")
-        .status()
+        .status_locked()
         .unwrap();
     assert!(packed.success());
     let sha256 = format!("{:x}", Sha256::digest(std::fs::read(&archive).unwrap()));
@@ -2368,7 +2369,7 @@ fn git(folder: &Path, args: &[&str]) -> String {
         .args(args)
         .current_dir(folder)
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
+        .output_locked()
         .unwrap();
     assert!(
         out.status.success(),

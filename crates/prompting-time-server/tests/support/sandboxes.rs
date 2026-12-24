@@ -16,6 +16,7 @@ use std::time::Duration;
 use eevee_env::shared::Stores;
 use eevee_sandbox::config::Config;
 
+use eevee_os::spawn::Spawn;
 use prompting_time_api::{Host, HostOptions};
 use prompting_time_core::providers::ProviderId;
 use prompting_time_core::providers::eevee::{NotBuilt, Repos, Sandboxes};
@@ -250,7 +251,7 @@ pub fn build(folder: &Path, repo: &str) -> Result<(), NotBuilt> {
         .env("EEVEE_CONFIG", folder.join("eevee/config.toml"))
         .env("EEVEE_STATE", folder.join("eevee/state"))
         .env("PATH", "/usr/bin:/bin")
-        .output()
+        .output_locked()
         .unwrap();
     match out.status.success() {
         true => Ok(()),
@@ -331,7 +332,7 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
         .args(args)
         .current_dir(dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
+        .output_locked()
         .unwrap();
     assert!(
         out.status.success(),

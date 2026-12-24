@@ -102,6 +102,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::*;
+    use crate::spawn::TokioSpawn;
 
     fn child_path(command: &Command) -> Vec<PathBuf> {
         let path = command
@@ -236,7 +237,7 @@ mod tests {
             Some(OsStr::new("/usr/bin:/bin")),
             Some(directory.path().as_os_str()),
         )
-        .output()
+        .output_locked()
         .await
         .expect("home CLI should be discoverable");
         assert!(output.status.success());
@@ -259,7 +260,7 @@ mod tests {
             Some(OsStr::new("/usr/bin:/bin:/usr/sbin:/sbin")),
             Some(directory.path().as_os_str()),
         )
-        .output()
+        .output_locked()
         .await
         .expect("a program `go install` put in ~/go/bin should be discoverable");
         assert!(output.status.success());
@@ -286,7 +287,7 @@ mod tests {
             Some(directory.path().as_os_str()),
         )
         .arg("argument with spaces")
-        .output()
+        .output_locked()
         .await
         .unwrap();
         assert!(
@@ -312,7 +313,7 @@ mod tests {
             Some(preferred.as_os_str()),
             Some(directory.path().as_os_str()),
         )
-        .output()
+        .output_locked()
         .await
         .unwrap();
         assert!(output.status.success());
@@ -327,7 +328,7 @@ mod tests {
             None,
             Some(directory.path().as_os_str()),
         )
-        .output()
+        .output_locked()
         .await
         .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::NotFound);

@@ -21,6 +21,7 @@ use prompting_time_api::{
 use prompting_time_core::ai_config::CloudLocation;
 use prompting_time_core::plugins::PAGE_FILE_LIMIT;
 use prompting_time_core::providers::provider_command;
+use prompting_time_core::spawn::TokioSpawn;
 use serde::Deserialize;
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
@@ -410,7 +411,7 @@ pub async fn bearer_token() -> Result<String, String> {
         KEYCHAIN_TIMEOUT,
         tokio::process::Command::from(command)
             .kill_on_drop(true)
-            .output(),
+            .output_locked(),
     )
     .await;
     let missing = || {
@@ -511,7 +512,7 @@ impl PtCloud {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let output = tokio::time::timeout(FIND_TIMEOUT, command.output())
+        let output = tokio::time::timeout(FIND_TIMEOUT, command.output_locked())
             .await
             .map_err(|_| {
                 "Prompting Time asked CoreWeave where the cloud instance runs, and got no answer within 60 seconds.".to_owned()

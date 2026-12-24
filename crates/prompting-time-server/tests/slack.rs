@@ -8,6 +8,7 @@ use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use eevee_os::spawn::Spawn;
 use prompting_time_api::{
     ArchivedConversationPage, ListConversationsRequest, LoadTimelineRequest, MessageRole, Request,
     TimelinePage,
@@ -962,7 +963,7 @@ async fn a_task_whose_thread_cant_be_recorded_is_archived_and_matt_hears_so() {
     let refused = std::process::Command::new("sqlite3")
         .arg(bot.path("data/prompting-time.sqlite3"))
         .arg("CREATE TRIGGER refuse BEFORE INSERT ON slack_threads BEGIN SELECT RAISE(ABORT, 'invented store failure'); END;")
-        .status()
+        .status_locked()
         .unwrap();
     assert!(refused.success());
     let thread = slack.message(MATT, "Invented task", None);

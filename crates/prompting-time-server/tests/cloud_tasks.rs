@@ -12,6 +12,7 @@ use std::sync::{Arc, Condvar, Mutex, Once};
 use std::time::Duration;
 
 use eevee_env::from_store::Report;
+use eevee_os::spawn::Spawn;
 use prompting_time_api::{
     AnswerEnvironmentProposalRequest, ArchiveConversationRequest, CommandError,
     ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest,
@@ -1587,7 +1588,7 @@ fn sqlite(database: &Path, sql: &str) {
         .args(["-c", script])
         .arg(database)
         .arg(sql)
-        .output()
+        .output_locked()
         .unwrap();
     assert!(
         out.status.success(),
@@ -1834,7 +1835,7 @@ fn runs(id: &str) -> bool {
     std::process::Command::new("kill")
         .args(["-0", id])
         .stderr(std::process::Stdio::null())
-        .status()
+        .status_locked()
         .unwrap()
         .success()
 }
@@ -2556,7 +2557,7 @@ async fn a_mac_chat_moved_to_the_cloud_resumes_in_its_sandbox_and_moved_back_res
     let listed = std::process::Command::new("tar")
         .arg("-tzf")
         .arg(archive)
-        .output()
+        .output_locked()
         .unwrap();
     let listed = String::from_utf8(listed.stdout).unwrap();
     assert!(

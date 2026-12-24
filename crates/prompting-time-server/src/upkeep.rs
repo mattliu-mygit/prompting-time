@@ -18,6 +18,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use prompting_time_api::{Host, WriteHold, remove_abandoned_uploads};
 use prompting_time_core::plugins::{PluginProcess, socket_folder};
+use prompting_time_core::spawn::TokioSpawn;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -438,7 +439,7 @@ impl Upkeep {
         if let Some(key) = &self.forge_key {
             command.env("WANDB_API_KEY", key);
         }
-        let output = timeout(limit, command.output())
+        let output = timeout(limit, command.output_locked())
             .await
             .map_err(|_| {
                 format!(

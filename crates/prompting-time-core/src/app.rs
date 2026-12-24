@@ -2113,6 +2113,7 @@ mod tests {
     use crate::store::{MAX_OBJECTIVE_BYTES, NewSubmission, PreparedSubmission};
 
     use super::*;
+    use eevee_os::spawn::Spawn;
 
     #[test]
     fn a_cloud_tasks_branch_is_a_name_git_takes_and_never_an_option_or_a_range() {
@@ -4430,7 +4431,7 @@ mod tests {
             .arg("-C")
             .arg(directory)
             .args(args)
-            .output()
+            .output_locked()
             .unwrap();
         assert!(
             output.status.success(),
@@ -4444,7 +4445,7 @@ mod tests {
             .arg("-C")
             .arg(directory)
             .args(args)
-            .output()
+            .output_locked()
             .unwrap();
         assert!(output.status.success(), "git command failed: {args:?}");
         String::from_utf8(output.stdout).unwrap()

@@ -1237,6 +1237,7 @@ fn image_of(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use eevee_os::spawn::Spawn;
     use std::process::Command;
 
     use super::*;
@@ -1273,7 +1274,7 @@ mod tests {
         let cut_off = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", name, "--test-threads=1"])
             .env(CUT_OFF, &path)
-            .output()
+            .output_locked()
             .unwrap();
         let ran = String::from_utf8_lossy(&cut_off.stdout).contains("1 passed");
         assert!(cut_off.status.success() && ran, "{cut_off:?}");
@@ -1296,7 +1297,7 @@ mod tests {
             let out = Command::new("git")
                 .current_dir(&head)
                 .args(args)
-                .output()
+                .output_locked()
                 .unwrap();
             assert!(out.status.success(), "{out:?}");
             String::from_utf8(out.stdout).unwrap().trim().to_owned()
@@ -1321,7 +1322,7 @@ mod tests {
         let restored = Command::new("sh")
             .current_dir(&head)
             .args(["-c", RESTORE, "sh", &start, "main", url, "invented-helper"])
-            .output()
+            .output_locked()
             .unwrap();
         assert!(!restored.status.success(), "{restored:?}");
         assert!(bundle.is_file());

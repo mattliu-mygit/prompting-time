@@ -9,6 +9,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+use eevee_os::spawn::Spawn;
 use prompting_time_api::transfer::sha256;
 use prompting_time_api::{
     Host, HostOptions, InstallExecutionProviderRequest, ProviderSource, Request, Response,
@@ -109,7 +110,7 @@ fn a_provider_installed_from_settings_outlives_a_replacement_beside_the_images_o
                 .arg("-C")
                 .arg(&release)
                 .arg(name)
-                .status()
+                .status_locked()
                 .unwrap();
             assert!(packed.success());
             let request = Request::InstallExecutionProvider(InstallExecutionProviderRequest {

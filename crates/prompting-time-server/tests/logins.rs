@@ -15,6 +15,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use axum::{Json, extract};
+use eevee_os::spawn::Spawn;
 use prompting_time_api::{
     CommandError, ConversationSummary, ConversationWorkspaceRequest, CreateConversationRequest,
     ProviderId, Request, Response, RoutingProfile, SubmitMessageRequest,
@@ -438,7 +439,7 @@ fn w_and_b_s_error_text_reaches_neither_slack_nor_a_log() {
             "--nocapture",
         ])
         .env(CHILD, "1")
-        .output()
+        .output_locked()
         .unwrap();
     let printed = String::from_utf8_lossy(&child.stdout).into_owned()
         + &String::from_utf8_lossy(&child.stderr);
@@ -753,7 +754,7 @@ async fn a_login_saved_to_forge_but_unrecorded_lets_its_agent_work_and_says_so()
     let refused = std::process::Command::new("sqlite3")
         .arg(folder.path().join("data/prompting-time.sqlite3"))
         .arg("CREATE TRIGGER refuse BEFORE INSERT ON secrets BEGIN SELECT RAISE(ABORT, 'invented store failure'); END;")
-        .status()
+        .status_locked()
         .unwrap();
     assert!(refused.success());
     let forge = Forge::start().await;

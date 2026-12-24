@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use eevee_os::spawn::Spawn;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -66,7 +67,7 @@ fn git(folder: &Path, args: &[&str]) -> Result<String, String> {
         .args(args)
         .current_dir(folder)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
+        .output_locked()
         .map_err(|error| error.to_string())?;
     match out.status.success() {
         true => Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned()),
@@ -81,7 +82,7 @@ fn sh(folder: &Path, script: &str, args: &[&Path]) -> Result<(), String> {
         .args(args)
         .current_dir(folder)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
+        .output_locked()
         .map_err(|error| error.to_string())?;
     match out.status.success() {
         true => Ok(()),
@@ -248,7 +249,7 @@ mod tests {
                 .args(args)
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
-                .spawn()
+                .spawn_locked()
                 .unwrap();
             if let Some(input) = input {
                 use std::io::Write;

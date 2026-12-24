@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::time::Duration;
 
+use eevee_os::spawn::Spawn;
 use prompting_time_core::plugins::{
     ACTION_OUTPUT_LIMIT, ActionRequest, Need, PluginChange, PluginError, PluginHost,
     PluginHostConfig, PluginProcess, PluginSource,
@@ -276,7 +277,7 @@ impl Fixture {
             .arg("-C")
             .arg(folder.parent().unwrap())
             .arg(folder.file_name().unwrap())
-            .status()
+            .status_locked()
             .unwrap();
         assert!(status.success());
         let sha256 = format!("{:x}", Sha256::digest(fs::read(&archive).unwrap()));
@@ -291,7 +292,7 @@ impl Fixture {
             // The shell reports its stopped sleep on stderr when the test stops it.
             .stderr(Stdio::null())
             .process_group(0)
-            .spawn()
+            .spawn_locked()
             .unwrap()
     }
 
@@ -317,7 +318,7 @@ fn executable(path: &Path, body: &str) {
         .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
         .arg(path)
         .stdin(Stdio::piped())
-        .spawn()
+        .spawn_locked()
         .unwrap();
     sh.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
     assert!(sh.wait().unwrap().success());
@@ -327,14 +328,14 @@ fn alive(pid: u32) -> bool {
     std::process::Command::new("/bin/kill")
         .args(["-0", &pid.to_string()])
         .stderr(Stdio::null())
-        .status()
+        .status_locked()
         .is_ok_and(|status| status.success())
 }
 
 fn stop_elsewhere(mut child: Child) {
     let _ = std::process::Command::new("/bin/kill")
         .args(["-TERM", "--", &format!("-{}", child.id())])
-        .status();
+        .status_locked();
     let _ = child.wait();
 }
 

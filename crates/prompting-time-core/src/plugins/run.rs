@@ -21,6 +21,7 @@ use super::PluginError;
 use super::user::{self, PluginUser};
 use crate::owned_process::OwnedProcess;
 use crate::providers::child_path;
+use crate::spawn::TokioSpawn;
 
 /// How long a plugin's process group gets to clean up after SIGTERM before PT kills it, when PT
 /// quits or replaces the plugin. A review's teardown that takes longer is cut short; raise this if
@@ -334,7 +335,7 @@ pub(crate) async fn run_lock_holder(
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true)
-        .output()
+        .output_locked()
         .await
         .ok()?;
     runs_program(
@@ -380,6 +381,7 @@ mod tests {
 
     use super::user::tests::{fifo, promptly};
     use super::*;
+    use eevee_os::spawn::Spawn;
 
     struct Killed(Child);
 
@@ -575,7 +577,7 @@ mod tests {
         fs::create_dir_all(script.parent().unwrap()).unwrap();
         fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-        let holder = Killed(StdCommand::new(&script).spawn().unwrap());
+        let holder = Killed(StdCommand::new(&script).spawn_locked().unwrap());
         lock(&state_dir, holder.0.id());
         assert_eq!(
             run_lock_holder(&state_dir, "fake-run", None).await,
@@ -587,7 +589,7 @@ mod tests {
         let reused = Killed(
             StdCommand::new("/bin/sh")
                 .args(["-c", "sleep 30", "fake-run-helper"])
-                .spawn()
+                .spawn_locked()
                 .unwrap(),
         );
         lock(&state_dir, reused.0.id());

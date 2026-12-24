@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use eevee_os::spawn::Spawn;
 use prompting_time_core::domain::{
     ApprovalResolution, ApprovalStatus, ConversationId, MutationState, RunStatus, TimelineEventKind,
 };
@@ -17,6 +18,7 @@ use prompting_time_core::router::ProviderCapability;
 use prompting_time_core::runtime::{
     MAX_CONCURRENT_ROOT_RUNS, MAX_QUEUED_ROOT_RUNS, RunRequest, RunSupervisor, RuntimeError,
 };
+use prompting_time_core::spawn::TokioSpawn;
 use prompting_time_core::store::{NewConversation, ProviderEventRecord, Store};
 use tokio::process::Command;
 use tokio::sync::mpsc;
@@ -354,7 +356,7 @@ impl ProviderAdapter for ScriptedAdapter {
             Plan::OwnedChild => {
                 let mut command = Command::new("/bin/sh");
                 command.arg("-c").arg("sleep 30");
-                let process = command.kill_on_drop(true).spawn().unwrap();
+                let process = command.kill_on_drop(true).spawn_locked().unwrap();
                 self.owned_pid
                     .store(process.id().unwrap() as usize, Ordering::SeqCst);
                 self.open_turns.lock().unwrap().push(sender);
@@ -1967,7 +1969,7 @@ async fn interrupt_uses_owned_process_shutdown_without_app_shutdown() {
         !std::process::Command::new("/bin/kill")
             .args(["-0", &pid.to_string()])
             .stderr(std::process::Stdio::null())
-            .status()
+            .status_locked()
             .is_ok_and(|status| status.success()),
         "owned provider child must be reaped before terminal status"
     );
@@ -1994,7 +1996,7 @@ async fn supervisor_shutdown_awaits_owned_process_reaping() {
         !std::process::Command::new("/bin/kill")
             .args(["-0", &pid.to_string()])
             .stderr(std::process::Stdio::null())
-            .status()
+            .status_locked()
             .is_ok_and(|status| status.success()),
         "supervisor shutdown must reap the owned provider child"
     );

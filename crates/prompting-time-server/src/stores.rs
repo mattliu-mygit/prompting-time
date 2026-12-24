@@ -12,9 +12,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use eevee_env::{cli, shared};
+use eevee_os::spawn::Spawn;
 use eevee_sandbox::config::{Config, Document};
 use prompting_time_core::forge_key;
 use prompting_time_core::providers::eevee::{Builder, CREDENTIAL_HELPER, NotBuilt, Repos};
+use prompting_time_core::spawn::TokioSpawn;
 use rustix::io::Errno;
 use rustix::process::{
     Pid, Signal, WaitId, WaitIdOptions, kill_process, kill_process_group, waitid,
@@ -106,7 +108,7 @@ impl StoreSync {
         let command = eevee_env(&self.command, &[], self.withheld, forge, github)?;
         let mut command = tokio::process::Command::from(command);
         command.kill_on_drop(true);
-        let output = tokio::time::timeout(SYNC_TIMEOUT, command.output())
+        let output = tokio::time::timeout(SYNC_TIMEOUT, command.output_locked())
             .await
             .map_err(|_| format!("it ran past {} minutes", SYNC_TIMEOUT.as_secs() / 60))?
             .map_err(|error| format!("can't run it: {error}"))?;
@@ -138,7 +140,7 @@ pub fn builder(
             .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::null());
-        let mut child = (build.stderr(Stdio::piped()).spawn())
+        let mut child = (build.stderr(Stdio::piped()).spawn_locked())
             .map_err(|error| format!("can't run the build: {error}"))?;
         let mut stderr = child.stderr.take().expect("stderr is piped");
         let said = std::thread::spawn(move || {

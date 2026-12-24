@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use eevee_os::spawn::Spawn;
 use prompting_time_core::app::{
     AppError, ConversationRequest, ConversationWorkspace, PromptingTime, SubmitRequest,
 };
@@ -1274,7 +1275,7 @@ fn run_git(directory: &std::path::Path, args: &[&str]) {
         .arg("-C")
         .arg(directory)
         .args(args)
-        .output()
+        .output_locked()
         .unwrap();
     assert!(
         output.status.success(),
@@ -1288,7 +1289,7 @@ fn git_output(directory: &std::path::Path, args: &[&str]) -> String {
         .arg("-C")
         .arg(directory)
         .args(args)
-        .output()
+        .output_locked()
         .unwrap();
     assert!(output.status.success(), "git command failed: {args:?}");
     String::from_utf8(output.stdout).unwrap()

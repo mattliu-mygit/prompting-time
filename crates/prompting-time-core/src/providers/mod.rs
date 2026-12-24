@@ -18,6 +18,7 @@ pub use crate::domain::{
     UserInputQuestion, UserInputRequest,
 };
 use crate::domain::{ConversationId, MutationState, RemoteRepo};
+use crate::spawn::TokioSpawn;
 use crate::thinking::{ThinkingConfiguration, ThinkingDecision};
 
 mod command;
@@ -698,7 +699,7 @@ async fn discover_provider_within(
     let mut command = provider_command(binary);
     command.arg("--version").kill_on_drop(true);
 
-    let output = timeout(limit, command.output())
+    let output = timeout(limit, command.output_locked())
         .await
         .map_err(|_| ProviderError::TimedOut {
             binary: binary.to_owned(),

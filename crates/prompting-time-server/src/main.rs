@@ -12,6 +12,7 @@ use prompting_time_core::forge_key;
 use prompting_time_core::plugins::{PluginHostConfig, StorageHelperConfig, StorageHelperLogLimits};
 use prompting_time_core::providers::eevee::{Repos, Sandboxes};
 use prompting_time_core::providers::provider_command;
+use prompting_time_core::spawn::TokioSpawn;
 use prompting_time_server::secrets::{SecretUpkeep, TICK_EVERY};
 use prompting_time_server::slack::{Slack, SlackConfig};
 use prompting_time_server::stores::{SYNC_EVERY, StoreSync, builder, configure};
@@ -448,7 +449,7 @@ async fn codex_login_status() -> Option<bool> {
         command.env_remove(name);
     }
     command.args(["login", "status"]).kill_on_drop(true);
-    let output = tokio::time::timeout(Duration::from_secs(5), command.output())
+    let output = tokio::time::timeout(Duration::from_secs(5), command.output_locked())
         .await
         .ok()?
         .ok()?;

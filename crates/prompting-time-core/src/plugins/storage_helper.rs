@@ -1686,6 +1686,7 @@ mod linux {
         use std::os::unix::fs::symlink;
 
         use super::*;
+        use eevee_os::spawn::Spawn;
 
         /// Grants as a test sets them: which uid is allowed, and what the user confirmed.
         #[derive(Default)]
@@ -2732,7 +2733,7 @@ mod linux {
             let mut child = std::process::Command::new("sleep")
                 .arg("30")
                 .current_dir(&busy)
-                .spawn()
+                .spawn_locked()
                 .unwrap();
             let id = world.id(&busy);
             let reply = world.ask(json!({ "verb": "holders", "id": id }));

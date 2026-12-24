@@ -1098,6 +1098,7 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+    use eevee_os::spawn::Spawn;
 
     /// Writes `body` to `path` as an executable through `sh`, so this process never holds `path`
     /// open for writing: a child another test thread forks meanwhile would inherit it, and Linux
@@ -1107,7 +1108,7 @@ mod tests {
             .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
             .arg(path)
             .stdin(std::process::Stdio::piped())
-            .spawn()
+            .spawn_locked()
             .unwrap();
         sh.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
         assert!(sh.wait().unwrap().success());

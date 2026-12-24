@@ -1,0 +1,12 @@
+# A child must start under eevee_os::spawn's lock, which eevee takes for the agents it starts in
+# this process, or another child can inherit its pipes (eevee-os's spawn.rs says why). tokio's
+# Command starts its child with std's, so it takes the lock too (prompting_time_core::spawn).
+disallowed-methods = [
+  { path = "std::process::Command::spawn", reason = "use eevee_os::spawn::Spawn::spawn_locked" },
+  { path = "std::process::Command::output", reason = "use eevee_os::spawn::Spawn::output_locked" },
+  { path = "std::process::Command::status", reason = "use eevee_os::spawn::Spawn::status_locked" },
+  { path = "tokio::process::Command::spawn", reason = "use prompting_time_core::spawn::TokioSpawn::spawn_locked" },
+  { path = "tokio::process::Command::output", reason = "use prompting_time_core::spawn::TokioSpawn::output_locked" },
+  { path = "tokio::process::Command::status", reason = "use prompting_time_core::spawn::TokioSpawn::status_locked" },
+  { path = "pty_process::Command::spawn", reason = "open the pty and start the child under eevee_os::spawn::lock" },
+]

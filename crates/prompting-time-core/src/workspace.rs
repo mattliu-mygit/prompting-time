@@ -2669,6 +2669,8 @@ mod tests {
         time::Duration,
     };
 
+    use crate::spawn::TokioSpawn;
+    use eevee_os::spawn::Spawn;
     use rustix::fs::open;
     use tempfile::{TempDir, tempdir};
     use tokio::process::Command;
@@ -2961,7 +2963,7 @@ mod tests {
             .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
             .arg(path)
             .stdin(Stdio::piped())
-            .spawn()
+            .spawn_locked()
             .unwrap();
         sh.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
         assert!(sh.wait().unwrap().success());
@@ -2974,7 +2976,7 @@ mod tests {
                 if !StdCommand::new("/bin/kill")
                     .args(["-0", &pid])
                     .stderr(Stdio::null())
-                    .status()
+                    .status_locked()
                     .unwrap()
                     .success()
                 {
@@ -3031,7 +3033,7 @@ mod tests {
             .arg("-C")
             .arg(directory)
             .args(args)
-            .output()
+            .output_locked()
             .await
             .unwrap();
         assert!(
@@ -3046,7 +3048,7 @@ mod tests {
             .arg("-C")
             .arg(directory)
             .args(args)
-            .output()
+            .output_locked()
             .await
             .unwrap();
         assert!(output.status.success());

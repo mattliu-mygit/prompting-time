@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, Once};
 use std::time::Duration;
 
+use eevee_os::spawn::Spawn;
 use prompting_time_api::transfer::{self, FileManifest};
 use prompting_time_api::{
     ApprovalListKind, ApprovalPage, ApprovalResponse, BACKUP_FORMAT_VERSION, BackupChunk,
@@ -61,7 +62,7 @@ fn executable(path: &Path, body: &str) {
         .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
         .arg(path)
         .stdin(std::process::Stdio::piped())
-        .spawn()
+        .spawn_locked()
         .unwrap();
     sh.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
     assert!(sh.wait().unwrap().success());
@@ -1074,7 +1075,7 @@ async fn a_backup_the_mac_cant_record_leaves_no_dated_folder() {
     let refused = std::process::Command::new("sqlite3")
         .arg(pair.folder.path().join("mac/data/prompting-time.sqlite3"))
         .arg("CREATE TRIGGER refuse BEFORE INSERT ON backups BEGIN SELECT RAISE(ABORT, 'invented store failure'); END;")
-        .status()
+        .status_locked()
         .unwrap();
     assert!(refused.success());
 
@@ -1098,7 +1099,7 @@ fn sql(pair: &Pair, name: &str, statement: &str) {
                 .join("data/prompting-time.sqlite3"),
         )
         .arg(statement)
-        .status()
+        .status_locked()
         .unwrap();
     assert!(ran.success(), "{statement}");
 }

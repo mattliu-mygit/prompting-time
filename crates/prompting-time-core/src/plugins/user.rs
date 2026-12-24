@@ -24,6 +24,7 @@ use rustix::fs::OFlags;
 use tokio::process::Command;
 
 use crate::providers::child_path;
+use crate::spawn::TokioSpawn;
 
 /// Makes the folder for a root-run socket at `socket`, with `mode`, where no plugin's user can
 /// make it first: the folder above it, made if missing (as `/run/prompting-time`), must be this
@@ -93,7 +94,7 @@ pub(crate) async fn kept_apart(uid: u32) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    let code = match tokio::time::timeout(CHECK_LIMIT, command.status()).await {
+    let code = match tokio::time::timeout(CHECK_LIMIT, command.status_locked()).await {
         Ok(Ok(status)) => status.code().unwrap_or(-1),
         Ok(Err(error)) => return Err(format!("uid {uid}'s check couldn't run: {error}")),
         Err(_) => {
@@ -261,7 +262,7 @@ async fn stop_all(uid: u32) -> io::Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    let status = tokio::time::timeout(STOP_LIMIT, command.status())
+    let status = tokio::time::timeout(STOP_LIMIT, command.status_locked())
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the kill took too long"))??;
     if !status.success() {
@@ -409,6 +410,7 @@ pub(crate) fn give_output(file: &File, uid: Option<u32>) -> io::Result<()> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use eevee_os::spawn::Spawn;
 
     #[test]
     fn sealing_leaves_the_way_to_the_passages_and_keeps_the_rest_private() {
@@ -545,7 +547,9 @@ pub(crate) mod tests {
     /// Puts a pipe at `path`, with no writer, as a plugin could where PT reads: a plain open of it
     /// waits for one.
     pub(crate) fn fifo(path: &Path) {
-        let made = std::process::Command::new("mkfifo").arg(path).status();
+        let made = std::process::Command::new("mkfifo")
+            .arg(path)
+            .status_locked();
         assert!(made.unwrap().success());
     }
 

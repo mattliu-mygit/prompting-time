@@ -1,5 +1,6 @@
 use super::*;
 use crate::runtime::MAX_CONCURRENT_ROOT_RUNS;
+use eevee_os::spawn::Spawn;
 
 async fn logical_tree(
     store: &Store,
@@ -1029,7 +1030,7 @@ fn git(directory: &Path, args: &[&str]) -> String {
         .arg("-C")
         .arg(directory)
         .args(args)
-        .output()
+        .output_locked()
         .unwrap();
     assert!(output.status.success(), "git {args:?} failed");
     String::from_utf8(output.stdout).unwrap()

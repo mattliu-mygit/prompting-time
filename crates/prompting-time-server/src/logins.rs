@@ -19,6 +19,7 @@ use prompting_time_core::app::PromptingTime;
 use prompting_time_core::forge::Forge;
 use prompting_time_core::providers::ProviderId;
 use prompting_time_core::providers::eevee::Sandboxes;
+use prompting_time_core::spawn::TokioSpawn;
 use prompting_time_core::store::{self, SavedLogin};
 use tempfile::TempDir;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -331,12 +332,20 @@ impl Login {
         let cant_run = |error: &dyn std::fmt::Display| format!("can't run {shown}: {error}");
         let (sender, output) = mpsc::unbounded_channel();
         let (child, input): (Child, Box<dyn AsyncWrite + Send + Unpin>) = if cli.reads_reply() {
-            let (pty, pts) = pty_process::open().map_err(|error| cant_run(&error))?;
-            pty.resize(pty_process::Size::new(24, TERMINAL_COLUMNS))
-                .map_err(|error| cant_run(&error))?;
-            let child = pty_process::Command::from(command)
-                .spawn(pts)
-                .map_err(|error| cant_run(&error))?;
+            // pty_process marks the pty close-on-exec only after opening it, and starts the child
+            // with tokio's Command, so both happen under the spawn lock
+            // (prompting_time_core::spawn says why).
+            let (pty, child) = {
+                let _spawning = eevee_os::spawn::lock();
+                let (pty, pts) = pty_process::open().map_err(|error| cant_run(&error))?;
+                pty.resize(pty_process::Size::new(24, TERMINAL_COLUMNS))
+                    .map_err(|error| cant_run(&error))?;
+                #[allow(clippy::disallowed_methods)]
+                let child = pty_process::Command::from(command)
+                    .spawn(pts)
+                    .map_err(|error| cant_run(&error))?;
+                (pty, child)
+            };
             let (read, write) = pty.into_split();
             tokio::spawn(forward(read, sender));
             (child, Box::new(write))
@@ -345,7 +354,7 @@ impl Login {
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
-            let mut child = command.spawn().map_err(|error| cant_run(&error))?;
+            let mut child = command.spawn_locked().map_err(|error| cant_run(&error))?;
             let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
             tokio::spawn(forward(stdout.expect("stdout is piped"), sender.clone()));
             tokio::spawn(forward(stderr.expect("stderr is piped"), sender));
@@ -456,7 +465,7 @@ impl Login {
                     .args(["auth", "token", "--hostname", "github.com"])
                     .stdin(Stdio::null());
                 let output = command
-                    .output()
+                    .output_locked()
                     .await
                     .map_err(|error| format!("can't run `gh auth token`: {error}"))?;
                 let token = String::from_utf8_lossy(&output.stdout).trim().to_owned();

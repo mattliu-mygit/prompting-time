@@ -199,6 +199,7 @@ mod tests {
     use prompting_time_api::{SecretRow, SecretSource};
 
     use super::*;
+    use eevee_os::spawn::Spawn;
 
     const VALUE: &str = "invented-mac-token-0001";
 
@@ -260,7 +261,7 @@ mod tests {
             std::process::Command::new("chmod")
                 .arg("755")
                 .arg(script)
-                .status()
+                .status_locked()
                 .unwrap();
         }
         let (prints, fails) = (prints.to_str().unwrap(), fails.to_str().unwrap());
@@ -407,7 +408,7 @@ mod tests {
         std::process::Command::new("chmod")
             .arg("755")
             .arg(&prints)
-            .status()
+            .status_locked()
             .unwrap();
         let file = |command: &str| EnvironmentFileCopy {
             repository: "example-org/widgets".to_owned(),
