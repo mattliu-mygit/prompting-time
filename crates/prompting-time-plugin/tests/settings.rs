@@ -208,3 +208,63 @@ fn saves_at_once_keep_each_others_changes() {
         assert!(file(state.path()).starts_with(HEADER));
     }
 }
+
+const NESTED: &str = r#"{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "jobs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["draft", "judge"],
+      "properties": {
+        "draft": { "type": "string", "enum": ["claude", "codex"], "default": "claude" },
+        "judge": { "type": "string", "enum": ["claude", "codex"], "default": "claude" }
+      }
+    }
+  }
+}"#;
+
+#[test]
+fn a_tables_change_merges_with_its_other_members_and_defaults() {
+    let state = tempfile::tempdir().unwrap();
+    let nested = Schema::new(NESTED, HEADER);
+    assert_eq!(
+        nested.read(state.path()).unwrap(),
+        json!({"jobs": {"draft": "claude", "judge": "claude"}})
+    );
+    fs::write(state.path().join(FILE), "[jobs]\njudge = \"codex\"\n").unwrap();
+    // The Settings tab sends only the member that changed.
+    let saved = nested
+        .save(state.path(), r#"{"jobs": {"draft": "codex"}}"#)
+        .unwrap();
+    assert_eq!(saved, json!({"jobs": {"draft": "codex", "judge": "codex"}}));
+    assert_eq!(
+        file(state.path()),
+        "[jobs]\njudge = \"codex\"\ndraft = \"codex\"\n"
+    );
+}
+
+fn drop_blank_folder(values: &mut Map<String, Value>) -> Result<(), String> {
+    if values.get("folder").and_then(Value::as_str) == Some("  ") {
+        values.remove("folder");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_key_the_plugins_check_removes_is_removed_from_the_file() {
+    let state = tempfile::tempdir().unwrap();
+    fs::write(
+        state.path().join(FILE),
+        "folder = \"/data\"\npoll_minutes = 30\n",
+    )
+    .unwrap();
+    let checked = schema().with_check(drop_blank_folder);
+    let saved = checked.save(state.path(), r#"{"folder": "  "}"#).unwrap();
+    assert_eq!(
+        saved,
+        json!({"poll_minutes": 30, "ai": "claude", "folder": ""})
+    );
+    assert_eq!(file(state.path()), "poll_minutes = 30\n");
+}

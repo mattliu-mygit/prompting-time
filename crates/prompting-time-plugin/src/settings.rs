@@ -2,7 +2,8 @@
 //! ([`FILE`]), checked against the settings JSON Schema its manifest names, from which Prompting
 //! Time draws its Settings form.
 //!
-//! - A key the file leaves out takes its property's `default` in the schema.
+//! - A key the file leaves out takes its property's `default` in the schema, and a member a
+//!   table leaves out its own property's, however deep.
 //! - Every read and every save is checked against the schema, then by the plugin's own check
 //!   ([`Schema::with_check`]), if it has one; a refusal names each problem, such as
 //!   `poll_minutes: 2 is less than the minimum of 5`.
@@ -108,20 +109,27 @@ impl Schema {
         let Value::Object(changes) = changes else {
             return Err("the settings must be one JSON object".into());
         };
+        // Setting null would remove the key, which a save never asks for.
+        if let Some(key) = null_in(&changes) {
+            return Err(format!("{key}: null is not a setting's value"));
+        }
         let path = state.join(FILE);
         let mut file = Settings::read(&path).map_err(|error| error.to_string())?;
+        // Set first, so a table's change, such as `{"jobs": {"draft": "codex"}}` from the
+        // Settings tab, merges with the table's other members before the check sees it.
+        file.set(&[], &whole(&Value::Object(changes.clone())))?;
         let mut values = self.with_defaults(&file.json());
-        values.extend(
-            changes
-                .iter()
-                .map(|(key, value)| (key.clone(), whole(value))),
-        );
+        let unchecked = values.clone();
         self.checked(&mut values)?;
-        let changes: Map<String, Value> = changes
-            .keys()
-            .map(|key| (key.clone(), values[key].clone()))
+        // What the check tidied among the changed keys is saved tidied; a key it removed is
+        // removed from the file, so it takes its default.
+        let tidied: Map<String, Value> = (changes.keys())
+            .filter(|key| values.get(*key) != unchecked.get(*key))
+            .map(|key| (key.clone(), values.get(key).cloned().unwrap_or(Value::Null)))
             .collect();
-        file.set(&[], &Value::Object(changes))?;
+        if !tidied.is_empty() {
+            file.set(&[], &Value::Object(tidied))?;
+        }
         // The first save writes a file that says what it is; when another save made one
         // meanwhile, this one saves to it as to any other.
         let made = !path.exists()
@@ -139,20 +147,15 @@ impl Schema {
         Ok(Value::Object(saved))
     }
 
-    /// The schema's defaults under `file`'s values, each passed through [`whole`]. Only the
-    /// top-level properties' defaults: a table's own are not filled in, as no plugin's settings
-    /// nest yet; fill them here when one does. A value the
-    /// schema doesn't allow, such as a table or a date (its TOML text), is refused by the check.
+    /// The schema's defaults under `file`'s values, a table's members over its own properties'
+    /// defaults however deep, each number passed through [`whole`]. A value the schema doesn't
+    /// allow, such as a date (its TOML text), is refused by the check.
     fn with_defaults(&self, file: &Value) -> Map<String, Value> {
-        let mut values: Map<String, Value> = (self.json["properties"].as_object())
-            .into_iter()
-            .flatten()
-            .filter_map(|(key, property)| Some((key.clone(), property.get("default")?.clone())))
-            .collect();
-        for (key, value) in file.as_object().into_iter().flatten() {
-            values.insert(key.clone(), whole(value));
+        let file = file.is_object().then_some(file);
+        match filled(&self.json, file) {
+            Some(Value::Object(values)) => values,
+            _ => Map::new(),
         }
-        values
     }
 
     /// Refuses `values` unless they fit the schema, naming each problem, such as
@@ -175,18 +178,66 @@ impl Schema {
     }
 }
 
-/// `value`, or an integer when it is a number with no fraction, such as `100.0`, that an `i64`
-/// holds exactly.
-fn whole(value: &Value) -> Value {
-    match value.as_f64() {
-        Some(number)
-            if !value.is_i64()
-                && !value.is_u64()
-                && number.fract() == 0.0
-                && number.abs() < 9.0e15 =>
-        {
-            Value::from(number as i64)
+/// The path of the first null among `members`, however deep, such as `jobs/draft`.
+fn null_in(members: &Map<String, Value>) -> Option<String> {
+    members.iter().find_map(|(key, member)| match member {
+        Value::Null => Some(key.clone()),
+        Value::Object(inner) => null_in(inner).map(|path| format!("{key}/{path}")),
+        _ => None,
+    })
+}
+
+/// `value` over what `schema` gives when it is missing: for a table whose schema has
+/// `properties`, its members over theirs, however deep; else `value`, or the schema's `default`
+/// when it is missing, or nothing. Numbers pass through [`whole`].
+fn filled(schema: &Value, value: Option<&Value>) -> Option<Value> {
+    let properties = schema.get("properties").and_then(Value::as_object);
+    let default = schema.get("default");
+    let Some(properties) = properties else {
+        return value.or(default).map(whole);
+    };
+    let mut table = match default {
+        Some(Value::Object(members)) => members.clone(),
+        _ => (properties.iter())
+            .filter_map(|(key, property)| Some((key.clone(), filled(property, None)?)))
+            .collect(),
+    };
+    match value {
+        Some(Value::Object(members)) => {
+            for (key, member) in members {
+                let property = properties.get(key).unwrap_or(&Value::Null);
+                if let Some(member) = filled(property, Some(member)) {
+                    table.insert(key.clone(), member);
+                }
+            }
         }
-        _ => value.clone(),
+        Some(other) => return Some(whole(other)),
+        None if table.is_empty() && default.is_none() => return None,
+        None => {}
+    }
+    Some(Value::Object(table))
+}
+
+/// `value` with every number with no fraction, such as `100.0`, that an `i64` holds exactly made
+/// that integer, however deep in arrays and tables.
+fn whole(value: &Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.iter().map(whole).collect()),
+        Value::Object(members) => Value::Object(
+            (members.iter())
+                .map(|(key, member)| (key.clone(), whole(member)))
+                .collect(),
+        ),
+        _ => match value.as_f64() {
+            Some(number)
+                if !value.is_i64()
+                    && !value.is_u64()
+                    && number.fract() == 0.0
+                    && number.abs() < 9.0e15 =>
+            {
+                Value::from(number as i64)
+            }
+            _ => value.clone(),
+        },
     }
 }
