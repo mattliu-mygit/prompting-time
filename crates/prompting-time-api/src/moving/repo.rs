@@ -7,8 +7,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
-use eevee_os::spawn::Spawn;
+use eevee_os::process::{self, Limits, RunError};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -61,32 +62,44 @@ impl MovedRepo {
     }
 }
 
+/// How long one git command, or one of the scripts above, may take: eevee-env's limit for a git
+/// command. `ls-remote` and `fetch` reach origin over the network, and one that stalls would
+/// otherwise hang the move. None of them clones, which eevee-env gives longer.
+const GIT_LIMIT: Duration = eevee_env::stores::GIT_LIMIT;
+
 /// git in `folder`, its output trimmed, or what it said.
 fn git(folder: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
-        .args(args)
-        .current_dir(folder)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output_locked()
-        .map_err(|error| error.to_string())?;
-    match out.status.success() {
-        true => Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned()),
-        false => Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()),
-    }
+    let what = format!("git {}", args.first().copied().unwrap_or_default());
+    let out = run(Command::new("git").args(args), folder, &what)?;
+    Ok(String::from_utf8_lossy(&out).trim().to_owned())
 }
 
 /// Runs `script` with `sh` in `folder`, its arguments `args`.
 fn sh(folder: &Path, script: &str, args: &[&Path]) -> Result<(), String> {
-    let out = Command::new("sh")
-        .args(["-c", script, "sh"])
-        .args(args)
-        .current_dir(folder)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output_locked()
-        .map_err(|error| error.to_string())?;
-    match out.status.success() {
-        true => Ok(()),
-        false => Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()),
+    let mut command = Command::new("sh");
+    command.args(["-c", script, "sh"]).args(args);
+    run(&mut command, folder, "the script").map(drop)
+}
+
+/// Runs `command` in `folder` with git's prompts off, in a process group of its own, within
+/// [`GIT_LIMIT`]: its stdout, or what it said on stderr, trimmed, or why it didn't finish.
+/// `what` names it in the last.
+fn run(command: &mut Command, folder: &Path, what: &str) -> Result<Vec<u8>, String> {
+    command.current_dir(folder).env("GIT_TERMINAL_PROMPT", "0");
+    let limits = Limits {
+        limit: Some(GIT_LIMIT),
+        stop: None,
+    };
+    match process::run(command, None, usize::MAX, limits) {
+        Ok(out) if out.status.success() => Ok(out.stdout),
+        Ok(out) => Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()),
+        Err(RunError::TimedOut) => Err(format!(
+            "{what} ran past {} minutes, so Prompting Time stopped it",
+            GIT_LIMIT.as_secs().div_ceil(60)
+        )),
+        Err(RunError::Stopped) => Err(format!("{what} was stopped")),
+        Err(RunError::Spawn(error)) => Err(format!("{what} couldn't run: {error}")),
+        Err(RunError::Output(error)) => Err(format!("{what}'s output couldn't be kept: {error}")),
     }
 }
 
@@ -208,6 +221,7 @@ pub(super) fn unpack(bundle: &Path, worktree: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eevee_os::spawn::Spawn;
 
     #[test]
     fn a_github_remote_names_its_repo_and_another_none() {

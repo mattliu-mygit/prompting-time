@@ -3510,6 +3510,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "eevee",
+ "eevee-env",
  "eevee-os",
  "flate2",
  "percent-encoding",
