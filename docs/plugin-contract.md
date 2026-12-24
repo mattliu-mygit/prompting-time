@@ -380,10 +380,10 @@ and the queued calls never run once the page goes away or loads again, and a pag
 hears no answer to what its last load asked), and a call whose output
 passes 8 MiB gets an error instead of a cut-off part.
 
-The frame's origin is opaque, so WebKit starts a worker only from a `blob:` URL the page made, and
-refuses one from a `pt-plugin:` or `data:` URL. Build the worker into one file the page holds as
-text, as Vite's `?worker&inline` does. A worker keeps the page's policy, so it fetches nothing
-either; it can load the page's other files with `importScripts` or `import()`, but in a module
+The frame's origin is opaque, so WebKit refuses a worker from the page's own `pt-plugin:` files, and
+the policy allows no `data:` worker: start one from a `blob:` URL the page made. Build the worker
+into one file the page holds as text, as Vite's `?worker&inline` does. A worker keeps the page's
+policy, so it fetches nothing either; it can load the page's other files with `importScripts` or `import()`, but in a module
 worker a static `import` of another file fails.
 
 Prompting Time's window keeps a page file whose name carries a hash of its content, as Vite names
@@ -409,14 +409,23 @@ larger than 8 MiB (`truncated: true`), with none of it. A read whose output grow
 history, such as a chat's transcript or a list of runs, should read a window of it instead. Prompting
 Time doesn't enforce it, but recommends this convention:
 
-- A chat read takes `chat-read <chat> [--limit N] [--before <seq>] [--after <seq>]` and prints
-  `{"items": [...], "has_older": true}`, at most N items, oldest first and newest last, each with its
-  `seq`. With neither flag it prints the newest N; `--before` the N just before an item, for scrolling
-  up; `--after` those after one, for what came since the page last read.
+- A chat read takes `chat-read <chat> [--limit N] [--before <seq>] [--after <seq>]`, as eevee-chat's
+  `actions::read_window` reads it, and prints the chat with `items` holding only the window's, oldest
+  first and newest last, plus `first_seq`, `has_older`, `has_newer`, and `total`. An item's `seq` is
+  its place in the chat, from 0, and stays as the item changes, so `items[i]` is seq `first_seq + i`,
+  and `total` is how many items the chat has. eevee-chat reads 80 items when `--limit` is absent,
+  and at most 500. With neither flag it prints the newest N; with
+  `--before <seq>`, the N just before that item, for scrolling up (pass `first_seq` while
+  `has_older`); with `--after <seq>`, the oldest N after it, for what came since the page last read
+  (`has_newer` when more follow). On a `changed`, the page reads the newest window again, and each
+  older one it holds by its `--before`, and replaces the items it holds that have the same seqs, since a streaming message or an answered
+  approval changes in place.
 - A list takes `--limit N [--cursor <cursor>]` and prints `{"items": [...], "next_cursor": "<cursor>"}`,
   with `next_cursor` null after the last item. The page passes the cursor back unread.
 - A page runs one read of the same action and arguments at a time: a `changed` that comes while that
-  read runs waits for it and starts one more read after it, rather than another at once.
+  read runs waits for it and starts one more read after it, rather than another at once, so ten
+  notices during one read cost two reads. solid-ditto 0.18.0's `createReader`
+  (`solid-ditto/plugin-page`) does this for a page's read actions.
 
 The frame cannot open links itself. A page that links out, such as to a pull request, lists the
 origins it links to in `page.open_urls` and sends `open_url {id, url}`. Prompting Time opens the URL

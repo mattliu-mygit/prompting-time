@@ -24,8 +24,9 @@ use crate::state::AppState;
 ///
 /// `'wasm-unsafe-eval'` lets it compile WebAssembly, such as Shiki's regular expression engine,
 /// and still evaluates no string as JavaScript. `worker-src blob:` lets it start a Web Worker from
-/// a blob: URL it made: the frame's origin is opaque, so WebKit refuses a worker from any other URL,
-/// pt-plugin: ones included. A worker keeps the page's policy, so it reaches no network either.
+/// a blob: URL it made, the one kind WebKit starts in the frame: its origin is opaque, so WebKit
+/// refuses a worker from the page's own pt-plugin: files whatever the policy says. A worker keeps the
+/// page's policy, so it reaches no network either.
 pub const PAGE_CSP: &str = "default-src 'none'; script-src pt-plugin: 'wasm-unsafe-eval'; worker-src blob:; style-src pt-plugin: 'unsafe-inline'; img-src pt-plugin: data:; font-src pt-plugin: data:; connect-src 'none'; form-action 'none'; base-uri 'none'";
 
 /// How long the window may reuse a page file whose name carries its content's hash, as Vite names

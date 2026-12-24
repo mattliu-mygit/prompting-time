@@ -161,7 +161,8 @@ and forms' submit events (a submit handler runs; the CSP blocks the submission i
 
 - The page may compile WebAssembly (`'wasm-unsafe-eval'`; still no `eval`) and start Web Workers,
   but only from a `blob:` URL it makes (Vite's `?worker&inline`): the frame's origin is opaque, so a
-  worker from a `pt-plugin:` or `data:` URL is refused. A worker fetches nothing either.
+  worker from the page's own `pt-plugin:` files is refused, and the policy refuses a `data:` one. A
+  worker fetches nothing either.
 - Hashed build files (`assets/index-B7NvPNne.js`) are kept for as long as the window runs, and the
   HTML entry and every other file are read again at each load, so never rewrite a hashed file in
   place.
@@ -170,8 +171,10 @@ and forms' submit events (a submit handler runs; the CSP blocks the submission i
   one when it shows again. An update or reinstall loads the page anew.
 - An action's output past 8 MiB reaches the page as an error (`truncated: true`), with none of it.
   Read what grows in windows: `chat-read <chat> [--limit N] [--before <seq>] [--after <seq>]`
-  printing `{"items", "has_older"}` newest last, lists with `--limit N [--cursor <c>]` printing
-  `{"items", "next_cursor"}`, and one read of the same action and arguments at a time
+  printing the chat with a window of `items`, newest last, and `first_seq`, `has_older`,
+  `has_newer`, and `total` (eevee-chat's `actions::read_window`); lists with
+  `--limit N [--cursor <c>]` printing `{"items", "next_cursor"}`; and one read of the same action
+  and arguments at a time, as solid-ditto 0.18.0's `createReader` runs them
   (docs/plugin-contract.md, "Reads that grow").
 
 ## Install and try it
