@@ -109,17 +109,25 @@ pub(crate) fn held_index(held: &Path) -> PathBuf {
     held.join("index.json")
 }
 
-/// The entries held in the holding folder `held`, none when its index is missing or unreadable.
-pub(crate) fn read_held(held: &Path) -> Vec<HeldEntry> {
-    std::fs::read(held_index(held))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+/// The entries held in the holding folder `held`, none when its index is missing, as before the
+/// first hold. An index it can't read or parse is an error rather than none: `hold` would write the
+/// index again from none, and every entry it lost could be neither restored nor purged.
+pub(crate) fn read_held(held: &Path) -> Result<Vec<HeldEntry>, String> {
+    let index = held_index(held);
+    let bytes = match std::fs::read(&index) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("can't read {}: {error}", index.display())),
+    };
+    serde_json::from_slice(&bytes)
+        .map_err(|error| format!("can't read {}: {error}", index.display()))
 }
 
-/// How many entries `plugin` holds and how many bytes they use, for its Access list.
+/// How many entries `plugin` holds and how many bytes they use, for its Access list: none when the
+/// index can't be read, which the helper refuses `held`, `hold`, and `restore` over.
 pub(crate) fn held_by(held: &Path, plugin: &str) -> (u64, u64) {
     read_held(held)
+        .unwrap_or_default()
         .iter()
         .filter(|entry| entry.plugin == plugin)
         .fold((0, 0), |(count, bytes), entry| {
@@ -773,6 +781,7 @@ mod linux {
                 }
                 Request::Held => Ok(json!({
                     "entries": read_held(&self.held)
+                        .map_err(failed)?
                         .iter()
                         .filter(|entry| entry.plugin == plugin)
                         .map(held_json)
@@ -1225,7 +1234,7 @@ mod linux {
             if identity(&fstat(&held).map_err(failed)?).0 != expected.0 {
                 return Err(other_mount());
             }
-            let mut entries = read_held(&self.held);
+            let mut entries = read_held(&self.held).map_err(failed)?;
             let held_at = now();
             let n = entries
                 .iter()
@@ -1324,7 +1333,7 @@ mod linux {
         /// `renameat2(RENAME_NOREPLACE)` into its folder, found again from its root: refused when
         /// something is there now (`occupied`) or its folder is gone.
         fn restore(&self, plugin: &str, held_id: &str) -> Result<Value, Refusal> {
-            let mut entries = read_held(&self.held);
+            let mut entries = read_held(&self.held).map_err(failed)?;
             let Some(at) = entries
                 .iter()
                 .position(|entry| entry.plugin == plugin && entry.held_id == held_id)
@@ -1411,7 +1420,15 @@ mod linux {
                 .walks
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let entries = read_held(&self.held);
+            let entries = match read_held(&self.held) {
+                Ok(entries) => entries,
+                Err(error) => {
+                    eprintln!(
+                        "prompting-time: the storage helper can't purge what it holds: {error}"
+                    );
+                    return;
+                }
+            };
             if !entries
                 .iter()
                 .any(|entry| entry.held_at + HOLD_FOR <= now_ms)
@@ -2007,7 +2024,7 @@ mod linux {
             // In a folder of root's alone, by the same inode: a rename, not a copy.
             let holding = world.data.join("held");
             assert_eq!(fs::metadata(&holding).unwrap().mode() & 0o777, 0o700);
-            let entries = read_held(&holding);
+            let entries = read_held(&holding).unwrap();
             assert_eq!(entries.len(), 1);
             let entry = &entries[0];
             assert_eq!(entry.plugin, "cleaner");
@@ -2032,7 +2049,7 @@ mod linux {
             let folder = cache(&world, "cache");
             let old_id = world.id(&folder);
             assert_eq!(hold(&world, &folder)["ok"], true);
-            let entry = read_held(&world.data.join("held")).remove(0);
+            let entry = read_held(&world.data.join("held")).unwrap().remove(0);
             let moved = world.data.join("held").join(&entry.folder).join("cache");
 
             // By its old id: nothing is there.
@@ -2083,7 +2100,7 @@ mod linux {
                 fs::read_to_string(folder.join("new")).unwrap(),
                 "made since"
             );
-            assert_eq!(read_held(&world.data.join("held")).len(), 1);
+            assert_eq!(read_held(&world.data.join("held")).unwrap().len(), 1);
 
             fs::remove_dir_all(&folder).unwrap();
             let reply = restore(&world, &held_id);
@@ -2091,11 +2108,40 @@ mod linux {
             assert_eq!(reply["restored"]["path"], folder.to_str().unwrap());
             assert_eq!(fs::metadata(&folder).unwrap().ino(), inode);
             assert_eq!(fs::read_to_string(folder.join("blob")).unwrap(), "cached");
-            assert!(read_held(&world.data.join("held")).is_empty());
+            assert!(read_held(&world.data.join("held")).unwrap().is_empty());
             assert_eq!(world.ask(json!({ "verb": "held" }))["entries"], json!([]));
             // Its folders in the holding folder go with it.
             assert!(!world.data.join("held/cleaner").exists());
             assert_eq!(refused(&restore(&world, &held_id)), "gone");
+        }
+
+        #[test]
+        fn a_damaged_index_refuses_hold_restore_and_purge_rather_than_lose_what_is_held() {
+            let world = world();
+            let folder = cache(&world, "cache");
+            let held_id = hold(&world, &folder)["held"]["held_id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let holding = world.data.join("held");
+            let index = holding.join("index.json");
+            fs::write(&index, "[{\"damaged").unwrap();
+
+            let other = cache(&world, "other");
+            assert_eq!(refused(&hold(&world, &other)), "failed");
+            assert!(other.join("blob").exists());
+            assert_eq!(refused(&restore(&world, &held_id)), "failed");
+            assert_eq!(refused(&world.ask(json!({ "verb": "held" }))), "failed");
+            world.helper.purge(now() + HOLD_FOR);
+            // The index stays as it was, and so does what it held.
+            assert_eq!(fs::read_to_string(&index).unwrap(), "[{\"damaged");
+            assert!(
+                fs::read_dir(holding.join("cleaner"))
+                    .unwrap()
+                    .next()
+                    .is_some()
+            );
+            assert!(!folder.exists());
         }
 
         #[test]
@@ -2106,13 +2152,13 @@ mod linux {
             assert_eq!(hold(&world, &old)["ok"], true);
             assert_eq!(hold(&world, &new)["ok"], true);
             let holding = world.data.join("held");
-            let mut entries = read_held(&holding);
+            let mut entries = read_held(&holding).unwrap();
             entries[0].held_at -= HOLD_FOR;
             world.helper.write_held(&entries).unwrap();
             let [old_entry, new_entry] = [entries[0].clone(), entries[1].clone()];
 
             world.helper.purge(now());
-            let left = read_held(&holding);
+            let left = read_held(&holding).unwrap();
             assert_eq!(left, std::slice::from_ref(&new_entry));
             assert!(!holding.join(&old_entry.folder).exists());
             assert!(holding.join(&new_entry.folder).join("new/blob").exists());
@@ -2129,9 +2175,9 @@ mod linux {
 
             // A moment before its seventh day the other stays; at it, it goes.
             world.helper.purge(new_entry.held_at + HOLD_FOR - 1);
-            assert_eq!(read_held(&holding).len(), 1);
+            assert_eq!(read_held(&holding).unwrap().len(), 1);
             world.helper.purge(new_entry.held_at + HOLD_FOR);
-            assert!(read_held(&holding).is_empty());
+            assert!(read_held(&holding).unwrap().is_empty());
             assert!(!holding.join("cleaner").exists());
         }
 
@@ -2150,7 +2196,7 @@ mod linux {
             assert_eq!(refused(&reply), "changed");
             assert!(fs::symlink_metadata(&folder).unwrap().is_symlink());
             assert!(world.data.join("secrets/forge-key").exists());
-            assert!(read_held(&world.data.join("held")).is_empty());
+            assert!(read_held(&world.data.join("held")).unwrap().is_empty());
             assert!(!world.data.join("held/cleaner").exists());
 
             // Swapped before it's asked: the link isn't what was listed.
@@ -2666,5 +2712,24 @@ mod linux {
             assert_eq!(holder["name"], "sleep");
             assert!(holder.get("cmdline").is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{held_index, read_held};
+
+    #[test]
+    fn a_missing_index_holds_nothing_but_a_damaged_or_unreadable_one_is_an_error() {
+        let folder = tempfile::tempdir().unwrap();
+        assert_eq!(read_held(folder.path()), Ok(Vec::new()));
+
+        std::fs::write(held_index(folder.path()), "[{\"damaged").unwrap();
+        let error = read_held(folder.path()).unwrap_err();
+        assert!(error.contains("index.json"), "{error}");
+
+        std::fs::remove_file(held_index(folder.path())).unwrap();
+        std::fs::create_dir(held_index(folder.path())).unwrap();
+        assert!(read_held(folder.path()).is_err());
     }
 }
