@@ -333,4 +333,35 @@ mod tests {
             assert!(error.contains(message), "{text}: {error}");
         }
     }
+
+    #[test]
+    fn the_example_config_reads() {
+        let config =
+            AiConfig::parse(include_str!("../../../examples/config.example.json")).unwrap();
+        assert_eq!(config.ai, Some(ProviderId::Devin));
+        assert_eq!(
+            config.model(ProviderId::Devin),
+            Some("claude-opus-5-5-high-fast")
+        );
+        assert_eq!(config.model(ProviderId::Claude), Some("sonnet"));
+        assert_eq!(config.model(ProviderId::Codex), Some("gpt-5.6-sol"));
+        assert_eq!(
+            config.archived_worktree_ttl(),
+            Duration::from_secs(u64::from(DEFAULT_ARCHIVED_WORKTREE_DAYS) * 24 * 60 * 60)
+        );
+        assert_eq!(
+            config.cloud(),
+            Some(&CloudLocation::Tag("prompting-time".into()))
+        );
+        let own = "registry.example.com/own:1";
+        let images = config.proposal_images();
+        assert_eq!(
+            images.for_repo("example-org/app", own),
+            "registry.example.com/example-org/org-tools:2"
+        );
+        assert_eq!(
+            images.for_repo("someone/gadgets", own),
+            "registry.example.com/example-org/agent-tools:1"
+        );
+    }
 }

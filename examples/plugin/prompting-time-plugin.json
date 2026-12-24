@@ -1,0 +1,86 @@
+{
+  "manifest_version": 1,
+  "name": "example-plugin",
+  "title": "Example plugin",
+  "version": "0.1.0",
+  "description": "Watches pull requests and drafts replies for you to confirm.",
+  "start": ["bin/example-plugin", "run"],
+  "prerequisites": [
+    { "command": "gh", "purpose": "Reads pull requests." },
+    {
+      "command": "devin",
+      "purpose": "Runs the jobs set to Devin.",
+      "only_when": { "setting": "jobs", "value": "devin" }
+    }
+  ],
+  "page": {
+    "entry": "page/dist/index.html",
+    "protocol": 2,
+    "open_urls": ["https://github.com"],
+    "open_files": ["runs"]
+  },
+  "status": {
+    "format": 2,
+    "groups": [
+      { "id": "waiting", "title": "Waiting on you", "needs_you": true, "order": 0 },
+      { "id": "running", "title": "Running", "needs_you": false, "order": 1 }
+    ],
+    "item_actions": ["send", "dismiss"]
+  },
+  "settings": "schemas/settings.json",
+  "needs": [],
+  "execution": {
+    "section": "example-plugin",
+    "jobs": [
+      { "key": "draft", "label": "Drafts" },
+      { "key": "check", "label": "Checks", "local_only": true }
+    ],
+    "settings": [{ "key": "draft_image", "label": "Draft image" }]
+  },
+  "actions": [
+    {
+      "name": "status",
+      "title": "Status",
+      "description": "Prints the plugin's status in status format 2.",
+      "command": ["bin/example-plugin", "status"],
+      "confirm": false,
+      "timeout_seconds": 30
+    },
+    {
+      "name": "round",
+      "title": "Poll now",
+      "description": "Polls for new pull requests now.",
+      "command": ["bin/example-plugin", "round"],
+      "confirm": false
+    },
+    {
+      "name": "get-settings",
+      "title": "Read settings",
+      "description": "Prints the settings as JSON.",
+      "command": ["bin/example-plugin", "settings", "get"],
+      "confirm": false
+    },
+    {
+      "name": "save-settings",
+      "title": "Save settings",
+      "description": "Checks and saves the settings JSON on standard input.",
+      "command": ["bin/example-plugin", "settings", "save"],
+      "confirm": false
+    },
+    {
+      "name": "send",
+      "title": "Send reply",
+      "description": "Posts the drafted reply on the pull request.",
+      "command": ["bin/example-plugin", "send"],
+      "confirm": true,
+      "timeout_seconds": 120
+    },
+    {
+      "name": "dismiss",
+      "title": "Dismiss",
+      "description": "Drops the draft without posting it.",
+      "command": ["bin/example-plugin", "dismiss"],
+      "confirm": false
+    }
+  ]
+}

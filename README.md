@@ -532,6 +532,21 @@ checks, starts, and stops them, and the window shows them.
   item opened from another group stays, as does any while its plugin's status can't be read.
   Whooper's page draws a review's diff and header and a failed review itself.
 
+## Example config
+
+Scrubbed examples of the files a person writes, each read by the tests with the code that reads
+the real file; [`examples/README.md`](examples/README.md) explains the JSON files' keys.
+
+- [`examples/config.example.json`](examples/config.example.json): `config.json`, the AI, models,
+  archived worktrees, and the cloud instance.
+- [`examples/plugin/`](examples/plugin/): a plugin's manifest and settings schema, for plugin
+  authors.
+- [`examples/cloud-server.env.example`](examples/cloud-server.env.example): the variables
+  `prompting-time-server` reads, by name and meaning.
+- [`deploy/sandbox.args`](deploy/sandbox.args) and
+  [`deploy/sandbox.private.args.example`](deploy/sandbox.private.args.example): the cloud
+  sandbox's options and your own egress hosts.
+
 ## Develop and verify
 
 ```sh

@@ -768,6 +768,40 @@ mod tests {
         assert!(manifest.action("missing").is_none());
     }
 
+    /// `examples/plugin`, for plugin authors, loads once its folder holds the programs and page
+    /// the example leaves out.
+    #[test]
+    fn the_example_plugin_loads() {
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugin");
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path();
+        for file in [MANIFEST_FILE, "schemas/settings.json"] {
+            fs::create_dir_all(folder.join(file).parent().unwrap()).unwrap();
+            fs::copy(example.join(file), folder.join(file)).unwrap();
+        }
+        let manifest = Manifest::parse(&fs::read(folder.join(MANIFEST_FILE)).unwrap()).unwrap();
+        // Never run, so written plainly.
+        for program in std::iter::once(&manifest.start[0])
+            .chain(manifest.actions.iter().map(|action| &action.command[0]))
+        {
+            fs::create_dir_all(folder.join(program).parent().unwrap()).unwrap();
+            fs::write(folder.join(program), "#!/bin/sh\n").unwrap();
+            fs::set_permissions(folder.join(program), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let (manifest, settings) = load(folder, None).unwrap();
+        assert_eq!(manifest.name, "example-plugin");
+        assert_eq!(
+            settings,
+            fs::read_to_string(example.join("schemas/settings.json")).unwrap()
+        );
+        assert!(manifest.action("send").unwrap().confirm);
+        assert_eq!(
+            manifest.execution.unwrap().section,
+            "example-plugin",
+            "Settings → Execution lists its jobs"
+        );
+    }
+
     #[test]
     fn an_action_runs_for_its_declared_time_or_pt_s_default() {
         let mut manifest = whooper_like();

@@ -69,4 +69,46 @@ mod tests {
             .collect();
         assert_eq!(others, super::GIT_WITHHELD);
     }
+
+    /// The variables `examples/cloud-server.env.example` names, each with the value it shows.
+    fn example_variables() -> Vec<(&'static str, &'static str)> {
+        include_str!("../../../examples/cloud-server.env.example")
+            .lines()
+            .map(|line| line.strip_prefix("# ").unwrap_or(line))
+            .filter_map(|line| line.split_once('='))
+            .filter(|(name, _)| {
+                !name.is_empty() && name.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
+            })
+            .collect()
+    }
+
+    /// Every variable the server reads is in the example, and no secret has a value there.
+    #[test]
+    fn the_environment_example_names_every_variable_and_no_secret_value() {
+        let named: Vec<&str> = example_variables().iter().map(|(name, _)| *name).collect();
+        let sources = [
+            include_str!("main.rs"),
+            include_str!("slack/mod.rs"),
+            include_str!("../../prompting-time-core/src/forge.rs"),
+        ];
+        let read: Vec<&str> = sources
+            .iter()
+            .flat_map(|source| {
+                ["set(\"", "var(\""]
+                    .into_iter()
+                    .flat_map(move |call| source.split(call).skip(1))
+            })
+            .filter_map(|rest| rest.split_once('"').map(|(name, _)| name))
+            .filter(|name| name.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'))
+            .collect();
+        assert!(read.contains(&"SLACK_API_URL"), "{read:?}");
+        for name in read.iter().chain(super::SECRET_VARIABLES) {
+            assert!(named.contains(name), "{name} is not in the example");
+        }
+        for (name, value) in example_variables() {
+            if super::SECRET_VARIABLES.contains(&name) {
+                assert_eq!(value, "", "{name} holds a value");
+            }
+        }
+    }
 }

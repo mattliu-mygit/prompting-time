@@ -92,6 +92,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_example_file_parses() {
+        let text = include_str!("../../../deploy/sandbox.private.args.example");
+        assert_eq!(parse(text).unwrap(), ["example.slack.com"]);
+    }
+
+    #[test]
     fn only_egress_lines_with_a_host_name_and_comments_are_taken() {
         let text =
             "# The user's own hosts.\n\n--egress example.slack.com\n  --egress *.example.com  \n";

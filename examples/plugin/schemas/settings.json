@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Example plugin settings",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "repos": {
+      "title": "Repositories",
+      "description": "The repositories whose pull requests the plugin watches, as owner/name.",
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" },
+      "default": []
+    },
+    "poll_minutes": {
+      "title": "Poll every (minutes)",
+      "description": "How often the plugin polls for new pull requests.",
+      "type": "integer",
+      "minimum": 1,
+      "default": 15
+    },
+    "jobs": {
+      "title": "AI per job",
+      "description": "Which CLI runs each job; the devin prerequisite applies only when one is devin.",
+      "type": "object",
+      "properties": {
+        "draft": { "type": "string", "enum": ["claude", "codex", "devin"], "default": "claude" }
+      }
+    }
+  }
+}
