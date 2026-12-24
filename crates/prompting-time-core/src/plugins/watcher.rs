@@ -225,6 +225,8 @@ mod tests {
                     MetadataKind::Ownership,
                     MetadataKind::Any,
                     MetadataKind::Extended,
+                    // FSEvents' Finder information change.
+                    MetadataKind::Other,
                     MetadataKind::Permissions,
                     MetadataKind::WriteTime,
                 ] {
