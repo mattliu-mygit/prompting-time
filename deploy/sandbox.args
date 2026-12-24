@@ -42,4 +42,6 @@
 --egress private-user-images.githubusercontent.com
 --egress server.codeium.com
 # Golem and Rotom need no host beyond these, the AI hosts above, and GitHub's. Rotom's Slack
-# workspace and a Devin enterprise host are the user's own, so they aren't listed here.
+# workspace and a Devin enterprise host are the user's own, so they go in the git-ignored
+# deploy/sandbox.private.args (deploy/sandbox.private.args.example), which the instance keeps in its
+# data folder and adds to these.

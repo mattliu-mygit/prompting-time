@@ -72,6 +72,7 @@ impl Server {
             listener,
             Arc::clone(&host),
             TOKEN.to_owned(),
+            Some(folder.path().join("data")),
             std::future::pending(),
         ));
         Self {
@@ -227,10 +228,59 @@ async fn health_is_503_when_the_host_started_without_its_conversations() {
         listener,
         host,
         TOKEN.to_owned(),
+        None,
         std::future::pending(),
     ));
     let health = http_get(&address, "/health").await;
     assert!(health.starts_with("HTTP/1.1 503"), "{health}");
+}
+
+#[tokio::test]
+async fn the_private_egress_hosts_are_kept_only_from_a_client_with_the_token_and_only_when_valid() {
+    use std::os::unix::fs::MetadataExt;
+
+    use prompting_time_server::private_args::FILE;
+
+    let server = Server::start().await;
+    let file = server.path("data").join(FILE);
+    let put = async |token: Option<&str>, body: &str| {
+        let request = reqwest::Client::new()
+            .put(format!("http://{}/private-args", server.address))
+            .body(body.to_owned());
+        let request = match token {
+            Some(token) => request.bearer_auth(token),
+            None => request,
+        };
+        let response = request.send().await.unwrap();
+        (response.status().as_u16(), response.text().await.unwrap())
+    };
+    let good = "# Invented.\n--egress example.slack.com\n";
+    assert_eq!(put(None, good).await.0, 401);
+    assert_eq!(put(Some("invented-wrong-token"), good).await.0, 401);
+    let (status, refused) = put(Some(TOKEN), "--egress example.com\n--secret EXAMPLE\n").await;
+    assert_eq!(
+        (status, refused.starts_with("line 2: only")),
+        (400, true),
+        "{refused}"
+    );
+    assert!(!file.exists());
+
+    let (status, kept) = put(Some(TOKEN), good).await;
+    assert_eq!(status, 200, "{kept}");
+    let kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+    assert_eq!(
+        kept,
+        json!({ "previous": [], "hosts": ["example.slack.com"] })
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), good);
+    assert_eq!(fs::metadata(&file).unwrap().mode() & 0o7777, 0o600);
+    let (_, again) = put(Some(TOKEN), "--egress chat.example.org\n").await;
+    let again: serde_json::Value = serde_json::from_str(&again).unwrap();
+    assert_eq!(
+        again,
+        json!({ "previous": ["example.slack.com"], "hosts": ["chat.example.org"] })
+    );
+    server.host.shutdown().await;
 }
 
 #[tokio::test]

@@ -8,3 +8,5 @@ node_modules
 dist
 **/dist
 .agents
+# The cloud instance's private hosts, which the public image must not hold.
+deploy/sandbox.private.args

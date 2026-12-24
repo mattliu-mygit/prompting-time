@@ -26,6 +26,7 @@ use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, timeout};
 
+use crate::private_args;
 use crate::slack::Slack;
 
 /// How long the instance runs before replacing itself: two days inside CoreWeave's 30.
@@ -87,7 +88,8 @@ pub struct Upkeep {
     pub sandbox_id: String,
     /// The image a day-28 successor runs: this instance's own, when it knows it.
     pub image: Option<String>,
-    /// `pt-cloud replace`'s options besides `--from` and `--image`.
+    /// `pt-cloud replace`'s options besides `--from` and `--image`, to which a replacement adds
+    /// the private egress hosts in the data folder (`private_args`).
     pub sandbox: Vec<String>,
     /// When the instance replaces itself unasked.
     pub replace_at: SystemTime,
@@ -333,7 +335,8 @@ impl Upkeep {
     /// data folder. Requests that change a conversation are refused meanwhile, but answers to
     /// approvals and interrupts until writes are held, and from then on every request changing
     /// the data folder and every plugin action. A failure resumes writes; the turns it
-    /// interrupted stay interrupted. An `image` that can't be a reference is refused first.
+    /// interrupted stay interrupted. An `image` that can't be a reference, or a copy of the private
+    /// egress hosts that can't be read, is refused first.
     ///
     /// Slack's socket closes first, and reopens after a failure: Slack hands each event to one of
     /// an app's open sockets, so an event this instance took after the snapshot would be lost to
@@ -343,6 +346,7 @@ impl Upkeep {
     /// rounds at once.
     pub async fn replace(&self, host: &Host, image: &str) -> Result<Replaced, String> {
         check_image(image)?;
+        let private = private_args::options(&private_args::read(&self.data)?);
         if let Some(slack) = &self.slack {
             slack.close().await;
         }
@@ -371,7 +375,7 @@ impl Upkeep {
             let (taken, report) = (reports.path().join("snapshot"), reports.path().join("successor"));
             let (taken_arg, report_arg) = (taken.to_string_lossy(), report.to_string_lossy());
             let mut args = vec!["replace", "--from", &self.sandbox_id, "--image", image];
-            args.extend(self.sandbox.iter().map(String::as_str));
+            args.extend(self.sandbox.iter().chain(&private).map(String::as_str));
             args.extend(["--snapshot-file", &taken_arg, "--successor-file", &report_arg]);
             let successor = self.pt_cloud(&args, REPLACE_TIMEOUT).await;
             // A successful one's snapshot is the successor's to record, as its `restored_from`:

@@ -68,6 +68,7 @@ impl CloudServer {
                     listener,
                     Arc::clone(&host),
                     TOKEN.to_owned(),
+                    None,
                     std::future::pending(),
                 ));
                 (host, address)

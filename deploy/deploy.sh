@@ -6,6 +6,10 @@
 # needs docker (logged in to ghcr.io), Node 22 or later, tools/pt-cloud's dependencies installed,
 # and the Forge API key in WANDB_API_KEY or the Keychain item eevee.coreweave.
 #
+# Hosts of your own, in deploy/sandbox.private.args (deploy/sandbox.private.args.example), join the
+# sandbox's egress; once the instance answers its health check, deploy/push-private-args.sh uploads
+# the file to it, whose copy its replacements use.
+#
 # The secrets are Forge secrets read by name when the sandbox starts; none passes through here.
 set -euo pipefail
 
@@ -25,6 +29,18 @@ while read -r line; do
   read -ra words <<< "$line"
   sandbox+=("${words[@]}")
 done < "$root/deploy/sandbox.args"
+private="$root/deploy/sandbox.private.args"
+if [[ -f "$private" ]]; then
+  while read -r line; do
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    read -ra words <<< "$line"
+    if [[ ${#words[@]} -ne 2 || "${words[0]}" != --egress ]]; then
+      echo "deploy: $private holds '$line'; only --egress <host> lines and comments may be there" >&2
+      exit 1
+    fi
+    sandbox+=("${words[@]}")
+  done < "$private"
+fi
 
 pt_cloud() {
   node "$root/tools/pt-cloud/dist/pt-cloud.mjs" "$@"
@@ -60,4 +76,17 @@ if [[ "$answer" != "y" && "$answer" != "Y" ]]; then
 fi
 docker push "$image"
 
-pt_cloud deploy --image "$image" "${sandbox[@]}"
+deployed=$(pt_cloud deploy --image "$image" "${sandbox[@]}")
+echo "$deployed"
+
+[[ -f "$private" ]] || exit 0
+url=$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).url.replace(/\/$/, ""))' "$deployed")
+echo "deploy: waiting for $url/health before uploading $private"
+for _ in $(seq 60); do
+  if curl --silent --fail --max-time 10 --output /dev/null "$url/health"; then
+    exec "$root/deploy/push-private-args.sh"
+  fi
+  sleep 10
+done
+echo "deploy: the instance didn't answer its health check in 10 minutes; run deploy/push-private-args.sh once it does" >&2
+exit 1

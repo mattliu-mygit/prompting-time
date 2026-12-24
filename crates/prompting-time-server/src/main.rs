@@ -28,12 +28,14 @@ const USAGE: &str = "usage: prompting-time-server serve --data <dir> --listen <a
        prompting-time-server upgrade --image <ref>
        prompting-time-server eevee-env store [status [--json] | sync [--quiet] | build <owner/name> | rebuild <owner/name> | evict]
 
-serve: serves Prompting Time's commands over a WebSocket at /ws, and /health.
+serve: serves Prompting Time's commands over a WebSocket at /ws, /health, and PUT /private-args,
+which keeps the hosts in deploy/sandbox.private.args under <dir>.
 PT_BEARER_TOKEN, from the environment, is the token clients must send, at least 32 characters.
 In a CoreWeave sandbox started as deploy/Dockerfile sets it up (CW_SANDBOX_ID, PT_CLOUD and
 PT_SANDBOX_ARGS set), it also snapshots <dir> every hour that something it keeps there changed,
 and replaces itself on day 28. It keeps the newest 24 snapshots it made and each day's newest for
-7 days, and deletes the rest.
+7 days, and deletes the rest. A replacement adds the egress hosts in <dir>/deploy/sandbox.private.args
+to PT_SANDBOX_ARGS's.
 With SLACK_APP_TOKEN, SLACK_BOT_TOKEN and SLACK_USER_ID set, it runs the Slack bot that
 deploy/slack-manifest.yaml describes, which answers only the member SLACK_USER_ID names;
 SLACK_API_URL replaces Slack's Web API address. Its `sign in to <claude|codex|devin|github>`
@@ -250,7 +252,14 @@ async fn main() -> ExitCode {
             Ok(()) = replaced => {}
         }
     };
-    let served = prompting_time_server::serve(listener, Arc::clone(&host), token, shutdown).await;
+    let served = prompting_time_server::serve(
+        listener,
+        Arc::clone(&host),
+        token,
+        Some(PathBuf::from(&data)),
+        shutdown,
+    )
+    .await;
     for task in [sync, secrets].into_iter().flatten() {
         task.abort();
     }

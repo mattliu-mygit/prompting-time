@@ -24,3 +24,6 @@ vite.config.js
 *.db-wal
 *.jsonl
 *.tgz
+
+# The cloud instance's hosts private to its user (deploy/sandbox.private.args.example).
+deploy/sandbox.private.args

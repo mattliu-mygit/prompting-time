@@ -3574,6 +3574,7 @@ dependencies = [
  "axum",
  "eevee",
  "eevee-env",
+ "eevee-os",
  "eevee-sandbox",
  "futures-util",
  "prompting-time-api",

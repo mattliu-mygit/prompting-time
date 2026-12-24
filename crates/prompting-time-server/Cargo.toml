@@ -15,6 +15,9 @@ eevee-sandbox = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "ae
 # `prompting-time-server eevee-env store …`, which the upkeep runs to sync the dependency stores. Same
 # rev as prompting-time-core's.
 eevee-env = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "aef17f324e4df531fc3f7bb38aa1ebe90c7f8373" }
+# Whole-file writes, such as the instance's copy of the private egress hosts. Same rev as the
+# other eevee crates.
+eevee-os = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "aef17f324e4df531fc3f7bb38aa1ebe90c7f8373" }
 futures-util = { version = "0.3", features = ["sink"] }
 prompting-time-api = { path = "../prompting-time-api" }
 prompting-time-core = { path = "../prompting-time-core" }

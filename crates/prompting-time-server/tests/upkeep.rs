@@ -20,6 +20,7 @@ use prompting_time_api::{
     SavePluginSettingsRequest, SetExecutionProviderKeyRequest, SubmitMessageRequest, TimelinePage,
 };
 use prompting_time_core::plugins::PluginProcess;
+use prompting_time_server::private_args;
 use prompting_time_server::upkeep::{
     Made, REPLACE_AFTER, Successor, Upkeep, Why, listen_for_upgrades, recorded_snapshots,
     request_upgrade, sandbox_started,
@@ -607,6 +608,34 @@ async fn a_replacement_stops_the_plugins_and_a_failed_one_starts_them_again() {
         "the successor runs its own"
     );
     assert_eq!(starts(), 2);
+    instance.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_replacement_adds_the_private_egress_hosts_in_the_data_folder() {
+    let instance = Instance::start().await;
+    let data = instance.path("data");
+    private_args::write(&data, "# Invented.\n--egress example.slack.com\n").unwrap();
+    let upkeep = instance.upkeep(UNIX_EPOCH, Duration::from_secs(2));
+    upkeep
+        .replace(&instance.host, "example/server:2")
+        .await
+        .unwrap();
+    let mut expected = replace_args("example/server:2");
+    let args = expected.as_array_mut().unwrap();
+    args.extend([json!("--egress"), json!("example.slack.com")]);
+    assert_eq!(instance.calls().last().unwrap()["args"], expected);
+    instance.host.shutdown().await;
+
+    // A copy it can't take refuses the replacement before anything stops.
+    let instance = Instance::start().await;
+    let data = instance.path("data");
+    fs::create_dir_all(data.join("deploy")).unwrap();
+    fs::write(data.join(private_args::FILE), "--secret EXAMPLE\n").unwrap();
+    let upkeep = instance.upkeep(UNIX_EPOCH, Duration::from_secs(2));
+    let refused = upkeep.replace(&instance.host, "example/server:2").await;
+    assert!(refused.is_err_and(|error| error.starts_with(private_args::FILE)));
+    assert!(instance.calls().is_empty());
     instance.host.shutdown().await;
 }
 

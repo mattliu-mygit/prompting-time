@@ -1,0 +1,7 @@
+# The hosts the cloud instance reaches that are your own, such as your Slack workspace or a Devin
+# enterprise host, which this public repository and its public image don't list. Copy this file to
+# deploy/sandbox.private.args, which git and Docker ignore. deploy/deploy.sh adds its hosts to the
+# first deploy and uploads it to the instance; deploy/push-private-args.sh uploads a changed copy,
+# which takes effect at the instance's next replacement. Only `--egress <host>` lines and lines
+# starting with # are allowed.
+--egress example.slack.com
