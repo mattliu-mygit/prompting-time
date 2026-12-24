@@ -11,6 +11,11 @@ eevee-os = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "5279564
 serde.workspace = true
 sha2 = "0.10"
 
+# Checks that the process confirming an action is Prompting Time (`confirm::from_prompting_time`).
+# The version native-tls already brings into the lockfile.
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = { version = "3.7", default-features = false }
+
 [dev-dependencies]
 jsonschema = { version = "0.33", default-features = false }
 serde_json.workspace = true

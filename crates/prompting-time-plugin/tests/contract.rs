@@ -7,7 +7,9 @@ use std::process::{Child, Command};
 use std::{env, fs};
 
 use eevee_os::agent::AGENT_VAR;
-use prompting_time_plugin::confirm::{self, Mode, Outcome, REQUEST_LIMIT_BYTES, Refusal};
+use prompting_time_plugin::confirm::{
+    self, Mode, Outcome, REQUEST_LIMIT_BYTES, Refusal, TEST_CONFIRM_VAR,
+};
 use prompting_time_plugin::run_lock::{self, Taken};
 use prompting_time_plugin::status::{Agent, Blocker, Dot, Item, MAX_ITEMS, Status};
 use prompting_time_plugin::{RUN_LOCK, schemas};
@@ -24,19 +26,29 @@ fn a_fingerprint_is_lowercase_sha256_hex() {
 }
 
 /// Runs the test `name` again in a child process of this test binary, with [`AGENT_VAR`] set when
-/// `agent` and unset otherwise, unless this process already is that way, and checks that it
-/// passes. True when it did, and the caller returns: a test that sets the variable in its own
-/// process would change it for the tests running beside it.
-fn rerun(name: &str, agent: bool) -> bool {
-    if env::var_os(AGENT_VAR).is_some() == agent {
+/// `agent` and [`TEST_CONFIRM_VAR`] set to `1` when `test_confirm`, each unset otherwise, unless
+/// this process already is that way, and checks that it passes. True when it did, and the caller
+/// returns: a test that sets a variable in its own process would change it for the tests running
+/// beside it.
+fn rerun(name: &str, agent: bool, test_confirm: bool) -> bool {
+    let wanted = [
+        (AGENT_VAR, "chat-1", agent),
+        (TEST_CONFIRM_VAR, "1", test_confirm),
+    ];
+    if wanted
+        .iter()
+        .all(|(name, value, set)| (env::var(name).ok().as_deref() == Some(*value)) == *set)
+    {
         return false;
     }
     let mut command = Command::new(env::current_exe().unwrap());
     command.args(["--exact", name, "--nocapture"]);
-    if agent {
-        command.env(AGENT_VAR, "chat-1");
-    } else {
-        command.env_remove(AGENT_VAR);
+    for (name, value, set) in wanted {
+        if set {
+            command.env(name, value);
+        } else {
+            command.env_remove(name);
+        }
     }
     let output = command.output_locked().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -112,7 +124,11 @@ fn print_saves_the_request_and_prints_its_fingerprint_last() {
 
 #[test]
 fn expect_runs_only_the_request_the_user_confirmed() {
-    if rerun("expect_runs_only_the_request_the_user_confirmed", false) {
+    if rerun(
+        "expect_runs_only_the_request_the_user_confirmed",
+        false,
+        true,
+    ) {
         return;
     }
     let state = tempfile::tempdir().unwrap();
@@ -122,6 +138,15 @@ fn expect_runs_only_the_request_the_user_confirmed() {
     };
     confirm(&Mode::Print, REQUEST).unwrap();
     let confirmed = Mode::Expect(confirm::fingerprint(REQUEST));
+    if !cfg!(debug_assertions) {
+        // A release build ignores the test's variable, so only Prompting Time confirms.
+        let refusal = confirm(&confirmed, REQUEST);
+        assert!(
+            matches!(refusal, Err(Refusal::NotFromPromptingTime)),
+            "{refusal:?}"
+        );
+        return;
+    }
 
     let refusal = confirm(&confirmed, &REQUEST.replace("ready", "merged"));
     assert!(matches!(refusal, Err(Refusal::Changed)), "{refusal:?}");
@@ -133,7 +158,12 @@ fn expect_runs_only_the_request_the_user_confirmed() {
 
 #[test]
 fn expect_in_a_process_an_agent_started_is_refused() {
-    if rerun("expect_in_a_process_an_agent_started_is_refused", true) {
+    // Refused even where a test lets `--expect` run with any parent.
+    if rerun(
+        "expect_in_a_process_an_agent_started_is_refused",
+        true,
+        true,
+    ) {
         return;
     }
     let state = tempfile::tempdir().unwrap();
@@ -148,6 +178,33 @@ fn expect_in_a_process_an_agent_started_is_refused() {
         "{refusal:?}"
     );
     assert!(refusal.unwrap_err().to_string().contains(AGENT_VAR));
+    assert!(state.path().join(file).exists());
+}
+
+#[test]
+fn expect_in_a_process_prompting_time_didnt_start_is_refused() {
+    if rerun(
+        "expect_in_a_process_prompting_time_didnt_start_is_refused",
+        false,
+        false,
+    ) {
+        return;
+    }
+    let state = tempfile::tempdir().unwrap();
+    let file = Path::new("send-request.json");
+    let confirm =
+        |mode: &Mode| confirm::confirm(mode, REQUEST, state.path(), file, &mut Vec::new());
+    // A shell, here this test binary, may still show what it would ask for.
+    assert_eq!(confirm(&Mode::Print).unwrap(), Outcome::Printed);
+    let refusal = confirm(&Mode::Expect(confirm::fingerprint(REQUEST)));
+    assert!(
+        matches!(refusal, Err(Refusal::NotFromPromptingTime)),
+        "{refusal:?}"
+    );
+    assert_eq!(
+        refusal.unwrap_err().to_string(),
+        "only Prompting Time's confirmation runs this; nothing ran"
+    );
     assert!(state.path().join(file).exists());
 }
 

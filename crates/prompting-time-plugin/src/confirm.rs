@@ -2,6 +2,30 @@
 //! run, then again with `--expect <fingerprint>` once the user confirms that request. An action
 //! takes the flag off its arguments with [`parse`], builds its request, and passes both to
 //! [`confirm`], which saves and prints the request or says whether it may run it.
+//!
+//! Only Prompting Time's confirmation runs `--expect`: [`confirm`] refuses it unless the action's
+//! parent process is Prompting Time. Prompting Time starts each action as its own child, and a
+//! plugin's `bin/<name>` script must `exec` its binary, so the binary keeps Prompting Time as its
+//! parent. An agent that runs the action from its shell is the parent instead, and is refused.
+//! This stops an agent that runs the confirm path because a prompt, a PR's text, or its own
+//! eagerness told it to. It can't stop one set on getting around it, since the agent runs as the
+//! user: it could rebuild the plugin without the check, or do the action's work without the plugin.
+//!
+//! - **macOS:** the parent's code signature must be valid and satisfy
+//!   `identifier "com.promptingtime.desktop" and anchor trusted`: Prompting Time's bundle id,
+//!   signed with a certificate this Mac trusts for code signing, such as a self-signed one the
+//!   user trusted. An ad hoc signature, which every unsigned build gets, has no certificate and is
+//!   refused, so the installed app must be signed (`AGENTS.md`, "Install a new build").
+//! - **Linux** (Prompting Time's cloud instance): the parent must run as root, be named as the
+//!   server binary is, and, where this process may read its `/proc/<pid>/exe` (as root), be
+//!   `/usr/local/bin/prompting-time-server`, the root-owned path `deploy/Dockerfile` installs it
+//!   at. A plugin's own user can't read a root process's `exe`, so there the name and root stand
+//!   for it: only root can start a root process from a file of that name. Nothing is read from
+//!   the environment, which the caller sets.
+//! - Elsewhere `--expect` is refused.
+//!
+//! A plugin's tests run `--expect` themselves: in a debug build, [`TEST_CONFIRM_VAR`] set to `1`
+//! skips the parent check. A release build ignores it, so install plugins from release builds.
 
 use std::io::{self, Write};
 use std::path::{Component, Path};
@@ -13,6 +37,9 @@ use sha2::{Digest, Sha256};
 /// The exit code that tells Prompting Time the request changed after the user confirmed it, so it
 /// shows the new one and asks again.
 pub const CHANGED_EXIT: i32 = 13;
+/// Set to `1`, lets `--expect` run with any parent in a debug build, for a plugin's own tests.
+/// Release builds ignore it.
+pub const TEST_CONFIRM_VAR: &str = "PROMPTING_TIME_PLUGIN_TEST_CONFIRM";
 /// The largest request Prompting Time shows in a confirmation.
 pub const REQUEST_LIMIT_BYTES: usize = 1 << 20;
 
@@ -44,6 +71,8 @@ pub enum Refusal {
     RequestFile(String),
     /// `--expect` in a process an agent started.
     StartedByAgent,
+    /// `--expect` in a process Prompting Time didn't start, such as one run from a shell.
+    NotFromPromptingTime,
     TooLarge {
         bytes: usize,
     },
@@ -67,6 +96,12 @@ impl fmt::Display for Refusal {
                 "an agent started this ({AGENT_VAR} is set), and only the user confirms this \
                  action, in Prompting Time; nothing ran"
             ),
+            Refusal::NotFromPromptingTime => {
+                write!(
+                    f,
+                    "only Prompting Time's confirmation runs this; nothing ran"
+                )
+            }
             Refusal::TooLarge { bytes } => write!(
                 f,
                 "the request is {bytes} bytes, more than the 1 MiB Prompting Time shows in a \
@@ -135,9 +170,9 @@ pub fn parse(args: &mut Vec<String>) -> Result<Mode, Refusal> {
 ///   `fingerprint: <hex>` as the last line.
 /// - `Expect` refuses in a process an agent started (`eevee_os::agent::started_by_agent`): only
 ///   the user confirms, in Prompting Time. An agent that unsets the variable first isn't stopped
-///   by this.
-///   Then `request` must be the request built again now, never read back from the saved file,
-///   since a later preview may have replaced it; a match removes the file.
+///   by this. Then it refuses unless Prompting Time started this process (the module's docs say
+///   how that is checked). Then `request` must be the request built again now, never read back
+///   from the saved file, since a later preview may have replaced it; a match removes the file.
 ///
 /// Prompting Time reads the path up to the next whitespace, so a path that holds whitespace, or
 /// isn't UTF-8 or absolute, is refused, as is a `request_file` that would leave `state`.
@@ -179,6 +214,7 @@ pub fn confirm(
             Ok(Outcome::Printed)
         }
         Mode::Expect(_) if started_by_agent() => Err(Refusal::StartedByAgent),
+        Mode::Expect(_) if !from_prompting_time() => Err(Refusal::NotFromPromptingTime),
         Mode::Expect(expected) if *expected == fingerprint(request) => {
             let _ = fs::remove_file(&path);
             Ok(Outcome::Confirmed)
@@ -189,4 +225,139 @@ pub fn confirm(
 
 fn is_fingerprint(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether this process's parent is Prompting Time, or, in a debug build, a test set
+/// [`TEST_CONFIRM_VAR`].
+fn from_prompting_time() -> bool {
+    #[cfg(debug_assertions)]
+    if std::env::var_os(TEST_CONFIRM_VAR).is_some_and(|value| value == "1") {
+        return true;
+    }
+    is_prompting_time(std::os::unix::process::parent_id())
+}
+
+/// Prompting Time's bundle id, `identifier` in `src-tauri/tauri.conf.json`.
+#[cfg(target_os = "macos")]
+const BUNDLE_ID: &str = "com.promptingtime.desktop";
+
+#[cfg(target_os = "macos")]
+fn is_prompting_time(pid: u32) -> bool {
+    signed_as(pid, BUNDLE_ID)
+}
+
+/// Whether the running process `pid` has a valid code signature with the identifier `id`, from a
+/// certificate this Mac trusts for code signing.
+#[cfg(target_os = "macos")]
+fn signed_as(pid: u32, id: &str) -> bool {
+    use security_framework::os::macos::code_signing::{
+        Flags, GuestAttributes, SecCode, SecRequirement,
+    };
+
+    let Ok(pid) = i32::try_from(pid) else {
+        return false;
+    };
+    let Ok(requirement) =
+        format!("identifier \"{id}\" and anchor trusted").parse::<SecRequirement>()
+    else {
+        return false;
+    };
+    let mut guest = GuestAttributes::new();
+    guest.set_pid(pid);
+    SecCode::copy_guest_with_attribues(None, &guest, Flags::NONE)
+        .and_then(|code| code.check_validity(Flags::NONE, &requirement))
+        .is_ok()
+}
+
+/// Where `deploy/Dockerfile` installs the server, which root owns.
+#[cfg(target_os = "linux")]
+const SERVER: &str = "/usr/local/bin/prompting-time-server";
+
+#[cfg(target_os = "linux")]
+fn is_prompting_time(pid: u32) -> bool {
+    runs_server(pid, Path::new(SERVER))
+}
+
+/// Whether the process `pid` runs as root from the file `server`: its name, which the kernel takes
+/// from the first 15 bytes of the file's name when it starts, is `server`'s, and so is its `exe`
+/// where this process may read it. Another user's process can't read a root process's `exe`.
+#[cfg(target_os = "linux")]
+fn runs_server(pid: u32, server: &Path) -> bool {
+    /// The most bytes of a file's name the kernel keeps as a process's name.
+    const NAME_BYTES: usize = 15;
+
+    let process = Path::new("/proc").join(pid.to_string());
+    let Ok(status) = fs::read_to_string(process.join("status")) else {
+        return false;
+    };
+    let field = |name: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .map(str::trim)
+    };
+    let root = field("Uid:").is_some_and(|ids| ids.split_whitespace().all(|id| id == "0"));
+    let name = server
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| &name.as_bytes()[..name.len().min(NAME_BYTES)]);
+    let named = name.is_some_and(|name| field("Name:").map(str::as_bytes) == Some(name));
+    root && named
+        && match fs::read_link(process.join("exe")) {
+            Ok(exe) => exe == server,
+            Err(error) => error.kind() == io::ErrorKind::PermissionDenied,
+        }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn is_prompting_time(_pid: u32) -> bool {
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_test_harness_is_not_prompting_time() {
+        assert!(!is_prompting_time(std::os::unix::process::parent_id()));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_process_is_prompting_time_only_when_signed_with_its_identifier() {
+        use eevee_os::spawn::Spawn;
+
+        // sleep is signed by Apple, whose certificate this Mac trusts, as com.apple.sleep.
+        let mut sleep = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn_locked()
+            .unwrap();
+        let signed = signed_as(sleep.id(), "com.apple.sleep");
+        let as_prompting_time = is_prompting_time(sleep.id());
+        sleep.kill().unwrap();
+        sleep.wait().unwrap();
+        assert!(signed);
+        assert!(!as_prompting_time);
+        // An ad hoc signature, which a test binary has, has no certificate to trust.
+        let test_binary = std::env::current_exe().unwrap();
+        let name = test_binary.file_name().unwrap().to_str().unwrap();
+        assert!(!signed_as(std::process::id(), name));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_is_the_server_only_when_root_runs_it_from_the_servers_file() {
+        use std::os::unix::fs::MetadataExt;
+
+        let me = std::process::id();
+        let root = fs::metadata("/proc/self").unwrap().uid() == 0;
+        assert_eq!(
+            runs_server(me, &std::env::current_exe().unwrap()),
+            root,
+            "this process runs from its own file, so it passes only as root"
+        );
+        assert!(!runs_server(me, Path::new(SERVER)));
+        assert!(!is_prompting_time(1));
+    }
 }
