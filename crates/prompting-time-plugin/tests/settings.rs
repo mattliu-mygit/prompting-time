@@ -314,3 +314,19 @@ fn an_optional_table_the_file_leaves_out_stays_out() {
         json!({"poll_minutes": 15, "proxy": {"host": "example.com", "port": 8080}})
     );
 }
+
+#[test]
+fn a_required_setting_with_no_default_keeps_the_others_defaults() {
+    let required = Schema::new(
+        r#"{
+          "type": "object",
+          "required": ["token"],
+          "properties": {
+            "token": { "type": "string" },
+            "poll_minutes": { "type": "integer", "default": 15 }
+          }
+        }"#,
+        HEADER,
+    );
+    assert_eq!(required.defaults(), json!({"poll_minutes": 15}));
+}

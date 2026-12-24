@@ -149,8 +149,11 @@ impl Schema {
     /// defaults however deep, each number passed through [`whole`]. A value the schema doesn't
     /// allow, such as a date (its TOML text), is refused by the check.
     fn with_defaults(&self, file: &Value) -> Map<String, Value> {
-        let file = file.is_object().then_some(file);
-        match filled(&self.json, file) {
+        // The settings themselves are a table that is always there, even with no file, so the rule
+        // for a table the file leaves out applies only to tables inside them.
+        let none = Value::Object(Map::new());
+        let file = if file.is_object() { file } else { &none };
+        match filled(&self.json, Some(file)) {
             Some(Value::Object(values)) => values,
             _ => Map::new(),
         }
