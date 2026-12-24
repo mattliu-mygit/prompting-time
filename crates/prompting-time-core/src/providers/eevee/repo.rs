@@ -1135,20 +1135,19 @@ impl Repos {
     }
 }
 
-/// Writes `text` at `path` whole or not at all, making its folder, but never over a file there,
-/// even one that appeared meanwhile, as `Starter::write_new` does; one that holds `text` already
-/// counts as written.
+/// Writes `text` at `path` whole ([`eevee_os::fs::write_new`]), making its folder, but never over
+/// a file there, even one that appeared meanwhile; one that holds `text` already counts as
+/// written. Every user may read it (`0o644`), as eevee's starter environment files
+/// (`Starter::write_new`) at the same path.
 fn write_new(path: &Path, text: &str) -> Result<(), String> {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let partial = path.with_file_name(format!(".{name}.{}.partial", Uuid::new_v4()));
-    let linked = (fs::create_dir_all(path.parent().unwrap_or(Path::new("."))))
-        .and_then(|()| fs::write(&partial, text))
-        .and_then(|()| fs::hard_link(&partial, path));
-    let _ = fs::remove_file(&partial);
-    let kept = || fs::read_to_string(path).is_ok_and(|kept| kept == text);
-    match linked {
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && kept() => Ok(()),
-        linked => linked.map_err(|error| format!("couldn't write {}: {error}", path.display())),
+    match eevee_os::fs::write_new(path, text.as_bytes(), 0o644) {
+        Err(error)
+            if error.kind() == std::io::ErrorKind::AlreadyExists
+                && fs::read_to_string(path).is_ok_and(|kept| kept == text) =>
+        {
+            Ok(())
+        }
+        written => written.map_err(|error| format!("couldn't write {}: {error}", path.display())),
     }
 }
 
@@ -1255,6 +1254,7 @@ fn image_of(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use eevee_os::spawn::Spawn;
+    use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
 
     use super::*;
@@ -1299,6 +1299,8 @@ mod tests {
         assert_eq!(left, 0, "a cut-off write left a file");
         let text = "x".repeat(64);
         write_new(&path, &text).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644, "as eevee's starter environment files");
         // One holding the text already counts as written; another isn't written over.
         write_new(&path, &text).unwrap();
         assert!(write_new(&path, "other").is_err());
