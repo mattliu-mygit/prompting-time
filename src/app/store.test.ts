@@ -740,7 +740,7 @@ describe("app store", () => {
     });
     const store = createAppStore(fake.api);
     await store.initialize();
-    await waitFor(() => expect(reads.toSorted()).toEqual(["other-agent", "whooper"]));
+    await waitFor(() => expect([...reads].sort()).toEqual(["other-agent", "whooper"]));
     reads.length = 0;
 
     // Whooper writes a review's files: only its status is read, and not the list.
@@ -757,7 +757,7 @@ describe("app store", () => {
     // 2 seconds old.
     reads.length = 0;
     fake.emit({ kind: "pluginChanged", sequence: "4", instance: "local", plugin: "whooper", files: ["runs/run-1/drafts.json"] });
-    await waitFor(() => expect(reads.toSorted()).toEqual(["other-agent", "whooper"]), { timeout: 3000 });
+    await waitFor(() => expect([...reads].sort()).toEqual(["other-agent", "whooper"]), { timeout: 3000 });
     store.dispose();
   });
 
