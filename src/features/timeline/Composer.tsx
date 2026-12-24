@@ -94,6 +94,7 @@ export function Composer(props: ComposerProps) {
   };
   const thinkingValue = () => (savedLevel() === null ? thinkingPreference()?.kind ?? "auto" : `manual:${savedLevel()}`);
   const activeName = () => (props.conversation.provider ? providerNames[props.conversation.provider] : "provider");
+  const submitLabel = () => (submitting() ? "Working…" : canSteer() ? `Steer ${activeName()}` : retrying() ? "Retry send" : "Send");
 
   // Focus asked for by the app (the palette's Focus message, a new conversation). Preview ends first.
   createEffect(
@@ -303,9 +304,13 @@ export function Composer(props: ComposerProps) {
       {/* Enter sends, Shift+Enter is a newline, ⌘/Ctrl+Enter also sends; never while an IME composes.
           Esc interrupts at once, as in Claude Code, Codex, Gemini CLI, and Zed, where the Interrupt button
           asks first, so the composer's own Esc, which presses Interrupt, is off. An open dialog or menu
-          has the focus, so it takes Esc first. */}
+          has the focus, so it takes Esc first.
+          The box layout shows Interrupt only while `running`, in the send button's place, and the send button beside it
+          only through onSteer once the box holds text; submitDraft steers or retries as the run allows, so onSteer is
+          onSubmit under the same label, and the running hint, which would say Enter steers, stays off. */}
       <ChatComposer
         class="composer"
+        layout="box"
         label="Message composer"
         fieldLabel="Message"
         sendKey="enter"
@@ -348,8 +353,12 @@ export function Composer(props: ComposerProps) {
               ? "Active child conversations must finish before another turn or provider switch."
               : `${activeName()} cannot be steered in this state. Interrupt it or wait for the turn to finish.`
           : undefined}
-        submitLabel={submitting() ? "Working…" : canSteer() ? `Steer ${activeName()}` : retrying() ? "Retry send" : "Send"}
+        submitLabel={submitLabel()}
         submitDisabled={!canSubmit()}
+        running={showsInterrupt()}
+        onSteer={() => void submitDraft()}
+        steerLabel={submitLabel()}
+        runningHint=""
         onStop={showsInterrupt()
           ? () => {
             const { currentRunId, provider } = props.conversation;

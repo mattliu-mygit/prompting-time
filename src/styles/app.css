@@ -944,6 +944,14 @@ button.queue-count:hover {
   font-size: var(--s-size-lg);
 }
 
+/* The box layout's Send and Interrupt are 28px icon buttons; Prompting Time's controls are at least
+   Sigil's 30px (controls.height-sm). */
+.composer .sc-composer-icon {
+  inline-size: 30px;
+  block-size: 30px;
+  min-block-size: 30px;
+}
+
 .composer-preview {
   font-size: var(--s-size-lg);
 }

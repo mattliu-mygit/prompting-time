@@ -27,8 +27,8 @@ export function checkCompactLayout() {
   const failures: string[] = [];
   if (header.height < 48 || header.height > 56) failures.push("header must occupy one 48–56px row");
   if (timeline.top > 72) failures.push("root timeline starts too far below the header");
-  if (composerParts.length !== 2 || !composerParts[0].matches(".sc-composer-field") || !composerParts[1].matches(".sc-composer-actions")) {
-    failures.push("idle composer should have only field and footer");
+  if (composerParts.length !== 1 || !composerParts[0].matches(".sc-composer-box")) {
+    failures.push("idle composer should have only its box, the field and its controls");
   }
   if (measurements.inputFont !== "16px") failures.push("input typography changed");
   // Sigil's small control height, controls.height-sm in @sigil-ui/presets' default preset.
@@ -44,7 +44,7 @@ export function checkComposerHelpLayout() {
   if (!help || toggle?.getAttribute("aria-expanded") !== "true" || help.hidden) {
     throw new Error("Open Composer help before checking its layout");
   }
-  const footerControls = [...document.querySelectorAll<HTMLElement>(".sc-composer-actions button, .sc-composer-actions select")];
+  const footerControls = [...document.querySelectorAll<HTMLElement>(".sc-composer-bar button, .sc-composer-bar select")];
   const helpTop = help.getBoundingClientRect().top;
   const footerBottom = Math.max(...footerControls.map(element => element.getBoundingClientRect().bottom));
   if (helpTop < footerBottom) throw new Error(JSON.stringify({ helpTop, footerBottom }));

@@ -6,7 +6,7 @@ export function checkThinkingLayout() {
     .find(element => element.getAttribute("aria-label") === "Thinking"
       || (element.labels && [...element.labels].some(label => label.textContent?.includes("Thinking"))));
   if (!select) throw new Error("Missing accessible Thinking select");
-  const targets = [...composer.querySelectorAll<HTMLElement>(".sc-composer-actions select, .sc-composer-actions button")]
+  const targets = [...composer.querySelectorAll<HTMLElement>(".sc-composer-bar select, .sc-composer-bar button")]
     .filter(element => element.getBoundingClientRect().width > 0);
   const bounds = composer.getBoundingClientRect();
   const outside = targets.filter(element => {

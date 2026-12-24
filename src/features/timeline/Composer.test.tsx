@@ -366,12 +366,12 @@ describe("Composer", () => {
     const field = screen.getByLabelText("Message");
     const provider = screen.getByRole("combobox", { name: "Provider" });
     expect(field.compareDocumentPosition(provider) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(provider.closest(".sc-composer-actions")).toContainElement(screen.getByRole("button", { name: "Send" }));
+    expect(provider.closest(".sc-composer-bar")).toContainElement(screen.getByRole("button", { name: "Send" }));
     expect(screen.getByText("Prompting Time will explain the selected route.")).not.toBeVisible();
     fire.click(screen.getByRole("button", { name: "Composer help" }));
     expect(screen.getByText("Prompting Time will explain the selected route.")).toBeVisible();
     const content = screen.getByText("Prompting Time will explain the selected route.").parentElement!;
-    const row = provider.closest(".sc-composer-actions")!;
+    const row = provider.closest(".sc-composer-box")!;
     expect(row).not.toContainElement(content);
     expect(row.nextElementSibling).toContainElement(content);
     expect(screen.getByRole("button", { name: "Composer help" })).toHaveAttribute("aria-controls", content.id);
@@ -595,6 +595,9 @@ describe("Composer", () => {
   it("can interrupt steerable Codex when the other provider is unavailable", async () => {
     const api = actions();
     renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: [providers[0]!, { ...providers[1]!, available: false }], routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    // While a run goes, Interrupt takes the send button's place, which comes back beside it once there is text.
+    expect(screen.queryByRole("button", { name: "Steer Codex" })).not.toBeInTheDocument();
+    fire.input(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Also check the tests." } });
     expect(screen.getByRole("button", { name: "Steer Codex" })).toBeVisible();
     fire.click(screen.getByRole("button", { name: "Interrupt Codex" }));
     const dialog = await screen.findByRole("alertdialog", { name: "Interrupt Codex" });
@@ -874,6 +877,7 @@ describe("Composer", () => {
   it("explains why a non-steerable active run cannot accept another message", () => {
     renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "claude", runStatus: "running" }), providers: providers, routingProfile: "usageBalance", actions: actions(), onMutation: vi.fn() });
     expect(screen.getByText(/Claude cannot be steered/)).toBeVisible();
+    fire.input(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Also check the tests." } });
     expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
   });
 
