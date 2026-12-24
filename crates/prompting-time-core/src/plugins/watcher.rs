@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use notify::event::ModifyKind;
 use notify::{EventKind, RecursiveMode, Watcher};
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
@@ -45,16 +46,7 @@ impl StateWatcher {
         // A link in the folder isn't followed, so a plugin can't have PT watch, as root, a folder
         // of the server's and hear its files' names (inotify; FSEvents never follows one).
         let mut watcher = notify::RecommendedWatcher::new(
-            move |event: notify::Result<notify::Event>| match event {
-                Ok(event) if event.need_rescan() => queue.push(None),
-                Ok(event) if !matches!(event.kind, EventKind::Access(_)) => {
-                    for path in event.paths {
-                        queue.push(Some(path));
-                    }
-                }
-                Ok(_) => {}
-                Err(_) => queue.push(None),
-            },
+            move |event| hand_over(event, &queue),
             notify::Config::default().with_follow_symlinks(false),
         )?;
         watcher.watch(&root, RecursiveMode::Recursive)?;
@@ -63,6 +55,32 @@ impl StateWatcher {
             _watcher: watcher,
             forward,
         })
+    }
+}
+
+/// Queues the paths of an event that can change what the plugin reads from its files, or None for
+/// "anything may have changed". Reading a file, or changing only its metadata (mode, owner, times,
+/// extended attributes), changes nothing a plugin reads: eevee-chat setting its chat folder's mode
+/// each time it opened its store would otherwise have every page and status read again. notify
+/// reports each FSEvents flag as an event of its own, so a write that also changes metadata still
+/// comes as a content change (`ItemModified`), and inotify reports a write as `IN_MODIFY`, apart
+/// from `IN_ATTRIB`. For about 30 seconds after a path is made, FSEvents repeats its creation with
+/// the path's later events, so a mode change then still counts; that costs a read, not a change.
+fn hand_over(event: notify::Result<notify::Event>, queue: &Queue) {
+    match event {
+        Ok(event) if event.need_rescan() => queue.push(None),
+        Ok(event)
+            if !matches!(
+                event.kind,
+                EventKind::Access(_) | EventKind::Modify(ModifyKind::Metadata(_))
+            ) =>
+        {
+            for path in event.paths {
+                queue.push(Some(path));
+            }
+        }
+        Ok(_) => {}
+        Err(_) => queue.push(None),
     }
 }
 
@@ -188,6 +206,105 @@ mod tests {
         drop(queue);
         forward("fake-agent".to_owned(), root, received, changes).await;
         heard.try_recv().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_change_to_metadata_alone_is_not_handed_over() {
+        use notify::event::{
+            AccessKind, CreateKind, DataChange, MetadataKind, RemoveKind, RenameMode,
+        };
+
+        let change = forwarded(
+            |queue| {
+                let event = |kind, name: &str| {
+                    Ok(notify::Event::new(kind)
+                        .add_path(PathBuf::from(format!("/state/fake-agent/{name}"))))
+                };
+                // What FSEvents reports for chmod on a folder made long ago, and inotify's IN_ATTRIB.
+                for kind in [
+                    MetadataKind::Ownership,
+                    MetadataKind::Any,
+                    MetadataKind::Extended,
+                    MetadataKind::Permissions,
+                    MetadataKind::WriteTime,
+                ] {
+                    hand_over(
+                        event(EventKind::Modify(ModifyKind::Metadata(kind)), "chats"),
+                        queue,
+                    );
+                }
+                hand_over(
+                    event(EventKind::Access(AccessKind::Any), "read.json"),
+                    queue,
+                );
+                hand_over(
+                    event(
+                        EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+                        "written",
+                    ),
+                    queue,
+                );
+                hand_over(event(EventKind::Create(CreateKind::File), "made"), queue);
+                hand_over(event(EventKind::Remove(RemoveKind::File), "removed"), queue);
+                hand_over(
+                    event(
+                        EventKind::Modify(ModifyKind::Name(RenameMode::Any)),
+                        "renamed",
+                    ),
+                    queue,
+                );
+            },
+            16,
+        )
+        .await;
+        assert_eq!(
+            change.files,
+            Some(
+                ["made", "removed", "renamed", "written"]
+                    .map(str::to_owned)
+                    .to_vec()
+            )
+        );
+    }
+
+    /// The next change the watch sends, failing the test after 10 seconds.
+    #[cfg(target_os = "linux")]
+    async fn next_change(heard: &mut broadcast::Receiver<PluginChange>) -> PluginChange {
+        tokio::time::timeout(Duration::from_secs(10), heard.recv())
+            .await
+            .expect("a change within 10 seconds")
+            .unwrap()
+    }
+
+    /// inotify, unlike FSEvents, reports a change to a path made a moment ago as only that change,
+    /// so the folder's real watch can show it here.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_watched_mode_change_is_not_a_change_and_a_write_is() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("fake-agent");
+        fs::create_dir_all(state.join("chats")).unwrap();
+        fs::write(state.join("chats/a.json"), "{}").unwrap();
+        let (changes, mut heard) = broadcast::channel(16);
+        let _watch = StateWatcher::start("fake-agent".to_owned(), &state, changes).unwrap();
+
+        // What eevee-chat did each time it opened its store: set the modes the folder and its
+        // files already had.
+        fs::set_permissions(state.join("chats"), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(
+            state.join("chats/a.json"),
+            fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        // Then a write, which the watch sends. Had it sent the mode changes, they would come first,
+        // in this change or one before it.
+        fs::write(state.join("chats/b.json"), "{}").unwrap();
+        assert_eq!(
+            next_change(&mut heard).await.files,
+            Some(vec!["chats/b.json".to_owned()])
+        );
     }
 
     #[tokio::test]
