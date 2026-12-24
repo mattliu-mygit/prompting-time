@@ -107,9 +107,9 @@ pub struct PluginHostConfig {
     /// plugin users; None on the Mac, where plugins run as the user and need no helper.
     pub storage_helper: Option<StorageHelperConfig>,
     /// The file the cloud instance keeps the user's Forge key in (`forge_key`): with it, each
-    /// command of a plugin allowed `forge_key` gets the key as `WANDB_API_KEY`, and no other
-    /// plugin's gets the variable. None on the Mac, where the CoreWeave provider reads the
-    /// Keychain, so the need gives nothing.
+    /// command of a plugin allowed `forge_key` gets the key as `WANDB_API_KEY`. None on the Mac,
+    /// where the CoreWeave provider reads the Keychain, so the need gives nothing. No other plugin
+    /// command gets the variable, even when PT's own environment has it.
     pub forge_key_file: Option<PathBuf>,
 }
 
@@ -1307,7 +1307,9 @@ impl Inner {
 
     /// Gives `command` what the user allowed the plugin: where the storage helper listens, to a
     /// plugin allowed `machine_storage`, as the helper checks the grant again at each request; and
-    /// the Forge key file's key, read now, to one allowed `forge_key`.
+    /// the Forge key file's key, read now, to one allowed `forge_key`. No other command gets
+    /// `WANDB_API_KEY`, not even from PT's own environment, such as a Mac app started from a
+    /// terminal that set it.
     fn give_needs(&self, installed: &Installed, command: &mut tokio::process::Command) {
         command.env_remove(STORAGE_HELPER_VARIABLE);
         if let Some(socket) = self.storage_socket.get()
@@ -1315,13 +1317,12 @@ impl Inner {
         {
             command.env(STORAGE_HELPER_VARIABLE, socket);
         }
-        if let Some(file) = &self.config.forge_key_file {
-            command.env_remove(forge_key::VARIABLE);
-            if installed.allowed(Need::ForgeKey)
-                && let Some(key) = forge_key::read(file)
-            {
-                command.env(forge_key::VARIABLE, key);
-            }
+        command.env_remove(forge_key::VARIABLE);
+        if let Some(file) = &self.config.forge_key_file
+            && installed.allowed(Need::ForgeKey)
+            && let Some(key) = forge_key::read(file)
+        {
+            command.env(forge_key::VARIABLE, key);
         }
     }
     async fn check_prerequisites(

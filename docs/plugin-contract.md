@@ -35,8 +35,9 @@ Every command Prompting Time runs, the start command and actions alike:
   Execution (the CoreWeave provider's key there), only when the manifest asks for `forge_key` and
   the user allowed it; no other plugin's command gets the variable. Prompting Time reads the key as
   it starts each command, so a key set later reaches the next action, and the start command once it
-  starts again. On the Mac nothing is passed: eevee's CoreWeave provider reads its key from the
-  Keychain;
+  starts again. On the Mac nothing is passed, and Prompting Time removes `WANDB_API_KEY` from
+  every plugin command's environment even when its own has it: eevee's CoreWeave provider reads its
+  key from the Keychain;
 - gets SIGTERM to its process group when Prompting Time quits, and SIGKILL 5 seconds later.
 
 In the cloud instance each plugin runs as a Linux user of its own, a uid from 20001 up that it keeps

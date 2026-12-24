@@ -16,6 +16,7 @@ use prompting_time_core::plugins::{
     ACTION_OUTPUT_LIMIT, ActionRequest, Need, PluginChange, PluginError, PluginHost,
     PluginHostConfig, PluginProcess, PluginSource,
 };
+use prompting_time_core::spawn::TokioSpawn;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -1694,8 +1695,32 @@ async fn only_a_plugin_allowed_the_forge_key_gets_it_and_a_change_restarts_it() 
     assert!(!alive(again));
     assert_eq!(started("keyed").await.0, KEY);
     host.shutdown().await;
+}
 
-    // On the Mac, with no key file, a plugin allowed the need gets nothing.
+/// On the Mac, with no key file, a plugin allowed the need gets nothing, not even the
+/// `WANDB_API_KEY` of PT's own environment, as when the app starts from a terminal that set it. A
+/// test can't safely set a variable in its own process while other tests run, so this one runs
+/// itself again with the variable set.
+#[tokio::test]
+async fn on_the_mac_no_plugin_gets_the_forge_key_from_pts_environment() {
+    if std::env::var_os("WANDB_API_KEY").is_none() {
+        let run = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "on_the_mac_no_plugin_gets_the_forge_key_from_pts_environment",
+            ])
+            .env("WANDB_API_KEY", "invented-terminal-key")
+            .output_locked()
+            .await
+            .unwrap();
+        let output = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            run.status.success(),
+            "the run with WANDB_API_KEY set failed:\n{output}"
+        );
+        assert!(output.contains("1 passed"), "{output}");
+        return;
+    }
     let mac = Fixture::new();
     let host = mac.host();
     let source = PluginSource::Folder {
