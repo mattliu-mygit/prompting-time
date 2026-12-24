@@ -485,4 +485,35 @@ describe("the page host", () => {
     expect(page.posted).toHaveLength(3);
     expect(page.pluginRequest).not.toHaveBeenCalled();
   });
+  it("holds the changed files while the page hides and sends them merged, once, when it shows", async () => {
+    const page = setup();
+    await page.send({ version: 2, type: "ready" });
+    page.host.show(false);
+    page.host.filesChanged(["runs/run-1/run.json"]);
+    page.host.filesChanged(["status.json", "runs/run-1/run.json"]);
+    page.host.theme("dark");
+    expect(page.posted).toEqual([{ version: 2, type: "theme", mode: "dark" }]);
+    page.host.show(true);
+    page.host.show(true);
+    expect(page.posted.slice(1)).toEqual([{ version: 2, type: "changed", files: ["runs/run-1/run.json", "status.json"] }]);
+
+    // Anything, or more files than one change lists, merges to anything.
+    page.host.show(false);
+    page.host.filesChanged(["a.json"]);
+    page.host.filesChanged(null);
+    page.host.filesChanged(["b.json"]);
+    page.host.show(true);
+    page.host.show(false);
+    page.host.filesChanged(Array.from({ length: 101 }, (_, index) => `${index}.json`));
+    page.host.show(true);
+    expect(page.posted.slice(2)).toEqual([{ version: 2, type: "changed", files: null }, { version: 2, type: "changed", files: null }]);
+
+    // A page that loads again while hidden reads its files then, so it hears nothing it missed before.
+    page.host.show(false);
+    page.host.filesChanged(["a.json"]);
+    await page.send({ version: 2, type: "ready" });
+    page.posted.length = 0;
+    page.host.show(true);
+    expect(page.posted).toEqual([]);
+  });
 });

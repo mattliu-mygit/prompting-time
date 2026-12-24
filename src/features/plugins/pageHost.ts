@@ -19,12 +19,23 @@ export type PageHost = {
   receive(data: unknown): void;
   /** Shows this route in the page: now when the page is ready, else once it says it is. */
   open(route: string | null): void;
-  /** Files changed in the plugin's state folder; null when more changed than one event lists. */
+  /**
+   * Files changed in the plugin's state folder; null when more changed than one event lists. A page
+   * that hides hears them, merged into one `changed`, once it shows again.
+   */
   filesChanged(files: readonly string[] | null): void;
+  /**
+   * Whether the page shows. A hidden page keeps running and gets its calls' answers and the theme;
+   * only `changed` waits, so a hidden page doesn't read its plugin's files again at every change.
+   */
+  show(shown: boolean): void;
   /** Shows the page light or dark: now when the page is ready, else once it says it is, and again whenever the page loads again. */
   theme(mode: ThemeMode): void;
   dispose(): void;
 };
+
+/** The most changed files a hidden page hears of by name; past it, it hears that anything may have changed. */
+const MAX_MISSED_FILES = 100;
 
 function messageFor(reason: unknown): string {
   return reason instanceof Error ? reason.message : "Prompting Time could not run the action.";
@@ -47,6 +58,9 @@ export function createPageHost(options: PageHostOptions): PageHost {
   let load = 0;
   /** The calls past MAX_CALLS_IN_FLIGHT that wait to run, oldest first. */
   let queued: { id: number; action: string; args: string[] }[] = [];
+  let hidden = false;
+  /** The files that changed while the page hid: undefined for none, null for anything. */
+  let missed: Set<string> | null | undefined;
 
   function post(update: HostUpdate) {
     if (!disposed) options.post({ ...update, version: PROTOCOL_VERSION });
@@ -158,6 +172,8 @@ export function createPageHost(options: PageHostOptions): PageHost {
         if (ready) load += 1;
         ready = true;
         queued = [];
+        // A load reads the files as they are, so what it missed before is moot.
+        missed = undefined;
         if (mode !== null) post({ type: "theme", mode });
         if (route !== null) post({ type: "open", route });
         return;
@@ -205,7 +221,20 @@ export function createPageHost(options: PageHostOptions): PageHost {
       if (ready && next !== null) post({ type: "open", route: next });
     },
     filesChanged(files) {
-      if (ready) post({ type: "changed", files: files === null ? null : [...files] });
+      if (!ready) return;
+      if (!hidden) {
+        post({ type: "changed", files: files === null ? null : [...files] });
+        return;
+      }
+      missed = missed === null || files === null ? null : new Set([...(missed ?? []), ...files]);
+      if (missed && missed.size > MAX_MISSED_FILES) missed = null;
+    },
+    show(shown) {
+      hidden = !shown;
+      if (shown && missed !== undefined) {
+        post({ type: "changed", files: missed === null ? null : [...missed] });
+        missed = undefined;
+      }
     },
     theme(next) {
       mode = next;

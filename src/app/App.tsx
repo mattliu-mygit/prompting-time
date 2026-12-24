@@ -16,7 +16,7 @@ import { ConfirmActionDialog } from "../features/agents/ConfirmActionDialog";
 import { BulkConfirmDialog, type BulkOutcome } from "../features/agents/BulkConfirmDialog";
 import { ArchivedChats } from "../features/conversations/ArchivedChats";
 import { ConversationNavigation } from "../features/conversations/ConversationNavigation";
-import { PluginPage } from "../features/plugins/PluginPage";
+import { PluginPages } from "../features/plugins/PluginPages";
 import { Inspector } from "../features/inspector/Inspector";
 import { Composer } from "../features/timeline/Composer";
 import { EnvironmentProposalPanel } from "../features/timeline/EnvironmentProposal";
@@ -149,6 +149,13 @@ export function App(props: { store: AppStore }) {
   });
   const selectedId = createMemo(() => selected()?.id ?? null);
   const selectedPlugin = createMemo(() => snapshot().plugins.items.find(({ name }) => name === pluginView()?.plugin) ?? null);
+  /** The plugin page the workspace shows, if any, and the route the user opened in it. */
+  const shownPage = createMemo(() => {
+    const view = pluginView();
+    return !settingsOpen() && view?.kind === "page" && selectedPlugin() ? { plugin: view.plugin, target: view.target } : null;
+  }, { equals: (left, right) => left?.plugin === right?.plugin && left?.target === right?.target });
+  /** How many times the user installed each plugin in this window, so installing a folder again loads its page anew. */
+  const [installs, setInstalls] = createSignal<Readonly<Record<string, number>>>({});
   /** The words and dot of the selected agent's row, which the header repeats on its screen. */
   const selectedAgentState = () => {
     const plugin = selectedPlugin();
@@ -484,6 +491,8 @@ export function App(props: { store: AppStore }) {
       ? await store.uploadPlugin({ path: source.path, sha256: source.sha256, access }, onProgress)
       : await store.installPlugin(source, access);
     if (installed.kind === "asks") return installed.question;
+    const { name } = installed.plugin;
+    setInstalls((counts) => ({ ...counts, [name]: (counts[name] ?? 0) + 1 }));
     setInstallTarget(null);
     openPlugin(installed.plugin.name);
     return null;
@@ -917,19 +926,7 @@ export function App(props: { store: AppStore }) {
                 <Show when={snapshot().plugins.items.find((plugin) => plugin.name === name)}>
                   {(plugin) => (
                     <Switch>
-                      <Match when={pluginView()?.kind === "page" && (pluginView() as { target: { route: string } }).target}>
-                        {(target) => (
-                          <PluginPage
-                            plugin={plugin()}
-                            target={target()}
-                            theme={themeMode()}
-                            actions={store.pluginActions}
-                            onPluginFilesChange={(listener) => store.onPluginFilesChange(listener)}
-                            onNotice={(text) => notify({ text, alert: true })}
-                            onProgress={showProgress}
-                          />
-                        )}
-                      </Match>
+                      {/* A page view shows in PluginPages, below. */}
                       <Match when={pluginView()?.kind === "agent" && (pluginView() as { tab: AgentTab }).tab}>
                         {(tab) => (
                           <AgentScreen
@@ -950,6 +947,16 @@ export function App(props: { store: AppStore }) {
               )}
             </Show>
             </Show>
+            <PluginPages
+              plugins={snapshot().plugins.items}
+              shown={shownPage()}
+              installs={installs()}
+              theme={themeMode()}
+              actions={store.pluginActions}
+              onPluginFilesChange={(listener) => store.onPluginFilesChange(listener)}
+              onNotice={(text) => notify({ text, alert: true })}
+              onProgress={showProgress}
+            />
           </main>
 
           <Show when={inspectorOpen()}>

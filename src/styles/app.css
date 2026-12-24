@@ -658,6 +658,11 @@ button.queue-count:hover {
   min-block-size: 0;
 }
 
+/* A page the user switched away from stays loaded, out of sight (PluginPages). */
+.plugin-page[hidden] {
+  display: none;
+}
+
 .plugin-frame {
   flex: 1;
   inline-size: 100%;

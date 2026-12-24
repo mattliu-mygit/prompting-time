@@ -603,14 +603,17 @@ describe("the Plugins section", () => {
     expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual(["Stop", "Settings", "Logs"]);
     click(screen.getByRole("menuitem", { name: "Logs" }));
     expect(await screen.findByRole("tab", { name: "Logs" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.queryByLabelText("Whooper's page")).not.toBeInTheDocument();
+    // The page hides but stays loaded, so it shows again as it was.
+    expect(screen.getByLabelText("Whooper's page")).toBe(frame);
+    expect(frame).not.toBeVisible();
     click(screen.getByRole("tab", { name: "Settings" }));
     expect(await screen.findByRole("spinbutton", { name: "Poll every" })).toHaveValue(15);
     click(screen.getByRole("button", { name: "Show inspector" }));
     expect(within(screen.getByRole("complementary", { name: "Inspector" })).getByText("Asks you first")).toBeInTheDocument();
     click(within(screen.getByRole("banner")).getByRole("button", { name: "More" }));
     click(await screen.findByRole("menuitem", { name: "Open page" }));
-    expect(await screen.findByLabelText("Whooper's page")).toBeInTheDocument();
+    await waitFor(() => expect(frame).toBeVisible());
+    expect(screen.getByLabelText("Whooper's page")).toBe(frame);
 
     // The rail unfolds the sidebar; the plugin stays until a chat is chosen. « at the sidebar's top
     // folds it again, and focus follows to whichever control is on screen.
@@ -627,7 +630,7 @@ describe("the Plugins section", () => {
     click(rail()!);
     expect(screen.getByRole("treeitem", { name: /Auth refactor/ })).toHaveAttribute("aria-selected", "false");
     click(screen.getByRole("treeitem", { name: /Auth refactor/ }));
-    await waitFor(() => expect(screen.queryByLabelText("Whooper's page")).not.toBeInTheDocument());
+    await waitFor(() => expect(frame).not.toBeVisible());
     expect(screen.getByRole("heading", { name: "Auth refactor", level: 1 })).toBeInTheDocument();
     expect(screen.getByRole("complementary", { name: "All work" })).toBeVisible();
   });

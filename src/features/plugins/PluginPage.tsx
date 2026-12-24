@@ -13,6 +13,8 @@ type Props = {
    * sends `open` again, so opening the same row twice shows it again after the page moved on.
    */
   target: { route: string } | null;
+  /** Whether the page shows; a hidden one stays loaded (`PluginPages`). */
+  shown: boolean;
   /** Whether Prompting Time shows light or dark; the page hears it in a `theme` message. */
   theme: ThemeMode;
   actions: PluginActions;
@@ -30,7 +32,8 @@ type Confirmation = { action: string; args: readonly string[]; resolve(outcome: 
  * origin of its own ("null"), so it cannot reach this window, Tauri, or its own files' origin, and
  * talks to Prompting Time only through postMessage. The page runs its plugin's declared actions
  * through the page host; an action the manifest marks confirm opens the confirmation first. The
- * caller makes one per plugin and keeps it while the user opens the plugin's rows.
+ * caller makes one per plugin and keeps it while the user opens the plugin's rows, and while it
+ * hides, so the page shows again as it was.
  */
 export function PluginPage(props: Props) {
   const name = untrack(() => props.plugin.name);
@@ -70,21 +73,26 @@ export function PluginPage(props: Props) {
 
   createEffect(() => props.target, (target) => host.open(target?.route ?? null));
   createEffect(() => props.theme, (mode) => host.theme(mode));
+  createEffect(() => props.shown, (shown) => host.show(shown));
 
   return (
-    <div class="plugin-page">
-      <iframe
-        ref={(element: HTMLIFrameElement) => {
-          frame = element;
-        }}
-        class="plugin-frame"
-        // aria-label, not title: a title shows as the browser's tooltip over the page on hover.
-        aria-label={`${props.plugin.title}'s page`}
-        // allow-forms only lets a form's submit event fire, which pages' Enter and Send rely on: the
-        // page's CSP (form-action 'none', src-tauri/src/plugin_pages.rs) still blocks any submission.
-        sandbox="allow-scripts allow-forms"
-        src={props.plugin.pageUrl}
-      />
+    <>
+      {/* Hidden, not removed: taking a frame out of the document unloads its page. */}
+      <div class="plugin-page" hidden={!props.shown}>
+        <iframe
+          ref={(element: HTMLIFrameElement) => {
+            frame = element;
+          }}
+          class="plugin-frame"
+          // aria-label, not title: a title shows as the browser's tooltip over the page on hover.
+          aria-label={`${props.plugin.title}'s page`}
+          // allow-forms only lets a form's submit event fire, which pages' Enter and Send rely on: the
+          // page's CSP (form-action 'none', src-tauri/src/plugin_pages.rs) still blocks any submission.
+          sandbox="allow-scripts allow-forms"
+          src={props.plugin.pageUrl}
+        />
+      </div>
+      {/* Outside the hidden part, so a confirmation the page asked for stays on screen. */}
       <Show when={confirmation()} keyed>
         {(current: Confirmation) => (
           <ConfirmActionDialog
@@ -101,6 +109,6 @@ export function PluginPage(props: Props) {
           />
         )}
       </Show>
-    </div>
+    </>
   );
 }
