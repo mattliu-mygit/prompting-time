@@ -179,7 +179,8 @@ impl Secret {
 pub enum Claim {
     /// The refresh is this Mac's until the lease ends.
     Claimed { lease_id: String },
-    /// Another Mac's lease holds it.
+    /// Another Mac's lease holds it, or it isn't due: another Mac refreshed it, or its last
+    /// refresh failed.
     Taken,
     /// The source isn't the one the Mac approved, or the secret is gone.
     Changed,
@@ -357,7 +358,9 @@ impl Store {
     }
 
     /// Claims the refresh of `name` for a Mac that approved the source of hash `sha256`, until
-    /// `LEASE` after `now`, unless another's claim still holds it.
+    /// `LEASE` after `now`, while it's due or stale at `now` (`Secret::status`) and no other claim
+    /// holds it. A Mac working from a list read before another Mac's refresh or failure gets
+    /// `Taken`, so a command that rotates a token doesn't run twice in a row.
     pub async fn claim_secret_refresh(
         &self,
         name: &str,
@@ -371,9 +374,13 @@ impl Store {
             return Ok(Claim::Changed);
         }
         let lease_id = Uuid::new_v4().to_string();
+        // Due or stale, as `Secret::status` judges: asked for, past its schedule, or past its
+        // expiry, and not failing. A comparison with a NULL column matches nothing.
         let claimed = sqlx::query(
-            "UPDATE secrets SET lease_id = ?, lease_until = ? \
-             WHERE name = ? AND source_json = ? AND (lease_until IS NULL OR lease_until <= ?)",
+            "UPDATE secrets SET lease_id = ?1, lease_until = ?2 \
+             WHERE name = ?3 AND source_json = ?4 AND (lease_until IS NULL OR lease_until <= ?5) \
+             AND error IS NULL AND notice IS NOT 'failing' \
+             AND (refresh_asked_at <= ?5 OR saved_at + every_seconds <= ?5 OR expires_at <= ?5)",
         )
         .bind(&lease_id)
         .bind(now.saturating_add(LEASE.as_secs() as i64))
@@ -747,6 +754,87 @@ mod tests {
         );
         let changed = store.secret("EXAMPLE_TOKEN").await.unwrap().unwrap();
         assert_eq!(changed.refresh_asked_at, Some(later + 5));
+    }
+
+    /// A Mac working from a list it read before another Mac's refresh can't run the refresh again:
+    /// a claim needs the secret still due, as the Macs judge it (`Secret::status`).
+    #[tokio::test]
+    async fn a_claim_after_another_macs_refresh_or_failure_is_taken_until_it_is_due_again() {
+        let store = Store::open_in_memory().await.unwrap();
+        let source = command(&["example-cli", "token", "rotate"]);
+        let sha = source.sha256().unwrap();
+        let (now, week) = (1_700_000_000, 7 * 24 * 60 * 60);
+        store
+            .save_secret_source("EXAMPLE_TOKEN", &source, Some(week), now)
+            .await
+            .unwrap();
+        let claim = async |at: i64| store.claim_secret_refresh("EXAMPLE_TOKEN", &sha, at).await;
+        let Claim::Claimed { lease_id } = claim(now).await.unwrap() else {
+            panic!("the first claim was refused");
+        };
+        assert!(
+            (store.complete_secret_refresh(&lease_id, now + 1))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        store
+            .secret_saved("EXAMPLE_TOKEN", &source, now + 1, None)
+            .await
+            .unwrap();
+        assert_eq!(claim(now + 2).await.unwrap(), Claim::Taken);
+
+        // Due again on its schedule, and taken again once that refresh fails.
+        let due = now + 1 + week;
+        let Claim::Claimed { lease_id } = claim(due).await.unwrap() else {
+            panic!("a claim of a refresh due on its schedule was refused");
+        };
+        assert!(
+            (store.complete_secret_refresh(&lease_id, due))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        store
+            .secret_failed("EXAMPLE_TOKEN", "the token was revoked")
+            .await
+            .unwrap();
+        assert_eq!(claim(due + 1).await.unwrap(), Claim::Taken);
+
+        // Matt asking for a refresh makes it due at once.
+        store
+            .ask_secret_refresh("EXAMPLE_TOKEN", due + 2)
+            .await
+            .unwrap();
+        assert!(matches!(
+            claim(due + 2).await.unwrap(),
+            Claim::Claimed { .. }
+        ));
+    }
+
+    /// A secret past its expiry is stale, so a Mac claims its refresh before its schedule says so.
+    #[tokio::test]
+    async fn a_secret_past_its_expiry_can_be_claimed_before_its_schedule() {
+        let store = Store::open_in_memory().await.unwrap();
+        let source = command(&["example-cli", "token", "print"]);
+        let now = 1_700_000_000;
+        store
+            .save_secret_source("EXAMPLE_TOKEN", &source, Some(7 * 24 * 60 * 60), now)
+            .await
+            .unwrap();
+        store
+            .secret_saved("EXAMPLE_TOKEN", &source, now, Some(now + 60))
+            .await
+            .unwrap();
+        let claim = async |at: i64| {
+            let sha = source.sha256().unwrap();
+            store.claim_secret_refresh("EXAMPLE_TOKEN", &sha, at).await
+        };
+        assert_eq!(claim(now + 59).await.unwrap(), Claim::Taken);
+        assert!(matches!(
+            claim(now + 60).await.unwrap(),
+            Claim::Claimed { .. }
+        ));
     }
 
     #[test]

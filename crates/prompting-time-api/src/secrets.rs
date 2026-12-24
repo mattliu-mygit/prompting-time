@@ -147,7 +147,7 @@ pub struct ClaimSecretRefreshRequest {
 pub enum SecretClaim {
     /// The refresh is this Mac's for five minutes.
     Claimed { lease_id: String },
-    /// Another Mac is refreshing it.
+    /// Another Mac is refreshing it or already did, or its last refresh failed.
     Taken,
     /// The source isn't the one this Mac approved, or the secret is gone.
     Changed,

@@ -34,7 +34,7 @@ A Mac runs a command or reads a Keychain item only after Matt approved that sour
 The Mac keeps its approvals, by the SHA-256 of the source as stored, which it computes itself, so a
 changed source asks again; the cloud never learns them. Each time the secrets change, and every 15
 minutes while connected, a Mac claims each due refresh it approved (a claim lasts 5 minutes, and a
-second Mac's claim is refused meanwhile), makes the value as eevee-env does for a setup secret, and
+second Mac's claim is refused meanwhile, and after it while the secret isn't due again), makes the value as eevee-env does for a setup secret, and
 sends it to the cloud, which saves it to Forge. A source that fails records its reason, which never
 holds the value.
 
