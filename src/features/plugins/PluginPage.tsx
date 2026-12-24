@@ -80,7 +80,9 @@ export function PluginPage(props: Props) {
         class="plugin-frame"
         // aria-label, not title: a title shows as the browser's tooltip over the page on hover.
         aria-label={`${props.plugin.title}'s page`}
-        sandbox="allow-scripts"
+        // allow-forms only lets a form's submit event fire, which pages' Enter and Send rely on: the
+        // page's CSP (form-action 'none', src-tauri/src/plugin_pages.rs) still blocks any submission.
+        sandbox="allow-scripts allow-forms"
         src={props.plugin.pageUrl}
       />
       <Show when={confirmation()} keyed>

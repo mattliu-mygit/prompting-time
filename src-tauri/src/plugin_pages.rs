@@ -230,6 +230,8 @@ mod tests {
             header_value(&page, header::CONTENT_SECURITY_POLICY),
             PAGE_CSP
         );
+        // The frame allows forms so their submit events fire; this keeps any submission from leaving.
+        assert!(PAGE_CSP.contains("form-action 'none'"), "{PAGE_CSP}");
         assert_eq!(
             header_value(&page, header::X_CONTENT_TYPE_OPTIONS),
             "nosniff"

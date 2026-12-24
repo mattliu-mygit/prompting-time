@@ -365,8 +365,9 @@ and the plugin reads the config itself when a job starts, refusing a provider th
 
 The manifest's `page.entry` is an HTML file in a folder of its own, such as `page/dist/index.html`.
 Prompting Time serves the files of that folder, each up to 64 MiB, at `pt-plugin://<name>/…` to a
-frame sandboxed to scripts only, under a Content Security Policy that allows the page's own files,
-inline styles, and data URLs, and no fetches. HTML files load only at the address Prompting Time
+frame sandboxed to scripts and forms' submit events, under a Content Security Policy that allows the
+page's own files, inline styles, and data URLs, and no fetches and no form submissions (`form-action
+'none'`), so a form's submit handler runs and must call `preventDefault`. HTML files load only at the address Prompting Time
 gives the frame, which carries a token in its query (`?pt=…`), so a page can reload itself but
 cannot load another plugin's page, and another of its own HTML files loads only with the same
 query. SVG files run no script, also when opened as a document. Build the page as one HTML file with relative asset paths (Vite's `base: "./"`). The page speaks page protocol 2, which the README's Page messages describe:

@@ -1469,7 +1469,7 @@ describe("status format 2", () => {
     fireEvent.click(await screen.findByRole("treeitem", { name: new RegExp(`^${failedTitle.replaceAll(".", "\\.")}`) }));
     await settle();
     const page = pageFrame();
-    expect(page.element).toHaveAttribute("sandbox", "allow-scripts");
+    expect(page.element).toHaveAttribute("sandbox", "allow-scripts allow-forms");
     expect(page.element).toHaveAttribute("src", "pt-plugin://fixture-runs/index.html");
     expect(selected()).toMatch(new RegExp(`^${failedTitle.replaceAll(".", "\\.")}`));
     // Nothing goes to the page before it says it is ready, nor for a message from another window.

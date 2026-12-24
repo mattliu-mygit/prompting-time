@@ -143,7 +143,7 @@ and `schemas::STATUS_V2` (as `crates/prompting-time-plugin/tests/examples.rs` do
 
 `page.entry` is an HTML file in a folder of its own (such as `page/dist/index.html`), built as
 one file with relative asset paths (Vite `base: "./"`). It loads in a frame sandboxed to scripts
-with no fetches, and talks to Prompting Time only by postMessage, page protocol 2: it sends
+and forms' submit events (a submit handler runs; the CSP blocks the submission itself), with no fetches, and talks to Prompting Time only by postMessage, page protocol 2: it sends
 `ready`, then `call {id, action, args}`, and gets `result {reply_to, json}` or
 `error {reply_to, message, stage?, exit_code?, stderr?, truncated?}`; unasked it gets
 `open {route}`, `changed {files}`, and `theme {mode}`. Links go through `open_url` (origins in
