@@ -63,7 +63,7 @@
     {
       "name": "save-settings",
       "title": "Save settings",
-      "description": "Checks and saves the settings JSON on standard input.",
+      "description": "Checks and saves the settings JSON given as its one argument.",
       "command": ["bin/example-plugin", "settings", "save"],
       "confirm": false
     },
