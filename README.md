@@ -390,7 +390,10 @@ checks, starts, and stops them, and the window shows them.
 - **Install.** A plugin is a release archive holding one folder with `prompting-time-plugin.json`,
   in the format of [`docs/prompting-time-plugin.schema.json`](docs/prompting-time-plugin.schema.json),
   and the commands it names; [`docs/plugin-contract.md`](docs/plugin-contract.md) says what
-  Prompting Time expects of those commands. Prompting Time downloads it over HTTPS with the `curl` on its `PATH` and
+  Prompting Time expects of those commands. The skill
+  [`skills/build-prompting-time-plugin`](skills/build-prompting-time-plugin/SKILL.md) walks an
+  agent through writing one; link its folder into `~/.agents/skills` or `~/.claude/skills`.
+  Prompting Time downloads it over HTTPS with the `curl` on its `PATH` and
   refuses it unless its SHA-256 matches the one given. For development, a local archive (with
   the same check) or a local folder, which runs in place, works too. Installed copies live in
   `<Application Support>/plugins/<name>/`, beside a record of where each came from. Installing
