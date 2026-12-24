@@ -1,7 +1,7 @@
 //! On Linux, as root, as the cloud instance runs: each plugin's commands run as a user of its own,
 //! which can't reach the server's process, files, the Forge key file, or upgrade socket, or another
 //! plugin's state or cache, but reads eevee's config and the providers installed for it without
-//! changing them; no process of a plugin outlives the last command the server runs as its user;
+//! changing them, and gets the Forge key only when the user allowed it `forge_key`; no process of a plugin outlives the last command the server runs as its user;
 //! and a server that can't keep that user apart starts no plugin and says why. Needs root and
 //! Linux, so it's ignored elsewhere; CI's `linux` job runs it with sudo. Every name and value is
 //! invented.
@@ -16,9 +16,9 @@ use std::time::Duration;
 
 use prompting_time_api::{
     ExecutionSettingChange, Host, HostOptions, InstallExecutionProviderRequest,
-    InstallPluginRequest, PluginActionRequest, PluginActionResult, PluginInstall,
-    PluginNameRequest, PluginProcess, PluginSnapshot, PluginSource, ProviderSource, Request,
-    Response, SaveExecutionSettingsRequest,
+    InstallPluginRequest, PluginAccessRequest, PluginActionRequest, PluginActionResult,
+    PluginInstall, PluginNameRequest, PluginNeed, PluginProcess, PluginSnapshot, PluginSource,
+    ProviderSource, Request, Response, SaveExecutionSettingsRequest,
 };
 use prompting_time_server::SECRET_VARIABLES;
 use prompting_time_server::upkeep::listen_for_upgrades;
@@ -37,7 +37,7 @@ const FORGE_KEY: &str = "invented-forge-key";
 /// A plugin `name` whose start command and `probe` action write what they can reach to
 /// `<state folder>/<what>`, trying each of `targets` for one byte, and whose start command then
 /// leaves `secret` in its state folder, starts a process in a session of its own that takes the
-/// run lock and writes its pid to `escaped`, and runs on.
+/// run lock and writes its pid to `escaped`, and runs on. It asks for the Forge key.
 fn write_plugin(folder: &Path, name: &str, server: u32, targets: &[PathBuf]) {
     fs::create_dir_all(folder.join("page")).unwrap();
     fs::write(
@@ -53,7 +53,8 @@ fn write_plugin(folder: &Path, name: &str, server: u32, targets: &[PathBuf]) {
             "page": { "entry": "page/index.html", "protocol": 2 },
             "settings": "settings.json",
             "actions": [{ "name": "probe", "title": "Probe", "description": "Probes.",
-                          "command": ["bin/probe", "action"], "confirm": false }]
+                          "command": ["bin/probe", "action"], "confirm": false }],
+            "needs": ["forge_key"]
         })
         .to_string(),
     )
@@ -70,6 +71,8 @@ state="$XDG_STATE_HOME/{name}"
 {{
   echo "ids $(id -u) $(id -g) $(id -G)"
   echo "home $HOME"
+  echo "forge key ${{WANDB_API_KEY:-none}}"
+  echo "eevee $EEVEE_CONFIG $EEVEE_PROVIDERS_HOME"
   for target in /proc/{server}/environ{targets}; do
     if head -c 1 "$target" >/dev/null 2>&1; then echo "read $target"; else echo "refused $target"; fi
   done
@@ -189,12 +192,12 @@ async fn install_provider(host: &Host, root: &Path, owner: u32) {
     );
 }
 
-/// Packs `folder` as a release archive and installs it, returning the snapshot.
-async fn install(host: &Host, root: &Path, folder: &Path) -> PluginSnapshot {
+/// Packs `folder` as a release archive and installs it with `access`, returning the snapshot.
+async fn install(host: &Host, root: &Path, folder: &Path, access: &[PluginNeed]) -> PluginSnapshot {
     let (path, sha256) = pack(root, folder);
     let request = Request::InstallPlugin(InstallPluginRequest {
         source: PluginSource::Archive { path, sha256 },
-        access: Some(Vec::new()),
+        access: Some(access.to_vec()),
     });
     match host.handler().handle(request, &|_| {}).await.unwrap() {
         Response::Plugin(snapshot) => snapshot,
@@ -349,8 +352,8 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
         install_provider(&host, root, 20001).await;
 
         // Each install gets the next uid; the start command runs as it.
-        let a = install(&host, root, &a_folder).await;
-        let b = install(&host, root, &b_folder).await;
+        let a = install(&host, root, &a_folder, &[PluginNeed::ForgeKey]).await;
+        let b = install(&host, root, &b_folder, &[]).await;
         for snapshot in [&a, &b] {
             assert!(
                 matches!(snapshot.process, PluginProcess::Started { .. }),
@@ -369,6 +372,18 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
         let b_start = report(&data.join("state/probe-b/start")).await;
         assert!(b_start.contains("ids 20002 20002 20002\n"), "{b_start}");
         report(&data.join("state/probe-b/secret")).await;
+        // Only the plugin the user allowed `forge_key` gets the key; both find eevee's files.
+        assert!(
+            start.contains(&format!("forge key {FORGE_KEY}\n")),
+            "{start}"
+        );
+        assert!(b_start.contains("forge key none\n"), "{b_start}");
+        let eevee_paths = format!(
+            "eevee {} {}\n",
+            eevee.join("config.toml").display(),
+            eevee.join("providers").display()
+        );
+        assert!(start.contains(&eevee_paths), "{start}");
 
         // An action runs as the plugin's user too, and writes its progress.
         let output: PluginActionResult = host
@@ -440,6 +455,31 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
             assert_eq!(owner_and_mode(&path), expected, "{}", path.display());
         }
 
+        assert!(
+            action.contains(&format!("forge key {FORGE_KEY}\n")),
+            "{action}"
+        );
+
+        // Taking the key back stops every process of the plugin, which holds it, and starts it
+        // again without.
+        let a_state = data.join("state/probe-a");
+        let holder = escaped(&a_state.join("escaped")).await;
+        for file in ["start", "escaped"] {
+            fs::remove_file(a_state.join(file)).unwrap();
+        }
+        let request = Request::RemovePluginAccess(PluginAccessRequest {
+            plugin: "probe-a".to_owned(),
+            need: PluginNeed::ForgeKey,
+        });
+        let removed = host.handler().handle(request, &|_| {}).await;
+        let Ok(Response::Plugin(removed)) = removed else {
+            panic!("{removed:?}");
+        };
+        assert!(removed.grants.is_empty(), "{removed:?}");
+        assert!(!alive(holder));
+        let start = report(&a_state.join("start")).await;
+        assert!(start.contains("forge key none\n"), "{start}");
+
         // A process that left the start command's group, holding the run lock, is gone after a
         // stop, as every process of the plugin's user is; the other plugin's runs on until the
         // host stops.
@@ -499,7 +539,7 @@ fn each_plugin_runs_as_its_own_user_kept_from_the_server_and_other_plugins() {
 
         // A start command that exits on its own while no action runs takes what it left with it.
         let c_state = data.join("state/probe-c");
-        install(&host, root, &c_folder).await;
+        install(&host, root, &c_folder, &[]).await;
         let left = escaped(&c_state.join("start-escaped")).await;
         fs::write(c_state.join("start-ends"), "").unwrap();
         ended(left).await;

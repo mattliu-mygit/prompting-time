@@ -2,6 +2,7 @@
 // Its start command takes the run lock the way whooper-run does. Everything is invented and local:
 // nothing here reaches the network, GitHub, Slack, or a model.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::MetadataExt;
@@ -11,8 +12,8 @@ use std::process::{Child, Stdio};
 use std::time::Duration;
 
 use prompting_time_core::plugins::{
-    ACTION_OUTPUT_LIMIT, ActionRequest, PluginChange, PluginError, PluginHost, PluginHostConfig,
-    PluginProcess, PluginSource,
+    ACTION_OUTPUT_LIMIT, ActionRequest, Need, PluginChange, PluginError, PluginHost,
+    PluginHostConfig, PluginProcess, PluginSource,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -175,6 +176,7 @@ impl Fixture {
             plugin_users: false,
             readable: Vec::new(),
             storage_helper: None,
+            forge_key_file: None,
         }
     }
 
@@ -1589,5 +1591,120 @@ async fn an_action_reports_its_progress_in_order_and_its_progress_file_goes_away
         !file.parent().unwrap().exists(),
         "the progress file and its folder are removed when the action ends"
     );
+    host.shutdown().await;
+}
+
+/// Writes plugin `name`, which asks for the Forge key, to `source/<name>`: its start command and its
+/// `key` action each write the `WANDB_API_KEY` they got, or `none`, to `<state home>/<name>.<start
+/// or key>`, and the start command then runs on.
+fn key_plugin(fixture: &Fixture, name: &str) -> PathBuf {
+    let folder = fixture.path("source").join(name);
+    let manifest = json!({
+        "manifest_version": 1, "name": name, "title": name, "version": "0.1.0",
+        "description": "An invented plugin that writes down its Forge key.",
+        "start": ["bin/key", "start"], "prerequisites": [],
+        "page": { "entry": "page/index.html", "protocol": 2 }, "settings": "settings.json",
+        "actions": [{ "name": "key", "title": "Key", "description": "Writes its key.",
+                      "command": ["bin/key", "key"], "confirm": false }],
+        "needs": ["forge_key"]
+    });
+    fs::create_dir_all(folder.join("page")).unwrap();
+    fs::write(
+        folder.join("prompting-time-plugin.json"),
+        manifest.to_string(),
+    )
+    .unwrap();
+    fs::write(folder.join("settings.json"), "{}").unwrap();
+    fs::write(folder.join("page/index.html"), "<title>Key</title>").unwrap();
+    executable(
+        &folder.join("bin/key"),
+        &format!(
+            "#!/bin/sh\nout=\"$XDG_STATE_HOME/{name}.$1\"\n\
+             printf '%s' \"${{WANDB_API_KEY:-none}}\" > \"$out.tmp\" && mv \"$out.tmp\" \"$out\"\n\
+             [ \"$1\" != start ] || exec sleep 600\n"
+        ),
+    );
+    folder
+}
+
+#[tokio::test]
+async fn only_a_plugin_allowed_the_forge_key_gets_it_and_a_change_restarts_it() {
+    const KEY: &str = "invented-forge-key";
+    let fixture = Fixture::new();
+    let key_file = fixture.path("secrets/forge-key");
+    prompting_time_core::forge_key::write(&key_file, KEY).unwrap();
+    let host = PluginHost::new(PluginHostConfig {
+        forge_key_file: Some(key_file),
+        ..fixture.config()
+    })
+    .unwrap();
+    for (name, access) in [
+        ("keyed", [Need::ForgeKey].into()),
+        ("plain", BTreeSet::new()),
+    ] {
+        let source = PluginSource::Folder {
+            path: key_plugin(&fixture, name),
+        };
+        host.install_asking(source, Some(access)).await.unwrap();
+    }
+    let got = |file: &str| fs::read_to_string(fixture.path("state").join(file)).ok();
+    let started = async |name: &str| {
+        let file = format!("{name}.start");
+        eventually("the start command wrote its key", || got(&file).is_some()).await;
+        let pid = host
+            .list()
+            .await
+            .into_iter()
+            .find(|plugin| plugin.manifest.name == name)
+            .map(|plugin| plugin.process);
+        let Some(PluginProcess::Started { pid }) = pid else {
+            panic!("{name} runs: {pid:?}");
+        };
+        (got(&file).unwrap(), pid)
+    };
+    let action = async |name: &str| {
+        let request = ActionRequest {
+            plugin: name.to_owned(),
+            action: "key".to_owned(),
+            args: Vec::new(),
+            confirmed_fingerprint: None,
+        };
+        assert_eq!(host.run_action(request).await.unwrap().exit_code, Some(0));
+        got(&format!("{name}.key")).unwrap()
+    };
+    let (keyed, pid) = started("keyed").await;
+    assert_eq!((keyed.as_str(), action("keyed").await.as_str()), (KEY, KEY));
+    assert_eq!(started("plain").await.0, "none");
+    assert_eq!(action("plain").await, "none");
+
+    // Taking it back stops the start command, which holds the key, and starts it again without.
+    fs::remove_file(fixture.path("state/keyed.start")).unwrap();
+    host.remove_access("keyed", Need::ForgeKey).await.unwrap();
+    assert!(!alive(pid), "the copy holding the key stopped");
+    let (keyed, again) = started("keyed").await;
+    assert_ne!(again, pid);
+    assert_eq!(
+        (keyed.as_str(), action("keyed").await.as_str()),
+        ("none", "none")
+    );
+
+    fs::remove_file(fixture.path("state/keyed.start")).unwrap();
+    host.allow_access("keyed", Need::ForgeKey).await.unwrap();
+    assert!(!alive(again));
+    assert_eq!(started("keyed").await.0, KEY);
+    host.shutdown().await;
+
+    // On the Mac, with no key file, a plugin allowed the need gets nothing.
+    let mac = Fixture::new();
+    let host = mac.host();
+    let source = PluginSource::Folder {
+        path: key_plugin(&mac, "keyed"),
+    };
+    host.install_asking(source, Some([Need::ForgeKey].into()))
+        .await
+        .unwrap();
+    let file = mac.path("state/keyed.start");
+    eventually("the start command wrote its key", || file.exists()).await;
+    assert_eq!(fs::read_to_string(&file).unwrap(), "none");
     host.shutdown().await;
 }

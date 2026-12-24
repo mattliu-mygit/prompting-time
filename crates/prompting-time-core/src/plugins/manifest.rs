@@ -90,15 +90,19 @@ pub enum Need {
     /// Measure and remove files under the cloud instance's /data and /tmp through PT's storage
     /// helper (`storage_helper.rs`), except PT's secrets, database, and sockets.
     MachineStorage,
+    /// The user's Forge key, as `WANDB_API_KEY` in every command PT runs for the plugin on the
+    /// cloud instance, such as for eevee's CoreWeave provider (`forge_key`).
+    ForgeKey,
 }
 
 impl Need {
-    pub const ALL: [Need; 1] = [Need::MachineStorage];
+    pub const ALL: [Need; 2] = [Need::MachineStorage, Need::ForgeKey];
 
     /// The word the manifest uses, such as `machine_storage`.
     pub fn as_str(self) -> &'static str {
         match self {
             Need::MachineStorage => "machine_storage",
+            Need::ForgeKey => "forge_key",
         }
     }
 }

@@ -948,7 +948,8 @@ export type PluginGrant = {
 	grantedAt: string,
 	/**
 	 *  When the plugin last used it, in milliseconds since 1970, to the minute: for
-	 *  machine_storage, the storage helper's last allowed request; null before its first.
+	 *  machine_storage, the storage helper's last allowed request; null before its first, and for
+	 *  forge_key, whose uses Prompting Time doesn't see.
 	 */
 	lastUsed: string | null,
 };
@@ -987,7 +988,9 @@ export type PluginNeed =
  *  On the cloud instance, measure and remove files under /data and /tmp through Prompting
  *  Time's storage helper, except its secrets, database, and sockets.
  */
-"machine_storage";
+"machine_storage" | 
+/**  On the cloud instance, the user's Forge key as `WANDB_API_KEY` in each of its commands. */
+"forge_key";
 
 export type PluginPrerequisite = {
 	command: string,

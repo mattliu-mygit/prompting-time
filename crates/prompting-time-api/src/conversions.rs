@@ -1010,6 +1010,7 @@ impl From<CoreNeed> for PluginNeed {
     fn from(need: CoreNeed) -> Self {
         match need {
             CoreNeed::MachineStorage => Self::MachineStorage,
+            CoreNeed::ForgeKey => Self::ForgeKey,
         }
     }
 }
@@ -1018,6 +1019,7 @@ impl From<PluginNeed> for CoreNeed {
     fn from(need: PluginNeed) -> Self {
         match need {
             PluginNeed::MachineStorage => Self::MachineStorage,
+            PluginNeed::ForgeKey => Self::ForgeKey,
         }
     }
 }

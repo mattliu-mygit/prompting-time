@@ -76,6 +76,31 @@ describe("InstallPluginDialog", () => {
     await waitFor(() => expect(again).toHaveBeenLastCalledWith(source, ["machine_storage"], expect.any(Function)));
   });
 
+  it("says plainly what the Forge key lets a plugin do, and on the Mac that only the cloud instance uses it", async () => {
+    const onInstall = vi.fn<Install>().mockResolvedValueOnce(question({ asks: ["forge_key"] })).mockResolvedValueOnce(null);
+    await askToInstall(onInstall);
+    const asked = await screen.findByRole("alertdialog", { name: "Install Cleaner 0.3.0?" });
+    const [risk] = within(within(asked).getByRole("list", { name: "What it asks for" })).getAllByRole("listitem");
+    expect(risk!.querySelector("strong")).toHaveTextContent(
+      "Your W&B API key: this plugin can create sandboxes billed to you, and read and change your Forge secrets and anything else your W&B account can.",
+    );
+    expect(risk).toHaveTextContent("On the cloud instance, Cleaner's commands get the key set in Settings → Execution as WANDB_API_KEY. Allowing it or removing access restarts Cleaner.");
+    expect(within(asked).getByRole("button", { name: "Install without access" })).toBeEnabled();
+    fireEvent.click(within(asked).getByRole("button", { name: "Install and allow" }));
+    flush();
+    await waitFor(() => expect(onInstall).toHaveBeenLastCalledWith(source, ["forge_key"], expect.any(Function)));
+    cleanup();
+
+    const onMac = vi.fn<Install>().mockResolvedValueOnce(question({ asks: ["forge_key"], ownUser: false })).mockResolvedValueOnce(null);
+    await askToInstall(onMac);
+    const mac = await screen.findByRole("alertdialog", { name: "Install Cleaner 0.3.0?" });
+    expect(mac).toHaveTextContent("what Cleaner asks for applies only on a cloud machine.");
+    expect(within(mac).queryByRole("list")).toBeNull();
+    fireEvent.click(within(mac).getByRole("button", { name: "Install" }));
+    flush();
+    await waitFor(() => expect(onMac).toHaveBeenLastCalledWith(source, ["forge_key"], expect.any(Function)));
+  });
+
   it("says in one line that a plugin on the Mac runs as you, and keeps a refused install's reason", async () => {
     const onInstall = vi.fn<Install>().mockResolvedValueOnce(question({ ownUser: false })).mockRejectedValueOnce(new Error("The plugin's manifest is invalid: fixture reason"));
     await askToInstall(onInstall);

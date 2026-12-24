@@ -33,7 +33,7 @@ fn manifest() -> Value {
             "item_actions": ["rerun"]
         },
         "settings": "schemas/settings.json",
-        "needs": ["machine_storage"],
+        "needs": ["machine_storage", "forge_key"],
         "execution": {
             "section": "fixture-agent",
             "jobs": [
@@ -74,7 +74,10 @@ fn the_manifest_schema_agrees_with_what_prompting_time_reads() {
         "execution settings are optional"
     );
     let reads = |value: &Value| Manifest::parse(&serde_json::to_vec(value).unwrap()).unwrap();
-    assert_eq!(reads(&valid).needs(), [Need::MachineStorage].into());
+    assert_eq!(
+        reads(&valid).needs(),
+        [Need::MachineStorage, Need::ForgeKey].into()
+    );
     let mut no_needs = manifest();
     no_needs.as_object_mut().unwrap().remove("needs");
     assert!(
@@ -231,9 +234,6 @@ fn the_manifest_schema_agrees_with_what_prompting_time_reads() {
         }),
         ("needs_forge_key, which is gone", |m| {
             m["needs_forge_key"] = true.into()
-        }),
-        ("forge_key, which is no need", |m| {
-            m["needs"] = json!(["forge_key"])
         }),
     ];
     for (what, change) in refused {

@@ -35,6 +35,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
+use crate::forge_key;
 use crate::owned_process::OwnedProcess;
 use crate::providers::child_path;
 use install::Installed;
@@ -105,6 +106,11 @@ pub struct PluginHostConfig {
     /// folder and /tmp for plugins the user allowed `machine_storage`: on the cloud instance, with
     /// plugin users; None on the Mac, where plugins run as the user and need no helper.
     pub storage_helper: Option<StorageHelperConfig>,
+    /// The file the cloud instance keeps the user's Forge key in (`forge_key`): with it, each
+    /// command of a plugin allowed `forge_key` gets the key as `WANDB_API_KEY`, and no other
+    /// plugin's gets the variable. None on the Mac, where the CoreWeave provider reads the
+    /// Keychain, so the need gives nothing.
+    pub forge_key_file: Option<PathBuf>,
 }
 
 impl PluginHostConfig {
@@ -119,6 +125,7 @@ impl PluginHostConfig {
             plugin_users: false,
             readable: Vec::new(),
             storage_helper: None,
+            forge_key_file: None,
         }
     }
 
@@ -598,15 +605,15 @@ impl PluginHost {
         }
     }
 
-    /// Takes back what the user allowed the plugin of `need`. The Forge key stays out of its next
-    /// command, and the storage helper refuses its next request; what runs keeps what it started
-    /// with until then.
+    /// Takes back what the user allowed the plugin of `need`. The storage helper refuses its next
+    /// request. For `forge_key` on the cloud instance, every process of the plugin stops, and its
+    /// start command, if it ran, starts again without the key.
     pub async fn remove_access(
         &self,
         name: &str,
         need: Need,
     ) -> Result<PluginSnapshot, PluginError> {
-        self.change_grants(name, |installed| {
+        self.change_grants(name, need, |installed| {
             installed.grants.retain(|grant| grant.need != need);
             Ok(())
         })
@@ -615,13 +622,14 @@ impl PluginHost {
 
     /// Gives the plugin `need`, which its manifest declares, for where it now comes from, as the
     /// user chose in Settings → the plugin → Access after refusing it at install or taking it back.
-    /// The Forge key reaches its next command, and the storage helper answers its next request.
+    /// The storage helper answers its next request. For `forge_key` on the cloud instance, the
+    /// plugin restarts as `remove_access` does, so its start command gets the key.
     pub async fn allow_access(
         &self,
         name: &str,
         need: Need,
     ) -> Result<PluginSnapshot, PluginError> {
-        self.change_grants(name, |installed| {
+        self.change_grants(name, need, |installed| {
             if !installed.manifest.needs().contains(&need) {
                 return Err(PluginError::InvalidRequest(format!(
                     "{} doesn't ask for {}, so there is nothing to allow.",
@@ -643,14 +651,17 @@ impl PluginHost {
         .await
     }
 
-    /// Changes plugin `name`'s grants with `change`, records them, and tells the window.
+    /// Changes plugin `name`'s grant of `need` with `change`, records it, and tells the window.
+    /// A change of `forge_key` where commands get the key stops every process of the plugin, which
+    /// keeps the environment it started with, and starts its start command again if it ran.
     async fn change_grants(
         &self,
         name: &str,
+        need: Need,
         change: impl FnOnce(&mut Installed) -> Result<(), PluginError>,
     ) -> Result<PluginSnapshot, PluginError> {
         let _operations = self.inner.operations.lock().await;
-        let installed = {
+        let (installed, running) = {
             let mut plugins = self.inner.plugins();
             let plugin = plugins
                 .get_mut(name)
@@ -658,9 +669,21 @@ impl PluginHost {
             let mut changed = plugin.installed.clone();
             change(&mut changed)?;
             plugin.installed = changed.clone();
-            changed
+            (changed, plugin.started.is_some())
         };
         install::write_record(&self.inner.config.plugins_dir, &installed)?;
+        if need == Need::ForgeKey && self.inner.config.forge_key_file.is_some() {
+            self.inner
+                .stop_started(name)
+                .await
+                .map_err(|source| PluginError::Io {
+                    context: format!("could not stop every process of {name}'s user"),
+                    source,
+                })?;
+            if running {
+                self.inner.apply_start_rule(name).await;
+            }
+        }
         self.inner.notify(name);
         self.inner
             .snapshot(name)
@@ -1283,13 +1306,22 @@ impl Inner {
     }
 
     /// Gives `command` what the user allowed the plugin: where the storage helper listens, to a
-    /// plugin allowed `machine_storage`; the helper checks the grant again at each request.
+    /// plugin allowed `machine_storage`, as the helper checks the grant again at each request; and
+    /// the Forge key file's key, read now, to one allowed `forge_key`.
     fn give_needs(&self, installed: &Installed, command: &mut tokio::process::Command) {
         command.env_remove(STORAGE_HELPER_VARIABLE);
         if let Some(socket) = self.storage_socket.get()
             && installed.allowed(Need::MachineStorage)
         {
             command.env(STORAGE_HELPER_VARIABLE, socket);
+        }
+        if let Some(file) = &self.config.forge_key_file {
+            command.env_remove(forge_key::VARIABLE);
+            if installed.allowed(Need::ForgeKey)
+                && let Some(key) = forge_key::read(file)
+            {
+                command.env(forge_key::VARIABLE, key);
+            }
         }
     }
     async fn check_prerequisites(

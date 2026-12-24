@@ -1093,6 +1093,8 @@ pub enum PluginNeed {
     /// On the cloud instance, measure and remove files under /data and /tmp through Prompting
     /// Time's storage helper, except its secrets, database, and sockets.
     MachineStorage,
+    /// On the cloud instance, the user's Forge key as `WANDB_API_KEY` in each of its commands.
+    ForgeKey,
 }
 
 /// What an install asks the user before it installs.
@@ -1127,7 +1129,8 @@ pub struct PluginGrant {
     /// When the user allowed it, in milliseconds since 1970.
     pub granted_at: String,
     /// When the plugin last used it, in milliseconds since 1970, to the minute: for
-    /// machine_storage, the storage helper's last allowed request; null before its first.
+    /// machine_storage, the storage helper's last allowed request; null before its first, and for
+    /// forge_key, whose uses Prompting Time doesn't see.
     pub last_used: Option<String>,
 }
 

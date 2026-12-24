@@ -31,6 +31,12 @@ Every command Prompting Time runs, the start command and actions alike:
   `PT_FORGE_KEY`, `SLACK_APP_TOKEN`, `SLACK_BOT_TOKEN`, `SLACK_USER_ID`);
 - in the cloud instance, gets `PROMPTING_TIME_STORAGE_HELPER`, the storage helper's socket, only
   when the manifest asks for `machine_storage` and the user allowed it (Storage helper);
+- in the cloud instance, gets `WANDB_API_KEY`, the Forge key set in the instance's Settings →
+  Execution (the CoreWeave provider's key there), only when the manifest asks for `forge_key` and
+  the user allowed it; no other plugin's command gets the variable. Prompting Time reads the key as
+  it starts each command, so a key set later reaches the next action, and the start command once it
+  starts again. On the Mac nothing is passed: eevee's CoreWeave provider reads its key from the
+  Keychain;
 - gets SIGTERM to its process group when Prompting Time quits, and SIGKILL 5 seconds later.
 
 In the cloud instance each plugin runs as a Linux user of its own, a uid from 20001 up that it keeps
@@ -53,15 +59,25 @@ doesn't run as root, it runs none of that plugin's commands and says why.
 
 ## Needs and access
 
-A plugin lists what it asks for beyond its own folders in the manifest's `needs`. The one need is
-`machine_storage`: on the cloud instance, Prompting Time's storage helper measures, removes, and
-holds files anywhere under `/data` and `/tmp` for it, except Prompting Time's secrets, database, and sockets.
+A plugin lists what it asks for beyond its own folders in the manifest's `needs`:
+
+- `machine_storage`: on the cloud instance, Prompting Time's storage helper measures, removes, and
+  holds files anywhere under `/data` and `/tmp` for it, except Prompting Time's secrets, database,
+  and sockets.
+- `forge_key`: on the cloud instance, its commands get the user's Forge key as `WANDB_API_KEY`
+  (Commands), which can create sandboxes billed to the user and read and change their Forge
+  secrets, so a plugin can run jobs on eevee's CoreWeave provider. Every plugin's user reads eevee's
+  config and providers folder, which hold no secret, where `EEVEE_CONFIG` and
+  `EEVEE_PROVIDERS_HOME` in its environment name them (`/data/eevee/config.toml` and
+  `/data/eevee/providers`).
 
 Prompting Time gives a need only once the user allows it:
 
 - **Install.** The install dialog names each need as a risk, such as "Trubbish can see and remove
-  files anywhere on this cloud machine, except Prompting Time's secrets and database.", with
-  Cancel, Install without access, and Install and allow. On the Mac, where plugins run as the user
+  files anywhere on this cloud machine, except Prompting Time's secrets and database." or "Your
+  W&B API key: this plugin can create sandboxes billed to you, and read and change your Forge
+  secrets and anything else your W&B account can.", with Cancel, Install without access, and
+  Install and allow. On the Mac, where plugins run as the user
   and a need gives nothing, it says so in one line instead, with Cancel and Install.
 - **Update.** An install over the plugin from the same origin keeps what the user allowed and asks
   only about needs the installed version didn't declare, with Keep `<installed version>` and Update
@@ -76,8 +92,10 @@ Prompting Time gives a need only once the user allows it:
   record so a restart keeps it, with Remove
   access, and each need the manifest declares but the user refused or took back as not allowed,
   with Allow…, which shows the install dialog's risk again and gives the need on confirm
-  (`allow_plugin_access`, the counterpart of `remove_plugin_access`). Either takes effect at the
-  plugin's next request to the helper.
+  (`allow_plugin_access`, the counterpart of `remove_plugin_access`). For `machine_storage`, either
+  takes effect at the plugin's next request to the helper. For `forge_key`, either stops every
+  process of the plugin, its running actions too, since each keeps the environment it started
+  with, and starts its start command again if it ran.
   For `machine_storage` it also says how many entries the helper holds for the plugin (`hold`) and
   their size: Prompting Time deletes each 7 days after it was held, whether or not the plugin still
   has access.

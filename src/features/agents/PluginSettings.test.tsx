@@ -251,6 +251,37 @@ describe("a background agent's settings", () => {
     expect(onAllowAccess).toHaveBeenLastCalledWith("machine_storage");
   });
 
+  it("lists the Forge key with no last use, and says allowing it restarts the plugin", async () => {
+    const allowedAt = String(Date.UTC(2026, 11, 22, 10, 0));
+    const onRemoveAccess = vi.fn(async () => {});
+    const onAllowAccess = vi.fn(async () => {});
+    const plugin = fixturePlugin({
+      title: "Reviewer",
+      ownUser: true,
+      needs: ["machine_storage", "forge_key"],
+      grants: [{ need: "forge_key", grantedAt: allowedAt, lastUsed: null }],
+    });
+    renderSettings(plugin, fixtureSettings, onRemoveAccess, onAllowAccess);
+    await screen.findByRole("spinbutton", { name: "Poll every" });
+    const access = screen.getByRole("region", { name: "Access" });
+    const [, key] = within(access).getAllByRole("listitem");
+    expect(key).toHaveTextContent("Your W&B API key: this plugin can create sandboxes billed to you, and read and change your Forge secrets and anything else your W&B account can.");
+    const date = new Date(Number(allowedAt)).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+    expect(key!.querySelector(".plugin-meta")).toHaveTextContent(new RegExp(`^Allowed ${date}$`));
+    fireEvent.click(within(key!).getByRole("button", { name: "Remove access" }));
+    flush();
+    expect(onRemoveAccess).toHaveBeenCalledExactlyOnceWith("forge_key");
+    cleanup();
+
+    renderSettings(fixturePlugin({ title: "Reviewer", ownUser: true, needs: ["forge_key"], grants: [] }), fixtureSettings, onRemoveAccess, onAllowAccess);
+    await screen.findByRole("spinbutton", { name: "Poll every" });
+    fireEvent.click(within(screen.getByRole("region", { name: "Access" })).getByRole("button", { name: "Allow…" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Allow Reviewer this access?" });
+    expect(dialog).toHaveTextContent("Prompting Time restarts it with the key now, and Remove access here takes it back.");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Allow" }));
+    await waitFor(() => expect(onAllowAccess).toHaveBeenLastCalledWith("forge_key"));
+  });
+
   it("says in one line that a plugin on the Mac runs as you, and lists nothing for one that asks for nothing", async () => {
     renderSettings(fixturePlugin({ title: "Cleaner", ownUser: false, needs: ["machine_storage"], grants: [] }));
     await screen.findByRole("spinbutton", { name: "Poll every" });

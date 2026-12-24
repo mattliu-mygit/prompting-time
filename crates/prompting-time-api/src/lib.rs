@@ -111,7 +111,7 @@ pub use secrets::{
 /// Anything else bumps it: a field removed, renamed, retyped or made required; a variant added to
 /// an enum the server sends, such as a status or a kind of change; a new frame; or a request that
 /// means something else. `wire.ts` snapshots these types so that such a change isn't missed.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(tag = "command", content = "request", rename_all = "snake_case")]

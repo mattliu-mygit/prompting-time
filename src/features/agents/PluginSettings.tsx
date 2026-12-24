@@ -437,7 +437,7 @@ function Access(props: { plugin: PluginSnapshot; onRemove(need: PluginNeed): Pro
               >
                 <p><strong>{needRisk(need(), props.plugin.title).risk}</strong></p>
                 <p>{needRisk(need(), props.plugin.title).detail}</p>
-                <p>It takes effect at its next command or request, and Remove access here takes it back.</p>
+                <p>{need() === "forge_key" ? "Prompting Time restarts it with the key now" : "It takes effect at its next command or request"}, and Remove access here takes it back.</p>
                 <Show when={allowError()}>{(message) => <p role="alert" class="inline-error">{message()}</p>}</Show>
               </ConfirmDialog>
             )}

@@ -111,10 +111,10 @@
     },
     "settings": { "description": "The path of the JSON Schema of the settings, from which Prompting Time draws its settings form.", "type": "string" },
     "needs": {
-      "description": "The capabilities the plugin asks for. Prompting Time shows each as a risk when the plugin is installed, or when an update adds one, and gives it only once the user allows it; Settings → the plugin → Access lists what was allowed, takes it back, and allows it later. machine_storage: on the cloud instance, Prompting Time's storage helper measures, removes, and holds (for 7 days, then deletes) files under /data and /tmp for the plugin, except Prompting Time's secrets, database, and sockets (docs/plugin-contract.md, Storage helper). Empty when left out.",
+      "description": "The capabilities the plugin asks for. Prompting Time shows each as a risk when the plugin is installed, or when an update adds one, and gives it only once the user allows it; Settings → the plugin → Access lists what was allowed, takes it back, and allows it later. machine_storage: on the cloud instance, Prompting Time's storage helper measures, removes, and holds (for 7 days, then deletes) files under /data and /tmp for the plugin, except Prompting Time's secrets, database, and sockets (docs/plugin-contract.md, Storage helper). forge_key: on the cloud instance, every command Prompting Time runs for the plugin gets the user's Forge key, the one set in Settings → Execution, as WANDB_API_KEY, such as for eevee's CoreWeave provider. Empty when left out.",
       "type": "array",
       "uniqueItems": true,
-      "items": { "enum": ["machine_storage"] }
+      "items": { "enum": ["machine_storage", "forge_key"] }
     },
     "execution": {
       "description": "Where the plugin reads, in eevee's config (~/.config/eevee/config.toml), which provider runs each of its jobs, so Prompting Time's Settings screen can list them under the plugin's title and write the plugin's table. Leave it out for a plugin that runs everything on this Mac.",

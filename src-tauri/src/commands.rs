@@ -1119,6 +1119,7 @@ mod tests {
                 plugin_users: false,
                 readable: Vec::new(),
                 storage_helper: None,
+                forge_key_file: None,
             },
         )
         .unwrap();

@@ -84,8 +84,8 @@ pub struct HostOptions {
     /// Whether each plugin runs as a user of its own (`PluginHostConfig::plugin_users`), as on the
     /// cloud instance; false on the Mac.
     pub plugin_users: bool,
-    /// The file the cloud instance keeps the Forge key in for its CoreWeave provider
-    /// (`prompting_time_core::forge_key`); None on the Mac.
+    /// The file the cloud instance keeps the Forge key in for its CoreWeave provider and the
+    /// plugins the user allows `forge_key` (`prompting_time_core::forge_key`); None on the Mac.
     pub forge_key_file: Option<PathBuf>,
     /// The storage helper for plugins the user allows `machine_storage`
     /// (`PluginHostConfig::storage_helper`), with plugin users; the host adds the database and its
@@ -181,6 +181,7 @@ impl Host {
                 withheld_variables: options.withheld_variables,
                 plugin_users: options.plugin_users,
                 readable: eevee_paths.into_iter().flatten().collect(),
+                forge_key_file: options.forge_key_file.clone(),
                 storage_helper: options.storage_helper.clone().map(|mut helper| {
                     let database = options.data_dir.join(DATABASE_FILE);
                     helper.protected.push(database.clone());
@@ -1428,6 +1429,7 @@ mod tests {
         executable(&run, "#!/bin/sh\nexec sleep 600\n");
         let config = || PluginHostConfig {
             storage_helper: None,
+            forge_key_file: None,
             plugins_dir: app_data_dir.join(PLUGINS_DIR),
             state_home: temporary.path().join("state"),
             cache_home: temporary.path().join("cache"),

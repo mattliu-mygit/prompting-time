@@ -1,8 +1,9 @@
-//! The Forge key the cloud instance keeps for its CoreWeave provider, set in its Settings →
-//! Execution (Matt, 2026-12-21). It is a key of its own, not the instance's `PT_FORGE_KEY`, so it
-//! can be revoked without touching the instance. The provider's `set-key` stores only in the macOS
-//! Keychain, so the instance keeps it in a file only root reads and passes it as `WANDB_API_KEY`,
-//! which the provider reads first. The Mac keeps no file: its provider reads the Keychain.
+//! The Forge key the cloud instance keeps for its CoreWeave provider and for the plugins the user
+//! allows `forge_key`, set in its Settings → Execution (Matt, 2026-12-21). It is a key of its own,
+//! not the instance's `PT_FORGE_KEY`, so it can be revoked without touching the instance. The
+//! provider's `set-key` stores only in the macOS Keychain, so the instance keeps it in a file only
+//! root reads and passes it as `WANDB_API_KEY`, which the provider reads first. The Mac keeps no
+//! file: its provider reads the Keychain, and its plugins get nothing.
 
 use std::fs::{self, DirBuilder, OpenOptions, Permissions};
 use std::io::{self, Write};
@@ -11,7 +12,7 @@ use std::path::Path;
 
 /// The provider whose key the file holds: eevee's CoreWeave provider.
 pub const PROVIDER: &str = "coreweave";
-/// The variable the provider reads the key from.
+/// The variable the provider, and a plugin allowed `forge_key`, read the key from.
 pub const VARIABLE: &str = "WANDB_API_KEY";
 
 /// The key in `file`, or None when there is none.
