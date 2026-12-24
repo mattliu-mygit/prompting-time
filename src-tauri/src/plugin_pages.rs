@@ -21,7 +21,21 @@ use crate::state::AppState;
 /// What a plugin's page may load: its own files, styles it sets inline, and images and fonts as
 /// data URLs. It may fetch nothing, so the page reaches no network, and submits no forms. The frame's
 /// sandbox (scripts only) already keeps it from Prompting Time's window and from Tauri.
-pub const PAGE_CSP: &str = "default-src 'none'; script-src pt-plugin:; style-src pt-plugin: 'unsafe-inline'; img-src pt-plugin: data:; font-src pt-plugin: data:; connect-src 'none'; form-action 'none'; base-uri 'none'";
+///
+/// `'wasm-unsafe-eval'` lets it compile WebAssembly, such as Shiki's regular expression engine,
+/// and still evaluates no string as JavaScript. `worker-src blob:` lets it start a Web Worker from
+/// a blob: URL it made: the frame's origin is opaque, so WebKit refuses a worker from any other URL,
+/// pt-plugin: ones included. A worker keeps the page's policy, so it reaches no network either.
+pub const PAGE_CSP: &str = "default-src 'none'; script-src pt-plugin: 'wasm-unsafe-eval'; worker-src blob:; style-src pt-plugin: 'unsafe-inline'; img-src pt-plugin: data:; font-src pt-plugin: data:; connect-src 'none'; form-action 'none'; base-uri 'none'";
+
+/// How long the window may reuse a page file whose name carries its content's hash, as Vite names
+/// what it builds: `assets/index-B7NvPNne.js`. A new build names changed files anew, so the window
+/// never reuses an old one; it takes the page's `index.html`, which names them, from the plugin
+/// each time.
+const HASHED_CACHE: &str = "public, max-age=31536000, immutable";
+/// How the window takes every other page file: from the plugin each time it loads one, since an
+/// update replaces it under the same name.
+const UNHASHED_CACHE: &str = "no-cache";
 
 /// What an SVG file may load. A frame can open an SVG image as a document, where it could run
 /// script as an HTML document does, so it runs none and loads only inline styles and data URLs.
@@ -43,6 +57,11 @@ pub async fn respond(state: Option<&AppState>, request: &Request<Vec<u8>>) -> Re
     };
     let Ok(path) = percent_decode_str(request.uri().path()).decode_utf8() else {
         return failure(StatusCode::NOT_FOUND, "No such plugin page file.");
+    };
+    let cache = if is_hashed(&path) {
+        HASHED_CACHE
+    } else {
+        UNHASHED_CACHE
     };
     let (instance, plugin) = match host.strip_suffix(CLOUD_HOST_SUFFIX) {
         Some(plugin) => (Instance::Cloud, plugin),
@@ -77,8 +96,7 @@ pub async fn respond(state: Option<&AppState>, request: &Request<Vec<u8>>) -> Re
                 },
             )
             .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-            // An update replaces the files while the window runs, so nothing is reused.
-            .header(header::CACHE_CONTROL, "no-store")
+            .header(header::CACHE_CONTROL, cache)
             .body(file.bytes)
             .expect("static headers are valid"),
         Err(error) if error.code == OUTSIDE_PAGE_FOLDER => {
@@ -86,6 +104,33 @@ pub async fn respond(state: Option<&AppState>, request: &Request<Vec<u8>>) -> Re
         }
         Err(error) => failure(StatusCode::NOT_FOUND, &error.message),
     }
+}
+
+/// Whether a page file's path names it as Vite names a file it builds: in `assets/`, with a hash of
+/// 8 letters, digits, `-`, or `_` after a `-` and before the extension, such as
+/// `/assets/index-B7NvPNne.js` or `/assets/astro-BngVf-Vk.js`. A hash of lowercase letters alone,
+/// about 1 in 1,350 of Vite's, could be a word, as in `assets/page-settings.js`, so it doesn't
+/// count: that file is only taken anew each time.
+fn is_hashed(path: &str) -> bool {
+    const HASH_LENGTH: usize = 8;
+    let Some(name) = path.strip_prefix("/assets/") else {
+        return false;
+    };
+    let file_name = name.rsplit('/').next().unwrap_or(name);
+    let Some((stem, extension)) = file_name.rsplit_once('.') else {
+        return false;
+    };
+    let stem = stem.as_bytes();
+    if extension.is_empty()
+        || stem.len() <= HASH_LENGTH + 1
+        || stem[stem.len() - HASH_LENGTH - 1] != b'-'
+    {
+        return false;
+    }
+    let hash = &stem[stem.len() - HASH_LENGTH..];
+    hash.iter()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        && !hash.iter().all(u8::is_ascii_lowercase)
 }
 
 fn with_common_headers(builder: tauri::http::response::Builder) -> tauri::http::response::Builder {
@@ -151,6 +196,11 @@ mod tests {
         )
         .unwrap();
         fs::write(folder.join("page/dist/assets/index.js"), "export {};").unwrap();
+        fs::write(
+            folder.join("page/dist/assets/index-B7NvPNne.js"),
+            "export {};",
+        )
+        .unwrap();
         fs::write(
             folder.join("page/dist/assets/icon.svg"),
             r#"<svg xmlns="http://www.w3.org/2000/svg"><script href="index.js"/></svg>"#,
@@ -232,6 +282,15 @@ mod tests {
         );
         // The frame allows forms so their submit events fire; this keeps any submission from leaving.
         assert!(PAGE_CSP.contains("form-action 'none'"), "{PAGE_CSP}");
+        // The page compiles WebAssembly and starts workers from its own blobs, and still evaluates
+        // no string as JavaScript and reaches no network.
+        assert!(
+            PAGE_CSP.contains("script-src pt-plugin: 'wasm-unsafe-eval';"),
+            "{PAGE_CSP}"
+        );
+        assert!(!PAGE_CSP.contains("'unsafe-eval'"), "{PAGE_CSP}");
+        assert!(PAGE_CSP.contains("worker-src blob:;"), "{PAGE_CSP}");
+        assert!(PAGE_CSP.contains("connect-src 'none'"), "{PAGE_CSP}");
         assert_eq!(
             header_value(&page, header::X_CONTENT_TYPE_OPTIONS),
             "nosniff"
@@ -254,6 +313,61 @@ mod tests {
             "text/css; charset=utf-8"
         );
         host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_built_files_hashed_name_is_reused_and_every_other_file_is_taken_anew() {
+        let root = tempfile::tempdir().unwrap();
+        let host = host_with_plugin(root.path()).await;
+
+        let hashed = get(&host, "pt-plugin://page-agent/assets/index-B7NvPNne.js").await;
+        assert_eq!(hashed.status(), StatusCode::OK);
+        assert_eq!(header_value(&hashed, header::CACHE_CONTROL), HASHED_CACHE);
+        // The document names the hashed files, so a new build reaches the window through it.
+        for uri in [
+            page_url("page-agent", "index.html"),
+            "pt-plugin://page-agent/assets/index.js".to_owned(),
+            "pt-plugin://page-agent/assets/two%20words.css".to_owned(),
+        ] {
+            let response = get(&host, &uri).await;
+            assert_eq!(response.status(), StatusCode::OK, "{uri}");
+            assert_eq!(
+                header_value(&response, header::CACHE_CONTROL),
+                "no-cache",
+                "{uri}"
+            );
+        }
+        host.shutdown().await;
+    }
+
+    #[test]
+    fn a_hashed_name_is_vites_name_for_a_built_file() {
+        for path in [
+            "/assets/index-B7NvPNne.js",
+            "/assets/astro-BngVf-Vk.js",
+            "/assets/ahk2-_6rzW9BS.js",
+            "/assets/KatagamiMono-Italic-C4BEMTlN.woff2",
+            "/assets/fonts/Text-DcOqIsox.woff2",
+        ] {
+            assert!(is_hashed(path), "{path}");
+        }
+        for path in [
+            "/index.html",
+            "/index-B7NvPNne.js",
+            "/assets/index.js",
+            "/assets/settings.js",
+            "/assets/page-settings.js",
+            "/assets/x-B7NvPNn.js",
+            "/assets/x-B7NvPNne",
+            "/assets/x-B7NvPNne.",
+            "/assets/index-B7NvPNne.js.map",
+            "/assets/x-B7Nv.Pne.js",
+            "/assets/B7NvPNne.js",
+            "/assets/-B7NvPNne.js",
+            "/assets/é-B7NvPNnéé.js",
+        ] {
+            assert!(!is_hashed(path), "{path}");
+        }
     }
 
     #[tokio::test]

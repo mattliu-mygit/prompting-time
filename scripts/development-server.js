@@ -11,14 +11,14 @@ import { fileURLToPath } from "node:url";
  * The fixture's plugin pages: /plugin-page/<path> answers with the file at <path> in the folder
  * PROMPTING_TIME_FIXTURE_PAGE names, such as a built Whooper page/dist, and /plugin-page-v2/<path>
  * with the file in tests/browser/plugin-page-v2, the ?agents=v2 fixture's page of page protocol 2;
- * each with the headers the app's pt-plugin:// scheme sends (src-tauri/src/plugin_pages.rs), this
- * server standing in for pt-plugin:.
+ * each with the headers the app's pt-plugin:// scheme sends (src-tauri/src/plugin_pages.rs) but its
+ * caching, this server standing in for pt-plugin:.
  *
  * @returns {import("vite").Plugin}
  */
 export function developmentServer() {
   const config = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
-  const pagePolicy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'";
+  const pagePolicy = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'";
   const pageFolders = {
     "/plugin-page/": process.env.PROMPTING_TIME_FIXTURE_PAGE ? resolve(process.env.PROMPTING_TIME_FIXTURE_PAGE) : null,
     "/plugin-page-v2/": fileURLToPath(new URL("../tests/browser/plugin-page-v2", import.meta.url)),
