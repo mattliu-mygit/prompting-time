@@ -60,7 +60,17 @@ AS="$HOME/Library/Application Support/com.promptingtime.desktop"
 sqlite3 "$AS/prompting-time.sqlite3" ".backup '$AS/prompting-time.sqlite3.bak-$ts'"
 mv "$HOME/Applications/Prompting Time.app/Contents" "$HOME/Applications/old-prompting-time/Contents-$ts"
 ditto "target/release/bundle/macos/Prompting Time.app/Contents" "$HOME/Applications/Prompting Time.app/Contents"
+codesign -f -s "Local Code Signing" --deep "$HOME/Applications/Prompting Time.app"
+codesign -dv "$HOME/Applications/Prompting Time.app" 2>&1 | grep -x 'Identifier=com.promptingtime.desktop'
+codesign -v -R='identifier "com.promptingtime.desktop" and anchor trusted' "$HOME/Applications/Prompting Time.app"
 ```
+
+Plugins run a confirmed action (`--expect`) only when its parent process is Prompting Time signed
+as `com.promptingtime.desktop` with a certificate this Mac trusts (`prompting-time-plugin`'s
+`confirm`), so the build is signed with the "Local Code Signing" identity; the two checks after
+it show the identifier and that plugins will accept it. Signing asks for Matt's login password.
+`tauri build` leaves the app signed ad hoc, which runs but whose confirmed actions every plugin
+refuses.
 
 The running app keeps the old build until Matt quits and reopens it. Quitting stops the plugins it
 started (Whooper's round and reviews included); reopening starts them again and runs new migrations.
