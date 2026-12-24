@@ -7,7 +7,7 @@ edition.workspace = true
 [dependencies]
 # The run lock, the state folder, and whole-file writes, which eevee's crates and the plugins share.
 # Same rev as prompting-time-core's eevee crates.
-eevee-os = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "aef17f324e4df531fc3f7bb38aa1ebe90c7f8373" }
+eevee-os = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "8938165f60f5ce79b2b8ae4c2259aa03304a39a1" }
 serde.workspace = true
 sha2 = "0.10"
 

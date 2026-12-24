@@ -7,13 +7,13 @@ edition.workspace = true
 async-trait.workspace = true
 base64 = "0.22"
 # eevee's agent layer, which packs and unpacks a CLI's session for a move. Same rev as the core's.
-eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "aef17f324e4df531fc3f7bb38aa1ebe90c7f8373" }
+eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "8938165f60f5ce79b2b8ae4c2259aa03304a39a1" }
 # The spawn lock every child starts under, and the time-limited runner (moving/repo.rs). Same rev
 # as the core's.
-eevee-os = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "aef17f324e4df531fc3f7bb38aa1ebe90c7f8373" }
+eevee-os = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "8938165f60f5ce79b2b8ae4c2259aa03304a39a1" }
 # The limit eevee-env gives a git command, which a move's git commands take too (moving/repo.rs).
 # Same rev as the core's.
-eevee-env = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "aef17f324e4df531fc3f7bb38aa1ebe90c7f8373" }
+eevee-env = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "8938165f60f5ce79b2b8ae4c2259aa03304a39a1" }
 # A backup blanks the secrets in a CLI's saved session, which eevee keeps as a gzip tar.
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 percent-encoding = "2"
