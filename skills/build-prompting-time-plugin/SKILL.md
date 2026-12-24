@@ -58,8 +58,16 @@ Prompting Time then:
 
 Accept only `--print` and `--expect` spelled out in full, at the end, and refuse them anywhere
 else. **Refuse `--expect` when `EEVEE_CHAT_AGENT` is set**: an agent started this process, and
-only the user confirms. As an agent, never run a confirm action with `--expect` yourself or
-compute a fingerprint to pass it; ask the user to confirm in Prompting Time.
+only the user confirms. **Refuse `--expect` unless the parent process is Prompting Time** (the
+crate checks the parent's code signature on a Mac and the server binary on Linux), so
+`bin/<name>` must `exec` the binary. As an agent, never run a confirm action with `--expect`
+yourself or compute a fingerprint to pass it: the plugin refuses it from your shell ("only
+Prompting Time's confirmation runs this; nothing ran"). Ask the user to confirm in Prompting Time.
+
+A plugin's own tests run `--expect` themselves: set `PROMPTING_TIME_PLUGIN_TEST_CONFIRM=1`
+(`confirm::TEST_CONFIRM_VAR`) in the process under test. Only debug builds read it, so
+`cargo test` sees it and an installed release build ignores it; install plugins from release
+builds.
 
 In Rust, the crate does all of this:
 
@@ -78,7 +86,7 @@ fn send(mut args: Vec<String>, state: &Path) -> i32 {
         Ok(Outcome::Printed) => 0,                  // --print: nothing else may happen
         Ok(Outcome::Confirmed) => { /* post the reply */ 0 }
         Err(Refusal::Changed) => { eprintln!("{}", Refusal::Changed); confirm::CHANGED_EXIT }
-        Err(why) => { eprintln!("{why}"); 1 }      // includes StartedByAgent
+        Err(why) => { eprintln!("{why}"); 1 }      // StartedByAgent, NotFromPromptingTime, ...
     }
 }
 ```
@@ -155,7 +163,10 @@ installed from a URL or archive with its SHA-256.
 - Reading `save-settings`' input from stdin: it is one JSON argument; stdin is closed.
 - `--print` that posts, pushes, or calls a paid API: it may only save and print the request.
 - `--expect` that reads the saved file instead of rebuilding the request, or skips the
-  `EEVEE_CHAT_AGENT` check.
+  `EEVEE_CHAT_AGENT` or parent check.
+- A `bin/<name>` script that runs the binary without `exec`: the binary's parent is then the
+  script, and `--expect` is refused.
+- Installing a debug build, which honors `PROMPTING_TIME_PLUGIN_TEST_CONFIRM`.
 - A request file path with a space, or outside the state folder.
 - Marking `status`, `round`, `pause`, `resume`, `get-settings`, or `save-settings` `confirm`.
 - An item whose `group` the manifest doesn't declare, or whose row action isn't in

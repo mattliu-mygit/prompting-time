@@ -311,6 +311,16 @@ An action with `"confirm": true` runs only after the user confirms what it will 
    plugin's title, the action's title, and the last line of stderr (else of stdout). A refusal at
    `--print` shows the exit code and stderr in the confirmation.
 
+Only Prompting Time's confirmation may run `--expect`, so the action must refuse it unless its
+parent process is Prompting Time, which starts every action as its own child; a `bin/<name>` script
+must therefore `exec` the plugin's binary rather than run it as a child of its own. On a Mac the
+parent's code signature must be valid and satisfy `identifier "com.promptingtime.desktop" and anchor
+trusted`, which only a Prompting Time signed with a certificate the Mac trusts for code signing does
+(an ad hoc signature does not); on the cloud instance the parent is the server, root's process from
+`/usr/local/bin/prompting-time-server`. An agent that runs the action from its shell is then refused
+even when nothing marks it as an agent. Prompting Time runs `--expect` only from its confirmation:
+the app has no command-line mode that runs actions, and a plugin's page can't send a fingerprint.
+
 For a bulk action on several items, Prompting Time previews each item in turn, shows one
 confirmation for all of them, and then runs each with its own `--expect`. A later preview may
 replace the file an earlier one saved, so the `--expect` check must compare the request the action
@@ -428,9 +438,12 @@ which the crate builds on.
 - `confirm::confirm` saves the request in a file of the state folder, making its folders, and
   prints its path and fingerprint for `--print`; it refuses a path Prompting Time couldn't read
   back, such as one holding whitespace. For `--expect` it refuses in a process an agent started,
-  which eevee-chat marks with `EEVEE_CHAT_AGENT`, since only the user confirms, and refuses a
-  changed request with `Refusal::Changed`, on which the action exits with `confirm::CHANGED_EXIT`
-  (13).
+  which eevee-chat marks with `EEVEE_CHAT_AGENT`, since only the user confirms; refuses with
+  `Refusal::NotFromPromptingTime` when the parent process isn't Prompting Time, checked as
+  [Confirm actions](#confirm-actions) says; and refuses a changed request with `Refusal::Changed`,
+  on which the action exits with `confirm::CHANGED_EXIT` (13). A plugin's own tests, which run
+  `--expect` themselves, set `PROMPTING_TIME_PLUGIN_TEST_CONFIRM=1` (`confirm::TEST_CONFIRM_VAR`)
+  to skip the parent check; only a debug build reads it, so install a plugin from a release build.
 - `run_lock::take(&state, RUN_LOCK, program, fill)`, eevee-os's run lock, takes `run.lock` for the
   start command, takes a stale one over by the rule in
   [Start command and run lock](#start-command-and-run-lock), and releases it when dropped. Two
