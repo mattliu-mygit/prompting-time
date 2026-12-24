@@ -1398,8 +1398,17 @@ mod linux {
                     errno => resolve_refusal(errno),
                 });
             }
+            // Back in place, it's restored even if the index can't be written: the entry left in
+            // the index names nothing in the holding folder now, so restore refuses it as gone and
+            // the purge drops it. Writing the index first instead could leave the entry held and in
+            // no index, if the rename then failed and the index couldn't be written back.
             entries.remove(at);
-            self.write_held(&entries)?;
+            if let Err(refusal) = self.write_held(&entries) {
+                eprintln!(
+                    "prompting-time: the storage helper can't write its holding folder's index: {}",
+                    refusal.message
+                );
+            }
             self.tidy(&entry.folder);
             Ok(json!({
                 "restored": {
@@ -2142,6 +2151,32 @@ mod linux {
                     .is_some()
             );
             assert!(!folder.exists());
+        }
+
+        #[test]
+        fn a_restore_whose_index_can_t_be_written_is_restored_and_purged_as_gone() {
+            let world = world();
+            let folder = cache(&world, "cache");
+            let held_id = hold(&world, &folder)["held"]["held_id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let holding = world.data.join("held");
+            // `write_held` writes `index.json.tmp` first, which a folder there refuses.
+            let blocker = holding.join("index.json.tmp");
+            fs::create_dir(&blocker).unwrap();
+
+            let reply = restore(&world, &held_id);
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert_eq!(fs::read_to_string(folder.join("blob")).unwrap(), "cached");
+            let left = read_held(&holding).unwrap();
+            assert_eq!(left.len(), 1);
+            assert_eq!(refused(&restore(&world, &held_id)), "gone");
+
+            fs::remove_dir(&blocker).unwrap();
+            world.helper.purge(left[0].held_at + HOLD_FOR);
+            assert!(read_held(&holding).unwrap().is_empty());
+            assert_eq!(fs::read_to_string(folder.join("blob")).unwrap(), "cached");
         }
 
         #[test]
