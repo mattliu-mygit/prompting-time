@@ -13,9 +13,9 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 async-trait.workspace = true
 # Makes the values of the secrets only a Mac makes (secrets.rs). Same rev as prompting-time-core's.
-eevee-env = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "8938165f60f5ce79b2b8ae4c2259aa03304a39a1" }
+eevee-env = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "e031dca7452bd1e9b3a499fa31278471caa7b54c" }
 # The spawn lock every child starts under. Same rev as prompting-time-core's.
-eevee-os = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "8938165f60f5ce79b2b8ae4c2259aa03304a39a1" }
+eevee-os = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "e031dca7452bd1e9b3a499fa31278471caa7b54c" }
 futures-util = { version = "0.3", features = ["sink"] }
 percent-encoding = "2"
 prompting-time-api = { path = "../crates/prompting-time-api" }
