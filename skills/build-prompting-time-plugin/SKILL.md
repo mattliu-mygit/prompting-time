@@ -45,7 +45,8 @@ exit with the reason on stderr.
 In Rust, `get-settings` and `save-settings` are `prompting_time_plugin::settings::Schema`: build
 one from the settings schema (`include_str!`) and a header comment, then `read(&state)` and
 `save(&state, &changes_json)`. It keeps the settings in `<state folder>/settings.toml`, fills
-each missing top-level key from its property's `default`, refuses what the schema refuses, keeps
+each missing key from its property's `default`, a table's members too, removes a key a save sets
+to null (an emptied field) so it takes its default again, refuses what the schema refuses, keeps
 the file's comments, and keeps both changes of two saves at once. Put checks the schema can't
 state in `with_check`.
 

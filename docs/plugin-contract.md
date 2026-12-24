@@ -455,7 +455,10 @@ which the crate builds on.
   `"paused": true` only when paused.
 - `settings::Schema` is `get-settings` and `save-settings` over `<state folder>/settings.toml`,
   checked against the settings schema the manifest names: `read` gives the file's values over the
-  `default`s of the schema's top-level properties, and `save` sets only the keys it is given, keeping the file's comments,
+  schema's `default`s, a table's members over its own properties' however deep (a table the file
+  leaves out is filled only when its defaults give every member it requires), and `save` sets only
+  the keys it is given, merging a table's change with its other members and removing a key given
+  null, so it takes its default again, keeping the file's comments,
   without losing a change another save made at the same time. Both refuse what the schema
   refuses, and what the plugin's own check (`with_check`) refuses; that check may also tidy a
   value, such as trim a path. The first save writes the plugin's header comment at the top of a

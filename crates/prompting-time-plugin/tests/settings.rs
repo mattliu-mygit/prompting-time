@@ -78,7 +78,6 @@ fn a_save_the_schema_refuses_changes_nothing() {
         ),
         (r#"{"ai": "cursor"}"#, "ai: "),
         (r#"{"colour": "red"}"#, "colour"),
-        (r#"{"poll_minutes": null}"#, "poll_minutes: null"),
         (r#"{"poll_minutes": 12.5}"#, "poll_minutes"),
         (r#"["poll_minutes"]"#, "one JSON object"),
         ("{", "not JSON"),
@@ -267,4 +266,51 @@ fn a_key_the_plugins_check_removes_is_removed_from_the_file() {
         json!({"poll_minutes": 30, "ai": "claude", "folder": ""})
     );
     assert_eq!(file(state.path()), "poll_minutes = 30\n");
+}
+
+#[test]
+fn a_null_removes_the_key_so_it_takes_its_default_again() {
+    let state = tempfile::tempdir().unwrap();
+    fs::write(
+        state.path().join(FILE),
+        "poll_minutes = 30\nai = \"codex\"\n",
+    )
+    .unwrap();
+    let saved = schema()
+        .save(state.path(), r#"{"poll_minutes": null}"#)
+        .unwrap();
+    assert_eq!(saved["poll_minutes"], 15);
+    assert_eq!(file(state.path()), "ai = \"codex\"\n");
+}
+
+const OPTIONAL_TABLE: &str = r#"{
+  "type": "object",
+  "properties": {
+    "poll_minutes": { "type": "integer", "default": 15 },
+    "proxy": {
+      "type": "object",
+      "required": ["host"],
+      "properties": {
+        "host": { "type": "string" },
+        "port": { "type": "integer", "default": 8080 }
+      }
+    }
+  }
+}"#;
+
+#[test]
+fn an_optional_table_the_file_leaves_out_stays_out() {
+    let state = tempfile::tempdir().unwrap();
+    let optional = Schema::new(OPTIONAL_TABLE, HEADER);
+    assert_eq!(
+        optional.read(state.path()).unwrap(),
+        json!({"poll_minutes": 15})
+    );
+    let saved = optional
+        .save(state.path(), r#"{"proxy": {"host": "example.com"}}"#)
+        .unwrap();
+    assert_eq!(
+        saved,
+        json!({"poll_minutes": 15, "proxy": {"host": "example.com", "port": 8080}})
+    );
 }

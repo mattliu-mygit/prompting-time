@@ -9,6 +9,8 @@
 //!   `poll_minutes: 2 is less than the minimum of 5`.
 //! - A number with no fraction, such as `100.0`, reads as that integer: JSON Schema counts it as
 //!   an integer, so the schema accepts it, and `serde_json`'s `as_i64` and `as_u64` would not.
+//! - A null in a save, as the Settings tab sends for a field it emptied, removes the key from the
+//!   file, so it takes its default again.
 //! - A save changes only the keys it is given, keeping the file's comments and every other line
 //!   (`eevee_os::settings`). Of two saves at once, such as from Prompting Time and a terminal,
 //!   neither loses the other's change; of two changes to one key, the later wins.
@@ -109,10 +111,6 @@ impl Schema {
         let Value::Object(changes) = changes else {
             return Err("the settings must be one JSON object".into());
         };
-        // Setting null would remove the key, which a save never asks for.
-        if let Some(key) = null_in(&changes) {
-            return Err(format!("{key}: null is not a setting's value"));
-        }
         let path = state.join(FILE);
         let mut file = Settings::read(&path).map_err(|error| error.to_string())?;
         // Set first, so a table's change, such as `{"jobs": {"draft": "codex"}}` from the
@@ -178,15 +176,6 @@ impl Schema {
     }
 }
 
-/// The path of the first null among `members`, however deep, such as `jobs/draft`.
-fn null_in(members: &Map<String, Value>) -> Option<String> {
-    members.iter().find_map(|(key, member)| match member {
-        Value::Null => Some(key.clone()),
-        Value::Object(inner) => null_in(inner).map(|path| format!("{key}/{path}")),
-        _ => None,
-    })
-}
-
 /// `value` over what `schema` gives when it is missing: for a table whose schema has
 /// `properties`, its members over theirs, however deep; else `value`, or the schema's `default`
 /// when it is missing, or nothing. Numbers pass through [`whole`].
@@ -212,10 +201,26 @@ fn filled(schema: &Value, value: Option<&Value>) -> Option<Value> {
             }
         }
         Some(other) => return Some(whole(other)),
-        None if table.is_empty() && default.is_none() => return None,
+        // A table the file leaves out, with no default of its own, is made from its members'
+        // defaults only when they give every member it requires; else it stays out, as an
+        // optional table the user hasn't set.
+        None if default.is_none() && (table.is_empty() || !has_required(schema, &table)) => {
+            return None;
+        }
         None => {}
     }
     Some(Value::Object(table))
+}
+
+/// Whether `table` has every member `schema` requires.
+fn has_required(schema: &Value, table: &Map<String, Value>) -> bool {
+    (schema
+        .get("required")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten())
+    .filter_map(Value::as_str)
+    .all(|member| table.contains_key(member))
 }
 
 /// `value` with every number with no fraction, such as `100.0`, that an `i64` holds exactly made
