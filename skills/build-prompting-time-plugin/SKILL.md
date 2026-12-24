@@ -42,6 +42,13 @@ gets `XDG_STATE_HOME` and `XDG_CACHE_HOME`. Keep state in `$XDG_STATE_HOME/<name
 `timeout_seconds`, the five actions above get 120 s and the rest 6 hours. A refusal is a nonzero
 exit with the reason on stderr.
 
+In Rust, `get-settings` and `save-settings` are `prompting_time_plugin::settings::Schema`: build
+one from the settings schema (`include_str!`) and a header comment, then `read(&state)` and
+`save(&state, &changes_json)`. It keeps the settings in `<state folder>/settings.toml`, fills
+each missing top-level key from its property's `default`, refuses what the schema refuses, keeps
+the file's comments, and keeps both changes of two saves at once. Put checks the schema can't
+state in `with_check`.
+
 ## Confirm actions
 
 Mark `"confirm": true` on any action that acts outside this Mac (posting, pushing, deleting).

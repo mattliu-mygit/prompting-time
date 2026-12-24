@@ -5,10 +5,15 @@ edition.workspace = true
 
 # Blocking, with no async runtime and no Tauri, so any plugin can use it.
 [dependencies]
-# The run lock, the state folder, and whole-file writes, which eevee's crates and the plugins share.
+# The run lock, the state folder, whole-file writes, and the settings file, which eevee's crates
+# and the plugins share.
 # Same rev as prompting-time-core's eevee crates.
 eevee-os = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "52795641ef7633a2e21c13e84946fd3a93733512" }
+# The settings checked against the plugin's settings schema (`settings`). The version eevee's
+# crates use, so a plugin builds one.
+jsonschema = { version = "0.65", default-features = false }
 serde.workspace = true
+serde_json.workspace = true
 sha2 = "0.10"
 
 # Checks that the process confirming an action is Prompting Time (`confirm::from_prompting_time`).
@@ -17,6 +22,4 @@ sha2 = "0.10"
 security-framework = { version = "3.7", default-features = false }
 
 [dev-dependencies]
-jsonschema = { version = "0.33", default-features = false }
-serde_json.workspace = true
 tempfile = "3"

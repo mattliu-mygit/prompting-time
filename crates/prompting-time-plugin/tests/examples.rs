@@ -20,7 +20,7 @@ fn the_example_manifest_fits_the_schema() {
     let manifest = example("prompting-time-plugin.json");
     let problems: Vec<String> = validator
         .iter_errors(&manifest)
-        .map(|error| format!("{}: {error}", error.instance_path))
+        .map(|error| format!("{}: {error}", error.instance_path()))
         .collect();
     assert_eq!(problems, Vec::<String>::new());
     let settings = example(manifest["settings"].as_str().unwrap());

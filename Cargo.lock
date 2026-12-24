@@ -3564,7 +3564,7 @@ name = "prompting-time-plugin"
 version = "0.1.0"
 dependencies = [
  "eevee-os",
- "jsonschema 0.33.0",
+ "jsonschema 0.65.0",
  "security-framework",
  "serde",
  "serde_json",

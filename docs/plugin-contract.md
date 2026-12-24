@@ -453,6 +453,13 @@ which the crate builds on.
 - `progress::report` writes the action's step to `PROMPTING_TIME_PROGRESS`, whole.
 - `status::Status` is status format 2; it keeps the first 50 items, sets `truncated`, and writes
   `"paused": true` only when paused.
+- `settings::Schema` is `get-settings` and `save-settings` over `<state folder>/settings.toml`,
+  checked against the settings schema the manifest names: `read` gives the file's values over the
+  `default`s of the schema's top-level properties, and `save` sets only the keys it is given, keeping the file's comments,
+  without losing a change another save made at the same time. Both refuse what the schema
+  refuses, and what the plugin's own check (`with_check`) refuses; that check may also tidy a
+  value, such as trim a path. The first save writes the plugin's header comment at the top of a
+  file only its owner reads.
 - `schemas::MANIFEST` and `schemas::STATUS_V2` are this folder's schemas, for a plugin's tests.
 
 It reads the schemas from this folder, so depend on it through git, pinned to a commit:
