@@ -219,8 +219,8 @@ const fixtureExecution: ExecutionSettings = {
   products: [
     { section: "prompting-time", title: "Prompting Time", default: null, jobs: [{ key: "chats", label: "Chats", provider: null, editable: false }], settings: [], sharesWith: null },
     {
-      section: "whooper",
-      title: "Whooper",
+      section: "wooper",
+      title: "Wooper",
       default: null,
       jobs: [
         { key: "review", label: "Reviews", provider: "local", editable: true },

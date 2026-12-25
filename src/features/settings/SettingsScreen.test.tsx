@@ -8,14 +8,14 @@ import { noPlugins, noSecrets } from "../../test/plugins";
 import { executionFields, runsOnProvider } from "./executionFields";
 import { SettingsScreen, type ExecutionActions } from "./SettingsScreen";
 
-/** Prompting Time's chats, and two invented plugins that declare jobs as Whooper's and Golem's manifests do. */
+/** Prompting Time's chats, and two invented plugins that declare jobs as Wooper's and Golem's manifests do. */
 function fixtureExecution(): ExecutionSettings {
   return {
     default: null,
     products: [
       { section: "prompting-time", title: "Prompting Time", default: null, jobs: [{ key: "chats", label: "Chats", provider: null, editable: false }], settings: [], sharesWith: null },
       {
-        section: "whooper",
+        section: "wooper",
         title: "Reviewer",
         default: null,
         jobs: [
@@ -114,7 +114,7 @@ describe("the Settings screen", () => {
     flush();
 
     await waitFor(() => expect(actions.saveExecutionSettings).toHaveBeenCalledOnce());
-    expect(actions.saveExecutionSettings).toHaveBeenCalledWith({ changes: [{ kind: "job", section: "whooper", job: "review", provider: "coreweave" }] });
+    expect(actions.saveExecutionSettings).toHaveBeenCalledWith({ changes: [{ kind: "job", section: "wooper", job: "review", provider: "coreweave" }] });
     expect(await screen.findByText("Saved.")).toBeInTheDocument();
     expect(await axeViolations()).toEqual([]);
   });
@@ -164,7 +164,7 @@ describe("the Settings screen", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     flush();
     await waitFor(() => expect(actions.saveExecutionSettings).toHaveBeenCalledOnce());
-    expect(actions.saveExecutionSettings).toHaveBeenCalledWith({ changes: [{ kind: "job", section: "whooper", job: "review", provider: null }] });
+    expect(actions.saveExecutionSettings).toHaveBeenCalledWith({ changes: [{ kind: "job", section: "wooper", job: "review", provider: null }] });
   });
 
   it("the_default_choice_at_the_top_sets_where_unset_jobs_run", async () => {
@@ -277,7 +277,7 @@ describe("the Settings screen", () => {
     await waitFor(() => expect(actions.saveExecutionSettings).toHaveBeenCalledOnce());
     expect(actions.saveExecutionSettings).toHaveBeenCalledWith({
       changes: [
-        { kind: "productDefault", section: "whooper", provider: "local" },
+        { kind: "productDefault", section: "wooper", provider: "local" },
         { kind: "productDefault", section: "golem", provider: "coreweave" },
       ],
     });
@@ -294,7 +294,7 @@ describe("the Settings screen", () => {
 
   it("a_plugin_sharing_another_plugins_section_is_noted_under_it", async () => {
     const settings = fixtureExecution();
-    settings.products.push({ section: "whooper", title: "Impostor", default: null, jobs: [], settings: [], sharesWith: "Reviewer" });
+    settings.products.push({ section: "wooper", title: "Impostor", default: null, jobs: [], settings: [], sharesWith: "Reviewer" });
     renderScreen(settings);
     expect(await screen.findByText("Impostor uses the same config section as Reviewer; its jobs are listed under Reviewer.")).toBeInTheDocument();
     expect(screen.queryByRole("group", { name: "Impostor" })).toBeNull();

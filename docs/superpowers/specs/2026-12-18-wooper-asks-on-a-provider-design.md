@@ -1,10 +1,10 @@
-# Whooper asks on a provider: design
+# Wooper asks on a provider: design
 
 Status: draft for Matt's approval, 2026-12-18.
 
 ## Why
 
-Whooper's reviews and swarms can run on an execution provider (CoreWeave). Asks, the conversations
+Wooper's reviews and swarms can run on an execution provider (CoreWeave). Asks, the conversations
 about a review (questions, follow-ups, the capture conversation), still run only on the Mac. Matt
 wants them on the provider too, without paying for a sandbox that sits idle between messages.
 
@@ -21,7 +21,7 @@ wants them on the provider too, without paying for a sandbox that sits idle betw
   Mac's. So Devin asks there run `devin -p` with resume, not the ACP session smart mode needs on
   the Mac, and eevee needs no ACP session on a provider.
 - **The fix conversation stays on the Mac.** It pushes commits with Matt's git login, which never
-  goes into a sandbox. `whooper ask --fixes` on a provider is refused, saying it runs locally.
+  goes into a sandbox. `wooper ask --fixes` on a provider is refused, saying it runs locally.
 
 ## What the state archive holds
 
@@ -44,18 +44,18 @@ answer.
 
 ## Flow of one message on a provider
 
-1. Whooper builds the ask's prompt as today.
+1. Wooper builds the ask's prompt as today.
 2. eevee `run_once` on the provider, from the review's setup snapshot (`start_in`
    `/workspace/head`), with the session archive restored (`session`), the workspace patch mounted
    and applied by a `before` command, and the repo's `start` as a service, as reviews have; the CLI
    at `full` with `resume` naming the conversation's session.
 3. After the CLI: eevee packs the session; an `after` command packs the workspace's changes; both
    come back through the redaction.
-4. Whooper stores the archive and the answer, as it stores a local answer today.
+4. Wooper stores the archive and the answer, as it stores a local answer today.
 
 A review with no setup snapshot left (deleted at the review's end) can't resume on the provider.
 The review keeps its snapshot while its asks may continue: the snapshot is deleted when the review
-is removed or cleaned (`whooper clean`), not at the review's end, and `whooper clean` reports
+is removed or cleaned (`wooper clean`), not at the review's end, and `wooper clean` reports
 snapshots older than `[ask] provider_snapshot_days` (14 by default) and deletes them. A message
 to a conversation whose snapshot is gone runs on the Mac instead, saying why.
 
@@ -67,7 +67,7 @@ to a conversation whose snapshot is gone runs on the Mac instead, saying why.
   each CLI keeps its sessions and its login, so products don't. With it, `resume` and
   `keep_session` are allowed on a provider; without it they stay refused there.
 - **After commands** (`RunSpec::after`): commands run in the environment after the CLI, under
-  `unset "<secret>"` like before commands, their output only through the redaction. Whooper's
+  `unset "<secret>"` like before commands, their output only through the redaction. Wooper's
   pack of the workspace's changes (a `git diff --binary` plus untracked files, into a file named
   in `outputs`) runs as one.
 - The input side needs nothing new: the archive and the workspace patch arrive as `mounts`, and a
@@ -78,11 +78,11 @@ to a conversation whose snapshot is gone runs on the Mac instead, saying why.
 - Each message waits for an environment to start: about 10–20 s measured on CoreWeave, plus the
   archive's put and read-back (a few MB).
 - Swarms and reviews keep their placement rule (all on the Mac or all on the provider);
-  `[whooper] ask` follows the same rule per review: a review that ran on the provider asks there.
+  `[wooper] ask` follows the same rule per review: a review that ran on the provider asks there.
 
 ## Tests
 
-Whooper's fake provider, as the review and swarm provider tests use: a follow-up resumes from the
+Wooper's fake provider, as the review and swarm provider tests use: a follow-up resumes from the
 archive; the archive never holds the login (a fake secret value placed in the home is redacted
 and fails the pack); `--fixes` on a provider is refused; a lost snapshot falls back to the Mac;
 the archive cap. One live check on CoreWeave before pushing: a three-message conversation on a

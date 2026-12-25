@@ -1165,7 +1165,7 @@ pub struct PluginSnapshot {
     /// The settings' JSON Schema, as JSON text.
     pub settings_schema: String,
     /// Where the window loads the plugin's page, in a frame sandboxed to scripts only, such as
-    /// "pt-plugin://whooper/index.html?pt=<token>". The token, which only this URL carries, keeps
+    /// "pt-plugin://wooper/index.html?pt=<token>". The token, which only this URL carries, keeps
     /// another plugin's page from loading the page in its own frame.
     pub page_url: String,
     /// The origins whose URLs the page may ask Prompting Time to open in the user's browser, such
@@ -1490,7 +1490,7 @@ pub struct ExecutionSettings {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecutionProductSettings {
-    /// The product's table in the config, such as "whooper".
+    /// The product's table in the config, such as "wooper".
     pub section: String,
     /// What the screen calls the product: Prompting Time, or a plugin's title.
     pub title: String,

@@ -6,7 +6,7 @@ adapters" below).
 
 ## Why
 
-Prompting Time drives Claude, Codex, and Devin with its own adapters, while Golem and Whooper use
+Prompting Time drives Claude, Codex, and Devin with its own adapters, while Golem and Wooper use
 eevee, which was ported from those same adapters. Two engines drift: a CLI change is fixed twice
 or once, and eevee's newer work (version checks, Codex interrupt rules, provider sessions, pause
 and resume) never reaches Prompting Time's chats. Matt chose one engine, as a background
@@ -30,7 +30,7 @@ Prompting Time keeps every product concept (conversations, the queue, leases and
 handoff capsule, provider fallback, its database). Only the code that speaks each CLI's protocol
 goes. The bridge maps eevee events to PT's provider events and PT's turn requests to eevee turns.
 
-## What eevee gains first (useful to Golem and Whooper too)
+## What eevee gains first (useful to Golem and Wooper too)
 
 From the gap list (2026-12-19), each an eevee change with its own tests:
 
@@ -69,7 +69,7 @@ From the gap list (2026-12-19), each an eevee change with its own tests:
   - Workdir config refusals don't touch PT's chats: eevee refuses `.codex/` and `.devin/` only
     with `settings: none`, which Codex and Devin chats don't use, and a Claude session with
     settings off loads no project settings, so it starts in any folder.
-- Each stage: TDD, PT's gates, a Whooper review on CoreWeave, then install with a database backup
+- Each stage: TDD, PT's gates, a Wooper review on CoreWeave, then install with a database backup
   per PT's AGENTS.md.
 
 ## Claude on eevee: what differs from the native adapter
@@ -283,5 +283,5 @@ became restart tests on eevee alone.
 ## Not in scope
 
 Running PT's chats in the cloud (possible later with eevee's provider sessions, but PT's chats
-need the user's project folders); a model picker in Golem's chat or Whooper's asks (each product
+need the user's project folders); a model picker in Golem's chat or Wooper's asks (each product
 wires eevee's new per-turn options itself, later).

@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
  * server serves.
  *
  * The fixture's plugin pages: /plugin-page/<path> answers with the file at <path> in the folder
- * PROMPTING_TIME_FIXTURE_PAGE names, such as a built Whooper page/dist, and /plugin-page-v2/<path>
+ * PROMPTING_TIME_FIXTURE_PAGE names, such as a built Wooper page/dist, and /plugin-page-v2/<path>
  * with the file in tests/browser/plugin-page-v2, the ?agents=v2 fixture's page of page protocol 2;
  * each with the headers the app's pt-plugin:// scheme sends (src-tauri/src/plugin_pages.rs) but its
  * caching, this server standing in for pt-plugin:.

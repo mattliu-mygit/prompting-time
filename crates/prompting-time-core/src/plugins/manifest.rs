@@ -41,11 +41,11 @@ const QUICK_ACTIONS: [&str; 5] = [
     GET_SETTINGS_ACTION,
     SAVE_SETTINGS_ACTION,
 ];
-/// How long a quick action may run. The first run of Whooper's scripts has uv download Python and
+/// How long a quick action may run. The first run of Wooper's scripts has uv download Python and
 /// packages, which can take a minute.
 const QUICK_ACTION_LIMIT: Duration = Duration::from_secs(2 * 60);
 /// How long any other action without `timeout_seconds` may run: a guard against a hang, not a bound
-/// on real work. Whooper's round waits for every review it starts, each allowed 45 minutes, and
+/// on real work. Wooper's round waits for every review it starts, each allowed 45 minutes, and
 /// Monopole's backfill runs as long as its date range needs, so a shorter default would stop real
 /// work; a plugin that knows how long an action takes declares it.
 const OTHER_ACTION_LIMIT: Duration = Duration::from_secs(6 * 60 * 60);
@@ -113,7 +113,7 @@ impl Need {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ExecutionConfig {
-    /// The table the plugin reads its jobs and settings from, such as `whooper`.
+    /// The table the plugin reads its jobs and settings from, such as `wooper`.
     pub section: String,
     pub jobs: Vec<ExecutionJob>,
     #[serde(default)]
@@ -411,7 +411,7 @@ impl Manifest {
         self.actions.iter().find(|action| action.name == name)
     }
 
-    /// The start command's file name, such as `whooper-run`, which a running copy's command line
+    /// The start command's file name, such as `wooper-run`, which a running copy's command line
     /// holds.
     /// What stands for the manifest of installed plugin `name` when PT can't read it, so the
     /// plugin still lists: the name as its title, no actions or prerequisites, and a start command
@@ -684,7 +684,7 @@ mod tests {
 
     use super::*;
 
-    fn whooper_like() -> serde_json::Value {
+    fn wooper_like() -> serde_json::Value {
         serde_json::json!({
             "manifest_version": 1,
             "name": "fixture-agent",
@@ -712,12 +712,12 @@ mod tests {
         Manifest::parse(&serde_json::to_vec(value).unwrap())
     }
 
-    /// The whooper-like plugin's folder, with its programs, and its settings schema as `settings`
+    /// The wooper-like plugin's folder, with its programs, and its settings schema as `settings`
     /// makes it.
     fn folder(settings: impl FnOnce(&Path)) -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path();
-        let manifest = serde_json::to_vec(&whooper_like()).unwrap();
+        let manifest = serde_json::to_vec(&wooper_like()).unwrap();
         fs::write(folder.join(MANIFEST_FILE), manifest).unwrap();
         fs::create_dir_all(folder.join("bin")).unwrap();
         fs::create_dir_all(folder.join("schemas")).unwrap();
@@ -751,8 +751,8 @@ mod tests {
     }
 
     #[test]
-    fn a_whooper_like_manifest_parses() {
-        let manifest = parse(&whooper_like()).unwrap();
+    fn a_wooper_like_manifest_parses() {
+        let manifest = parse(&wooper_like()).unwrap();
         assert_eq!(manifest.name, "fixture-agent");
         assert_eq!(manifest.start_program(), "run");
         assert_eq!(
@@ -804,7 +804,7 @@ mod tests {
 
     #[test]
     fn an_action_runs_for_its_declared_time_or_pt_s_default() {
-        let mut manifest = whooper_like();
+        let mut manifest = wooper_like();
         manifest["actions"][1]["timeout_seconds"] = 900.into();
         manifest["actions"]
             .as_array_mut()
@@ -831,12 +831,12 @@ mod tests {
         assert_eq!(limit("trends"), 6 * 60 * 60, "any other action");
 
         // null: no limit, as for a backfill that runs as long as its date range needs.
-        let mut unlimited = whooper_like();
+        let mut unlimited = wooper_like();
         unlimited["actions"][1]["timeout_seconds"] = serde_json::Value::Null;
         let unlimited = parse(&unlimited).unwrap();
         assert_eq!(unlimited.action("submit").unwrap().time_limit(), None);
         // An action PT runs on its own and waits on can't go without one.
-        let mut quick = whooper_like();
+        let mut quick = wooper_like();
         quick["actions"]
             .as_array_mut()
             .unwrap()
@@ -846,7 +846,7 @@ mod tests {
         assert!(parse(&quick).unwrap_err().0.contains("timeout_seconds"));
 
         for seconds in [0, MAX_TIMEOUT_SECONDS + 1] {
-            let mut manifest = whooper_like();
+            let mut manifest = wooper_like();
             manifest["actions"][1]["timeout_seconds"] = seconds.into();
             let error = parse(&manifest).unwrap_err();
             assert!(error.0.contains("timeout_seconds"), "{error}");
@@ -855,13 +855,13 @@ mod tests {
 
     #[test]
     fn a_page_speaks_protocol_2() {
-        assert_eq!(parse(&whooper_like()).unwrap().page.protocol, 2);
+        assert_eq!(parse(&wooper_like()).unwrap().page.protocol, 2);
     }
 
     #[test]
     fn a_page_opens_only_the_origins_it_declares() {
-        assert!(parse(&whooper_like()).unwrap().page.open_urls.is_empty());
-        let mut manifest = whooper_like();
+        assert!(parse(&wooper_like()).unwrap().page.open_urls.is_empty());
+        let mut manifest = wooper_like();
         manifest["page"]["open_urls"] =
             serde_json::json!(["https://github.com", "https://git.example-1.test:8443"]);
         assert_eq!(
@@ -872,8 +872,8 @@ mod tests {
 
     #[test]
     fn a_page_opens_files_only_in_the_folders_it_declares() {
-        assert!(parse(&whooper_like()).unwrap().page.open_files.is_empty());
-        let mut manifest = whooper_like();
+        assert!(parse(&wooper_like()).unwrap().page.open_files.is_empty());
+        let mut manifest = wooper_like();
         manifest["page"]["open_files"] = serde_json::json!(["runs", "exports/pdf"]);
         assert_eq!(
             parse(&manifest).unwrap().page.open_files,
@@ -975,7 +975,7 @@ mod tests {
             }),
         ];
         for (expected, change) in cases {
-            let mut manifest = whooper_like();
+            let mut manifest = wooper_like();
             change(&mut manifest);
             let error = parse(&manifest).unwrap_err();
             assert!(error.0.contains(expected), "{expected}: {error}");
@@ -984,7 +984,7 @@ mod tests {
 
     /// The fixture with a `status` key in format 2: two groups and one row action.
     fn with_status() -> serde_json::Value {
-        let mut manifest = whooper_like();
+        let mut manifest = wooper_like();
         manifest["actions"]
             .as_array_mut()
             .unwrap()
@@ -1005,7 +1005,7 @@ mod tests {
 
     #[test]
     fn a_status_key_declares_the_groups_and_row_actions() {
-        assert_eq!(parse(&whooper_like()).unwrap().status, None);
+        assert_eq!(parse(&wooper_like()).unwrap().status, None);
         let status = parse(&with_status()).unwrap().status.unwrap();
         assert_eq!(status.format, 2);
         assert_eq!(
@@ -1091,7 +1091,7 @@ mod tests {
 
     /// The fixture with an `execution` block: two jobs, one local only, and one setting.
     fn with_execution() -> serde_json::Value {
-        let mut manifest = whooper_like();
+        let mut manifest = wooper_like();
         manifest["execution"] = serde_json::json!({
             "section": "fixture-agent",
             "jobs": [
@@ -1105,7 +1105,7 @@ mod tests {
 
     #[test]
     fn an_execution_block_declares_where_jobs_run() {
-        assert_eq!(parse(&whooper_like()).unwrap().execution, None);
+        assert_eq!(parse(&wooper_like()).unwrap().execution, None);
         let execution = parse(&with_execution()).unwrap().execution.unwrap();
         assert_eq!(execution.section, "fixture-agent");
         assert_eq!(

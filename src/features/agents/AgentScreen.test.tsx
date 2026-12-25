@@ -14,7 +14,7 @@ const controlled = fixturePlugin({ actions: [
 
 function renderAgent(options: { plugin?: PluginSnapshot; status?: Record<string, unknown>; tab?: AgentTab; log?: string; error?: string } = {}) {
   const onTab = vi.fn();
-  const readPluginLog = vi.fn(async () => ({ path: "/synthetic/plugins/whooper.log", text: options.log ?? "round started\ngh: could not reach GitHub\nround done", truncated: false }));
+  const readPluginLog = vi.fn(async () => ({ path: "/synthetic/plugins/wooper.log", text: options.log ?? "round started\ngh: could not reach GitHub\nround done", truncated: false }));
   render(() => (
     <AgentScreen
       plugin={options.plugin ?? controlled}
@@ -32,11 +32,11 @@ function renderAgent(options: { plugin?: PluginSnapshot; status?: Record<string,
 
 describe("a plugin's Logs and Settings", () => {
   it("has the tabs Logs and Settings, and shows why the last control failed", async () => {
-    const { onTab } = renderAgent({ error: "whooper: Docker isn't running" });
-    expect(screen.getByRole("alert")).toHaveTextContent("whooper: Docker isn't running");
+    const { onTab } = renderAgent({ error: "wooper: Docker isn't running" });
+    expect(screen.getByRole("alert")).toHaveTextContent("wooper: Docker isn't running");
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Logs", "Settings"]);
     // The header holds the name, the status words, and the controls; the screen repeats none of them.
-    expect(screen.queryByRole("heading", { name: "Whooper" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Wooper" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Poll now" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "Settings" }));
     expect(onTab).toHaveBeenCalledWith("settings");
@@ -46,8 +46,8 @@ describe("a plugin's Logs and Settings", () => {
   it("shows the log with a search that keeps matching lines and a copy of them", async () => {
     const { readPluginLog } = renderAgent({ tab: "logs" });
     await settle();
-    expect(readPluginLog).toHaveBeenCalledWith("whooper");
-    const log = screen.getByLabelText("Whooper's log");
+    expect(readPluginLog).toHaveBeenCalledWith("wooper");
+    const log = screen.getByLabelText("Wooper's log");
     expect(log).toHaveTextContent("round started gh: could not reach GitHub round done");
     fireEvent.input(screen.getByRole("textbox", { name: "Search the log" }), { target: { value: "github" } });
     flush();

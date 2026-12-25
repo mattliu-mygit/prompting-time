@@ -658,7 +658,7 @@ async fn start_app(
     Ok(app)
 }
 
-/// Reads and changes eevee's config and providers where Golem and Whooper read them.
+/// Reads and changes eevee's config and providers where Golem and Wooper read them.
 fn execution(
     forge_key_file: Option<PathBuf>,
     plugin_users: bool,

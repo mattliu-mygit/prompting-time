@@ -90,30 +90,30 @@ release archive choice opens the install dialog on a synthetic archive (its inst
 show the message) and whose folder choice a synthetic folder. The palette's "Add plugin" commands
 do the same.
 
-Use `?agents=1` for an invented Whooper in the Plugins section, running with its next poll at
-3:45 PM, whose status prints status format 2 as `whooper-status --json` does; combine it with
-`?work=1` for a full All work list. Clicking Whooper's name opens its page at `/` (see Whooper's
+Use `?agents=1` for an invented Wooper in the Plugins section, running with its next poll at
+3:45 PM, whose status prints status format 2 as `wooper-status --json` does; combine it with
+`?work=1` for a full All work list. Clicking Wooper's name opens its page at `/` (see Wooper's
 reviews for the build it needs) and folds the sidebar to a rail on the left: "»" and "All work", or
-"All work · N waiting on you" with `?work=1`, turned 90 degrees. The header shows Whooper's name, its
+"All work · N waiting on you" with `?work=1`, turned 90 degrees. The header shows Wooper's name, its
 status words, and a ⋯ menu (More) with its controls, Settings, and Logs; Settings and Logs open in
 the main view, and Open page in the same menu goes back to the page. Clicking the rail unfolds the
-sidebar and leaves Whooper's page in place; choosing a chat shows the chat. In Settings, change a
+sidebar and leaves Wooper's page in place; choosing a chat shows the chat. In Settings, change a
 value and Save. Set "Stop a poll after" below 5 to see the form say "Must be at least 5." beside it
-and keep Save off, or set it to 7.5, which is in range, to see Whooper's refusal. Pause, Resume, Stop,
-and Start change the invented Whooper in browser memory; Pause turns the row to "Paused" with
-Resume, and Stop asks first. `?agents=missing` shows Whooper stopped for a missing program.
+and keep Save off, or set it to 7.5, which is in range, to see Wooper's refusal. Pause, Resume, Stop,
+and Start change the invented Wooper in browser memory; Pause turns the row to "Paused" with
+Resume, and Stop asks first. `?agents=missing` shows Wooper stopped for a missing program.
 `?agents=confirm` opens the submit confirmation over the app with an invented request, and
-`?agents=mentions` opens it on Whooper's refusal for an @-mention first, which shows the exit code
-and Whooper's own words with no way to send. The fixture answers in browser memory and runs no
+`?agents=mentions` opens it on Wooper's refusal for an @-mention first, which shows the exit code
+and Wooper's own words with no way to send. The fixture answers in browser memory and runs no
 plugin.
 
 ## Status format 2
 
 Use `?agents=v2` (with `?work=1` for chats too) for an invented "Fixture runs" plugin beside
-Whooper; both print status format 2. Its row in the Plugins section reads "Running 1 evaluation".
+Wooper; both print status format 2. Its row in the Plugins section reads "Running 1 evaluation".
 Needs you is one list: the red blocker "Codex is signed out" ("blocks every job · Fixture runs"),
-then two runs whose line reads "Run failed · Fixture runs", Whooper's "add a retry policy for
-uploads" ("Needs a look · Whooper"), and one "Review needed · Fixture runs", then, with `?work=1`,
+then two runs whose line reads "Run failed · Fixture runs", Wooper's "add a retry policy for
+uploads" ("Needs a look · Wooper"), and one "Review needed · Fixture runs", then, with `?work=1`,
 the chats waiting on you. Its Running run and six Done runs stay out of the sidebar; they are the
 plugin's page's to show (the palette's Work group still finds them). Command-J steps through the
 blocker, those four items, and the waiting chats. Each row's ⋯ menu opens on a click: Rerun moves
@@ -138,7 +138,7 @@ title over its invented request, deletes them all on Confirm, and deletes none o
 shows "Hid N" with Undo.
 
 With `?agents=v2&work=1`, chips above Needs you read "All 7", "Chats 2", "Fixture runs 4", and
-"Whooper 1"; a click on one lists only its entries, and the choice stays after a reload. Under
+"Wooper 1"; a click on one lists only its entries, and the choice stays after a reload. Under
 Chats, a search finds only chats; under a plugin, only that plugin's entries. Hide in any row's ⋯
 menu, a chat's included, takes the entry out of Needs you and shows "Hidden <title>" with Undo; the
 folded "Hidden · 1" at the end of Needs you opens on a click to the entry with Show again. The
@@ -156,28 +156,28 @@ failed run moves it to Running, so it leaves Needs you, and Prompting Time opens
 there in the same page. Opening a row, or Command-J landing on one, folds the sidebar to its rail.
 Clicking "Fixture runs" in the Plugins section opens the page at `/`.
 
-## Whooper's reviews
+## Wooper's reviews
 
-Use `?agents=reviews` for invented Whooper reviews, which its status lists as format 2 items in
-Whooper's groups, beside the reviews its page reads. Whooper's row reads "Can't review · Docker
+Use `?agents=reviews` for invented Wooper reviews, which its status lists as format 2 items in
+Wooper's groups, beside the reviews its page reads. Wooper's row reads "Can't review · Docker
 isn't running" in red, and Needs you starts with the blocker "Docker isn't running", whose ⋯ menu
 runs Poll now. "Needs you" then lists six reviews ready to approve, three that need a look, and two
-failed ones, each with that reason and "Whooper" on its gray line, and scrolls on its own;
+failed ones, each with that reason and "Wooper" on its gray line, and scrolls on its own;
 acme/widgets#106 says approve once CI passes, but its one finding is a question, so it needs a
-look. Reviewing, Waiting, and Done stay in Whooper's page; the chats are folded at the bottom.
+look. Reviewing, Waiting, and Done stay in Wooper's page; the chats are folded at the bottom.
 The sidebar's Search finds a review under Needs you by its title, its number ("#101"), its
 author ("@lin-w"), or its repo's short name. Each review's ⋯ menu runs Retry, Skip,
 or Remove with `--item <run>`; a notice names what ran. Drag the sidebar's right edge to resize
 it; the width stays after a reload.
 
-A review opens in Whooper's page, which needs a build: start the server with
-`PROMPTING_TIME_FIXTURE_PAGE` set to a built plugin page folder, such as Whooper's `page/dist`
+A review opens in Wooper's page, which needs a build: start the server with
+`PROMPTING_TIME_FIXTURE_PAGE` set to a built plugin page folder, such as Wooper's `page/dist`
 after `npm ci && npm run build` in its `page/`, and the server serves it at `/plugin-page/` with
 the headers the app's `pt-plugin://` scheme sends. The page speaks page protocol 2 and draws the
 review, its header (versions, Skip, Remove, Rerun review, and the new-commits banner on "add a
 retry policy for uploads"), and failed reviews ("keep only shared types in the core package" has
-Whooper's reason and an earlier answer) itself. Submit review opens the confirmation with the
-request built from the drafts. The fixture sends no pluginChanged events for Whooper, so a change
+Wooper's reason and an earlier answer) itself. Submit review opens the confirmation with the
+request built from the drafts. The fixture sends no pluginChanged events for Wooper, so a change
 shows after the next status read. None of this shows how WKWebView treats `pt-plugin://`.
 
 ## Chat readability and streaming

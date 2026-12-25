@@ -17,7 +17,7 @@
 - eevee: no async runtime, no new dependency without the 7-day rule; AGENTS.md's porting and fail-closed rules hold.
 - Each CLI's settings as its native adapter runs it: Claude `settings: none` (`--setting-sources=`, an empty `--strict-mcp-config`); Devin and Codex `settings: user` (the user's own config), so Codex chats keep threads across app restarts.
 - Devin steer in PT stays refused (PT's rule).
-- Before each push: the repo's gates and a Whooper review on CoreWeave (`review-local --swarm 2`); PT installs per AGENTS.md with a database backup.
+- Before each push: the repo's gates and a Wooper review on CoreWeave (`review-local --swarm 2`); PT installs per AGENTS.md with a database backup.
 
 ## Review Focus
 
@@ -45,11 +45,11 @@
 ### Task 4: eevee Claude thinking-settings check (G7)
 **Files:** `session/claude.rs` (`Session::claude_settings() -> ClaudeApplied { model, effort, supported_efforts }`).
 - [ ] Tests with the Claude session fixture, including Review Focus 3. Commit `feat(eevee): Claude's applied thinking settings`.
-- [ ] Push Tasks 1–4 after gates and a Whooper review on CoreWeave.
+- [ ] Push Tasks 1–4 after gates and a Wooper review on CoreWeave.
 
 ### Task 5: PT bridge and the Claude switch
 **Files:** create `crates/prompting-time-core/src/providers/eevee.rs` (implements PT's provider trait: start, resume, turn with `TurnRequest` → `TurnOptions`, events → PT events, errors → `DispatchCertainty`); `[engine]` config; `adapter_contract.rs` runs every contract against `native` and `eevee`; bump eevee.
-- [ ] Contract tests pass on both engines for Claude; Review Focus 1, 2, 5 tests. Gates (PT's full list in AGENTS.md / earlier plans). Set `[engine] claude = "eevee"`. Commit, Whooper review on CoreWeave, install (database backup).
+- [ ] Contract tests pass on both engines for Claude; Review Focus 1, 2, 5 tests. Gates (PT's full list in AGENTS.md / earlier plans). Set `[engine] claude = "eevee"`. Commit, Wooper review on CoreWeave, install (database backup).
 
 ### Task 6: Devin switch
 - [x] Contract tests on both engines for Devin; steer stays refused. Set `[engine] devin = "eevee"`. Commit, review, install.

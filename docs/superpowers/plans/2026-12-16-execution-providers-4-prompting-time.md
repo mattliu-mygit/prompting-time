@@ -4,7 +4,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A Settings screen in Prompting Time (⌘, from the app menu) where Matt installs providers, checks them, stores a provider's key, and picks where each product's jobs run, editing `~/.config/execution-providers/config.toml`, the file Golem and Whooper read.
+**Goal:** A Settings screen in Prompting Time (⌘, from the app menu) where Matt installs providers, checks them, stores a provider's key, and picks where each product's jobs run, editing `~/.config/execution-providers/config.toml`, the file Golem and Wooper read.
 
 **Architecture:** The `execution-provider` crate (plan 1) gains config writing that keeps the file's comments, and a reader for installed providers' manifests. Prompting Time's core gains an `execution` module that installs a provider archive into `~/.local/share/execution-providers/<name>/` with the plugin installer's download, checksum, and unpack steps, runs a provider's one-shot `check` and `set-key`, and reads and writes the config. Tauri commands expose these, and a new Settings screen draws them, with the settings search from the settings-search plan.
 
@@ -14,7 +14,7 @@
 
 ## Global Constraints
 
-- The jobs the screen lists, with their config keys and labels: Whooper `review` "Reviews", `ask` "Asks", `swarm` "Swarms"; Golem `draft_calls` "Draft calls", `judge_calls` "Judge calls", `tool_calls` "Tool-using calls"; Prompting Time `chats` "Chats". Whooper's Asks and Swarms and Prompting Time's Chats show "Local only for now" and can't be changed.
+- The jobs the screen lists, with their config keys and labels: Wooper `review` "Reviews", `ask` "Asks", `swarm` "Swarms"; Golem `draft_calls` "Draft calls", `judge_calls` "Judge calls", `tool_calls` "Tool-using calls"; Prompting Time `chats` "Chats". Wooper's Asks and Swarms and Prompting Time's Chats show "Local only for now" and can't be changed.
 - Golem's image settings appear under Golem: `calls_image` "Image for draft and judge calls", `tools_image` "Image for tool-using calls".
 - A provider's key is entered in a password field, sent once to `<provider> set-key` on its stdin, and never stored by Prompting Time, written to its logs, or shown again; the field clears after saving.
 - Saving the config keeps its comments and any keys the screen doesn't know.
@@ -23,10 +23,10 @@
 
 ## Review Focus
 
-- A config file Matt edited by hand, with comments and an unknown `[whooper] foo = 1`: saving one job keeps both. Test in Task 1.
+- A config file Matt edited by hand, with comments and an unknown `[wooper] foo = 1`: saving one job keeps both. Test in Task 1.
 - A provider whose `check` hangs: the screen shows "didn't answer within 30 seconds" and stays usable. Test in Task 2.
 - Setting a key for a provider whose `set-key` exits nonzero: the screen shows the provider's stderr line, and the key isn't in it. Test in Task 2.
-- A job set to a provider that's later uninstalled: the screen shows the job's value with "not installed", and Golem or Whooper refuse the job naming the provider (plans 2 and 3 already refuse unknown providers). Test in Task 3.
+- A job set to a provider that's later uninstalled: the screen shows the job's value with "not installed", and Golem or Wooper refuse the job naming the provider (plans 2 and 3 already refuse unknown providers). Test in Task 3.
 - Installing a provider over an installed one of the same name: replaced atomically; a failed install leaves the old one. Test in Task 2.
 
 ---
@@ -43,7 +43,7 @@
   - `config::Document::load(path: &Path) -> Result<Document, Error>` (missing file: empty), `Document::default_provider(&self) -> Option<String>`, `Document::job(&self, product: &str, job: &str) -> Option<String>`, `Document::set_default(&mut self, provider: Option<&str>)`, `Document::set_job(&mut self, product: &str, job: &str, provider: Option<&str>)` (`None` removes the key), `Document::setting(&self, product: &str, key: &str) -> Option<String>`, `Document::set_setting(&mut self, product: &str, key: &str, value: Option<&str>)`, `Document::set_provider_command(&mut self, name: &str, command: &str)`, `Document::save(&self, path: &Path) -> Result<(), Error>` (write to a temporary file in the same folder, then rename).
   - `installed::providers_dir() -> PathBuf` (`$EXECUTION_PROVIDERS_HOME`, else `~/.local/share/execution-providers`), `installed::list(dir: &Path) -> Vec<InstalledProvider>` where `InstalledProvider { name, title, version, contract_versions: Vec<u32>, command: Vec<String> (absolute), options_schema: serde_json::Value, needs_key: bool, folder: PathBuf }`, skipping folders whose `provider.json` doesn't fit `schema/provider-manifest-v1.json`.
 
-- [ ] **Step 1: Write the failing tests:** `saving_one_job_keeps_comments_and_unknown_keys` (a file with a comment line and `[whooper] foo = 1`; `set_job("whooper","review",Some("coreweave"))` then `save`; the comment and `foo` remain, `review = "coreweave"` is added), `clearing_a_job_removes_its_key`, and `list_reads_valid_manifests_and_skips_others`.
+- [ ] **Step 1: Write the failing tests:** `saving_one_job_keeps_comments_and_unknown_keys` (a file with a comment line and `[wooper] foo = 1`; `set_job("wooper","review",Some("coreweave"))` then `save`; the comment and `foo` remain, `review = "coreweave"` is added), `clearing_a_job_removes_its_key`, and `list_reads_valid_manifests_and_skips_others`.
 - [ ] **Step 2: Run them to verify they fail**
   Run: `cargo test -p execution-provider --test config_write --test installed`
   Expected: FAIL.

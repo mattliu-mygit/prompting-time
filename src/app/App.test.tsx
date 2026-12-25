@@ -6,7 +6,7 @@ import type { AppEvent, ConversationPage, ConversationSummary, ListChildConversa
 import { axeViolations, render, settle } from "../test/render";
 import { App } from "./App";
 import { createAppStore, type AppApi, type AppStore } from "./store";
-import { actionResult, fixturePlugin, fixtureSettings, fixtureStatus, fixtureV2Plugin, fixtureV2Status, fixtureWhooperItems, noPlugins } from "../test/plugins";
+import { actionResult, fixturePlugin, fixtureSettings, fixtureStatus, fixtureV2Plugin, fixtureV2Status, fixtureWooperItems, noPlugins } from "../test/plugins";
 
 const click = (element: Element) => {
   fireEvent.click(element);
@@ -284,31 +284,31 @@ describe("All work and ⌘J", () => {
   });
 });
 
-describe("Whooper's reviews as status format 2 items", () => {
-  /** Whooper whose status lists invented reviews as items in its declared groups. */
-  function whooperApi() {
+describe("Wooper's reviews as status format 2 items", () => {
+  /** Wooper whose status lists invented reviews as items in its declared groups. */
+  function wooperApi() {
     const pluginRequest = vi.fn(async (sent: PluginActionRequest) => (sent.action === "status"
-      ? actionResult({ stdout: JSON.stringify(fixtureStatus("Running · next poll 3:45 PM", { items: fixtureWhooperItems(), reviews: [{ run_id: "run-101" }] })) })
+      ? actionResult({ stdout: JSON.stringify(fixtureStatus("Running · next poll 3:45 PM", { items: fixtureWooperItems(), reviews: [{ run_id: "run-101" }] })) })
       : actionResult({ stdout: JSON.stringify(fixtureSettings) })));
     return { pluginRequest, api: createApi({ listPlugins: vi.fn(async () => [fixturePlugin()]), pluginRequest }) };
   }
 
   it("searches work and chats from the sidebar: Enter opens the first result in the plugin's page, and Escape clears", async () => {
-    renderApp(whooperApi().api);
+    renderApp(wooperApi().api);
     await screen.findByRole("treeitem", { name: /^separate cache configuration/ });
     const search = screen.getByRole("searchbox", { name: "Search work and chats" });
 
     fireEvent.input(search, { target: { value: "#55" } });
     flush();
     const results = screen.getByRole("region", { name: "Search results" });
-    expect(within(results).getAllByRole("treeitem").map((row) => row.getAttribute("aria-label"))).toEqual(["move the projection, Review failed · Whooper"]);
+    expect(within(results).getAllByRole("treeitem").map((row) => row.getAttribute("aria-label"))).toEqual(["move the projection, Review failed · Wooper"]);
     expect(screen.queryByRole("button", { name: /^Needs you/ })).not.toBeInTheDocument();
     fireEvent.keyDown(search, { key: "Enter" });
     flush();
     await settle();
-    expect(document.querySelector("iframe.plugin-frame")).toHaveAttribute("src", "pt-plugin://whooper/index.html");
-    expect(screen.getByRole("heading", { level: 1, name: "Whooper" })).toBeInTheDocument();
-    expect(selectedRow()).toBe("move the projection, Review failed · Whooper");
+    expect(document.querySelector("iframe.plugin-frame")).toHaveAttribute("src", "pt-plugin://wooper/index.html");
+    expect(screen.getByRole("heading", { level: 1, name: "Wooper" })).toBeInTheDocument();
+    expect(selectedRow()).toBe("move the projection, Review failed · Wooper");
     click(screen.getByRole("button", { name: "All work" }));
 
     fireEvent.input(search, { target: { value: "auth" } });
@@ -326,7 +326,7 @@ describe("Whooper's reviews as status format 2 items", () => {
   });
 
   it("finds an item in the palette's Work group and opens it in the page", async () => {
-    renderApp(whooperApi().api);
+    renderApp(wooperApi().api);
     await screen.findByRole("treeitem", { name: /^separate cache configuration/ });
     press("k");
     const input = await screen.findByRole("combobox", { name: "Search conversations, work, and commands" });
@@ -337,7 +337,7 @@ describe("Whooper's reviews as status format 2 items", () => {
     flush();
     await settle();
     expect(document.querySelector("iframe.plugin-frame")).not.toBeNull();
-    expect(selectedRow()).toBe("add the tags package, Needs a look · Whooper");
+    expect(selectedRow()).toBe("add the tags package, Needs a look · Wooper");
   });
 });
 
@@ -511,7 +511,7 @@ describe("the Plugins section", () => {
   };
   const shortTime = (date: Date) => date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
-  /** A fake bridge with Whooper installed; `status` answers its status action. */
+  /** A fake bridge with Wooper installed; `status` answers its status action. */
   function agentsApi(plugin = fixturePlugin(), status: () => unknown = () => fixtureStatus(`Running · next poll ${shortTime(nextPoll())}`)) {
     let handler: ((event: AppEvent) => void) | null = null;
     const api = createApi({
@@ -531,7 +531,7 @@ describe("the Plugins section", () => {
     renderApp(agentsApi().api);
     const plugins = await screen.findByRole("region", { name: "Plugins" });
     expect(await within(plugins).findByText(`Running · next poll ${shortTime(nextPoll())}`)).toBeVisible();
-    expect(within(plugins).getByRole("button", { name: "Whooper" })).toHaveAccessibleDescription(`Running · next poll ${shortTime(nextPoll())}`);
+    expect(within(plugins).getByRole("button", { name: "Wooper" })).toHaveAccessibleDescription(`Running · next poll ${shortTime(nextPoll())}`);
     // All is well, so no dot: red, orange, and green each mean something else.
     expect(plugins.querySelector(".plugin-row-status .pt-status-dot")).toHaveAttribute("data-status", "idle");
     expect(within(plugins).getByRole("button", { name: "Add plugin…" })).toBeVisible();
@@ -557,7 +557,7 @@ describe("the Plugins section", () => {
     renderApp(fake.api);
     await screen.findByText(/^Running · next poll/);
     reviewing = "acme/widgets#101";
-    fake.emit({ kind: "pluginChanged", sequence: "1", instance: "local", plugin: "whooper", files: ["round.lock/round.json"] });
+    fake.emit({ kind: "pluginChanged", sequence: "1", instance: "local", plugin: "wooper", files: ["round.lock/round.json"] });
 
     const words = await screen.findByText("Reviewing acme/widgets#101");
     expect(words.closest(".plugin-row-status")?.querySelector(".pt-status-dot")).toHaveAttribute("data-status", "running");
@@ -572,7 +572,7 @@ describe("the Plugins section", () => {
     renderApp(api);
     const words = await screen.findByText("Missing slackdump");
     expect(words.closest(".plugin-row-status")?.querySelector(".pt-status-dot")).toHaveAttribute("data-status", "error");
-    click(screen.getByRole("button", { name: "Whooper actions" }));
+    click(screen.getByRole("button", { name: "Wooper actions" }));
     expect(await screen.findByRole("menuitem", { name: "Start" })).toHaveAttribute("aria-disabled", "true");
     expect(api.pluginRequest).not.toHaveBeenCalled();
   });
@@ -580,11 +580,11 @@ describe("the Plugins section", () => {
   it("opens a plugin's page from its row with the sidebar folded to a rail, its Logs and Settings from the header's menu, and a chat from the unfolded sidebar", async () => {
     renderApp(agentsApi().api);
     const plugins = await screen.findByRole("region", { name: "Plugins" });
-    const name = within(plugins).getByRole("button", { name: "Whooper" });
+    const name = within(plugins).getByRole("button", { name: "Wooper" });
     click(name);
 
-    expect(await screen.findByRole("heading", { name: "Whooper", level: 1 })).toBeInTheDocument();
-    const frame = screen.getByLabelText("Whooper's page") as HTMLIFrameElement;
+    expect(await screen.findByRole("heading", { name: "Wooper", level: 1 })).toBeInTheDocument();
+    const frame = screen.getByLabelText("Wooper's page") as HTMLIFrameElement;
     // Named for screen readers without a title, which would show as a tooltip over the page on hover.
     expect(frame).not.toHaveAttribute("title");
     const posted = vi.spyOn(frame.contentWindow!, "postMessage");
@@ -596,7 +596,7 @@ describe("the Plugins section", () => {
     // The sidebar folds to its rail, so the header's menu is the plugin's only one on screen.
     expect(screen.queryByRole("complementary", { name: "All work" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "All work" })).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByRole("button", { name: "Whooper actions" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Wooper actions" })).not.toBeInTheDocument();
     expect(within(screen.getByRole("banner")).getByText(`Running · next poll ${shortTime(nextPoll())}`)).toBeInTheDocument();
 
     click(within(screen.getByRole("banner")).getByRole("button", { name: "More" }));
@@ -604,7 +604,7 @@ describe("the Plugins section", () => {
     click(screen.getByRole("menuitem", { name: "Logs" }));
     expect(await screen.findByRole("tab", { name: "Logs" })).toHaveAttribute("aria-selected", "true");
     // The page hides but stays loaded, so it shows again as it was.
-    expect(screen.getByLabelText("Whooper's page")).toBe(frame);
+    expect(screen.getByLabelText("Wooper's page")).toBe(frame);
     expect(frame).not.toBeVisible();
     click(screen.getByRole("tab", { name: "Settings" }));
     expect(await screen.findByRole("spinbutton", { name: "Poll every" })).toHaveValue(15);
@@ -613,20 +613,20 @@ describe("the Plugins section", () => {
     click(within(screen.getByRole("banner")).getByRole("button", { name: "More" }));
     click(await screen.findByRole("menuitem", { name: "Open page" }));
     await waitFor(() => expect(frame).toBeVisible());
-    expect(screen.getByLabelText("Whooper's page")).toBe(frame);
+    expect(screen.getByLabelText("Wooper's page")).toBe(frame);
 
     // The rail unfolds the sidebar; the plugin stays until a chat is chosen. « at the sidebar's top
     // folds it again, and focus follows to whichever control is on screen.
     click(screen.getByRole("button", { name: "All work" }));
     expect(screen.getByRole("complementary", { name: "All work" })).toBeVisible();
     expect(rail()).toBeNull();
-    expect(screen.getByLabelText("Whooper's page")).toBeInTheDocument();
+    expect(screen.getByLabelText("Wooper's page")).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("button", { name: "Fold All work" })).toHaveFocus());
     expect(screen.getByRole("button", { name: "Fold All work" })).toHaveTextContent("«");
     click(screen.getByRole("button", { name: "Fold All work" }));
     expect(screen.queryByRole("complementary", { name: "All work" })).not.toBeInTheDocument();
     await waitFor(() => expect(rail()).toHaveFocus());
-    expect(screen.getByLabelText("Whooper's page")).toBeInTheDocument();
+    expect(screen.getByLabelText("Wooper's page")).toBeInTheDocument();
     click(rail()!);
     expect(screen.getByRole("treeitem", { name: /Auth refactor/ })).toHaveAttribute("aria-selected", "false");
     click(screen.getByRole("treeitem", { name: /Auth refactor/ }));
@@ -640,16 +640,16 @@ describe("the Plugins section", () => {
     const { api } = agentsApi();
     api.listConversations = vi.fn().mockResolvedValue({ items: [waiting], nextCursor: null, cloud: "off" as const });
     renderApp(api);
-    click(within(await screen.findByRole("region", { name: "Plugins" })).getByRole("button", { name: "Whooper" }));
+    click(within(await screen.findByRole("region", { name: "Plugins" })).getByRole("button", { name: "Wooper" }));
     expect(screen.getByRole("button", { name: "All work · 1 waiting on you" })).toBeInTheDocument();
     expect(rail()?.firstElementChild).toHaveTextContent("»");
   });
 
   it("installs from a release archive only with its SHA-256, then opens the new plugin", async () => {
     const { api } = agentsApi();
-    const installed = fixturePlugin({ source: { kind: "archive", path: "/synthetic/release/whooper-0.1.0.tar.gz", sha256: "c".repeat(64) } });
+    const installed = fixturePlugin({ source: { kind: "archive", path: "/synthetic/release/wooper-0.1.0.tar.gz", sha256: "c".repeat(64) } });
     api.listPlugins = vi.fn().mockResolvedValue([]);
-    api.pickPluginArchive = vi.fn().mockResolvedValue("/synthetic/release/whooper-0.1.0.tar.gz");
+    api.pickPluginArchive = vi.fn().mockResolvedValue("/synthetic/release/wooper-0.1.0.tar.gz");
     api.installPlugin = vi.fn(async () => {
       api.listPlugins = vi.fn().mockResolvedValue([installed]);
       return { kind: "installed" as const, plugin: installed };
@@ -661,21 +661,21 @@ describe("the Plugins section", () => {
     click(await screen.findByRole("menuitem", { name: "Install from a release archive…" }));
 
     const dialog = await screen.findByRole("alertdialog", { name: "Install from a release archive" });
-    expect(dialog).toHaveTextContent("/synthetic/release/whooper-0.1.0.tar.gz");
+    expect(dialog).toHaveTextContent("/synthetic/release/wooper-0.1.0.tar.gz");
     const install = within(dialog).getByRole("button", { name: "Install" });
     expect(install).toBeDisabled();
     fireEvent.input(within(dialog).getByRole("textbox", { name: "SHA-256" }), { target: { value: ` ${"C".repeat(64)} ` } });
     flush();
     click(install);
 
-    expect(await screen.findByRole("heading", { name: "Whooper", level: 1 })).toBeInTheDocument();
-    expect(api.installPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", source: { kind: "archive", path: "/synthetic/release/whooper-0.1.0.tar.gz", sha256: "c".repeat(64) }, access: null });
+    expect(await screen.findByRole("heading", { name: "Wooper", level: 1 })).toBeInTheDocument();
+    expect(api.installPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", source: { kind: "archive", path: "/synthetic/release/wooper-0.1.0.tar.gz", sha256: "c".repeat(64) }, access: null });
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
   });
 
   it("keeps Add plugin once a plugin is installed, runs a plugin folder in place from the palette, and keeps a refused install in its dialog", async () => {
     const { api } = agentsApi();
-    api.pickPluginFolder = vi.fn().mockResolvedValue("/synthetic/whooper");
+    api.pickPluginFolder = vi.fn().mockResolvedValue("/synthetic/wooper");
     api.installPlugin = vi.fn().mockRejectedValue(new BridgeError("plugin-manifest-invalid", "The plugin's manifest is invalid: fixture reason", null));
     renderApp(api);
     const plugins = await screen.findByRole("region", { name: "Plugins" });
@@ -690,7 +690,7 @@ describe("the Plugins section", () => {
     click(within(dialog).getByRole("button", { name: "Install" }));
 
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("The plugin's manifest is invalid: fixture reason");
-    expect(api.installPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", source: { kind: "folder", path: "/synthetic/whooper" }, access: null });
+    expect(api.installPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", source: { kind: "folder", path: "/synthetic/wooper" }, access: null });
     click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
   });
@@ -702,12 +702,12 @@ describe("agent controls", () => {
     { name: "pause", title: "Pause", description: "Pauses the schedule.", confirm: false },
     { name: "resume", title: "Resume", description: "Resumes the schedule.", confirm: false },
   ];
-  /** Whooper blocked by Docker with a review in progress; its actions succeed. */
+  /** Wooper blocked by Docker with a review in progress; its actions succeed. */
   function controlsApi() {
     const status = fixtureStatus("Can't review · Docker isn't running", {
       agent: { words: "Can't review · Docker isn't running", dot: "error" },
       blockers: [{ id: "docker", title: "Docker isn't running", dot: "error", route: "/causes/docker", action: "round" }],
-      items: fixtureWhooperItems(),
+      items: fixtureWooperItems(),
     });
     const pluginRequest = vi.fn(async (sent: PluginActionRequest) => {
       switch (sent.action) {
@@ -733,29 +733,29 @@ describe("agent controls", () => {
     const words = await within(plugins).findByText("Can't review · Docker isn't running");
     expect(words.closest(".plugin-row-status")?.querySelector(".pt-status-dot")).toHaveAttribute("data-status", "error");
     const menu = async () => {
-      click(within(plugins).getByRole("button", { name: "Whooper actions" }));
+      click(within(plugins).getByRole("button", { name: "Wooper actions" }));
       return screen.findAllByRole("menuitem");
     };
 
     expect((await menu()).map((item) => item.textContent)).toEqual(["Poll now", "Pause", "Stop", "Settings", "Logs"]);
     click(screen.getByRole("menuitem", { name: "Pause" }));
-    await waitFor(() => expect(pluginRequest).toHaveBeenCalledWith({ instance: "local", plugin: "whooper", action: "pause", args: [], confirmedFingerprint: null }));
+    await waitFor(() => expect(pluginRequest).toHaveBeenCalledWith({ instance: "local", plugin: "wooper", action: "pause", args: [], confirmedFingerprint: null }));
     await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
     await menu();
     await waitFor(() => expect(screen.getByRole("menuitem", { name: "Poll now" })).not.toHaveAttribute("aria-disabled", "true"));
     click(screen.getByRole("menuitem", { name: "Poll now" }));
-    await waitFor(() => expect(pluginRequest).toHaveBeenCalledWith({ instance: "local", plugin: "whooper", action: "round", args: [], confirmedFingerprint: null }));
+    await waitFor(() => expect(pluginRequest).toHaveBeenCalledWith({ instance: "local", plugin: "wooper", action: "round", args: [], confirmedFingerprint: null }));
 
     await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
     await menu();
     await waitFor(() => expect(screen.getByRole("menuitem", { name: "Stop" })).not.toHaveAttribute("aria-disabled", "true"));
     click(screen.getByRole("menuitem", { name: "Stop" }));
-    const dialog = await screen.findByRole("alertdialog", { name: "Stop Whooper?" });
+    const dialog = await screen.findByRole("alertdialog", { name: "Stop Wooper?" });
     // The item whose dot says it runs now.
     expect(within(dialog).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["stream uploads in chunks"]);
     expect(api.stopPlugin).not.toHaveBeenCalled();
-    click(within(dialog).getByRole("button", { name: "Stop Whooper" }));
-    await waitFor(() => expect(api.stopPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", plugin: "whooper" }));
+    click(within(dialog).getByRole("button", { name: "Stop Wooper" }));
+    await waitFor(() => expect(api.stopPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", plugin: "wooper" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
   });
 
@@ -771,19 +771,19 @@ describe("agent controls", () => {
     await stores[0]!.refreshPlugins();
     await settle();
     expect(within(plugins).getByText("Stopped")).toBeVisible();
-    click(within(plugins).getByRole("button", { name: "Whooper actions" }));
+    click(within(plugins).getByRole("button", { name: "Wooper actions" }));
     const items = await screen.findAllByRole("menuitem");
     expect(items.map((item) => item.textContent)).toEqual(["Poll now", "Pause", "Start", "Settings", "Logs"]);
     expect(items.slice(0, 2).map((item) => item.getAttribute("aria-disabled"))).toEqual(["true", "true"]);
     click(screen.getByRole("menuitem", { name: "Start" }));
-    await waitFor(() => expect(api.startPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", plugin: "whooper" }));
+    await waitFor(() => expect(api.startPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", plugin: "wooper" }));
   });
 });
 
 describe("menu bar", () => {
-  /** Whooper whose row is red, with reviews in each group; its controls succeed, and `choose` makes a choice in the menu bar. */
+  /** Wooper whose row is red, with reviews in each group; its controls succeed, and `choose` makes a choice in the menu bar. */
   function menuBarApi(overrides: Partial<AppApi> = {}) {
-    const status = fixtureStatus("Can't review · Docker isn't running", { agent: { words: "Can't review · Docker isn't running", dot: "error" }, items: fixtureWhooperItems() });
+    const status = fixtureStatus("Can't review · Docker isn't running", { agent: { words: "Can't review · Docker isn't running", dot: "error" }, items: fixtureWooperItems() });
     const pluginRequest = vi.fn(async (sent: PluginActionRequest) => (sent.action === "status"
       ? actionResult({ stdout: JSON.stringify(status) })
       : actionResult({ stdout: "done\n" })));
@@ -819,14 +819,14 @@ describe("menu bar", () => {
       needsYou: 3,
       chats: [{ id: "c1", title: "Auth refactor", state: "queued", section: "running", cloud: false, offline: false }],
       agents: [{
-        plugin: "whooper", title: "Whooper", status: "Can't review · Docker isn't running", alert: true,
+        plugin: "wooper", title: "Wooper", status: "Can't review · Docker isn't running", alert: true,
         controls: [{ action: "pause", label: "Pause", enabled: true }, { action: "poll", label: "Poll now", enabled: true }],
       }],
     }));
     const sent = vi.mocked(api.updateMenuBar).mock.calls.length;
 
-    choose({ kind: "agent", plugin: "whooper", action: "poll" });
-    await waitFor(() => expect(pluginRequest).toHaveBeenCalledWith({ instance: "local", plugin: "whooper", action: "round", args: [], confirmedFingerprint: null }));
+    choose({ kind: "agent", plugin: "wooper", action: "poll" });
+    await waitFor(() => expect(pluginRequest).toHaveBeenCalledWith({ instance: "local", plugin: "wooper", action: "round", args: [], confirmedFingerprint: null }));
     // While the round runs, the menu says so, as the row does.
     expect(vi.mocked(api.updateMenuBar).mock.calls.slice(sent).some(([request]) => request.agents[0]?.controls[1]?.label === "Polling…")).toBe(true);
 
@@ -834,7 +834,7 @@ describe("menu bar", () => {
     expect(document.querySelector("iframe.plugin-frame")).not.toBeNull();
     expect(selectedRow()).toMatch(/^separate cache configuration/);
     expect(rail()).not.toBeNull();
-    choose({ kind: "openAgent", plugin: "whooper" });
+    choose({ kind: "openAgent", plugin: "wooper" });
     expect(screen.getByRole("main", { name: "Plugin" })).toBeInTheDocument();
     // The plugin's name opens its page at its home route, as its row in the sidebar does, and no row stays selected.
     expect(document.querySelector("iframe.plugin-frame")).not.toBeNull();
@@ -978,7 +978,7 @@ describe("menu bar", () => {
     vi.mocked(api.loadExecutionSettings).mockResolvedValue({ default: null, products: [], providers: [] });
     renderApp(api);
     await screen.findByText("Can't review · Docker isn't running");
-    choose({ kind: "openAgent", plugin: "whooper" });
+    choose({ kind: "openAgent", plugin: "wooper" });
     expect(screen.getByRole("main", { name: "Plugin" })).toBeInTheDocument();
     expect(rail()).not.toBeNull();
 
@@ -1690,7 +1690,7 @@ describe("status format 2", () => {
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
 
     emit({ kind: "pluginChanged", sequence: "1", instance: "local", plugin: "fixture-runs", files: ["runs/run-74c91b1d/run.json"] });
-    emit({ kind: "pluginChanged", sequence: "2", instance: "local", plugin: "whooper", files: ["round.lock/round.json"] });
+    emit({ kind: "pluginChanged", sequence: "2", instance: "local", plugin: "wooper", files: ["round.lock/round.json"] });
     await settle();
     expect(page.posted).toHaveBeenLastCalledWith({ version: 2, type: "changed", files: ["runs/run-74c91b1d/run.json"] }, "*");
   });
@@ -1699,17 +1699,17 @@ describe("status format 2", () => {
 describe("the cloud switch", () => {
   const macChat = createdConversation({ id: "mac-1", title: "Mac question", projectRoot: null, rollupStatus: "needsAttention" });
   const cloudChat = createdConversation({ id: "cloud-1", title: "Cloud notes", projectRoot: null, instance: "cloud", updatedAt: "1" });
-  /** An app whose Mac lists both instances' chats and Whooper, and whose cloud lists its own chat and a Whooper with reviews on a provider. */
+  /** An app whose Mac lists both instances' chats and Wooper, and whose cloud lists its own chat and a Wooper with reviews on a provider. */
   function cloudApi(overrides: Partial<AppApi> = {}) {
     return createApi({
       listConversations: vi.fn(async ({ instance }) => (instance === "cloud"
         ? { items: [cloudChat], nextCursor: null, cloud: "connected" as const }
         : { items: [cloudChat, macChat], nextCursor: null, cloud: "connected" as const })),
-      listPlugins: vi.fn(async ({ instance }) => [fixturePlugin(instance === "cloud" ? { title: "Cloud Whooper" } : {})]),
+      listPlugins: vi.fn(async ({ instance }) => [fixturePlugin(instance === "cloud" ? { title: "Cloud Wooper" } : {})]),
       pluginRequest: vi.fn().mockResolvedValue(actionResult({ stdout: JSON.stringify(fixtureStatus()) })),
       loadExecutionSettings: vi.fn(async ({ instance }) => ({
         default: null,
-        products: [{ section: "whooper", title: instance === "cloud" ? "Cloud Whooper" : "Whooper", default: null,
+        products: [{ section: "wooper", title: instance === "cloud" ? "Cloud Wooper" : "Wooper", default: null,
           jobs: [{ key: "review", label: "Reviews", provider: instance === "cloud" ? "coreweave" : "local", editable: true }], settings: [], sharesWith: null }],
         providers: [],
       })),
@@ -1721,17 +1721,17 @@ describe("the cloud switch", () => {
     const api = cloudApi();
     renderApp(api);
     await screen.findByRole("treeitem", { name: /^Mac question, Mac/ });
-    // On the Mac, Whooper's reviews run locally, so it has no cloud.
-    expect(within(await screen.findByRole("button", { name: "Whooper" })).queryByRole("img")).toBeNull();
+    // On the Mac, Wooper's reviews run locally, so it has no cloud.
+    expect(within(await screen.findByRole("button", { name: "Wooper" })).queryByRole("img")).toBeNull();
     expect(within(screen.getByRole("tree", { name: "Needs you" })).getByRole("treeitem", { name: /^Mac question/ })).toBeInTheDocument();
     const toggle = screen.getByRole("switch", { name: "Run tasks in the cloud" });
     expect(toggle).not.toBeChecked();
     expect(screen.queryByRole("img", { name: "In the cloud" })).toBeNull();
 
     click(toggle);
-    const cloudWhooper = (await screen.findByText("Cloud Whooper")).closest("button")!;
+    const cloudWooper = (await screen.findByText("Cloud Wooper")).closest("button")!;
     // A quiet cloud beside the plugin whose reviews run on a provider.
-    expect(within(cloudWhooper).getByRole("img", { name: "Jobs run in the cloud" })).toBeInTheDocument();
+    expect(within(cloudWooper).getByRole("img", { name: "Jobs run in the cloud" })).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole("treeitem", { name: /^Mac question/ })).toBeNull());
     // Every chat is the cloud's, so no row says where it runs.
     expect(screen.getByRole("treeitem", { name: /^Cloud notes, / }).getAttribute("aria-label")).not.toMatch(/^Cloud notes, (Cloud|Mac),/);
@@ -1742,12 +1742,12 @@ describe("the cloud switch", () => {
     expect(api.listConversations).toHaveBeenLastCalledWith({ instance: "cloud", cursor: null, limit: expect.any(Number) });
     expect(api.listPlugins).toHaveBeenLastCalledWith({ instance: "cloud" });
     expect(api.loadExecutionSettings).toHaveBeenLastCalledWith({ instance: "cloud" });
-    await waitFor(() => expect(api.pluginRequest).toHaveBeenLastCalledWith(expect.objectContaining({ instance: "cloud", plugin: "whooper", action: "status" })));
+    await waitFor(() => expect(api.pluginRequest).toHaveBeenLastCalledWith(expect.objectContaining({ instance: "cloud", plugin: "wooper", action: "status" })));
     expect(await axeViolations()).toEqual([]);
 
     click(screen.getByRole("switch", { name: "Run tasks in the cloud" }));
     expect(await screen.findByRole("treeitem", { name: /^Mac question, Mac/ })).toBeInTheDocument();
-    expect(await screen.findByRole("button", { name: "Whooper" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Wooper" })).toBeInTheDocument();
     expect(screen.queryByRole("img", { name: "In the cloud" })).toBeNull();
   });
 
@@ -1771,7 +1771,7 @@ describe("the cloud switch", () => {
 
   it("in the cloud, installs a plugin from a release URL there, and offers no folder on this Mac", async () => {
     window.localStorage.setItem("prompting-time.run-in-cloud", "true");
-    const installed = fixturePlugin({ title: "Cloud Whooper", source: { kind: "release", url: "https://releases.example.test/whooper-0.1.0.tar.gz", sha256: "d".repeat(64) } });
+    const installed = fixturePlugin({ title: "Cloud Wooper", source: { kind: "release", url: "https://releases.example.test/wooper-0.1.0.tar.gz", sha256: "d".repeat(64) } });
     const api = cloudApi({ installPlugin: vi.fn().mockResolvedValue({ kind: "installed", plugin: installed }) });
     renderApp(api);
     const plugins = await screen.findByRole("region", { name: "Plugins" });
@@ -1785,17 +1785,17 @@ describe("the cloud switch", () => {
     const dialog = await screen.findByRole("alertdialog", { name: "Install from a release URL" });
     expect(dialog).toHaveTextContent("The cloud instance downloads the archive");
     const install = within(dialog).getByRole("button", { name: "Install" });
-    fireEvent.input(within(dialog).getByRole("textbox", { name: "Release URL" }), { target: { value: "http://releases.example.test/whooper-0.1.0.tar.gz" } });
+    fireEvent.input(within(dialog).getByRole("textbox", { name: "Release URL" }), { target: { value: "http://releases.example.test/wooper-0.1.0.tar.gz" } });
     fireEvent.input(within(dialog).getByRole("textbox", { name: "SHA-256" }), { target: { value: "D".repeat(64) } });
     flush();
     expect(install).toBeDisabled();
-    fireEvent.input(within(dialog).getByRole("textbox", { name: "Release URL" }), { target: { value: " https://releases.example.test/whooper-0.1.0.tar.gz " } });
+    fireEvent.input(within(dialog).getByRole("textbox", { name: "Release URL" }), { target: { value: " https://releases.example.test/wooper-0.1.0.tar.gz " } });
     flush();
     click(install);
 
     await waitFor(() => expect(api.installPlugin).toHaveBeenCalledExactlyOnceWith({
       instance: "cloud",
-      source: { kind: "release", url: "https://releases.example.test/whooper-0.1.0.tar.gz", sha256: "d".repeat(64) },
+      source: { kind: "release", url: "https://releases.example.test/wooper-0.1.0.tar.gz", sha256: "d".repeat(64) },
       access: null,
     }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
@@ -1805,8 +1805,8 @@ describe("the cloud switch", () => {
 
   it("in the cloud, uploads an archive on this Mac with its SHA-256, counting the parts, then opens the plugin", async () => {
     window.localStorage.setItem("prompting-time.run-in-cloud", "true");
-    const path = "/synthetic/release/whooper-0.1.0.tar.gz";
-    const installed = fixturePlugin({ title: "Cloud Whooper", source: { kind: "archive", path: "/data/plugins/.staging/upload-e/whooper-0.1.0.tar.gz", sha256: "e".repeat(64) } });
+    const path = "/synthetic/release/wooper-0.1.0.tar.gz";
+    const installed = fixturePlugin({ title: "Cloud Wooper", source: { kind: "archive", path: "/data/plugins/.staging/upload-e/wooper-0.1.0.tar.gz", sha256: "e".repeat(64) } });
     let finish: (plugin: PluginInstall) => void = () => {};
     let report: (step: string) => void = () => {};
     const api = cloudApi({
@@ -1841,7 +1841,7 @@ describe("the cloud switch", () => {
     expect(dialog).not.toHaveTextContent("Sent 1 of 2 parts");
     finish({ kind: "installed", plugin: installed });
 
-    expect(await screen.findByRole("heading", { name: "Cloud Whooper", level: 1 })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Cloud Wooper", level: 1 })).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
     expect(api.installPlugin).not.toHaveBeenCalled();
   });

@@ -740,24 +740,24 @@ describe("app store", () => {
     });
     const store = createAppStore(fake.api);
     await store.initialize();
-    await waitFor(() => expect([...reads].sort()).toEqual(["other-agent", "whooper"]));
+    await waitFor(() => expect([...reads].sort()).toEqual(["other-agent", "wooper"]));
     reads.length = 0;
 
-    // Whooper writes a review's files: only its status is read, and not the list.
-    fake.emit({ kind: "pluginChanged", sequence: "1", instance: "local", plugin: "whooper", files: ["runs/run-1/drafts.json"] });
-    await waitFor(() => expect(reads).toEqual(["whooper"]));
+    // Wooper writes a review's files: only its status is read, and not the list.
+    fake.emit({ kind: "pluginChanged", sequence: "1", instance: "local", plugin: "wooper", files: ["runs/run-1/drafts.json"] });
+    await waitFor(() => expect(reads).toEqual(["wooper"]));
     expect(fake.api.listPlugins).toHaveBeenCalledTimes(1);
 
     // Its run lock says whether it runs, which the list shows; the other plugin's status still isn't read.
     fake.emit({ kind: "pluginChanged", sequence: "2", instance: "local", plugin: "other-agent", files: ["run.lock/pid"] });
     await waitFor(() => expect(fake.api.listPlugins).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(reads).toEqual(["whooper", "other-agent"]));
+    await waitFor(() => expect(reads).toEqual(["wooper", "other-agent"]));
 
     // Events were missed, so every plugin's status is read again, once the list's last read is
     // 2 seconds old.
     reads.length = 0;
-    fake.emit({ kind: "pluginChanged", sequence: "4", instance: "local", plugin: "whooper", files: ["runs/run-1/drafts.json"] });
-    await waitFor(() => expect([...reads].sort()).toEqual(["other-agent", "whooper"]), { timeout: 3000 });
+    fake.emit({ kind: "pluginChanged", sequence: "4", instance: "local", plugin: "wooper", files: ["runs/run-1/drafts.json"] });
+    await waitFor(() => expect([...reads].sort()).toEqual(["other-agent", "wooper"]), { timeout: 3000 });
     store.dispose();
   });
 
@@ -771,12 +771,12 @@ describe("app store", () => {
     });
     const store = createAppStore(fake.api);
     await store.initialize();
-    await waitFor(() => expect(reads).toEqual(["whooper"]));
+    await waitFor(() => expect(reads).toEqual(["wooper"]));
 
     fake.api.listPlugins = vi.fn().mockResolvedValue([fixturePlugin(), fixturePlugin({ name: "new-agent" })]);
     fake.emit({ kind: "pluginChanged", sequence: "1", instance: "local", plugin: "new-agent", files: [] });
-    await waitFor(() => expect(store.getSnapshot().plugins.items.map(({ name }) => name)).toEqual(["whooper", "new-agent"]));
-    await waitFor(() => expect(reads).toEqual(["whooper", "new-agent"]));
+    await waitFor(() => expect(store.getSnapshot().plugins.items.map(({ name }) => name)).toEqual(["wooper", "new-agent"]));
+    await waitFor(() => expect(reads).toEqual(["wooper", "new-agent"]));
     store.dispose();
   });
 
@@ -788,15 +788,15 @@ describe("app store", () => {
     const store = createAppStore(fake.api);
     await store.initialize();
     await waitFor(() => expect(fake.api.pluginRequest).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(store.getSnapshot().plugins.statuses.whooper).toBeDefined());
+    await waitFor(() => expect(store.getSnapshot().plugins.statuses.wooper).toBeDefined());
 
     vi.useFakeTimers();
     try {
       vi.mocked(fake.api.pluginRequest).mockImplementationOnce(() => new Promise((resolve) => {
         finishRead = () => resolve(actionResult({ stdout: JSON.stringify(fixtureStatus()) }));
       }));
-      fake.emit({ kind: "pluginChanged", sequence: "1", instance: "local", plugin: "whooper", files: ["a.json"] });
-      fake.emit({ kind: "pluginChanged", sequence: "2", instance: "local", plugin: "whooper", files: ["b.json"] });
+      fake.emit({ kind: "pluginChanged", sequence: "1", instance: "local", plugin: "wooper", files: ["a.json"] });
+      fake.emit({ kind: "pluginChanged", sequence: "2", instance: "local", plugin: "wooper", files: ["b.json"] });
       await vi.advanceTimersByTimeAsync(500);
       expect(fake.api.pluginRequest).toHaveBeenCalledTimes(2);
       finishRead();
@@ -823,10 +823,10 @@ describe("app store", () => {
     const store = createAppStore(fake.api);
     await store.initialize();
 
-    await waitFor(() => expect(store.getSnapshot().plugins.statuses).toEqual({ whooper: { value: status, error: null }, "stopped-agent": { value: status, error: null } }));
+    await waitFor(() => expect(store.getSnapshot().plugins.statuses).toEqual({ wooper: { value: status, error: null }, "stopped-agent": { value: status, error: null } }));
     const plugins = store.getSnapshot().plugins;
     expect(plugins.loaded).toBe(true);
-    expect(plugins.items.map(({ name }) => name)).toEqual(["whooper", "stopped-agent", "broken-agent"]);
+    expect(plugins.items.map(({ name }) => name)).toEqual(["wooper", "stopped-agent", "broken-agent"]);
     expect(fake.api.pluginRequest).toHaveBeenCalledTimes(2);
     expect(fake.api.pluginRequest).not.toHaveBeenCalledWith(expect.objectContaining({ plugin: "broken-agent" }));
   });
@@ -843,15 +843,15 @@ describe("app store", () => {
     const store = createAppStore(fake.api);
     await store.initialize();
 
-    await waitFor(() => expect(store.getSnapshot().plugins.statuses.whooper?.value).toMatchObject({ read: 1 }));
-    expect(store.getSnapshot().plugins.items.map(({ name }) => name)).toEqual(["whooper", "stuck-agent"]);
+    await waitFor(() => expect(store.getSnapshot().plugins.statuses.wooper?.value).toMatchObject({ read: 1 }));
+    expect(store.getSnapshot().plugins.items.map(({ name }) => name)).toEqual(["wooper", "stuck-agent"]);
     expect(store.getSnapshot().plugins.statuses["stuck-agent"]).toBeUndefined();
 
-    // Changes while stuck-agent's status still runs read whooper's again, and ask stuck-agent's
+    // Changes while stuck-agent's status still runs read wooper's again, and ask stuck-agent's
     // nothing more until its read ends.
-    fake.emit({ kind: "pluginChanged", sequence: "1", instance: "local", plugin: "whooper", files: ["runs/run-1/drafts.json"] });
+    fake.emit({ kind: "pluginChanged", sequence: "1", instance: "local", plugin: "wooper", files: ["runs/run-1/drafts.json"] });
     fake.emit({ kind: "pluginChanged", sequence: "2", instance: "local", plugin: "stuck-agent", files: ["runs/run-1/drafts.json"] });
-    await waitFor(() => expect(store.getSnapshot().plugins.statuses.whooper?.value).toMatchObject({ read: 2 }));
+    await waitFor(() => expect(store.getSnapshot().plugins.statuses.wooper?.value).toMatchObject({ read: 2 }));
     expect(vi.mocked(fake.api.pluginRequest).mock.calls.filter(([request]) => request.plugin === "stuck-agent")).toHaveLength(1);
 
     finishStuck(new Error("status took longer than 120 s and was stopped."));
@@ -866,7 +866,7 @@ describe("app store", () => {
     await store.initialize();
 
     await waitFor(() => expect(store.getSnapshot().plugins.statuses).toEqual({
-      whooper: { value: null, error: "The status action's output was larger than 8 MiB, the most Prompting Time reads." },
+      wooper: { value: null, error: "The status action's output was larger than 8 MiB, the most Prompting Time reads." },
     }));
   });
 
@@ -882,20 +882,20 @@ describe("app store", () => {
     await waitFor(() => expect(store.getSnapshot().plugins.loaded).toBe(true));
 
     fake.api.listPlugins = vi.fn().mockResolvedValue([stopped]);
-    await store.stopPlugin("whooper");
-    expect(fake.api.stopPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", plugin: "whooper" });
+    await store.stopPlugin("wooper");
+    expect(fake.api.stopPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", plugin: "wooper" });
     expect(store.getSnapshot().plugins.items[0]!.process).toEqual({ kind: "notRunning", exit: null });
     await waitFor(() => expect(fake.api.listPlugins).toHaveBeenCalled());
 
     let listStarted: (plugins: PluginSnapshot[]) => void = () => {};
     fake.api.listPlugins = vi.fn(() => new Promise<PluginSnapshot[]>((resolve) => { listStarted = resolve; }));
-    await store.startPlugin("whooper");
-    expect(fake.api.startPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", plugin: "whooper" });
+    await store.startPlugin("wooper");
+    expect(fake.api.startPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", plugin: "wooper" });
     expect(store.getSnapshot().plugins.items[0]!.process).toEqual({ kind: "started", pid: 77 });
     await waitFor(() => expect(fake.api.listPlugins).toHaveBeenCalled());
     listStarted([fixturePlugin({ process: { kind: "started", pid: 77 } })]);
-    fake.api.stopPlugin = vi.fn().mockRejectedValue(new Error("whooper runs as process 9, which Prompting Time did not start."));
-    await expect(store.stopPlugin("whooper")).rejects.toThrow("did not start");
+    fake.api.stopPlugin = vi.fn().mockRejectedValue(new Error("wooper runs as process 9, which Prompting Time did not start."));
+    await expect(store.stopPlugin("wooper")).rejects.toThrow("did not start");
   });
 
   it("starts a plugin for its page, showing the new snapshot in the window too", async () => {
@@ -909,8 +909,8 @@ describe("app store", () => {
     await waitFor(() => expect(store.getSnapshot().plugins.loaded).toBe(true));
 
     fake.api.listPlugins = vi.fn().mockResolvedValue([started]);
-    await expect(store.pluginActions.startPlugin({ plugin: "whooper" })).resolves.toEqual(started);
-    expect(fake.api.startPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", plugin: "whooper" });
+    await expect(store.pluginActions.startPlugin({ plugin: "wooper" })).resolves.toEqual(started);
+    expect(fake.api.startPlugin).toHaveBeenCalledExactlyOnceWith({ instance: "local", plugin: "wooper" });
     expect(store.getSnapshot().plugins.items[0]!.process).toEqual({ kind: "started", pid: 77 });
   });
 
@@ -920,7 +920,7 @@ describe("app store", () => {
     fake.api.pluginRequest = vi.fn().mockResolvedValue(actionResult({ exitCode: 1, stderr: "status: no state folder\n" }));
     const store = createAppStore(fake.api);
     await store.initialize();
-    await waitFor(() => expect(store.getSnapshot().plugins.statuses.whooper).toEqual({ value: null, error: "status: no state folder" }));
+    await waitFor(() => expect(store.getSnapshot().plugins.statuses.wooper).toEqual({ value: null, error: "status: no state folder" }));
 
     const unavailable = createFakeApi();
     unavailable.api.listPlugins = vi.fn().mockRejectedValue(new Error("Plugins are unavailable in this session."));
@@ -936,13 +936,13 @@ describe("app store", () => {
     const store = createAppStore(fake.api);
     await store.initialize();
     await waitFor(() => expect(fake.api.listPlugins).toHaveBeenCalledTimes(1));
-    const installed = fixturePlugin({ source: { kind: "folder", path: "/synthetic/whooper" }, process: { kind: "notRunning", exit: null } });
+    const installed = fixturePlugin({ source: { kind: "folder", path: "/synthetic/wooper" }, process: { kind: "notRunning", exit: null } });
     fake.api.installPlugin = vi.fn().mockResolvedValue({ kind: "installed", plugin: installed });
     const listed = vi.fn().mockResolvedValue([installed]);
     fake.api.listPlugins = listed;
 
-    const install = store.installPlugin({ kind: "folder", path: "/synthetic/whooper" }, ["machine_storage"]);
-    expect(fake.api.installPlugin).toHaveBeenCalledWith({ instance: "local", source: { kind: "folder", path: "/synthetic/whooper" }, access: ["machine_storage"] });
+    const install = store.installPlugin({ kind: "folder", path: "/synthetic/wooper" }, ["machine_storage"]);
+    expect(fake.api.installPlugin).toHaveBeenCalledWith({ instance: "local", source: { kind: "folder", path: "/synthetic/wooper" }, access: ["machine_storage"] });
     await expect(install).resolves.toEqual({ kind: "installed", plugin: installed });
     expect(store.getSnapshot().plugins.items).toEqual([installed]);
     await waitFor(() => expect(listed).toHaveBeenCalledTimes(1));
@@ -1310,7 +1310,7 @@ describe("two instances", () => {
     await waitFor(() => expect(api.listPlugins).toHaveBeenCalledWith({ instance: "cloud" }));
 
     emit({ kind: "conversationChanged", sequence: "1", instance: "local", conversationId: "mac" });
-    emit({ kind: "pluginChanged", sequence: "2", instance: "local", plugin: "whooper", files: null });
+    emit({ kind: "pluginChanged", sequence: "2", instance: "local", plugin: "wooper", files: null });
     emit({ kind: "conversationChanged", sequence: "3", instance: "cloud", conversationId: "remote" });
     await waitFor(() => expect(store.getSnapshot().conversationsById.remote?.title).toBe("Read from cloud"));
     expect(api.loadConversation).not.toHaveBeenCalledWith(expect.objectContaining({ instance: "local" }));

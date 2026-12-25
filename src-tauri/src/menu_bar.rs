@@ -371,8 +371,8 @@ mod tests {
 
     fn agent(status: &str) -> MenuBarAgent {
         MenuBarAgent {
-            plugin: "whooper".to_owned(),
-            title: "Whooper".to_owned(),
+            plugin: "wooper".to_owned(),
+            title: "Wooper".to_owned(),
             status: status.to_owned(),
             alert: false,
             controls: vec![
@@ -441,7 +441,7 @@ mod tests {
                 "Needs you (off)",
                 "3 items need you",
                 "-",
-                "Whooper",
+                "Wooper",
                 "Running · next poll 3:45 PM (off)",
                 "Pause",
                 "Poll now",
@@ -453,21 +453,21 @@ mod tests {
         assert_eq!(
             choice_of(&lines, "Pause"),
             Some(Choice::Window(MenuBarCommand::Agent {
-                plugin: "whooper".to_owned(),
+                plugin: "wooper".to_owned(),
                 action: MenuBarAction::Pause,
             }))
         );
         assert_eq!(
             choice_of(&lines, "Poll now"),
             Some(Choice::Window(MenuBarCommand::Agent {
-                plugin: "whooper".to_owned(),
+                plugin: "wooper".to_owned(),
                 action: MenuBarAction::Poll,
             }))
         );
         assert_eq!(
-            choice_of(&lines, "Whooper"),
+            choice_of(&lines, "Wooper"),
             Some(Choice::Window(MenuBarCommand::OpenAgent {
-                plugin: "whooper".to_owned()
+                plugin: "wooper".to_owned()
             }))
         );
         assert_eq!(
@@ -511,7 +511,7 @@ mod tests {
                 "Needs you (off)",
                 "1 item needs you",
                 "-",
-                "Whooper",
+                "Wooper",
                 "Paused (off)",
                 "Resume",
                 "Poll now",
@@ -522,7 +522,7 @@ mod tests {
             [
                 "Nothing needs you (off)",
                 "-",
-                "Whooper",
+                "Wooper",
                 "Polling now (off)",
                 "Pause (off)",
                 "Polling… (off)",
@@ -537,7 +537,7 @@ mod tests {
             [
                 "Nothing needs you (off)",
                 "-",
-                "Whooper",
+                "Wooper",
                 "Running (off)",
                 "-"
             ]
@@ -564,7 +564,7 @@ mod tests {
         assert!(!alert(&self::request(vec![agent("Running")], 0)));
         assert_eq!(
             tooltip(&request),
-            "Prompting Time\nWhooper: Can't review · Docker & gh aren't ready"
+            "Prompting Time\nWooper: Can't review · Docker & gh aren't ready"
         );
     }
 
@@ -579,7 +579,7 @@ mod tests {
         assert_eq!(
             texts(&lines)[3..13],
             [
-                "Whooper",
+                "Wooper",
                 "Running (off)",
                 "Pause",
                 "Poll now",
@@ -602,7 +602,7 @@ mod tests {
             pauses,
             [
                 Choice::Window(MenuBarCommand::Agent {
-                    plugin: "whooper".to_owned(),
+                    plugin: "wooper".to_owned(),
                     action: MenuBarAction::Pause
                 }),
                 Choice::Window(MenuBarCommand::Agent {
@@ -763,13 +763,7 @@ mod tests {
 
     #[test]
     fn other_menus_ids_do_nothing() {
-        for id in [
-            "",
-            "status:whooper",
-            "close",
-            "{\"kind\":\"agent\"}",
-            "null",
-        ] {
+        for id in ["", "status:wooper", "close", "{\"kind\":\"agent\"}", "null"] {
             assert_eq!(choice(id), None, "{id}");
         }
     }
@@ -778,11 +772,11 @@ mod tests {
     fn commands_reach_the_window_in_its_format() {
         assert_eq!(
             serde_json::to_value(MenuBarCommand::Agent {
-                plugin: "whooper".to_owned(),
+                plugin: "wooper".to_owned(),
                 action: MenuBarAction::Poll,
             })
             .unwrap(),
-            serde_json::json!({ "kind": "agent", "plugin": "whooper", "action": "poll" })
+            serde_json::json!({ "kind": "agent", "plugin": "wooper", "action": "poll" })
         );
         assert_eq!(
             serde_json::to_value(MenuBarCommand::OpenNeedsYou).unwrap(),
@@ -800,7 +794,7 @@ mod tests {
             "needsYou": 2,
             "chats": [{ "id": "c1", "title": "Auth refactor", "state": "working", "section": "running", "cloud": true, "offline": false }],
             "agents": [{
-                "plugin": "whooper", "title": "Whooper", "status": "Paused", "alert": false,
+                "plugin": "wooper", "title": "Wooper", "status": "Paused", "alert": false,
                 "controls": [{ "action": "resume", "label": "Resume", "enabled": true }],
             }],
         }))

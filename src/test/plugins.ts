@@ -18,7 +18,7 @@ export function noPlugins(): Pick<AppApi, "listPlugins" | "installPlugin" | "rem
     pickPluginArchive: vi.fn().mockResolvedValue(null),
     stopPlugin: vi.fn(),
     startPlugin: vi.fn(),
-    readPluginLog: vi.fn().mockResolvedValue({ path: "/synthetic/plugins/whooper.log", text: "", truncated: false }),
+    readPluginLog: vi.fn().mockResolvedValue({ path: "/synthetic/plugins/wooper.log", text: "", truncated: false }),
     updateMenuBar: vi.fn().mockResolvedValue(undefined),
     listenToMenuBar: vi.fn().mockResolvedValue(() => {}),
     loadExecutionSettings: vi.fn().mockResolvedValue({ default: null, products: [], providers: [] }),
@@ -51,7 +51,7 @@ export function noSecrets(): SecretActions {
   return { listSecrets, saveSecretSource, setSecretValue, refreshSecret, deleteSecret, approveSecret, onSecretsChange: () => () => {} };
 }
 
-/** An invented settings schema with the shapes of Whooper's: groups, numbers with units and ranges, days, choices, a list, and a nested group. */
+/** An invented settings schema with the shapes of Wooper's: groups, numbers with units and ranges, days, choices, a list, and a nested group. */
 export const fixtureSchema = JSON.stringify({
   type: "object",
   properties: {
@@ -108,8 +108,8 @@ export const fixtureSettings = {
   ask: { timeout_minutes: 2.5 },
 };
 
-/** Whooper's manifest `status` key: its six groups, three of them under Needs you, and its row actions. */
-export const whooperStatusConfig: NonNullable<PluginSnapshot["status"]> = {
+/** Wooper's manifest `status` key: its six groups, three of them under Needs you, and its row actions. */
+export const wooperStatusConfig: NonNullable<PluginSnapshot["status"]> = {
   format: 2,
   groups: [
     { id: "ready", title: "Ready to approve", needsYou: true, order: 1 },
@@ -122,18 +122,18 @@ export const whooperStatusConfig: NonNullable<PluginSnapshot["status"]> = {
   itemActions: ["retry", "skip", "remove"],
 };
 
-/** An invented copy of Whooper as list_plugins reports it, started by Prompting Time from a release archive. */
+/** An invented copy of Wooper as list_plugins reports it, started by Prompting Time from a release archive. */
 export function fixturePlugin(overrides: Partial<PluginSnapshot> = {}): PluginSnapshot {
   return {
-    name: "whooper",
-    title: "Whooper",
+    name: "wooper",
+    title: "Wooper",
     version: "0.1.0",
     description: "Finds the pull requests waiting on your review and reviews each.",
-    source: { kind: "release", url: "https://example.invalid/whooper-0.1.0.tar.gz", sha256: "a".repeat(64) },
-    folder: "/synthetic/plugins/whooper",
-    stateFolder: "/synthetic/state/whooper",
+    source: { kind: "release", url: "https://example.invalid/wooper-0.1.0.tar.gz", sha256: "a".repeat(64) },
+    folder: "/synthetic/plugins/wooper",
+    stateFolder: "/synthetic/state/wooper",
     settingsSchema: fixtureSchema,
-    pageUrl: "pt-plugin://whooper/index.html",
+    pageUrl: "pt-plugin://wooper/index.html",
     openUrls: [],
     actions: [
       { name: "status", title: "Status", description: "Prints the status as JSON.", confirm: false },
@@ -147,7 +147,7 @@ export function fixturePlugin(overrides: Partial<PluginSnapshot> = {}): PluginSn
     ],
     settingsError: null,
     process: { kind: "started", pid: 4242 },
-    status: whooperStatusConfig,
+    status: wooperStatusConfig,
     ...overrides,
   };
 }
@@ -209,7 +209,7 @@ export function fixtureV2Status(overrides: Record<string, unknown> = {}) {
 }
 
 /**
- * Whooper's status in format 2 with the agent row's `words`, no blockers, and no items, plus the
+ * Wooper's status in format 2 with the agent row's `words`, no blockers, and no items, plus the
  * overrides, such as `paused` or `items`.
  */
 export function fixtureStatus(words = "Running · next poll 3:45 PM", overrides: Record<string, unknown> = {}) {
@@ -217,10 +217,10 @@ export function fixtureStatus(words = "Running · next poll 3:45 PM", overrides:
 }
 
 /**
- * Invented reviews as Whooper's status format 2 lists them, one in each group but Waiting: #101
+ * Invented reviews as Wooper's status format 2 lists them, one in each group but Waiting: #101
  * ready to approve, #77 needing a look, #55 failed, #102 reviewing, and #88 done.
  */
-export function fixtureWhooperItems() {
+export function fixtureWooperItems() {
   const item = (pr: number, repo: string, group: string, title: string, detail: string, dot: string, updated: string, actions: string[]) => ({
     id: `run-${pr}`, group, title, detail: `${repo.split("/")[1]}#${pr} · ${detail}`, dot, project: null, updated_at: updated, route: `/reviews/run-${pr}`, actions,
   });

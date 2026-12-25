@@ -572,7 +572,7 @@ export type ExecutionJob = {
 };
 
 export type ExecutionProductSettings = {
-	/**  The product's table in the config, such as "whooper". */
+	/**  The product's table in the config, such as "wooper". */
 	section: string,
 	/**  What the screen calls the product: Prompting Time, or a plugin's title. */
 	title: string,
@@ -1018,7 +1018,7 @@ export type PluginSnapshot = {
 	settingsSchema: string,
 	/**
 	 *  Where the window loads the plugin's page, in a frame sandboxed to scripts only, such as
-	 *  "pt-plugin://whooper/index.html?pt=<token>". The token, which only this URL carries, keeps
+	 *  "pt-plugin://wooper/index.html?pt=<token>". The token, which only this URL carries, keeps
 	 *  another plugin's page from loading the page in its own frame.
 	 */
 	pageUrl: string,

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ChildPageSnapshot, SelectedPath } from "../../app/store";
 import type { CloudStatus, ConversationSummary, Instance } from "../../bridge/types";
 import { axeViolations, cleanup, render, settle } from "../../test/render";
-import { fixturePlugin, fixtureStatus, fixtureV2Plugin, fixtureV2Status, fixtureWhooperItems } from "../../test/plugins";
+import { fixturePlugin, fixtureStatus, fixtureV2Plugin, fixtureV2Status, fixtureWooperItems } from "../../test/plugins";
 import { NO_STATUS_V2_WORK, statusV2Work, type StatusV2Work } from "../agents/statusV2";
 import { AllWork, groupWork } from "./AllWork";
 import type { HiddenEntry, NeedsYouFilter } from "./needsYou";
@@ -111,8 +111,8 @@ const press = (element: HTMLElement, key: string) => {
 describe("AllWork", () => {
   const today = new Date();
   const todayAt = (hours: number) => new Date(today.getFullYear(), today.getMonth(), today.getDate(), hours).toISOString();
-  const whooperWork = (items: unknown[] = fixtureWhooperItems(), overrides: Record<string, unknown> = {}) => statusV2Work({
-    loaded: true, error: null, items: [fixturePlugin()], statuses: { whooper: { value: fixtureStatus("Running", { items, ...overrides }), error: null } },
+  const wooperWork = (items: unknown[] = fixtureWooperItems(), overrides: Record<string, unknown> = {}) => statusV2Work({
+    loaded: true, error: null, items: [fixturePlugin()], statuses: { wooper: { value: fixtureStatus("Running", { items, ...overrides }), error: null } },
   });
   const names = (tree: HTMLElement) => [...tree.querySelectorAll<HTMLElement>(":scope > [role=treeitem]")].map((item) => item.getAttribute("aria-label"));
   const toggles = () => [...document.querySelectorAll<HTMLButtonElement>(".work-group-toggle")].map((button) => `${button.textContent} ${button.getAttribute("aria-expanded")}`);
@@ -121,14 +121,14 @@ describe("AllWork", () => {
   const waitingRoot = { ...root, id: "waiting", title: "Waiting conversation", projectRoot: null, rollupStatus: "needsAttention" as const };
 
   it("lists one Needs you in Command-J's order, each item with why it needs you and its plugin, and leaves the other groups to the plugin's page", async () => {
-    const view = renderWork({ conversations: [waitingRoot, sibling], conversationsById: { waiting: waitingRoot, sibling }, pluginWork: whooperWork(), open: null });
+    const view = renderWork({ conversations: [waitingRoot, sibling], conversationsById: { waiting: waitingRoot, sibling }, pluginWork: wooperWork(), open: null });
 
-    // Chats start folded; Reviewing and Done live in Whooper's page, not here.
+    // Chats start folded; Reviewing and Done live in Wooper's page, not here.
     expect(toggles()).toEqual(["Needs you 4 true", "Chats · no folder 1 false"]);
     expect(names(screen.getByRole("tree", { name: "Needs you" }))).toEqual([
-      "separate cache configuration, Ready to approve · Whooper",
-      "add the tags package, Needs a look · Whooper",
-      "move the projection, Review failed · Whooper",
+      "separate cache configuration, Ready to approve · Wooper",
+      "add the tags package, Needs a look · Wooper",
+      "move the projection, Review failed · Wooper",
       "Waiting conversation, Codex, waiting for you",
     ]);
     expect(screen.queryByRole("treeitem", { name: /stream uploads in chunks|rename the queue settings/ })).not.toBeInTheDocument();
@@ -141,7 +141,7 @@ describe("AllWork", () => {
     expect(screen.getByRole("treeitem", { name: /^Waiting conversation/ }).querySelector(".pt-status-dot")).toHaveAttribute("data-status", "attention");
 
     fireEvent.click(ready);
-    expect(view.onOpenEntry).toHaveBeenCalledWith("whooper", "item:whooper:run-101", "/reviews/run-101");
+    expect(view.onOpenEntry).toHaveBeenCalledWith("wooper", "item:wooper:run-101", "/reviews/run-101");
     expect(view.onSelect).not.toHaveBeenCalled();
     expect(await axeViolations()).toEqual([]);
   });
@@ -188,7 +188,7 @@ describe("AllWork", () => {
   });
 
   it("opens a folded section and keeps which are open across launches", () => {
-    const view = renderWork({ conversations: [sibling], pluginWork: whooperWork(), open: {} });
+    const view = renderWork({ conversations: [sibling], pluginWork: wooperWork(), open: {} });
     fireEvent.click(screen.getByRole("button", { name: "Needs you 3" }));
     fireEvent.click(screen.getByRole("button", { name: "Chats · no folder 1" }));
     flush();
@@ -196,15 +196,15 @@ describe("AllWork", () => {
     expect(JSON.parse(window.localStorage.getItem(SECTIONS)!)).toEqual({ "needs-you": false, "chats:no-folder": true });
 
     view.unmount();
-    renderWork({ conversations: [sibling], pluginWork: whooperWork(), open: null });
+    renderWork({ conversations: [sibling], pluginWork: wooperWork(), open: null });
     // The open sections come back above the stack, and the folded ones in it, each in list order.
     expect(headings(".work-open")).toEqual(["Chats · no folder 1"]);
     expect(headings(".work-folded")).toEqual(["Needs you 3"]);
   });
 
   it("stacks the folded sections' headings below the open ones, outside their scrolling rows, and lists every item of a long Needs you", async () => {
-    const many = Array.from({ length: 12 }, (_, index) => ({ ...fixtureWhooperItems()[0]!, id: `run-${200 + index}`, title: `ready ${index}`, updated_at: todayAt(20 - index) }));
-    renderWork({ conversations: [sibling], pluginWork: whooperWork([...many, ...fixtureWhooperItems()]), open: {} });
+    const many = Array.from({ length: 12 }, (_, index) => ({ ...fixtureWooperItems()[0]!, id: `run-${200 + index}`, title: `ready ${index}`, updated_at: todayAt(20 - index) }));
+    renderWork({ conversations: [sibling], pluginWork: wooperWork([...many, ...fixtureWooperItems()]), open: {} });
 
     expect(names(screen.getByRole("tree", { name: "Needs you" }))).toHaveLength(15);
     expect(headings(".work-open")).toEqual(["Needs you 15"]);
@@ -218,7 +218,7 @@ describe("AllWork", () => {
   });
 
   it("splits the space above the stack between the open sections, each with its own rows, and moves across them with the arrow keys", () => {
-    renderWork({ conversations: [sibling], pluginWork: whooperWork(), open: { "chats:no-folder": true }, selectedId: null });
+    renderWork({ conversations: [sibling], pluginWork: wooperWork(), open: { "chats:no-folder": true }, selectedId: null });
     expect(headings(".work-open")).toEqual(["Needs you 3", "Chats · no folder 1"]);
     expect(document.querySelector(".work-folded")).toBeNull();
     const bodies = [...document.querySelectorAll(".work-open > .work-section > .work-section-body")];
@@ -232,7 +232,7 @@ describe("AllWork", () => {
   });
 
   it("opens a section from the stack and folds it back with its heading, which keeps the focus as it moves", async () => {
-    renderWork({ conversations: [sibling], pluginWork: whooperWork(), open: {} });
+    renderWork({ conversations: [sibling], pluginWork: wooperWork(), open: {} });
     const folded = screen.getByRole("button", { name: "Chats · no folder 1" });
     expect(folded).toHaveAttribute("aria-expanded", "false");
     // Enter or Space on the focused heading, which is a button, clicks it.
@@ -258,26 +258,26 @@ describe("AllWork", () => {
 
   it("finds blockers by title, Needs you items by title, detail, or project folder, and chats by title or folder", async () => {
     const blocker = { id: "docker", title: "Docker isn't running", dot: "error", route: "/causes/docker", action: "round" };
-    const inProject = { ...fixtureWhooperItems()[1]!, id: "run-60", title: "speed up the index", detail: "widgets#60", updated_at: "2026-11-26T14:00:00Z", project: "/work/gadgets" };
-    const view = renderWork({ conversations: [root, sibling], pluginWork: whooperWork([...fixtureWhooperItems(), inProject], { blockers: [blocker] }), open: {} });
+    const inProject = { ...fixtureWooperItems()[1]!, id: "run-60", title: "speed up the index", detail: "widgets#60", updated_at: "2026-11-26T14:00:00Z", project: "/work/gadgets" };
+    const view = renderWork({ conversations: [root, sibling], pluginWork: wooperWork([...fixtureWooperItems(), inProject], { blockers: [blocker] }), open: {} });
     const results = () => screen.getByRole("region", { name: "Search results" });
     const found = () => screen.getAllByRole("tree").map((tree) => `${document.getElementById(tree.getAttribute("aria-labelledby")!)?.textContent}: ${names(tree).join(" | ")}`);
 
     view.search("#101");
-    expect(found()).toEqual(["Needs you: separate cache configuration, Ready to approve · Whooper"]);
+    expect(found()).toEqual(["Needs you: separate cache configuration, Ready to approve · Wooper"]);
     // Rows in results keep their own dots.
     expect(within(results()).getByRole("treeitem").querySelector(".pt-status-dot")).toHaveAttribute("data-status", "success");
     expect(within(results()).getByRole("status")).toHaveTextContent("1 result · Esc clears");
     view.search("@sam-fixture");
-    expect(found()).toEqual(["Needs you: separate cache configuration, Ready to approve · Whooper"]);
-    // Done and Reviewing live in Whooper's page, so the sidebar's search leaves them out.
+    expect(found()).toEqual(["Needs you: separate cache configuration, Ready to approve · Wooper"]);
+    // Done and Reviewing live in Wooper's page, so the sidebar's search leaves them out.
     view.search("queue settings");
     expect(within(results()).getByRole("status")).toHaveTextContent("Nothing matches · Esc clears");
     view.search("docker");
-    expect(found()).toEqual(["Needs you: Docker isn't running, blocks every job · Whooper"]);
+    expect(found()).toEqual(["Needs you: Docker isn't running, blocks every job · Wooper"]);
     view.search("gadgets");
     expect(found()).toEqual([
-      "Needs you: add the tags package, Needs a look · Whooper | speed up the index, Needs a look · Whooper | move the projection, Review failed · Whooper",
+      "Needs you: add the tags package, Needs a look · Wooper | speed up the index, Needs a look · Wooper | move the projection, Review failed · Wooper",
     ]);
     // The results scroll on their own, and a new search shows them from the top.
     results().scrollTop = 40;
@@ -314,40 +314,40 @@ describe("AllWork", () => {
     };
 
     it("hides an item from its menu until Show again, keeping it in a folded Hidden line", async () => {
-      const view = renderWork({ conversations: [evaluation], conversationsById: { waiting: evaluation }, pluginWork: whooperWork(), open: {} });
+      const view = renderWork({ conversations: [evaluation], conversationsById: { waiting: evaluation }, pluginWork: wooperWork(), open: {} });
       await hideFromMenu("add the tags package");
-      expect(view.onHide).toHaveBeenCalledExactlyOnceWith({ key: "item:whooper:run-77", plugin: "whooper", version: "2026-11-26T14:30:00Z" }, "add the tags package");
+      expect(view.onHide).toHaveBeenCalledExactlyOnceWith({ key: "item:wooper:run-77", plugin: "wooper", version: "2026-11-26T14:30:00Z" }, "add the tags package");
       expect(view.onEntryAction).not.toHaveBeenCalled();
       expect(screen.getByRole("button", { name: "Needs you 3" })).toBeVisible();
-      expect(needsYouNames()).not.toContain("add the tags package, Needs a look · Whooper");
+      expect(needsYouNames()).not.toContain("add the tags package, Needs a look · Wooper");
 
       // The fold says what it holds and how many, and opens on a click.
       const fold = screen.getByRole("button", { name: "Hidden · 1" });
       expect(fold).toHaveAttribute("aria-expanded", "false");
       expect(screen.queryByRole("list", { name: "Hidden" })).not.toBeInTheDocument();
       click(fold);
-      expect(within(screen.getByRole("list", { name: "Hidden" })).getByRole("listitem")).toHaveTextContent("add the tags packageNeeds a look · WhooperShow again");
+      expect(within(screen.getByRole("list", { name: "Hidden" })).getByRole("listitem")).toHaveTextContent("add the tags packageNeeds a look · WooperShow again");
       expect(await axeViolations()).toEqual([]);
       click(screen.getByRole("button", { name: "Show add the tags package again" }));
-      expect(view.onShowAgain).toHaveBeenCalledExactlyOnceWith("item:whooper:run-77");
-      expect(needsYouNames()).toContain("add the tags package, Needs a look · Whooper");
+      expect(view.onShowAgain).toHaveBeenCalledExactlyOnceWith("item:wooper:run-77");
+      expect(needsYouNames()).toContain("add the tags package, Needs a look · Wooper");
       expect(screen.queryByRole("button", { name: /^Hidden/ })).not.toBeInTheDocument();
     });
 
     it("shows a hidden item again once it changes, and a blocker once its words or dot do", () => {
       const blockers = [{ id: "docker", title: "Docker isn't running", dot: "error", route: "/setup" }];
       renderWork({
-        conversations: [], pluginWork: whooperWork(fixtureWhooperItems(), { blockers }), open: {},
+        conversations: [], pluginWork: wooperWork(fixtureWooperItems(), { blockers }), open: {},
         hidden: [
-          { key: "item:whooper:run-101", plugin: "whooper", version: "2026-11-25T08:00:00Z" },
-          { key: "item:whooper:run-77", plugin: "whooper", version: "2026-11-26T14:30:00Z" },
-          { key: "blocker:whooper:docker", plugin: "whooper", version: "attention Docker isn't running" },
+          { key: "item:wooper:run-101", plugin: "wooper", version: "2026-11-25T08:00:00Z" },
+          { key: "item:wooper:run-77", plugin: "wooper", version: "2026-11-26T14:30:00Z" },
+          { key: "blocker:wooper:docker", plugin: "wooper", version: "attention Docker isn't running" },
         ],
       });
       expect(needsYouNames()).toEqual([
-        "Docker isn't running, blocks every job · Whooper",
-        "separate cache configuration, Ready to approve · Whooper",
-        "move the projection, Review failed · Whooper",
+        "Docker isn't running, blocks every job · Wooper",
+        "separate cache configuration, Ready to approve · Wooper",
+        "move the projection, Review failed · Wooper",
       ]);
       expect(screen.getByRole("button", { name: "Hidden · 1" })).toBeVisible();
     });
@@ -371,10 +371,10 @@ describe("AllWork", () => {
     it("filters Needs you by chats or plugin with a count on each chip, and searches only what the filter lists", async () => {
       const v2 = statusV2Work({
         loaded: true, error: null, items: [fixturePlugin(), fixtureV2Plugin()],
-        statuses: { whooper: { value: fixtureStatus("Running", { items: fixtureWhooperItems() }), error: null }, "fixture-runs": { value: fixtureV2Status(), error: null } },
+        statuses: { wooper: { value: fixtureStatus("Running", { items: fixtureWooperItems() }), error: null }, "fixture-runs": { value: fixtureV2Status(), error: null } },
       });
       const view = renderWork({ conversations: [evaluation], conversationsById: { waiting: evaluation }, pluginWork: v2, open: { "chats:/work/alpha": true } });
-      expect(chips()).toEqual(["All 7 (chosen)", "Chats 1", "Fixture runs 3", "Whooper 3"]);
+      expect(chips()).toEqual(["All 7 (chosen)", "Chats 1", "Fixture runs 3", "Wooper 3"]);
 
       click(screen.getByRole("button", { name: "Chats 1" }));
       expect(view.onFilter).toHaveBeenCalledWith("chats");
@@ -403,7 +403,7 @@ describe("AllWork", () => {
       // Hiding the filter's last entries leaves its chip, at 0, and says so.
       click(screen.getByRole("button", { name: "Chats 1" }));
       await hideFromMenu("Evaluation rows");
-      expect(chips()).toEqual(["All 6", "Chats 0 (chosen)", "Fixture runs 3", "Whooper 3"]);
+      expect(chips()).toEqual(["All 6", "Chats 0 (chosen)", "Fixture runs 3", "Wooper 3"]);
       expect(screen.getByText("No chat waits on you")).toBeVisible();
       expect(await axeViolations()).toEqual([]);
     });
@@ -463,14 +463,14 @@ describe("AllWork", () => {
   });
 
   it("moves between item and conversation rows with the arrow keys, past folded sections, and opens an item with Enter", () => {
-    const view = renderWork({ conversations: [sibling], pluginWork: whooperWork(fixtureWhooperItems().filter(({ id }) => id === "run-101" || id === "run-55")), selectedId: null });
+    const view = renderWork({ conversations: [sibling], pluginWork: wooperWork(fixtureWooperItems().filter(({ id }) => id === "run-101" || id === "run-55")), selectedId: null });
     const [first, second] = screen.getAllByRole("treeitem");
     first!.focus();
     press(first!, "ArrowDown");
     expect(document.activeElement).toBe(second);
     press(second!, "ArrowRight");
     press(second!, "Enter");
-    expect(view.onOpenEntry).toHaveBeenCalledWith("whooper", "item:whooper:run-55", "/reviews/run-55");
+    expect(view.onOpenEntry).toHaveBeenCalledWith("wooper", "item:wooper:run-55", "/reviews/run-55");
     press(second!, "End");
     expect(document.activeElement).toHaveAttribute("aria-label", expect.stringContaining(sibling.title));
     press(document.activeElement as HTMLElement, "ArrowUp");
@@ -661,10 +661,10 @@ describe("AllWork", () => {
   });
   describe("checking Needs you entries for bulk actions", () => {
     const evaluation = node("waiting", "Evaluation rows", null, { runStatus: "waiting", rollupStatus: "needsAttention", hasChildren: true });
-    const KEYS = ["item:whooper:run-101", "item:whooper:run-77", "item:whooper:run-55", "waiting"];
+    const KEYS = ["item:wooper:run-101", "item:wooper:run-77", "item:wooper:run-55", "waiting"];
     const renderChecks = (options: Options = {}) => renderWork({
       conversations: [evaluation, sibling], conversationsById: { waiting: evaluation, child: { ...child, parentId: "waiting" }, sibling },
-      expandedById: { waiting: true }, childPagesById: { waiting: page(["child"]) }, pluginWork: whooperWork(), open: { "chats:no-folder": true }, ...options,
+      expandedById: { waiting: true }, childPagesById: { waiting: page(["child"]) }, pluginWork: wooperWork(), open: { "chats:no-folder": true }, ...options,
     });
     const box = (title: string) => screen.getByRole("checkbox", { name: `Select ${title}` });
     const row = (title: string) => screen.getByRole("treeitem", { name: new RegExp(`^${title}`) });
@@ -693,7 +693,7 @@ describe("AllWork", () => {
     it("checks a row on a click without opening it, a range with Shift+click, and shows every checkbox while any is checked", async () => {
       const view = renderChecks();
       click(box("add the tags package"));
-      expect(view.onCheck).toHaveBeenLastCalledWith(["item:whooper:run-77"]);
+      expect(view.onCheck).toHaveBeenLastCalledWith(["item:wooper:run-77"]);
       expect(view.onOpenEntry).not.toHaveBeenCalled();
       expect(row("add the tags package")).toHaveFocus();
       expect(selecting()).toBe(true);
@@ -702,11 +702,11 @@ describe("AllWork", () => {
       expect(box("add the tags package")).toBeChecked();
 
       click(box("Evaluation rows"), { shiftKey: true });
-      expect(view.checked()).toEqual(["item:whooper:run-77", "item:whooper:run-55", "waiting"]);
+      expect(view.checked()).toEqual(["item:wooper:run-77", "item:wooper:run-55", "waiting"]);
       expect(view.onSelect).not.toHaveBeenCalled();
       // Shift+click on a checked row unchecks the range back to the last one clicked.
       click(box("move the projection"), { shiftKey: true });
-      expect(view.checked()).toEqual(["item:whooper:run-77"]);
+      expect(view.checked()).toEqual(["item:wooper:run-77"]);
       click(box("add the tags package"));
       expect(view.checked()).toEqual([]);
       expect(selecting()).toBe(false);
@@ -718,7 +718,7 @@ describe("AllWork", () => {
       const focused = row("add the tags package");
       focused.focus();
       press(focused, "x");
-      expect(view.checked()).toEqual(["item:whooper:run-77"]);
+      expect(view.checked()).toEqual(["item:wooper:run-77"]);
       press(focused, "x");
       expect(view.checked()).toEqual([]);
       fireEvent.keyDown(focused, { key: "a", metaKey: true });
@@ -728,7 +728,7 @@ describe("AllWork", () => {
       expect(view.checked()).toEqual([]);
 
       // Under a chip, Command-A checks only what it lists; x and Command-A do nothing on a chat's child.
-      view.setFilter("plugin:whooper");
+      view.setFilter("plugin:wooper");
       flush();
       fireEvent.keyDown(row("separate cache configuration"), { key: "a", ctrlKey: true });
       flush();
@@ -748,7 +748,7 @@ describe("AllWork", () => {
       expect(view.checked()).toEqual(KEYS);
       fireEvent.click(screen.getByRole("button", { name: "Actions for move the projection" }));
       fireEvent.click(await screen.findByRole("menuitem", { name: "Hide" }));
-      await waitFor(() => expect(view.checked()).toEqual(["item:whooper:run-101", "item:whooper:run-77", "waiting"]));
+      await waitFor(() => expect(view.checked()).toEqual(["item:wooper:run-101", "item:wooper:run-77", "waiting"]));
       view.setFilter("chats");
       flush();
       expect(view.checked()).toEqual(["waiting"]);

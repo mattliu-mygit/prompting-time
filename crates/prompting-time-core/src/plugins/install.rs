@@ -24,10 +24,10 @@ use crate::providers::child_path;
 
 /// Downloads and unpacked archives wait here until they are installed; PT empties it when it opens.
 pub(crate) const STAGING_DIR: &str = ".staging";
-/// The largest release archive PT downloads, or takes uploaded from the Mac. Whooper's is about
+/// The largest release archive PT downloads, or takes uploaded from the Mac. Wooper's is about
 /// 4 MB.
 pub const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
-/// The most an unpacked archive may hold; Whooper's checkout, more than its release holds, is about
+/// The most an unpacked archive may hold; Wooper's checkout, more than its release holds, is about
 /// 16 MB in about 500 files. tar has no limit of its own, so PT checks after unpacking, which bounds
 /// what stays installed but not the space an archive takes while it unpacks; its SHA-256, which the
 /// user gives, already says which archive the user means to install.
@@ -657,7 +657,7 @@ fn sha256_file(path: &Path) -> io::Result<String> {
     Ok(format!("{:x}", digest.finalize()))
 }
 
-/// A release archive holds one folder, such as `whooper-0.1.0/`, with the plugin's files.
+/// A release archive holds one folder, such as `wooper-0.1.0/`, with the plugin's files.
 fn single_folder(target: &Path) -> Result<PathBuf, PluginError> {
     let entries: Vec<_> = fs::read_dir(target)
         .map_err(|source| PluginError::Io {

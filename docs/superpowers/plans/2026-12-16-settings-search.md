@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A VS Code-style search box in Whooper's Settings tab, Golem's Settings page, and Prompting Time's plugin settings form, all running one search from `solid-ditto`.
+**Goal:** A VS Code-style search box in Wooper's Settings tab, Golem's Settings page, and Prompting Time's plugin settings form, all running one search from `solid-ditto`.
 
 **Architecture:** `solid-ditto` gains `searchSettingFields` (a pure function over the `SettingField` tree), `SettingsSearch` (the box and its count), and `Highlight` (marks matched words). Version 0.7.0 is published, and each product moves to it and wraps its existing field list with the search.
 
@@ -22,7 +22,7 @@
 
 - A query of only spaces, or punctuation like `.` or `(`: treated as no query or as literal text, never a regex error. Test in Task 1.
 - A choice field whose option matches but whose title doesn't (searching `devin` finds the AI choice): shown. Test in Task 1.
-- Typing a query, editing a visible field, changing the query so that field hides, then saving: the edit is saved and the hidden-edits line showed. Test in Task 2 (Whooper), repeated in Tasks 3 and 4.
+- Typing a query, editing a visible field, changing the query so that field hides, then saving: the edit is saved and the hidden-edits line showed. Test in Task 2 (Wooper), repeated in Tasks 3 and 4.
 - `/` typed inside a settings text field: types a slash, doesn't jump to the search box. Test in Task 1.
 - Schema text with a title containing `<b>` or other HTML: shown as text in highlights, never as markup. Test in Task 1.
 
@@ -42,7 +42,7 @@
   - `Highlight(props: { text: string; words: readonly string[] })`: the text with each case-insensitive occurrence of any word in `<mark>`, rendered as text nodes only.
 
 - [ ] **Step 1: Clone and install.** `git clone git@github.com:mattliu-mygit/solid-ditto.git ~/repos/solid-ditto && cd ~/repos/solid-ditto && npm ci && npm test` passes before any change.
-- [ ] **Step 2: Write the failing tests** in `src/settingsSearch.test.ts`, over a schema shaped like Whooper's (`schedule` group with `days`, `review` group with `timeout_minutes` (unit `minutes`) and `parallel`, top-level choice `ai` with options `claude`, `devin`, `codex`):
+- [ ] **Step 2: Write the failing tests** in `src/settingsSearch.test.ts`, over a schema shaped like Wooper's (`schedule` group with `days`, `review` group with `timeout_minutes` (unit `minutes`) and `parallel`, top-level choice `ai` with options `claude`, `devin`, `codex`):
   - `every word must match somewhere in the field or its groups`: `"review timeout"` returns only `review.timeout_minutes` inside the `review` group, `count 1`, `total` = all leaves.
   - `the dotted and spaced path both match`: `"review.timeout_minutes"` and `"timeout minutes"` each find it.
   - `a choice option matches`: `"devin"` finds `ai`.
@@ -64,10 +64,10 @@
 - [ ] **Step 6: Commit** `feat(settings): searchSettingFields, SettingsSearch, and Highlight (0.7.0)`.
 - [ ] **Step 7: Ask Matt to approve publishing 0.7.0**, then `npm publish` and push the commit and tag `v0.7.0`. Stop here until he does.
 
-### Task 2: Whooper's Settings tab
+### Task 2: Wooper's Settings tab
 
 **Files:**
-- Modify: `~/whooper-public/page/package.json`, `package-lock.json` (`solid-ditto` `0.7.0`), `page/src/Settings.tsx`
+- Modify: `~/wooper-public/page/package.json`, `package-lock.json` (`solid-ditto` `0.7.0`), `page/src/Settings.tsx`
 - Test: `page/src/settings.test.tsx`
 
 **Interfaces:**

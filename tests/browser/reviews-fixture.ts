@@ -1,9 +1,9 @@
 import type { PluginAction, PluginActionRequest, PluginActionResult } from "../../src/bridge/types";
 
-// `?agents=reviews`: the invented Whooper lists reviews in its status, as whooper-status --json does:
-// in status format 2 (items in Whooper's groups, blockers from its causes) beside the reviews its page
+// `?agents=reviews`: the invented Wooper lists reviews in its status, as wooper-status --json does:
+// in status format 2 (items in Wooper's groups, blockers from its causes) beside the reviews its page
 // reads. The actions its page and its rows run (show-review, draft, ask, submit, retry, skip, remove,
-// and round) answer in browser memory the way Whooper's commands would. Every repo, person, and line
+// and round) answer in browser memory the way Wooper's commands would. Every repo, person, and line
 // of code is made up.
 
 export const reviewActions: PluginAction[] = [
@@ -43,7 +43,7 @@ type Ask = { question: string; finding: string | null; answer: string; agent: st
 /** Invented GitHub logins, one per pull request number's last digit. */
 const authors = ["ade-o", "lin-w", "rhea-k", "jon-b", "mika-s", "priya-r", "tomasz-p", "sam-t", "noor-a", "eli-v"];
 /**
- * A run as the status lists it. Whooper calls a run safe to approve when it reviewed the whole
+ * A run as the status lists it. Wooper calls a run safe to approve when it reviewed the whole
  * change, says approve once CI passes, and found only nits, as this fixture's approvals do unless
  * an entry says otherwise.
  */
@@ -65,7 +65,7 @@ const entries: Entry[] = [
   run({ run_id: "fixture-run-103", repo: "acme/widgets", pr: 103, title: "cap the upload retry delay", started_at: at(0, 11, 0), ended_at: at(0, 11, 20), outcome: "reviewed", verdict: "look_first", findings: 1, submitted: null, needs_you: true }),
   // Enough reviews that Needs you scrolls on its own above the stack of folded sections.
   reviewed(105, "acme/widgets", "drop the unused metrics exporter from the upload client", "approve_once_ci_passes", 0, 30),
-  // Approve once CI passes, but its one finding is a question, so Whooper calls it not safe to approve and it needs a look.
+  // Approve once CI passes, but its one finding is a question, so Wooper calls it not safe to approve and it needs a look.
   run({ ...reviewed(106, "acme/widgets", "fix the timezone in exported traces", "approve_once_ci_passes", 1, 20), safe_to_approve: false }),
   reviewed(66, "acme/gadgets", "lazy-load the chart bundle", "approve_once_ci_passes", 0, 10),
   reviewed(67, "acme/gadgets", "rename the queue worker settings", "approve_once_ci_passes", 1, 5),
@@ -87,7 +87,7 @@ const entries: Entry[] = [
   run({ run_id: "fixture-run-101-1", repo: "acme/widgets", pr: 101, title: "add a retry policy for uploads", started_at: at(3, 13, 0), ended_at: at(3, 13, 20), outcome: "reviewed", verdict: "look_first", findings: 1, submitted: null, needs_you: false, head_sha: sha(8101) }),
 ];
 
-/** The rounds whooper-status lists, newest first: today's polls, Docker's failures, and earlier days. */
+/** The rounds wooper-status lists, newest first: today's polls, Docker's failures, and earlier days. */
 export function fixtureRounds() {
   const rounds: Array<{ started_at: string; ended_at: string | null; result: string; selected: number | null; reason: string | null }> = [];
   for (const [daysAgo, count] of [[0, 6], [1, 9], [2, 8], [3, 7], [6, 8], [7, 5]] as const) {
@@ -166,7 +166,7 @@ const drafts: Record<string, Drafts> = {
 
 /** Why each failed run failed, as its failure.txt says; fixture-run-61 recorded no reason. */
 const failures: Record<string, string> = {
-  "fixture-run-55": "the review run exited 1 without findings; see /synthetic/state/whooper/runs/fixture-run-55/stderr.log and the transcript in /synthetic/state/whooper/runs/fixture-run-55",
+  "fixture-run-55": "the review run exited 1 without findings; see /synthetic/state/wooper/runs/fixture-run-55/stderr.log and the transcript in /synthetic/state/wooper/runs/fixture-run-55",
 };
 
 /** The questions asked about each run, with their answers, as asks/<n>.json holds them. */
@@ -190,7 +190,7 @@ export function fixtureReviewEntries(): Entry[] {
 const result = (overrides: Partial<PluginActionResult>): PluginActionResult => ({ exitCode: 0, stdout: "", stdoutTruncated: false, stderr: "", fingerprint: null, preview: null, ...overrides });
 const refused = (stderr: string) => result({ exitCode: 1, stderr });
 
-/** The request whooper-submit --print would save for the run's drafts. */
+/** The request wooper-submit --print would save for the run's drafts. */
 export function fixtureSubmitRequest(runId: string): string {
   const choice = drafts[runId]!;
   const comments = (findings[runId]?.findings ?? []).filter((finding) => choice.findings[finding.id]?.included).map((finding) => ({
@@ -200,7 +200,7 @@ export function fixtureSubmitRequest(runId: string): string {
   return JSON.stringify({ commit_id: "0123456789abcdef0123456789abcdef01234567", event: choice.event, body, comments }, null, 2);
 }
 
-/** Records a submit for real, as whooper-submit's submit.json would. */
+/** Records a submit for real, as wooper-submit's submit.json would. */
 export function markFixtureSubmitted(runId: string) {
   const entry = entries.find((item) => item.run_id === runId);
   if (entry) Object.assign(entry, { submitted: { event: drafts[runId]!.event, at: new Date().toISOString() }, needs_you: false });
@@ -213,10 +213,10 @@ export function answerReviewAction(sent: PluginActionRequest): PluginActionResul
   const entry = entries.find((item) => item.run_id === runId);
   switch (sent.action) {
     case "show-review": {
-      if (!entry) return refused(`whooper-show: no run ${runId}`);
+      if (!entry) return refused(`wooper-show: no run ${runId}`);
       if (entry.outcome === "reviewed" && !findings[runId]) {
-        // A review without findings of its own gets the nits when Whooper calls it safe to approve,
-        // else the question; like Whooper, only a safe run's drafts start as an approval.
+        // A review without findings of its own gets the nits when Wooper calls it safe to approve,
+        // else the question; like Wooper, only a safe run's drafts start as an approval.
         findings[runId] = entry.safe_to_approve
           ? { verdict: "approve_once_ci_passes", reason: "Small and tested.", findings: nits.slice(0, Math.min(entry.findings, 2)) }
           : { verdict: entry.verdict ?? "look_first", reason: entry.verdict === "look_first" ? "One question about the delay." : "Small and tested, with one open question.", findings: [question] };
@@ -233,8 +233,8 @@ export function answerReviewAction(sent: PluginActionRequest): PluginActionResul
     }
     case "draft": {
       const choice = drafts[runId];
-      if (!entry || !choice) return refused(`whooper-draft: no drafts for run ${runId}`);
-      if (entry.submitted) return refused(`whooper-draft: ${runId} was already submitted; see its submit.json`);
+      if (!entry || !choice) return refused(`wooper-draft: no drafts for run ${runId}`);
+      if (entry.submitted) return refused(`wooper-draft: ${runId} was already submitted; see its submit.json`);
       const [op, finding, text] = rest;
       if (op === "include" || op === "leave-out") choice.findings[finding!] = { ...choice.findings[finding!], included: op === "include" };
       else if (op === "text") choice.findings[finding!] = { included: choice.findings[finding!]?.included ?? false, text: text! };
@@ -243,25 +243,25 @@ export function answerReviewAction(sent: PluginActionRequest): PluginActionResul
       return result({ stdout: JSON.stringify(choice) });
     }
     case "ask": {
-      if (!entry) return refused(`whooper-ask: no run ${runId} in /synthetic/state/whooper/runs`);
+      if (!entry) return refused(`wooper-ask: no run ${runId} in /synthetic/state/wooper/runs`);
       const [question = "", , finding = null] = rest;
       const answer = entry.outcome === "failed"
-        ? "Whooper's log for this run stops right after the agent started: it never read the pull request or wrote findings. That points at the agent, not the PR; retry it, and if the next run fails the same way, check that the agent's CLI still signs in."
+        ? "Wooper's log for this run stops right after the agent started: it never read the pull request or wrote findings. That points at the agent, not the PR; retry it, and if the next run fails the same way, check that the agent's CLI still signs in."
         : "A cancelled upload is one the user stopped on purpose, so trying it again restarts work they meant to end. Returning false, or retrying only after network failures, keeps the policy to what it is for.";
       (asks[runId] ??= []).push({ question, finding, answer, agent: "devin", started_at: new Date().toISOString(), ended_at: new Date().toISOString(), transcript: null });
       return result({ stdout: `${answer}\n` });
     }
     case "retry":
-      if (!entry) return refused(`whooper-retry: no run ${runId} in /synthetic/state/whooper/runs`);
-      if (entry.outcome === "running") return refused(`whooper-retry: ${entry.repo}#${entry.pr} is being reviewed now`);
+      if (!entry) return refused(`wooper-retry: no run ${runId} in /synthetic/state/wooper/runs`);
+      if (entry.outcome === "running") return refused(`wooper-retry: ${entry.repo}#${entry.pr} is being reviewed now`);
       return result({ stdout: `queued ${entry.repo}#${entry.pr} for the next round\n` });
     case "remove":
-      if (!entry) return refused(`whooper-remove: no run ${runId} in /synthetic/state/whooper/runs`);
+      if (!entry) return refused(`wooper-remove: no run ${runId} in /synthetic/state/wooper/runs`);
       entry.removed_by_user = !rest.includes("--undo");
       entry.needs_you = !entry.removed_by_user && !entry.skipped_by_user && entry.outcome !== "running" && entry.outcome !== "waiting" && entry.submitted === null;
       return result({ stdout: `${entry.removed_by_user ? "removed" : "restored"} ${entry.repo}#${entry.pr}\n` });
     case "skip":
-      if (!entry) return refused(`whooper-skip: no run ${runId} in /synthetic/state/whooper/runs`);
+      if (!entry) return refused(`wooper-skip: no run ${runId} in /synthetic/state/wooper/runs`);
       entry.skipped_by_user = !rest.includes("--undo");
       entry.needs_you = !entry.skipped_by_user && entry.outcome === "reviewed" && entry.submitted === null;
       return result({ stdout: `${entry.skipped_by_user ? "skipped" : "unskipped"} ${entry.repo}#${entry.pr}\n` });
@@ -272,7 +272,7 @@ export function answerReviewAction(sent: PluginActionRequest): PluginActionResul
   }
 }
 
-/** A time as Whooper's rows say it: "3:12 PM" today, "Nov 24" before. */
+/** A time as Wooper's rows say it: "3:12 PM" today, "Nov 24" before. */
 const shortDate = (iso: string) => {
   const date = new Date(iso);
   return date.toDateString() === new Date().toDateString()
@@ -280,7 +280,7 @@ const shortDate = (iso: string) => {
     : date.toLocaleDateString([], { month: "short", day: "numeric" });
 };
 
-/** The group of a pull request's newest review, by whooper-status's review_group; null once removed. */
+/** The group of a pull request's newest review, by wooper-status's review_group; null once removed. */
 function groupOf(entry: Entry): string | null {
   if (entry.removed_by_user) return null;
   const finished = entry.submitted !== null || entry.skipped_by_user || (entry.outcome === "reviewed" && !entry.needs_you);
@@ -292,7 +292,7 @@ function groupOf(entry: Entry): string | null {
   return blocking ? "waiting" : "failed";
 }
 
-/** A pull request's newest review as an item of status format 2, by whooper-status's review_item. */
+/** A pull request's newest review as an item of status format 2, by wooper-status's review_item. */
 function itemOf(entry: Entry, group: string) {
   const name = `${entry.repo.split("/").at(-1)}#${entry.pr}`;
   const standing = entry.submitted ? `${entry.submitted.event === "APPROVE" ? "approved" : "commented"} ${shortDate(entry.submitted.at)}`
@@ -316,7 +316,7 @@ function itemOf(entry: Entry, group: string) {
 }
 
 /**
- * What whooper-status --json adds in status format 2 for these reviews, as its status_v2 does: the
+ * What wooper-status --json adds in status format 2 for these reviews, as its status_v2 does: the
  * items (the newest review of each pull request the user did not remove, current ones before the
  * finished ones, each part newest first) and a blocker, which a round rechecks, for each cause that
  * stops every review.

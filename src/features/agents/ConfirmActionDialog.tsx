@@ -22,7 +22,7 @@ type Props = {
   onRunFailed(notice: string): void;
   /**
    * The run for real's latest step, in words for a notice that name the plugin and the action, such
-   * as "Whooper · Submit review: Committing fix 2 of 4…", or "…: Sending…" before its first step;
+   * as "Wooper · Submit review: Committing fix 2 of 4…", or "…: Sending…" before its first step;
    * null once the run ended, so its notice comes down. `run` tells the plugin's actions apart, so a
    * host takes down only this run's notice. It hears this even once the dialog's host is gone.
    */

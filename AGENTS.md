@@ -73,4 +73,4 @@ it show the identifier and that plugins will accept it. Signing asks for Matt's 
 refuses.
 
 The running app keeps the old build until Matt quits and reopens it. Quitting stops the plugins it
-started (Whooper's round and reviews included); reopening starts them again and runs new migrations.
+started (Wooper's round and reviews included); reopening starts them again and runs new migrations.

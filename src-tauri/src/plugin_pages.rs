@@ -1,6 +1,6 @@
 //! The pt-plugin:// scheme, which serves each plugin's page to the sandboxed frame the window shows
 //! it in: `pt-plugin://<plugin>/<path in the page's folder>`, such as
-//! `pt-plugin://whooper/index.html?pt=<token>` for Whooper's `page/dist/index.html`.
+//! `pt-plugin://wooper/index.html?pt=<token>` for Wooper's `page/dist/index.html`.
 //!
 //! A frame can navigate itself anywhere its window's policy allows, which is any `pt-plugin:` URL,
 //! and the window takes whatever then runs in a plugin's frame for that plugin's page. So each
@@ -438,14 +438,14 @@ mod tests {
 
     #[test]
     fn a_page_url_names_the_plugin_encodes_the_entry_and_carries_the_plugins_token() {
-        let whooper = page_url("whooper", "index.html");
-        let (address, token) = whooper.split_once("?pt=").unwrap();
-        assert_eq!(address, "pt-plugin://whooper/index.html");
+        let wooper = page_url("wooper", "index.html");
+        let (address, token) = wooper.split_once("?pt=").unwrap();
+        assert_eq!(address, "pt-plugin://wooper/index.html");
         assert_eq!(token.len(), 32);
         assert!(token.bytes().all(|byte| byte.is_ascii_hexdigit()));
         assert_eq!(
-            page_url("whooper", "index.html"),
-            whooper,
+            page_url("wooper", "index.html"),
+            wooper,
             "a plugin keeps its token"
         );
         let fixture = page_url("fixture", "my page#1.html");

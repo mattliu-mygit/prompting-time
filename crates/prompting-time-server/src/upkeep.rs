@@ -802,20 +802,20 @@ mod tests {
         for untracked in [
             "snapshots.json",
             "prompting-time.sqlite3-wal",
-            "plugins/whooper.log",
+            "plugins/wooper.log",
             "state/eevee/stores/usage/prompting-time.json",
             "state/eevee/stores/repos/example-widgets/clone/HEAD",
         ] {
             write(untracked, "invented change");
             assert_eq!(fingerprint(data.path()), Some(first), "{untracked}");
         }
-        write("plugins/whooper.json", "{}");
+        write("plugins/wooper.json", "{}");
         let plugin = fingerprint(data.path()).unwrap();
         assert_ne!(plugin, first, "a new file");
         write("prompting-time.sqlite3", "invented, changed");
         let changed = fingerprint(data.path()).unwrap();
         assert_ne!(changed, plugin, "a changed file");
-        std::fs::remove_file(data.path().join("plugins/whooper.json")).unwrap();
+        std::fs::remove_file(data.path().join("plugins/wooper.json")).unwrap();
         assert_ne!(fingerprint(data.path()), Some(changed), "a removed file");
     }
 

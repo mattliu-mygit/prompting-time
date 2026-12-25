@@ -1,28 +1,28 @@
-# eevee plan 4: Whooper moves onto eevee, and reviews on a provider
+# eevee plan 4: Wooper moves onto eevee, and reviews on a provider
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Whooper's reviews, polls, and asks run their agents through eevee with no change in behavior; then a review of a repo configured to a provider runs its agent steps in provider environments prepared by a setup environment that alone holds the setup secrets.
+**Goal:** Wooper's reviews, polls, and asks run their agents through eevee with no change in behavior; then a review of a repo configured to a provider runs its agent steps in provider environments prepared by a setup environment that alone holds the setup secrets.
 
-**Architecture:** Whooper keeps rounds, GitHub reads (its broker), checkouts, run folders, posting, and the page. `src/agent/{claude,codex,devin,devin_clean}.rs`'s command building, environment sealing, and stream handling become `eevee::run_once` calls, each job a (level, shared settings, the CLI's own options) triple that eevee plan 1 Tasks 4-5 already pin against today's command lines (Slack denials are each CLI's deny option), and the broker's variables and `gh` shim as additions; `resume` carries an ask's session. On a provider, Whooper (on the Mac) creates a setup environment with `eevee-sandbox`, puts a git bundle and runs the checkouts and the repo's `setup` command there, snapshots `/workspace`, deletes it; each agent step is then an eevee provider run from that snapshot, which first runs the repo's `start` command (databases), and reaches the Mac's broker through an eevee socket bridge.
+**Architecture:** Wooper keeps rounds, GitHub reads (its broker), checkouts, run folders, posting, and the page. `src/agent/{claude,codex,devin,devin_clean}.rs`'s command building, environment sealing, and stream handling become `eevee::run_once` calls, each job a (level, shared settings, the CLI's own options) triple that eevee plan 1 Tasks 4-5 already pin against today's command lines (Slack denials are each CLI's deny option), and the broker's variables and `gh` shim as additions; `resume` carries an ask's session. On a provider, Wooper (on the Mac) creates a setup environment with `eevee-sandbox`, puts a git bundle and runs the checkouts and the repo's `setup` command there, snapshots `/workspace`, deletes it; each agent step is then an eevee provider run from that snapshot, which first runs the repo's `start` command (databases), and reaches the Mac's broker through an eevee socket bridge.
 
-**Tech Stack:** Rust (Whooper), `eevee`, `eevee-sandbox` (fake feature for tests).
+**Tech Stack:** Rust (Wooper), `eevee`, `eevee-sandbox` (fake feature for tests).
 
-**Specs:** `~/repos/rust-eevee/docs/superpowers/specs/2026-12-17-eevee-agent-layer-design.md`; `docs/superpowers/specs/2026-12-16-execution-providers-design.md` (Phase 2, Whooper). Depends on eevee plans 1 and 2. Replaces `2026-12-16-execution-providers-3-whooper.md`.
+**Specs:** `~/repos/rust-eevee/docs/superpowers/specs/2026-12-17-eevee-agent-layer-design.md`; `docs/superpowers/specs/2026-12-16-execution-providers-design.md` (Phase 2, Wooper). Depends on eevee plans 1 and 2. Replaces `2026-12-16-execution-providers-3-wooper.md`.
 
 ## Global Constraints
 
-- Work in a Whooper worktree `~/whooper-eevee` on branch `eevee` off `master`; never in `~/whooper-public-contract` (the copy Prompting Time runs).
+- Work in a Wooper worktree `~/wooper-eevee` on branch `eevee` off `master`; never in `~/wooper-public-contract` (the copy Prompting Time runs).
 - Behavior doesn't change for local jobs: every existing unit and black-box test passes unchanged after Tasks 2–3.
-- Whooper's rules stay: no agent gets a GitHub credential; GitHub reads go through the broker's allowlist; asks never run in bypass or dangerous modes (`Level::Auto`, never `Full`).
-- Config jobs `[whooper] review`, `ask`, `swarm`; this plan moves `review` to providers; `ask` and `swarm` on a provider are refused with "runs locally only for now".
-- A repo's environment file, named by `[repos."org/name"] environment` in Whooper's config (relative to Whooper's config folder): `{"image": "...", "setup": "<command>", "setup_secrets": ["..."], "setup_network": <Network>, "start": "<command>", "review_network": <Network>}`. A review of a repo on a provider without one is refused at start, naming the repo and the setting.
+- Wooper's rules stay: no agent gets a GitHub credential; GitHub reads go through the broker's allowlist; asks never run in bypass or dangerous modes (`Level::Auto`, never `Full`).
+- Config jobs `[wooper] review`, `ask`, `swarm`; this plan moves `review` to providers; `ask` and `swarm` on a provider are refused with "runs locally only for now".
+- A repo's environment file, named by `[repos."org/name"] environment` in Wooper's config (relative to Wooper's config folder): `{"image": "...", "setup": "<command>", "setup_secrets": ["..."], "setup_network": <Network>, "start": "<command>", "review_network": <Network>}`. A review of a repo on a provider without one is refused at start, naming the repo and the setting.
 - `setup_secrets` exist only in the setup environment; review environments hold only the agent's login secret. Caches the setup writes must live under `/workspace` (the snapshot keeps only the workdir); the setup log warns when `GOMODCACHE` or `npm_config_cache` points elsewhere.
-- Labels `owner` (a hash of Whooper's state folder), `product=whooper`, `run=<run id>`, `phase=<setup|review>`, `job=review`. `whooper stop`, a review's time limit, and Prompting Time's Stop delete the review's environments within 30 seconds.
+- Labels `owner` (a hash of Wooper's state folder), `product=wooper`, `run=<run id>`, `phase=<setup|review>`, `job=review`. `wooper stop`, a review's time limit, and Prompting Time's Stop delete the review's environments within 30 seconds.
 
 ---
 
-### Task 1: eevee additions Whooper needs
+### Task 1: eevee additions Wooper needs
 
 In `~/repos/rust-eevee` (its gates; commit there).
 
@@ -58,12 +58,12 @@ Decision (owner, 2026-12-17): Devin reviews default to `auto` (Devin's smart mod
 ### Task 2: Reviews and polls through `run_once`
 
 **Files:**
-- Modify: `src/agent/mod.rs`, `claude.rs`, `codex.rs`, `devin.rs`, `devin_clean.rs` (each job's `RunSpec`: agent with model and the CLI's options, `Profile { level, settings, folders, network, web, effort, keep_session }` as eevee plan 1 Task 4 maps each form, the broker's variables and `gh` shim from `github::seal` as additions, `answer_schema` from `schemas/findings.json` for Claude, the findings file for Devin and Codex); `src/agent/github.rs` (seal becomes eevee's minimal environment plus Whooper's additions)
+- Modify: `src/agent/mod.rs`, `claude.rs`, `codex.rs`, `devin.rs`, `devin_clean.rs` (each job's `RunSpec`: agent with model and the CLI's options, `Profile { level, settings, folders, network, web, effort, keep_session }` as eevee plan 1 Task 4 maps each form, the broker's variables and `gh` shim from `github::seal` as additions, `answer_schema` from `schemas/findings.json` for Claude, the findings file for Devin and Codex); `src/agent/github.rs` (seal becomes eevee's minimal environment plus Wooper's additions)
 - Keep: `broker.rs`
 
 - [ ] **Step 1:** Baseline: `cargo test --locked 2>&1 | grep "test result"`.
 - [ ] **Step 2:** Replace; reviews and polls first.
-- [ ] **Step 3:** Whooper's checks (`cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`); counts match the baseline; commit `refactor(agent): reviews and polls run through eevee`.
+- [ ] **Step 3:** Wooper's checks (`cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`); counts match the baseline; commit `refactor(agent): reviews and polls run through eevee`.
 
 ### Task 3: Asks through `run_once` with `resume`
 
@@ -76,12 +76,12 @@ Decision (owner, 2026-12-17): Devin reviews default to `auto` (Devin's smart mod
 ### Task 4: Reviews on a provider
 
 **Files:**
-- Create: `src/review/env_place.rs` (setup environment, bundle, checkouts, `setup`, snapshot, delete; each agent step as an eevee provider run `from_snapshot` with `before = [start]`, a socket bridge to the broker, and the run's outputs written into the run folder from eevee's `Outcome`), `src/environment_file.rs`, `src/bin/whooper-fake-provider.rs`
+- Create: `src/review/env_place.rs` (setup environment, bundle, checkouts, `setup`, snapshot, delete; each agent step as an eevee provider run `from_snapshot` with `before = [start]`, a socket bridge to the broker, and the run's outputs written into the run folder from eevee's `Outcome`), `src/environment_file.rs`, `src/bin/wooper-fake-provider.rs`
 - Modify: `src/config.rs` (`[repos."org/name"] environment`; `review_place(repo) -> Option<ReviewPlace>` reading the eevee config), `src/review.rs` (choose the provider path), `README.md` ("Reviews on a provider")
 - Test: `tests/blackbox/env_reviews.rs`
 
 **Interfaces:**
-- Placement errors fail the review at start naming the provider's reason; `run.json` records `place: {provider, environments: [ids]}` while they live; `whooper clean` deletes recorded leftovers and those `list` finds by `{owner, product: whooper}`.
+- Placement errors fail the review at start naming the provider's reason; `run.json` records `place: {provider, environments: [ids]}` while they live; `wooper clean` deletes recorded leftovers and those `list` finds by `{owner, product: wooper}`.
 
 - [ ] **Step 1: Write the failing tests** (fake provider, stand-in agent, a repo with `setup` and `start` commands):
   - `a_review_on_a_provider_runs_setup_once_and_each_agent_step_from_its_snapshot` (findings and overview arrive; the fake recorded one setup environment and one environment per agent step, each from the snapshot; none remain).
@@ -98,6 +98,6 @@ Decision (owner, 2026-12-17): Devin reviews default to `auto` (Devin's smart mod
 ### Task 5: A real repo on CoreWeave (with the owner)
 
 - [ ] **Step 1:** The owner picks a repo, writes its environment file (image, `setup`, `start`), builds and pushes the image, and adds its setup secret and the agent's login secret to their Forge team.
-- [ ] **Step 2:** Configure `[whooper] review = "coreweave"` in `~/.config/eevee/config.toml` and the repo's `environment` in Whooper's config.
-- [ ] **Step 3:** Run one review of a small PR; compare its findings with a local review of the same head; `coreweave-provider list --label product=whooper` prints nothing afterwards.
+- [ ] **Step 2:** Configure `[wooper] review = "coreweave"` in `~/.config/eevee/config.toml` and the repo's `environment` in Wooper's config.
+- [ ] **Step 3:** Run one review of a small PR; compare its findings with a local review of the same head; `coreweave-provider list --label product=wooper` prints nothing afterwards.
 - [ ] **Step 4:** Record setup time, snapshot size, and per-step create time in `README.md`; commit `docs: measured review times on a provider`.

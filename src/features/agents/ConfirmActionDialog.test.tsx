@@ -58,7 +58,7 @@ async function confirmShown() {
   fireEvent.click(confirm);
 }
 
-const call = (confirmedFingerprint: string | null, args = ["run-1"]) => ({ plugin: "whooper", action: "submit", args, confirmedFingerprint });
+const call = (confirmedFingerprint: string | null, args = ["run-1"]) => ({ plugin: "wooper", action: "submit", args, confirmedFingerprint });
 
 describe("confirming a plugin action", () => {
   it("shows exactly what the preview saved, and Cancel runs nothing for real", async () => {
@@ -104,12 +104,12 @@ describe("confirming a plugin action", () => {
     await confirmShown();
 
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
-    expect(onProgress).toHaveBeenLastCalledWith(expect.any(String), "Whooper · Submit review: Sending…");
+    expect(onProgress).toHaveBeenLastCalledWith(expect.any(String), "Wooper · Submit review: Sending…");
     const run = onProgress.mock.lastCall![0];
     report?.("Committing fix 1 of 2");
-    expect(onProgress).toHaveBeenLastCalledWith(run, "Whooper · Submit review: Committing fix 1 of 2…");
+    expect(onProgress).toHaveBeenLastCalledWith(run, "Wooper · Submit review: Committing fix 1 of 2…");
     report?.("Committing fix 2 of 2.");
-    expect(onProgress).toHaveBeenLastCalledWith(run, "Whooper · Submit review: Committing fix 2 of 2…");
+    expect(onProgress).toHaveBeenLastCalledWith(run, "Wooper · Submit review: Committing fix 2 of 2…");
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     finish(posted);
     await waitFor(() => expect(onClose).toHaveBeenCalledExactlyOnceWith({ stage: "run", result: posted }));
@@ -122,7 +122,7 @@ describe("confirming a plugin action", () => {
   });
 
   it("shows the new request and asks again when it changed after the preview (exit 13)", async () => {
-    const changed = actionResult({ exitCode: 13, stderr: "whooper-submit: nothing posted: the drafts changed" });
+    const changed = actionResult({ exitCode: 13, stderr: "wooper-submit: nothing posted: the drafts changed" });
     const posted = actionResult({ stdout: "posted the review\n" });
     const run = deferred<PluginActionResult>();
     const { pluginRequest, onClose, onRunFailed, onSending, onProgress } = renderConfirmation(preview(first), run.promise, preview(second, "COMMENT"), posted);
@@ -144,7 +144,7 @@ describe("confirming a plugin action", () => {
   });
 
   it("counts a cancel after the request changed as a cancel", async () => {
-    const changed = actionResult({ exitCode: 13, stderr: "whooper-submit: nothing posted: the drafts changed" });
+    const changed = actionResult({ exitCode: 13, stderr: "wooper-submit: nothing posted: the drafts changed" });
     const { onClose } = renderConfirmation(preview(first), changed, preview(second, "COMMENT"));
     await confirmShown();
     await waitFor(() => expect(screen.getByLabelText("What it will send").textContent).toBe(request("COMMENT")));
@@ -153,11 +153,11 @@ describe("confirming a plugin action", () => {
   });
 
   it("closes with the run's refusal and names the plugin, the action, and its error line in a notice", async () => {
-    const refused = actionResult({ exitCode: 11, stderr: "posting to GitHub\nwhooper-submit: nothing posted: the run was deleted\n" });
+    const refused = actionResult({ exitCode: 11, stderr: "posting to GitHub\nwooper-submit: nothing posted: the run was deleted\n" });
     const { onClose, onRunFailed } = renderConfirmation(preview(first), refused);
     await confirmShown();
     await waitFor(() => expect(onClose).toHaveBeenCalledExactlyOnceWith({ stage: "run", result: refused }));
-    expect(onRunFailed).toHaveBeenCalledExactlyOnceWith("Whooper · Submit review failed: whooper-submit: nothing posted: the run was deleted");
+    expect(onRunFailed).toHaveBeenCalledExactlyOnceWith("Wooper · Submit review failed: wooper-submit: nothing posted: the run was deleted");
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   });
 
@@ -165,14 +165,14 @@ describe("confirming a plugin action", () => {
     const refused = actionResult({ exitCode: 1 });
     const { onRunFailed } = renderConfirmation(preview(first), refused);
     await confirmShown();
-    await waitFor(() => expect(onRunFailed).toHaveBeenCalledExactlyOnceWith("Whooper · Submit review failed: exit code 1"));
+    await waitFor(() => expect(onRunFailed).toHaveBeenCalledExactlyOnceWith("Wooper · Submit review failed: exit code 1"));
   });
 
   it("closes with the reason in a notice when Prompting Time could not run the confirmed request", async () => {
-    const { onClose, onRunFailed } = renderConfirmation(preview(first), () => Promise.reject(new Error("Whooper is not installed.")));
+    const { onClose, onRunFailed } = renderConfirmation(preview(first), () => Promise.reject(new Error("Wooper is not installed.")));
     await confirmShown();
-    await waitFor(() => expect(onClose).toHaveBeenCalledExactlyOnceWith({ stage: "run", error: "Whooper is not installed." }));
-    expect(onRunFailed).toHaveBeenCalledExactlyOnceWith("Whooper · Submit review failed: Whooper is not installed.");
+    await waitFor(() => expect(onClose).toHaveBeenCalledExactlyOnceWith({ stage: "run", error: "Wooper is not installed." }));
+    expect(onRunFailed).toHaveBeenCalledExactlyOnceWith("Wooper · Submit review failed: Wooper is not installed.");
   });
 
   it("still names a failure once the confirmation's host is gone", async () => {
@@ -181,8 +181,8 @@ describe("confirming a plugin action", () => {
     await confirmShown();
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
     unmount();
-    run.resolve(actionResult({ exitCode: 13, stderr: "whooper-submit: nothing posted: the drafts changed" }));
-    await waitFor(() => expect(onRunFailed).toHaveBeenCalledExactlyOnceWith("Whooper · Submit review failed: whooper-submit: nothing posted: the drafts changed"));
+    run.resolve(actionResult({ exitCode: 13, stderr: "wooper-submit: nothing posted: the drafts changed" }));
+    await waitFor(() => expect(onRunFailed).toHaveBeenCalledExactlyOnceWith("Wooper · Submit review failed: wooper-submit: nothing posted: the drafts changed"));
     expect(onClose).not.toHaveBeenCalled();
   });
 
@@ -193,11 +193,11 @@ describe("confirming a plugin action", () => {
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
 
     const again = renderConfirmation(preview(second));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Nothing ran: Whooper · Submit review is still running from your last confirmation. Try again once it finishes.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Nothing ran: Wooper · Submit review is still running from your last confirmation. Try again once it finishes.");
     expect(screen.getByRole("button", { name: "Submit review" })).toBeDisabled();
     expect(again.pluginRequest).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    await waitFor(() => expect(again.onClose).toHaveBeenCalledExactlyOnceWith({ stage: "preview", error: "Nothing ran: Whooper · Submit review is still running from your last confirmation. Try again once it finishes." }));
+    await waitFor(() => expect(again.onClose).toHaveBeenCalledExactlyOnceWith({ stage: "preview", error: "Nothing ran: Wooper · Submit review is still running from your last confirmation. Try again once it finishes." }));
 
     run.resolve(actionResult());
     await settle();
@@ -227,19 +227,19 @@ describe("confirming a plugin action", () => {
   });
 
   it("closes with the reason when Prompting Time could not run the preview", async () => {
-    const pluginRequest = vi.fn<(request: PluginActionRequest) => Promise<PluginActionResult>>().mockRejectedValue(new Error("Whooper is not installed."));
+    const pluginRequest = vi.fn<(request: PluginActionRequest) => Promise<PluginActionResult>>().mockRejectedValue(new Error("Wooper is not installed."));
     const onClose = vi.fn();
     render(() => <ConfirmActionDialog plugin={fixturePlugin()} action="submit" args={["run-1"]} actions={{ pluginRequest, savePluginSettings: vi.fn(), openUrl: vi.fn(), openPluginFile: vi.fn(), startPlugin: vi.fn() }} onClose={onClose} onRunFailed={vi.fn()} onProgress={vi.fn()} />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("Whooper is not installed.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Wooper is not installed.");
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    await waitFor(() => expect(onClose).toHaveBeenCalledExactlyOnceWith({ stage: "preview", error: "Whooper is not installed." }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledExactlyOnceWith({ stage: "preview", error: "Wooper is not installed." }));
   });
 
   it.each([10, 11, 12, 1])("names exit %i and shows the plugin's own words, with no way to send", async (exitCode) => {
-    const refused = actionResult({ exitCode, stderr: "whooper-submit: nothing posted: fixture reason" });
+    const refused = actionResult({ exitCode, stderr: "wooper-submit: nothing posted: fixture reason" });
     const { pluginRequest, onClose } = renderConfirmation(refused);
-    expect(await screen.findByRole("alert")).toHaveTextContent(`Submit review stopped with exit code ${exitCode}. Whooper said:`);
-    expect(screen.getByLabelText("What Whooper said")).toHaveTextContent("fixture reason");
+    expect(await screen.findByRole("alert")).toHaveTextContent(`Submit review stopped with exit code ${exitCode}. Wooper said:`);
+    expect(screen.getByLabelText("What Wooper said")).toHaveTextContent("fixture reason");
     expect(screen.getByRole("button", { name: "Submit review" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     await waitFor(() => expect(onClose).toHaveBeenCalledExactlyOnceWith({ stage: "preview", result: refused }));

@@ -6,20 +6,20 @@ import { answerReviewAction, dockerCause, fixtureReviewEntries, fixtureRounds, f
 import { answerV2Action, V2_PLUGIN, v2Plugin } from "./status-v2-fixture";
 
 /**
- * `?agents=1`: an invented Whooper in the sidebar's Plugins section, running with its next poll at 3:45 PM,
- * whose status prints status format 2 as whooper-status --json does. `?agents=missing` shows it
+ * `?agents=1`: an invented Wooper in the sidebar's Plugins section, running with its next poll at 3:45 PM,
+ * whose status prints status format 2 as wooper-status --json does. `?agents=missing` shows it
  * stopped for a missing program; `?agents=confirm` opens the submit confirmation over the app, and
- * `?agents=mentions` opens it on Whooper's refusal for an @-mention first, which shows Whooper's own
- * words. `?agents=reviews` lists invented reviews as items in Whooper's groups, which open in the
+ * `?agents=mentions` opens it on Wooper's refusal for an @-mention first, which shows Wooper's own
+ * words. `?agents=reviews` lists invented reviews as items in Wooper's groups, which open in the
  * plugin page the dev server serves.
  * `?agents=v2` adds an invented plugin that prints status format 2 (status-v2-fixture.ts), whose
- * actions send pluginChanged events, and gives Whooper one review that needs a look.
+ * actions send pluginChanged events, and gives Wooper one review that needs a look.
  * `?agents=none` installs no plugin, but its pickers answer, so Add plugin reaches the install dialog.
  */
 export const agentsScenario = new URLSearchParams(location.search).get("agents");
 
 const schema = {
-  title: "Whooper settings",
+  title: "Wooper settings",
   type: "object",
   properties: {
     schedule: {
@@ -81,13 +81,13 @@ let settings: Record<string, Record<string, unknown>> = {
 };
 
 const plugin: PluginSnapshot = {
-  name: "whooper",
-  title: "Whooper",
+  name: "wooper",
+  title: "Wooper",
   version: "0.1.0",
   description: "Finds the pull requests waiting on your review, reviews each with a coding-agent run, and submits the review you choose as one GitHub review.",
-  source: { kind: "release", url: "https://example.invalid/whooper/releases/v0.1.0/whooper-0.1.0.tar.gz", sha256: "4f".repeat(32) },
-  folder: "/synthetic/application-support/plugins/whooper",
-  stateFolder: "/synthetic/state/whooper",
+  source: { kind: "release", url: "https://example.invalid/wooper/releases/v0.1.0/wooper-0.1.0.tar.gz", sha256: "4f".repeat(32) },
+  folder: "/synthetic/application-support/plugins/wooper",
+  stateFolder: "/synthetic/state/wooper",
   settingsSchema: JSON.stringify(schema),
   pageUrl: "/plugin-page/index.html",
   openUrls: [],
@@ -104,13 +104,13 @@ const plugin: PluginSnapshot = {
   prerequisites: [
     { command: "gh", purpose: "Reads your review requests and submits your reviews.", needed: true, path: "/synthetic/bin/gh" },
     { command: "slackdump", purpose: "Reads the review asks in your Slack channel.", needed: true, path: agentsScenario === "missing" ? null : "/synthetic/bin/slackdump" },
-    { command: "uv", purpose: "Supplies the Python Whooper's scripts run with.", needed: true, path: "/synthetic/bin/uv" },
+    { command: "uv", purpose: "Supplies the Python Wooper's scripts run with.", needed: true, path: "/synthetic/bin/uv" },
     { command: "claude", purpose: "Runs the jobs the settings give to Claude.", needed: true, path: "/synthetic/bin/claude" },
     { command: "devin", purpose: "Runs the jobs the settings give to Devin.", needed: true, path: "/synthetic/bin/devin" },
   ],
   settingsError: null,
   process: agentsScenario === "missing" ? { kind: "notRunning", exit: null } : { kind: "started", pid: 4242 },
-  // Whooper's manifest `status` key.
+  // Wooper's manifest `status` key.
   status: {
     format: 2,
     groups: [
@@ -138,12 +138,12 @@ const request = JSON.stringify({
 }, null, 2);
 const fingerprint = "9c".repeat(32);
 /** `?agents=v2`: one review that needs a look, so Needs you holds the chats and two plugins' entries to filter. */
-const v2WhooperItem = {
+const v2WooperItem = {
   id: "run-fixture-1", group: "look", title: "add a retry policy for uploads", detail: "widgets#101 · @sam-fixture · 1 finding", dot: "attention",
   project: null, updated_at: "2026-11-27T14:10:00Z", route: "/reviews/run-fixture-1", actions: [],
 };
 let mentionsRefused = agentsScenario !== "mentions";
-/** Whether the invented Whooper runs and is paused; Stop, Start, Pause, and Resume change them in browser memory. */
+/** Whether the invented Wooper runs and is paused; Stop, Start, Pause, and Resume change them in browser memory. */
 let running = agentsScenario !== "missing";
 let paused = false;
 const logLines = Array.from({ length: 40 }, (_, index) => `15:${String(index).padStart(2, "0")}:0${index % 10} ${index % 9 === 4 ? "review acme/widgets#110: setup: Cannot connect to the Docker daemon. Is the docker daemon running?" : `poll: ${index % 3} review requests, ${index % 2} from Slack`}`);
@@ -163,7 +163,7 @@ async function pluginRequest(sent: PluginActionRequest): Promise<PluginActionRes
   if (agentsScenario === "reviews" && sent.action === "submit") {
     const runId = sent.args[0]!;
     if (sent.confirmedFingerprint === null) {
-      return result({ stdout: `printed the request to /synthetic/state/whooper/runs/${runId}/submit-request.json; nothing posted\nfingerprint: ${fingerprint}\n`, fingerprint, preview: fixtureSubmitRequest(runId) });
+      return result({ stdout: `printed the request to /synthetic/state/wooper/runs/${runId}/submit-request.json; nothing posted\nfingerprint: ${fingerprint}\n`, fingerprint, preview: fixtureSubmitRequest(runId) });
     }
     markFixtureSubmitted(runId);
     return result({ stdout: "posted the review: https://example.invalid/acme/widgets/pull/101#pullrequestreview-1\n" });
@@ -176,7 +176,7 @@ async function pluginRequest(sent: PluginActionRequest): Promise<PluginActionRes
       const waiting = reviews.filter((review) => review.outcome === "waiting").length;
       const blocked = agentsScenario === "reviews" && waiting > 0;
       const time = nextPoll.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-      // The agent row's words and dot, as whooper-status's status_v2 words them.
+      // The agent row's words and dot, as wooper-status's status_v2 words them.
       const agent = blocked ? { words: `Can't review · ${dockerCause.summary}`, dot: "error" }
         : paused ? { words: "Paused", dot: "idle" } : { words: `Running · next poll ${time}`, dot: "idle" };
       return result({ stdout: JSON.stringify({
@@ -184,7 +184,7 @@ async function pluginRequest(sent: PluginActionRequest): Promise<PluginActionRes
         round: { running: false, started_at: null, reviewing: null }, last_round: null,
         ...(agentsScenario === "reviews" ? { reviews, rounds: fixtureRounds(), blocked: blocked ? { ...dockerCause, since: blockedSince.toISOString(), waiting } : null } : {}),
         format: 2, agent,
-        ...(agentsScenario === "reviews" ? fixtureStatusV2Parts() : { blockers: [], items: agentsScenario === "v2" ? [v2WhooperItem] : [], truncated: false }),
+        ...(agentsScenario === "reviews" ? fixtureStatusV2Parts() : { blockers: [], items: agentsScenario === "v2" ? [v2WooperItem] : [], truncated: false }),
       }) });
     }
     case "round":
@@ -198,17 +198,17 @@ async function pluginRequest(sent: PluginActionRequest): Promise<PluginActionRes
     case "submit":
       if (!mentionsRefused && !sent.args.includes("--allow-mentions")) {
         mentionsRefused = true;
-        return result({ exitCode: 12, stderr: "whooper-submit: nothing posted: the review @-mentions someone, and posting would notify them:\n  @fixture-teammate in the comment on src/upload/retry.rs:57 (finding 2)\nPass --allow-mentions to post it anyway." });
+        return result({ exitCode: 12, stderr: "wooper-submit: nothing posted: the review @-mentions someone, and posting would notify them:\n  @fixture-teammate in the comment on src/upload/retry.rs:57 (finding 2)\nPass --allow-mentions to post it anyway." });
       }
       return sent.confirmedFingerprint === null
-        ? result({ stdout: `printed the request to /synthetic/state/whooper/runs/fixture-run/submit-request.json; nothing posted\nfingerprint: ${fingerprint}\n`, fingerprint, preview: request })
+        ? result({ stdout: `printed the request to /synthetic/state/wooper/runs/fixture-run/submit-request.json; nothing posted\nfingerprint: ${fingerprint}\n`, fingerprint, preview: request })
         : result({ stdout: "posted the review: https://example.invalid/review/1\n" });
     default:
       throw new Error("This synthetic fixture does not run that action.");
   }
 }
 
-/** The fixture's bridge with the invented Whooper installed. */
+/** The fixture's bridge with the invented Wooper installed. */
 export function withAgentsFixture(base: AppApi): AppApi {
   return {
     ...base,
@@ -236,18 +236,18 @@ export function withAgentsFixture(base: AppApi): AppApi {
         };
       },
     } : {}),
-    readPluginLog: async () => ({ path: "/synthetic/application-support/plugins/whooper.log", text: running ? logLines.join("\n") : "", truncated: false }),
+    readPluginLog: async () => ({ path: "/synthetic/application-support/plugins/wooper.log", text: running ? logLines.join("\n") : "", truncated: false }),
     pluginRequest,
     savePluginSettings: async ({ values }) => {
       const changes = JSON.parse(values) as Record<string, Record<string, unknown>>;
       const timeout = changes.poll?.timeout_minutes;
-      // The form refuses a value under the schema's minimum of 5 itself; whether it is whole is Whooper's check.
-      if (typeof timeout === "number" && !Number.isInteger(timeout)) return result({ exitCode: 1, stderr: "whooper-settings: settings.poll.timeout_minutes is not of type integer" });
+      // The form refuses a value under the schema's minimum of 5 itself; whether it is whole is Wooper's check.
+      if (typeof timeout === "number" && !Number.isInteger(timeout)) return result({ exitCode: 1, stderr: "wooper-settings: settings.poll.timeout_minutes is not of type integer" });
       settings = Object.fromEntries(Object.entries(settings).map(([key, group]) => [key, { ...group, ...changes[key] }]));
       return result({});
     },
-    pickPluginArchive: async () => "/synthetic/release/whooper-0.1.0.tar.gz",
-    pickPluginFolder: async () => "/synthetic/whooper",
+    pickPluginArchive: async () => "/synthetic/release/wooper-0.1.0.tar.gz",
+    pickPluginFolder: async () => "/synthetic/wooper",
     installPlugin: async ({ source }) => {
       throw new Error(source.kind === "archive"
         ? `The archive's SHA-256 is ${"0f".repeat(32)}, not the expected ${source.sha256}, so nothing was installed.`

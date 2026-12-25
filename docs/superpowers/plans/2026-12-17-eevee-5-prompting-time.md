@@ -14,7 +14,7 @@
 
 - Work in a Prompting Time worktree `~/repos/prompting-time-eevee` on branch `eevee` off `main`; the installed app is untouched until the owner installs a build.
 - Chats keep today's behavior: every existing provider, runtime, and frontend test passes unchanged after Task 1.
-- The jobs the screen lists, with their config keys and labels: Whooper `review` "Reviews", `ask` "Asks", `swarm` "Swarms"; Golem `draft_calls` "Draft calls", `judge_calls` "Judge calls", `tool_calls` "Tool-using calls"; Prompting Time `chats` "Chats". Whooper's Asks and Swarms and Prompting Time's Chats show "Local only for now" and can't be changed.
+- The jobs the screen lists, with their config keys and labels: Wooper `review` "Reviews", `ask` "Asks", `swarm` "Swarms"; Golem `draft_calls` "Draft calls", `judge_calls` "Judge calls", `tool_calls` "Tool-using calls"; Prompting Time `chats` "Chats". Wooper's Asks and Swarms and Prompting Time's Chats show "Local only for now" and can't be changed.
 - Golem's image settings appear under Golem: `calls_image` "Image for draft and judge calls", `tools_image` "Image for tool-using calls".
 - A provider's key is entered in a password field, sent once to `<provider> set-key` on its stdin, and never stored by Prompting Time, written to its logs, or shown again; the field clears after saving.
 - Saving the config keeps its comments and any keys the screen doesn't know.
@@ -23,12 +23,12 @@
 
 ## Review Focus
 
-- A config file the owner edited by hand, with comments and an unknown `[whooper] foo = 1`: saving one job keeps both. Test in Task 2.
+- A config file the owner edited by hand, with comments and an unknown `[wooper] foo = 1`: saving one job keeps both. Test in Task 2.
 - A provider whose `check` hangs: the screen shows "didn't answer within 60 seconds", the limit eevee's contract gives `check`, and stays usable. Test in Task 3.
 - Setting a key for a provider whose `set-key` exits nonzero: the screen shows the provider's stderr line, and the key isn't in it. Test in Task 3.
 - Setting a key for a provider whose `[providers.<name>]` table names another program than the installed one: the key goes only to the table's program, the one jobs run, as Check runs it. Test in Task 3.
 - Installing a provider whose table names a program set by hand outside its folder: the command stays, and the provider's row says "The config file runs a different program for this provider." Test in Task 3.
-- A job set to a provider that's later uninstalled: the screen shows the job's value with "not installed", and Golem or Whooper refuse the job naming the provider (eevee plans 3 and 4 already refuse unknown providers). Test in Task 4.
+- A job set to a provider that's later uninstalled: the screen shows the job's value with "not installed", and Golem or Wooper refuse the job naming the provider (eevee plans 3 and 4 already refuse unknown providers). Test in Task 4.
 - Installing a provider over an installed one of the same name: replaced atomically; a failed install leaves the old one. Test in Task 3.
 
 ---
@@ -61,7 +61,7 @@
   - `config::Document::load(path: &Path) -> Result<Document, Error>` (missing file: empty), `Document::default_provider(&self) -> Option<String>`, `Document::job(&self, product: &str, job: &str) -> Option<String>`, `Document::set_default(&mut self, provider: Option<&str>)`, `Document::set_job(&mut self, product: &str, job: &str, provider: Option<&str>)` (`None` removes the key), `Document::setting(&self, product: &str, key: &str) -> Option<String>`, `Document::set_setting(&mut self, product: &str, key: &str, value: Option<&str>)`, `Document::set_provider_command(&mut self, name: &str, command: &str)`, `Document::save(&self, path: &Path) -> Result<(), Error>` (write to a temporary file in the same folder, then rename).
   - `installed::providers_dir() -> PathBuf` (`$EEVEE_PROVIDERS_HOME`, else `~/.local/share/eevee-sandboxs`), `installed::list(dir: &Path) -> Vec<InstalledProvider>` where `InstalledProvider { name, title, version, contract_versions: Vec<u32>, command: Vec<String> (absolute), options_schema: serde_json::Value, needs_key: bool, folder: PathBuf }`, skipping folders whose `provider.json` doesn't fit `schema/provider-manifest-v1.json`.
 
-- [ ] **Step 1: Write the failing tests:** `saving_one_job_keeps_comments_and_unknown_keys` (a file with a comment line and `[whooper] foo = 1`; `set_job("whooper","review",Some("coreweave"))` then `save`; the comment and `foo` remain, `review = "coreweave"` is added), `clearing_a_job_removes_its_key`, and `list_reads_valid_manifests_and_skips_others`.
+- [ ] **Step 1: Write the failing tests:** `saving_one_job_keeps_comments_and_unknown_keys` (a file with a comment line and `[wooper] foo = 1`; `set_job("wooper","review",Some("coreweave"))` then `save`; the comment and `foo` remain, `review = "coreweave"` is added), `clearing_a_job_removes_its_key`, and `list_reads_valid_manifests_and_skips_others`.
 - [ ] **Step 2: Run them to verify they fail**
   Run: `cargo test -p eevee-sandbox --test config_write --test installed`
   Expected: FAIL.

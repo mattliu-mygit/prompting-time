@@ -186,14 +186,14 @@ fn job(key: &str, label: &str, local_only: bool) -> ExecutionJob {
 }
 
 /// The products the screen lists here: Prompting Time's own, then two invented plugins that
-/// declare their jobs as Whooper's and Golem's manifests do.
+/// declare their jobs as Wooper's and Golem's manifests do.
 fn products() -> Vec<ExecutionProduct> {
     vec![
         ExecutionProduct::prompting_time(),
         ExecutionProduct {
             title: "Reviewer".to_owned(),
             execution: ExecutionConfig {
-                section: "whooper".to_owned(),
+                section: "wooper".to_owned(),
                 jobs: vec![
                     job("review", "Reviews", false),
                     job("ask", "Asks", true),
@@ -268,7 +268,7 @@ fn a_job_left_on_an_uninstalled_provider_shows_as_not_installed() {
     fixture.installed(QUIET);
     fs::write(
         fixture.config(),
-        "default = \"local\"\n\n[providers.gone]\ncommand = \"/nowhere/gone\"\n\n[whooper]\nreview = \"gone\"\ndefault = \"elsewhere\"\n\n[golem]\ndraft_calls = \"fake\"\ncalls_image = \"registry.example/golem-calls:1\"\n",
+        "default = \"local\"\n\n[providers.gone]\ncommand = \"/nowhere/gone\"\n\n[wooper]\nreview = \"gone\"\ndefault = \"elsewhere\"\n\n[golem]\ndraft_calls = \"fake\"\ncalls_image = \"registry.example/golem-calls:1\"\n",
     )
     .unwrap();
 
@@ -276,17 +276,17 @@ fn a_job_left_on_an_uninstalled_provider_shows_as_not_installed() {
 
     assert_eq!(settings.default.as_deref(), Some("local"));
     // A product's own default, which its unset jobs run on before the top-level one.
-    let whooper = settings
+    let wooper = settings
         .products
         .iter()
-        .find(|product| product.section == "whooper")
+        .find(|product| product.section == "wooper")
         .unwrap();
-    assert_eq!(whooper.default.as_deref(), Some("elsewhere"));
+    assert_eq!(wooper.default.as_deref(), Some("elsewhere"));
     assert!(
         settings
             .products
             .iter()
-            .filter(|product| product.section != "whooper")
+            .filter(|product| product.section != "wooper")
             .all(|product| product.default.is_none())
     );
     assert!(
@@ -295,7 +295,7 @@ fn a_job_left_on_an_uninstalled_provider_shows_as_not_installed() {
             .iter()
             .any(|provider| provider.name == "elsewhere" && !provider.installed)
     );
-    let review = find_job(&settings, "whooper", "review");
+    let review = find_job(&settings, "wooper", "review");
     assert_eq!(review.provider.as_deref(), Some("gone"));
     assert!(review.editable);
     assert_eq!(review.label, "Reviews");
@@ -339,9 +339,9 @@ fn a_job_left_on_an_uninstalled_provider_shows_as_not_installed() {
         listed,
         [
             ("Prompting Time", "prompting-time", "chats", "Chats", false),
-            ("Reviewer", "whooper", "review", "Reviews", true),
-            ("Reviewer", "whooper", "ask", "Asks", false),
-            ("Reviewer", "whooper", "swarm", "Swarms", false),
+            ("Reviewer", "wooper", "review", "Reviews", true),
+            ("Reviewer", "wooper", "ask", "Asks", false),
+            ("Reviewer", "wooper", "swarm", "Swarms", false),
             ("Climber", "golem", "draft_calls", "Draft calls", true),
             ("Climber", "golem", "judge_calls", "Judge calls", true),
             ("Climber", "golem", "tool_calls", "Tool-using calls", true),
@@ -358,7 +358,7 @@ fn only_the_products_given_are_listed_and_a_section_once() {
     given.push(ExecutionProduct {
         title: "Impostor".to_owned(),
         execution: ExecutionConfig {
-            section: "whooper".to_owned(),
+            section: "wooper".to_owned(),
             jobs: vec![job("review", "Other reviews", false)],
             settings: vec![ExecutionSetting {
                 key: "image".to_owned(),
@@ -382,9 +382,9 @@ fn only_the_products_given_are_listed_and_a_section_once() {
         ]
     );
     let impostor = settings.products.last().unwrap();
-    assert_eq!(impostor.section, "whooper");
+    assert_eq!(impostor.section, "wooper");
     assert!(impostor.jobs.is_empty() && impostor.settings.is_empty());
-    assert_eq!(find_job(&settings, "whooper", "review").label, "Reviews");
+    assert_eq!(find_job(&settings, "wooper", "review").label, "Reviews");
 
     let settings = fixture
         .execution()
@@ -647,7 +647,7 @@ fn walk(root: &Path) -> Vec<PathBuf> {
 #[tokio::test]
 async fn installing_over_a_provider_replaces_it_and_a_bad_checksum_leaves_the_old_one() {
     let fixture = Fixture::new();
-    fs::write(fixture.config(), "# My providers\n[whooper]\nfoo = 1\n").unwrap();
+    fs::write(fixture.config(), "# My providers\n[wooper]\nfoo = 1\n").unwrap();
     let build = fixture.path("build");
     let execution = fixture.execution();
 
@@ -680,7 +680,7 @@ async fn installing_over_a_provider_replaces_it_and_a_bad_checksum_leaves_the_ol
     assert!(!installed.join("only-in-0.1.0").exists(), "replaced whole");
     let config = fs::read_to_string(fixture.config()).unwrap();
     assert!(
-        config.starts_with("# My providers\n[whooper]\nfoo = 1\n"),
+        config.starts_with("# My providers\n[wooper]\nfoo = 1\n"),
         "{config}"
     );
     let command = installed.join("bin/fake").display().to_string();
@@ -738,7 +738,7 @@ async fn an_install_with_a_config_it_cant_read_leaves_the_old_provider() {
     let manifest = fs::read_to_string(installed.join("provider.json")).unwrap();
 
     // The config stops parsing; installing 0.2.0 fails and leaves 0.1.0 and the config as they were.
-    fs::write(fixture.config(), "[whooper\n").unwrap();
+    fs::write(fixture.config(), "[wooper\n").unwrap();
     let second = fixture.provider_folder(&build, "fake-0.2.0", "fake", "0.2.0", &[1], QUIET);
     let (archive, sha256) = fixture.archive(&second, "fake-0.2.0.tar.gz");
     let error = execution
@@ -753,7 +753,7 @@ async fn an_install_with_a_config_it_cant_read_leaves_the_old_provider() {
         fs::read_to_string(installed.join("provider.json")).unwrap(),
         manifest
     );
-    assert_eq!(fs::read_to_string(fixture.config()).unwrap(), "[whooper\n");
+    assert_eq!(fs::read_to_string(fixture.config()).unwrap(), "[wooper\n");
     let staging: Vec<_> = fs::read_dir(fixture.providers().join(".staging"))
         .map(|entries| entries.flatten().collect())
         .unwrap_or_default();
@@ -827,7 +827,7 @@ async fn an_archive_link_pointing_outside_its_folder_is_refused() {
 async fn saving_changes_only_declared_editable_jobs_and_settings() {
     let fixture = Fixture::new();
     fixture.installed(QUIET);
-    let original = "# Where my agents run\ndefault = \"local\"\n\n[providers.fake]\ncommand = \"/somewhere/fake\" # by hand\n\n[whooper]\n# reviews go local for now\nreview = \"local\"\nfoo = 1\n";
+    let original = "# Where my agents run\ndefault = \"local\"\n\n[providers.fake]\ncommand = \"/somewhere/fake\" # by hand\n\n[wooper]\n# reviews go local for now\nreview = \"local\"\nfoo = 1\n";
     fs::write(fixture.config(), original).unwrap();
     let execution = fixture.execution();
     let products = products();
@@ -837,7 +837,7 @@ async fn saving_changes_only_declared_editable_jobs_and_settings() {
             &products,
             &ExecutionSettingsChange {
                 changes: vec![
-                    job_change("whooper", "review", Some("fake")),
+                    job_change("wooper", "review", Some("fake")),
                     job_change("golem", "tool_calls", Some("local")),
                     text_change(
                         "golem",
@@ -867,20 +867,20 @@ async fn saving_changes_only_declared_editable_jobs_and_settings() {
         "{saved}"
     );
     assert_eq!(
-        find_job(&settings, "whooper", "review").provider.as_deref(),
+        find_job(&settings, "wooper", "review").provider.as_deref(),
         Some("fake")
     );
 
     let refused = [
-        job_change("whooper", "ask", Some("fake")),
+        job_change("wooper", "ask", Some("fake")),
         job_change("prompting-time", "chats", None),
-        job_change("whooper", "foo", Some("local")),
+        job_change("wooper", "foo", Some("local")),
         job_change("monopole", "review", Some("local")),
         job_change("golem", "draft_calls", Some("nowhere")),
         SettingChange::Default(Some("fake\nlocal".to_owned())),
         text_change("golem", "tools_image", Some("registry.example/x:1\t")),
         text_change("golem", "draft_calls", Some("local")),
-        text_change("whooper", "foo", Some("2")),
+        text_change("wooper", "foo", Some("2")),
     ];
     for change in refused {
         let described = format!("{change:?}");
@@ -912,7 +912,7 @@ async fn saving_changes_only_declared_editable_jobs_and_settings() {
             &ExecutionSettingsChange {
                 changes: vec![
                     SettingChange::Default(Some("fake".to_owned())),
-                    job_change("whooper", "review", None),
+                    job_change("wooper", "review", None),
                     text_change("golem", "calls_image", Some("  ")),
                 ],
             },
@@ -921,7 +921,7 @@ async fn saving_changes_only_declared_editable_jobs_and_settings() {
         .unwrap();
     let settings = execution.load_settings(&products).unwrap();
     assert_eq!(settings.default.as_deref(), Some("fake"));
-    assert_eq!(find_job(&settings, "whooper", "review").provider, None);
+    assert_eq!(find_job(&settings, "wooper", "review").provider, None);
     assert_eq!(setting_value(&settings, "golem", "calls_image"), None);
     let saved = fs::read_to_string(fixture.config()).unwrap();
     assert!(saved.contains("foo = 1"), "{saved}");
@@ -949,8 +949,7 @@ fn product_default(settings: &ExecutionSettings, section: &str) -> Option<String
 async fn saving_a_products_default_sets_and_clears_its_key() {
     let fixture = Fixture::new();
     fixture.installed(QUIET);
-    let original =
-        "[providers.fake]\ncommand = \"/somewhere/fake\"\n\n[whooper]\n# mine\nfoo = 1\n";
+    let original = "[providers.fake]\ncommand = \"/somewhere/fake\"\n\n[wooper]\n# mine\nfoo = 1\n";
     fs::write(fixture.config(), original).unwrap();
     let execution = fixture.execution();
     let products = products();
@@ -959,18 +958,18 @@ async fn saving_a_products_default_sets_and_clears_its_key() {
         .save_settings(
             &products,
             &ExecutionSettingsChange {
-                changes: vec![product_default_change("whooper", Some(" fake "))],
+                changes: vec![product_default_change("wooper", Some(" fake "))],
             },
         )
         .await
         .unwrap();
     assert_eq!(
-        product_default(&settings, "whooper").as_deref(),
+        product_default(&settings, "wooper").as_deref(),
         Some("fake")
     );
     let saved = fs::read_to_string(fixture.config()).unwrap();
     assert!(
-        saved.contains("[whooper]\n# mine\nfoo = 1\ndefault = \"fake\"\n"),
+        saved.contains("[wooper]\n# mine\nfoo = 1\ndefault = \"fake\"\n"),
         "{saved}"
     );
 
@@ -1007,12 +1006,12 @@ async fn saving_a_products_default_sets_and_clears_its_key() {
         .save_settings(
             &products,
             &ExecutionSettingsChange {
-                changes: vec![product_default_change("whooper", None)],
+                changes: vec![product_default_change("wooper", None)],
             },
         )
         .await
         .unwrap();
-    assert_eq!(product_default(&settings, "whooper"), None);
+    assert_eq!(product_default(&settings, "wooper"), None);
     assert_eq!(fs::read_to_string(fixture.config()).unwrap(), original);
 }
 
@@ -1046,7 +1045,7 @@ async fn each_save_lets_plugin_users_read_the_config_and_otherwise_keeps_its_mod
                 .save_settings(
                     &products(),
                     &ExecutionSettingsChange {
-                        changes: vec![product_default_change("whooper", provider)],
+                        changes: vec![product_default_change("wooper", provider)],
                     },
                 )
                 .await
@@ -1109,7 +1108,7 @@ async fn saving_a_job_on_an_installed_provider_without_a_table_writes_its_comman
     let fixture = Fixture::new();
     let folder = fixture.installed(QUIET);
     // An install that swapped the folder in but couldn't write the config leaves no table.
-    fs::write(fixture.config(), "# mine\n[whooper]\nfoo = 1\n").unwrap();
+    fs::write(fixture.config(), "# mine\n[wooper]\nfoo = 1\n").unwrap();
     let execution = fixture.execution();
     let products = products();
 
@@ -1117,7 +1116,7 @@ async fn saving_a_job_on_an_installed_provider_without_a_table_writes_its_comman
         .save_settings(
             &products,
             &ExecutionSettingsChange {
-                changes: vec![job_change("whooper", "review", Some("fake"))],
+                changes: vec![job_change("wooper", "review", Some("fake"))],
             },
         )
         .await
@@ -1125,7 +1124,7 @@ async fn saving_a_job_on_an_installed_provider_without_a_table_writes_its_comman
 
     // eevee finds the provider through the table Save wrote.
     let config = eevee_sandbox::config::Config::load_from(&fixture.config()).unwrap();
-    let spec = config.provider_for("whooper", "review").unwrap().unwrap();
+    let spec = config.provider_for("wooper", "review").unwrap().unwrap();
     assert_eq!(spec.name, "fake");
     let program = folder.join("bin/fake").canonicalize().unwrap();
     assert_eq!(
@@ -1165,7 +1164,7 @@ async fn saving_a_job_on_an_installed_provider_without_a_table_writes_its_comman
         .save_settings(
             &products,
             &ExecutionSettingsChange {
-                changes: vec![job_change("whooper", "review", Some("nowhere"))],
+                changes: vec![job_change("wooper", "review", Some("nowhere"))],
             },
         )
         .await
@@ -1180,14 +1179,14 @@ async fn a_change_the_config_refuses_is_a_save_error_and_writes_nothing() {
     let fixture = Fixture::new();
     // A table with an empty name passes the check that a provider is configured, so eevee's
     // config is what refuses the empty name.
-    let original = "[providers.\"\"]\ncommand = \"/somewhere/fake\"\n\n[whooper]\nfoo = 1\n";
+    let original = "[providers.\"\"]\ncommand = \"/somewhere/fake\"\n\n[wooper]\nfoo = 1\n";
     fs::write(fixture.config(), original).unwrap();
     let execution = fixture.execution();
     let products = products();
 
     for change in [
-        job_change("whooper", "review", Some("")),
-        job_change("whooper", "review", Some("  ")),
+        job_change("wooper", "review", Some("")),
+        job_change("wooper", "review", Some("  ")),
         SettingChange::Default(Some(String::new())),
     ] {
         let described = format!("{change:?}");
@@ -1426,7 +1425,7 @@ async fn a_provider_set_up_by_hand_in_the_config_can_be_picked_and_checked() {
         .save_settings(
             &products(),
             &ExecutionSettingsChange {
-                changes: vec![job_change("whooper", "review", Some("byhand"))],
+                changes: vec![job_change("wooper", "review", Some("byhand"))],
             },
         )
         .await
@@ -1524,7 +1523,7 @@ async fn installing_leaves_a_command_set_by_hand_and_the_row_says_so() {
     fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
     executable(&elsewhere, QUIET);
     let config = format!(
-        "# Mine\n[whooper]\nreview = \"fake\"\n\n[providers.fake]\ncommand = \"{}\"\nteam = \"my-team\"\n",
+        "# Mine\n[wooper]\nreview = \"fake\"\n\n[providers.fake]\ncommand = \"{}\"\nteam = \"my-team\"\n",
         elsewhere.display()
     );
     fs::write(fixture.config(), &config).unwrap();
@@ -1661,13 +1660,13 @@ async fn saving_a_job_on_a_provider_whose_table_has_no_command() {
         .save_settings(
             &products,
             &ExecutionSettingsChange {
-                changes: vec![job_change("whooper", "review", Some("fake"))],
+                changes: vec![job_change("wooper", "review", Some("fake"))],
             },
         )
         .await
         .unwrap();
     let config = eevee_sandbox::config::Config::load_from(&fixture.config()).unwrap();
-    let spec = config.provider_for("whooper", "review").unwrap().unwrap();
+    let spec = config.provider_for("wooper", "review").unwrap().unwrap();
     assert_eq!(
         spec.command
             .iter()

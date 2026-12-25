@@ -78,7 +78,7 @@ const STORAGE_HELD: &str = "held";
 /// made again when missing (`Repos`).
 const CLONES: &str = "/var/cache/prompting-time/repos";
 /// Where the cloud instance's plugins keep what they can make again (`XDG_CACHE_HOME`): outside
-/// the data folder snapshots capture, such as Whooper's review checkouts.
+/// the data folder snapshots capture, such as Wooper's review checkouts.
 const PLUGIN_CACHE: &str = "/var/cache/prompting-time/plugins";
 /// How often the upkeep snapshots the data folder.
 const UPKEEP_EVERY: Duration = Duration::from_secs(60 * 60);

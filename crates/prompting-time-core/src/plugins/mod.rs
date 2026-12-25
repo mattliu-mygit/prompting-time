@@ -1,4 +1,4 @@
-//! Prompting Time's host for background-agent plugins, such as Whooper. A plugin is a folder with a
+//! Prompting Time's host for background-agent plugins, such as Wooper. A plugin is a folder with a
 //! manifest (`manifest.rs`) and the commands it names. PT installs it from a release archive pinned
 //! by its SHA-256, or, for development, from a local archive or folder; checks the programs it
 //! needs; starts its start command when PT opens, unless a copy already holds the plugin's run lock;
@@ -58,10 +58,10 @@ pub use user::socket_folder;
 use watcher::StateWatcher;
 
 const CHANGE_CHANNEL_CAPACITY: usize = 64;
-/// The largest request file PT reads for a confirmation. Whooper's review requests are a few
+/// The largest request file PT reads for a confirmation. Wooper's review requests are a few
 /// kilobytes; a request past this cannot be confirmed.
 const PREVIEW_LIMIT: u64 = 1024 * 1024;
-/// The most of a start command's log PT returns for its Logs tab. Whooper writes a few lines per
+/// The most of a start command's log PT returns for its Logs tab. Wooper writes a few lines per
 /// round, so this holds days of rounds; the whole file stays on disk for an editor.
 const LOG_READ_LIMIT: u64 = 256 * 1024;
 /// The most bytes of arguments PT adds after an action's command, such as the settings
@@ -129,7 +129,7 @@ impl PluginHostConfig {
         }
     }
 
-    /// `$XDG_STATE_HOME`, else `~/.local/state`, as Whooper finds its own. None without an
+    /// `$XDG_STATE_HOME`, else `~/.local/state`, as Wooper finds its own. None without an
     /// absolute HOME or XDG_STATE_HOME.
     pub fn state_home_from_environment() -> Option<PathBuf> {
         xdg_home("XDG_STATE_HOME", ".local/state")
@@ -159,7 +159,7 @@ pub enum PluginSource {
     /// A release archive downloaded over HTTPS, such as the asset of a GitHub release for a version
     /// tag, refused unless its SHA-256 is `sha256`.
     Release { url: String, sha256: String },
-    /// A release archive on this Mac, such as one Whooper's `scripts/build-release` built.
+    /// A release archive on this Mac, such as one Wooper's `scripts/build-release` built.
     Archive { path: PathBuf, sha256: String },
     /// A plugin folder on this Mac, for developing a plugin.
     Folder { path: PathBuf },
@@ -280,7 +280,7 @@ pub struct ActionOutput {
     /// The fingerprint a `--print` run printed, for the confirmation.
     pub fingerprint: Option<String>,
     /// What a `--print` run will do, for the confirmation: the text of the file it saved, whose
-    /// SHA-256 is the fingerprint, such as Whooper's `submit-request.json`.
+    /// SHA-256 is the fingerprint, such as Wooper's `submit-request.json`.
     pub preview: Option<String>,
 }
 
@@ -703,7 +703,7 @@ impl PluginHost {
     }
 
     /// Runs one of a plugin's actions to its end and returns its output and exit code, which say
-    /// how it went: Whooper's submit exits 10 to 13 for its refusals, for example. An action that
+    /// how it went: Wooper's submit exits 10 to 13 for its refusals, for example. An action that
     /// runs past its time limit (`Action::time_limit`) is killed with its process group and returns
     /// `TimedOut`.
     pub async fn run_action(&self, request: ActionRequest) -> Result<ActionOutput, PluginError> {
@@ -1604,7 +1604,7 @@ fn printed_fingerprint(stdout: &str) -> Option<String> {
 }
 
 /// The text of the file a `--print` run saved its request in: a file inside the plugin's state
-/// folder that the output names by its absolute path, as Whooper's submit prints `printed the
+/// folder that the output names by its absolute path, as Wooper's submit prints `printed the
 /// request to <path>; nothing posted`, and whose SHA-256 is the printed fingerprint. The checksum
 /// means the confirmation shows exactly the request that `--expect <fingerprint>` runs. A path is
 /// read up to the next whitespace, so a state folder whose path holds a space has no preview, and

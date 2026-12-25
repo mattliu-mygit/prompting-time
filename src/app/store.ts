@@ -72,7 +72,7 @@ const ARCHIVED_PAGE_SIZE = 50;
 const MAX_RETAINED_CHILDREN = 80;
 const MAX_PAGES = 10_000;
 const MAX_SEQUENCE = (1n << 64n) - 1n;
-/** The action a plugin, such as Whooper, names `status`: it prints its status as JSON. */
+/** The action a plugin, such as Wooper, names `status`: it prints its status as JSON. */
 const STATUS_ACTION = "status";
 /**
  * While plugins keep changing, the plugin list, and each plugin's status, are read again at most

@@ -4,9 +4,9 @@ Status: draft for Matt's approval, 2026-12-16.
 
 ## Intent
 
-Prompting Time, Whooper, and Golem all run coding agents and the commands those agents start. Today
+Prompting Time, Wooper, and Golem all run coding agents and the commands those agents start. Today
 all of it runs on Matt's Mac: Prompting Time's chats run the Claude, Codex, and Devin CLIs in
-worktrees; Whooper's reviews check out a PR, run a setup script (Go modules, MySQL and ClickHouse
+worktrees; Wooper's reviews check out a PR, run a setup script (Go modules, MySQL and ClickHouse
 in Docker), run an agent, and tear down; Golem's experiments run model CLIs, and its tool-using
 calls run Devin inside local Smol microVMs. On busy days the Mac runs at a load average of 40 to 50.
 
@@ -25,11 +25,11 @@ provider wraps CoreWeave's own SDK at a pinned version, and the products never s
   exact version, so a CoreWeave API change means bumping that version and rerunning the provider
   tests.
 - Configuration on the Mac: a default provider, overridden per product and per kind of job, such as
-  Whooper reviews on CoreWeave while Asks stay local.
+  Wooper reviews on CoreWeave while Asks stay local.
 - Local stays the default, and behaves exactly as today. Every job kind that can run on a provider
   can still run locally, chosen by configuration.
 - Adding another cloud means writing another provider, with no release of the three products.
-- The products' existing safety rules hold on every provider: Whooper's agent has no GitHub login;
+- The products' existing safety rules hold on every provider: Wooper's agent has no GitHub login;
   Golem's tool-using calls reach only their model's API hosts; secrets never travel in command
   arguments, files the agent can read, or logs.
 
@@ -37,7 +37,7 @@ provider wraps CoreWeave's own SDK at a pinned version, and the products never s
 
 - A hosted job queue, or work that continues while the Mac is asleep (approach C below). The
   contract leaves room for it later.
-- Moving the products themselves (Prompting Time's window, Whooper's round loop, Golem's daemon) off
+- Moving the products themselves (Prompting Time's window, Wooper's round loop, Golem's daemon) off
   the Mac. Only the jobs they start move.
 - Providers for clouds other than CoreWeave in this project. The contract must make one easy to
   write; the first other one waits for a concrete need.
@@ -68,7 +68,7 @@ These would make the project a failure even if it worked:
 - Access, checked 2026-12-16: the Forge API key in `~/.netrc` (`api.forge.coreweave.com`) created a
   serverless sandbox, ready in 2.8 seconds, with `cwsandbox` 1.28.0. The `api.wandb.ai` key also
   authenticates; W&B auth can't list runners, which only matters for CKS placement.
-- Whooper's example-org/example-monorepo setup script needs Flox, Go modules downloaded with Matt's login, Bun for the
+- Wooper's example-org/example-monorepo setup script needs Flox, Go modules downloaded with Matt's login, Bun for the
   frontend, and MySQL and ClickHouse containers started with Docker.
 
 ## Approaches considered
@@ -105,7 +105,7 @@ start workers. It can be built on A later.
    its options.
 3. **Configuration**: one file on the Mac that all three products read, and that Prompting Time can
    edit.
-4. **Product integrations**, in three phases: Golem's tool-using calls, then Whooper's reviews, then
+4. **Product integrations**, in three phases: Golem's tool-using calls, then Wooper's reviews, then
    Prompting Time's chats.
 
 ### The contract
@@ -160,7 +160,7 @@ What a job asks a provider to create, the same fields Codex Cloud, Cursor, and H
 - `services`: optional extra containers, such as MySQL and ClickHouse, for a provider with that
   capability (CoreWeave builds these from a supported Docker Compose file).
 
-Each product keeps the environment definitions for its jobs in its own config: Whooper per repo,
+Each product keeps the environment definitions for its jobs in its own config: Wooper per repo,
 Golem per tool-using runtime.
 
 ### Secrets
@@ -174,7 +174,7 @@ resolves names this way:
 - `fake` reads them from its own environment, for tests.
 
 A name the provider can't resolve fails `create` with kind `invalid`, naming the secret. Agent
-logins reach environments only this way: Devin's login token for Golem's calls and Whooper's
+logins reach environments only this way: Devin's login token for Golem's calls and Wooper's
 reviews, an Anthropic or OpenAI key for Claude Code or Codex.
 
 **Secrets for setup only.** A secret that setup needs and the agent must not have, such as a GitHub
@@ -199,7 +199,7 @@ default = "local"
 command = "~/.local/share/execution-providers/coreweave/bin/coreweave-provider"
 team = "my-forge-team"        # the Forge team whose secrets and billing it uses
 
-[whooper]
+[wooper]
 review = "coreweave"            # Asks and swarms stay on the default
 
 [golem]
@@ -277,16 +277,16 @@ Golem's checks of the runtime (`check_runtime`) call `initialize` and `check`, a
 and network allowlists. The daemon's startup sweep includes provider leftovers. An experiment's cost
 estimate (`experiments/cost.rs`) adds sandbox time when its calls run on a provider.
 
-### Phase 2: Whooper's reviews
+### Phase 2: Wooper's reviews
 
-The agent and everything it runs move; Whooper's round, GitHub reads, and posting stay on the Mac.
-For a review configured to a provider, Whooper:
+The agent and everything it runs move; Wooper's round, GitHub reads, and posting stay on the Mac.
+For a review configured to a provider, Wooper:
 
 1. Prepares the inputs locally, as today: the clone fetch, the PR's `github.json`, the skills, the
    prompt, and the tool shims (`ask-read`, the `gh` that answers from `github.json`).
 2. Creates the environment from the repo's environment definition (`[repos."org/name"] environment`),
    and `put`s a git bundle holding the head and merge-base commits, plus the inputs. The environment
-   gets no GitHub credential: the agent reads GitHub only through Whooper's saved data, as today.
+   gets no GitHub credential: the agent reads GitHub only through Wooper's saved data, as today.
 3. Runs the setup script there, then the steps, the agent with its login as a secret, and the
    teardown, each as `exec`, streaming output to the run's logs and watchdog.
 4. `get`s the run folder's results back (findings, overview, logs, transcripts), then `delete`s the
@@ -321,4 +321,4 @@ environments; this phase gets its own design once phases 1 and 2 have run.
 - How Prompting Time installs providers, and whether its plugin manifest gains a provider kind or
   providers get a manifest of their own.
 - Bundling and running the Node provider.
-- Where Golem's and Whooper's environment definitions live in their configs.
+- Where Golem's and Wooper's environment definitions live in their configs.

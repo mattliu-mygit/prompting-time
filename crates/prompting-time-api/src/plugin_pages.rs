@@ -5,7 +5,7 @@ use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 
 pub const SCHEME: &str = "pt-plugin";
 
-/// The end of the URL host that names a page the cloud instance serves, such as `whooper.cloud`.
+/// The end of the URL host that names a page the cloud instance serves, such as `wooper.cloud`.
 /// A plugin's name has no dot, so no plugin on the Mac has a page at such a host.
 pub const CLOUD_HOST_SUFFIX: &str = ".cloud";
 
@@ -33,7 +33,7 @@ const TOKEN_PARAMETER: &str = "pt";
 /// as long as PT runs.
 static TOKENS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
 
-/// The URL of a plugin's page entry, such as `pt-plugin://whooper/index.html?pt=<token>`.
+/// The URL of a plugin's page entry, such as `pt-plugin://wooper/index.html?pt=<token>`.
 pub fn page_url(plugin: &str, entry_file_name: &str) -> String {
     with_token(
         plugin,

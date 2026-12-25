@@ -69,7 +69,7 @@ describe("desktop bridge", () => {
     for (let call = 0; call < 5; call += 1) invokeMock.mockResolvedValueOnce(undefined);
     await loadExecutionSettings({ instance: "cloud" });
     await saveExecutionSettings({ instance: "cloud", changes: [
-      { kind: "job", section: "whooper", job: "review", provider: "coreweave" },
+      { kind: "job", section: "wooper", job: "review", provider: "coreweave" },
       { kind: "setting", section: "golem", key: "calls_image", value: null },
     ] });
     await installExecutionProvider({ instance: "cloud", source: { kind: "archive", path: "/tmp/fake.tar.gz", sha256: "a".repeat(64) } });
@@ -79,7 +79,7 @@ describe("desktop bridge", () => {
     expect(invokeMock.mock.calls).toEqual([
       ["load_execution_settings", { instance: "cloud" }],
       ["save_execution_settings", { instance: "cloud", request: { changes: [
-        { kind: "job", section: "whooper", job: "review", provider: "coreweave" },
+        { kind: "job", section: "wooper", job: "review", provider: "coreweave" },
         { kind: "setting", section: "golem", key: "calls_image", value: null },
       ] } }],
       ["install_execution_provider", { instance: "cloud", request: {
@@ -420,7 +420,7 @@ describe("desktop bridge", () => {
     listenMock.mockResolvedValue(unlisten);
     const unsubscribe = await listenToMenuBar(handler);
     expect(listenMock).toHaveBeenCalledWith("prompting-time://menu-bar", expect.any(Function));
-    const command = { kind: "agent" as const, plugin: "whooper", action: "poll" as const };
+    const command = { kind: "agent" as const, plugin: "wooper", action: "poll" as const };
     listenMock.mock.calls[0]?.[1]?.({ event: "prompting-time://menu-bar", id: 1, payload: command });
     unsubscribe();
     expect(handler).toHaveBeenCalledWith(command);

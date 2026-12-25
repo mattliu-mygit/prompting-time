@@ -77,7 +77,7 @@ describe("status format 2", () => {
   it("splits the items into Needs you groups and other groups by the manifest's order, newest first, leaving out empty groups", () => {
     const newer = item({ id: "run-newer", updated_at: "2026-11-26T19:00:00Z" });
     const status = fixtureV2Status({ items: [...fixtureV2Status().items.filter(({ group }) => group !== "review"), newer] });
-    const work = statusV2Work(plugins([fixtureV2Plugin(), fixturePlugin({ status: null })], { "fixture-runs": status, whooper: fixtureStatus() }));
+    const work = statusV2Work(plugins([fixtureV2Plugin(), fixturePlugin({ status: null })], { "fixture-runs": status, wooper: fixtureStatus() }));
     expect(work.blockers).toEqual([{ plugin: "fixture-runs", pluginTitle: "Fixture runs", blocker: expect.objectContaining({ id: "codex-signed-out" }) }]);
     expect(work.needsYou.map(({ label, items }) => [label, items.map(({ id }) => id)])).toEqual([["Run failed", ["run-newer", "run-74c91b1d"]]]);
     expect(work.groups.map(({ label, items }) => [label, items.map(({ id }) => id)])).toEqual([

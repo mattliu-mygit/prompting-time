@@ -1,7 +1,7 @@
 import type { PluginActionRequest, PluginActionResult, PluginSnapshot } from "../../src/bridge/types";
 
 /**
- * `?agents=v2`: an invented plugin, beside the invented Whooper, whose status action prints status
+ * `?agents=v2`: an invented plugin, beside the invented Wooper, whose status action prints status
  * format 2, laid out like Monopole's. Its manifest declares four groups (Run failed and Review
  * needed under Needs you, Running, and Done), Rerun and Delete run on rows (Delete asks
  * first), and Check providers, which its one blocker names. Its page, `plugin-page-v2/`, speaks page

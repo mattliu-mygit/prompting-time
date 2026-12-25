@@ -19,7 +19,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/prompting-time-chat-tools-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="docs/images/prompting-time-chat-tools-light.png">
-    <img src="docs/images/prompting-time-chat-tools-light.png" alt="Prompting Time's window: the All work sidebar with Needs you items from chats, Whooper, and Golem; a Codex conversation with its tool steps, one running and one failed; and the composer with routing, thinking, and context budget.">
+    <img src="docs/images/prompting-time-chat-tools-light.png" alt="Prompting Time's window: the All work sidebar with Needs you items from chats, Wooper, and Golem; a Codex conversation with its tool steps, one running and one failed; and the composer with routing, thinking, and context budget.">
   </picture>
 </p>
 
@@ -44,7 +44,7 @@ copies credentials. It is a work in progress, built with Tauri, Rust, and Solid 
   render Markdown, tables, and copyable code.
 - 🎛️ **Steers and interrupts.** Steer a running turn where the provider supports it, interrupt it
   with Esc, and set thinking and context budget per turn.
-- 🧩 **Hosts plugins.** Background agents such as [Whooper](https://github.com/mattliu-mygit/whooper)
+- 🧩 **Hosts plugins.** Background agents such as [Wooper](https://github.com/mattliu-mygit/wooper)
   and [Golem](https://github.com/mattliu-mygit/Golem) install from a checked release archive and
   get a status row, a menu-bar clock, Needs you entries, a settings form, logs, and a sandboxed
   page. Paid or destructive plugin actions run only after you confirm the exact request.
@@ -62,15 +62,15 @@ copies credentials. It is a work in progress, built with Tauri, Rust, and Solid 
     </td>
     <td width="50%">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/images/prompting-time-whooper-page-dark.png">
-        <source media="(prefers-color-scheme: light)" srcset="docs/images/prompting-time-whooper-page-light.png">
-        <img src="docs/images/prompting-time-whooper-page-light.png" alt="Whooper's plugin page inside Prompting Time: a pull request's diff with Whooper's draft comment, with the sidebar folded to a rail and Golem and Whooper in the Plugins section.">
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/prompting-time-wooper-page-dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/prompting-time-wooper-page-light.png">
+        <img src="docs/images/prompting-time-wooper-page-light.png" alt="Wooper's plugin page inside Prompting Time: a pull request's diff with Wooper's draft comment, with the sidebar folded to a rail and Golem and Wooper in the Plugins section.">
       </picture>
     </td>
   </tr>
   <tr>
     <td><b>Reading.</b> Markdown, tables, and code blocks in the conversation.</td>
-    <td><b>Plugin pages.</b> Whooper's review page, opened from Needs you.</td>
+    <td><b>Plugin pages.</b> Wooper's review page, opened from Needs you.</td>
   </tr>
   <tr>
     <td>
@@ -343,7 +343,7 @@ leaves the outcome unconfirmed, with no replay.
 
 ## Plugins
 
-Prompting Time can host background agents, such as Whooper, as plugins. The Rust core installs,
+Prompting Time can host background agents, such as Wooper, as plugins. The Rust core installs,
 checks, starts, and stops them, and the window shows them.
 
 - **Screens.** Installed plugins sit in the Plugins section at the bottom of the sidebar, one
@@ -538,7 +538,7 @@ checks, starts, and stops them, and the window shows them.
   moves it to another group or drops it, as after the user acts on it in the page, or the user hides it, Prompting Time
   opens the next thing under Needs you in Command-J's order, or stays when nothing is left; an
   item opened from another group stays, as does any while its plugin's status can't be read.
-  Whooper's page draws a review's diff and header and a failed review itself.
+  Wooper's page draws a review's diff and header and a failed review itself.
 
 ## Example config
 

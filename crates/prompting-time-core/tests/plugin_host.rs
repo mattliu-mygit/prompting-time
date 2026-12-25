@@ -1,5 +1,5 @@
-// A fake plugin, laid out like Whooper's release: a manifest, shell commands, and a settings schema.
-// Its start command takes the run lock the way whooper-run does. Everything is invented and local:
+// A fake plugin, laid out like Wooper's release: a manifest, shell commands, and a settings schema.
+// Its start command takes the run lock the way wooper-run does. Everything is invented and local:
 // nothing here reaches the network, GitHub, Slack, or a model.
 
 use std::collections::BTreeSet;
@@ -25,7 +25,7 @@ const NAME: &str = "fake-agent";
 const MISSING_TOOL: &str = "prompting-time-fixture-missing-tool";
 
 const RUN: &str = r#"#!/bin/sh
-# Holds the run lock as whooper-run does, then runs until stopped, with a child in its process group
+# Holds the run lock as wooper-run does, then runs until stopped, with a child in its process group
 # like a round in progress.
 state="$XDG_STATE_HOME/fake-agent"
 lock="$state/run.lock"
@@ -81,7 +81,7 @@ esac
 "#;
 
 const SUBMIT: &str = r#"#!/bin/sh
-# Answers like whooper-submit: --print saves the request in the state folder, names the file, and
+# Answers like wooper-submit: --print saves the request in the state folder, names the file, and
 # prints its fingerprint, the file's SHA-256; --expect refuses a changed request with 13; and a review
 # that mentions someone is refused with 12. The runs "outside" and "mismatch" save the request outside
 # the state folder, or a file that does not match the fingerprint.
@@ -268,7 +268,7 @@ impl Fixture {
         folder
     }
 
-    /// Packs the plugin folder the way Whooper's build-release does: one folder in a .tar.gz.
+    /// Packs the plugin folder the way Wooper's build-release does: one folder in a .tar.gz.
     fn archive(&self, folder: &Path) -> (PathBuf, String) {
         let archive = self.path("fake-agent-0.1.0.tar.gz");
         let status = std::process::Command::new("tar")

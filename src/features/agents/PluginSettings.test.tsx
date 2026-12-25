@@ -70,7 +70,7 @@ describe("a background agent's settings", () => {
     expect(within(claude).getByRole("spinbutton", { name: "Most one review may spend" })).toHaveValue(null);
     expect(screen.getByRole("textbox", { name: "Review skills" })).toHaveValue("fixture-review\nfixture-style");
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
-    expect(pluginRequest).toHaveBeenCalledExactlyOnceWith({ plugin: "whooper", action: "get-settings", args: [], confirmedFingerprint: null });
+    expect(pluginRequest).toHaveBeenCalledExactlyOnceWith({ plugin: "wooper", action: "get-settings", args: [], confirmedFingerprint: null });
     expect(await axeViolations()).toEqual([]);
   });
 
@@ -87,7 +87,7 @@ describe("a background agent's settings", () => {
 
     await waitFor(() => expect(screen.getByText("Saved.")).toBeInTheDocument());
     expect(savePluginSettings).toHaveBeenCalledExactlyOnceWith({
-      plugin: "whooper",
+      plugin: "wooper",
       values: JSON.stringify({ schedule: { interval_minutes: 30, days: ["mon", "tue", "wed", "thu"] } }),
     });
     expect(screen.getByRole("spinbutton", { name: "Poll every" })).toHaveValue(30);
@@ -109,7 +109,7 @@ describe("a background agent's settings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(screen.getByText("Saved.")).toBeInTheDocument());
-    expect(savePluginSettings).toHaveBeenCalledExactlyOnceWith({ plugin: "whooper", values: JSON.stringify({ jobs: { review: "devin" } }) });
+    expect(savePluginSettings).toHaveBeenCalledExactlyOnceWith({ plugin: "wooper", values: JSON.stringify({ jobs: { review: "devin" } }) });
     expect(screen.getByRole("combobox", { name: "Review agent" })).toHaveValue("devin");
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   });
@@ -118,11 +118,11 @@ describe("a background agent's settings", () => {
     const { savePluginSettings } = renderSettings();
     // 7.5 is in the schema's range, so the form sends it; whether an integer is whole is the plugin's check.
     input(await screen.findByRole("spinbutton", { name: "Stop a poll after" }), "7.5");
-    savePluginSettings.mockResolvedValueOnce(actionResult({ exitCode: 1, stderr: "whooper-settings: settings.poll.timeout_minutes is not of type integer\n" }));
+    savePluginSettings.mockResolvedValueOnce(actionResult({ exitCode: 1, stderr: "wooper-settings: settings.poll.timeout_minutes is not of type integer\n" }));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("whooper-settings: settings.poll.timeout_minutes is not of type integer");
-    expect(savePluginSettings).toHaveBeenCalledExactlyOnceWith({ plugin: "whooper", values: JSON.stringify({ poll: { timeout_minutes: 7.5 } }) });
+    expect(await screen.findByRole("alert")).toHaveTextContent("wooper-settings: settings.poll.timeout_minutes is not of type integer");
+    expect(savePluginSettings).toHaveBeenCalledExactlyOnceWith({ plugin: "wooper", values: JSON.stringify({ poll: { timeout_minutes: 7.5 } }) });
     expect(screen.getByRole("spinbutton", { name: "Stop a poll after" })).toHaveValue(7.5);
     expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
 
@@ -136,10 +136,10 @@ describe("a background agent's settings", () => {
     const { pluginRequest, savePluginSettings } = renderSettings();
     input(await screen.findByRole("spinbutton", { name: "Poll every" }), "30");
     savePluginSettings.mockResolvedValueOnce(actionResult());
-    pluginRequest.mockResolvedValueOnce(actionResult({ exitCode: 1, stderr: "whooper-settings: settings file busy\n" }));
+    pluginRequest.mockResolvedValueOnce(actionResult({ exitCode: 1, stderr: "wooper-settings: settings file busy\n" }));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("Saved, but Prompting Time could not read the settings back: whooper-settings: settings file busy");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Saved, but Prompting Time could not read the settings back: wooper-settings: settings file busy");
     expect(savePluginSettings).toHaveBeenCalledOnce();
   });
 
@@ -166,12 +166,12 @@ describe("a background agent's settings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(screen.getByText("Saved.")).toBeInTheDocument());
-    expect(savePluginSettings).toHaveBeenCalledExactlyOnceWith({ plugin: "whooper", values: JSON.stringify({ poll: { timeout_minutes: 5 }, ask: { timeout_minutes: 0.5 } }) });
+    expect(savePluginSettings).toHaveBeenCalledExactlyOnceWith({ plugin: "wooper", values: JSON.stringify({ poll: { timeout_minutes: 5 }, ask: { timeout_minutes: 0.5 } }) });
   });
 
   it("says where the plugin came from, who runs it, and which programs are missing", async () => {
     renderSettings(fixturePlugin({
-      source: { kind: "archive", path: "/synthetic/release/whooper-0.1.0.tar.gz", sha256: "b".repeat(64) },
+      source: { kind: "archive", path: "/synthetic/release/wooper-0.1.0.tar.gz", sha256: "b".repeat(64) },
       process: { kind: "notRunning", exit: null },
       prerequisites: [
         { command: "gh", purpose: "Reads pull requests.", needed: true, path: "/synthetic/bin/gh" },
@@ -180,10 +180,10 @@ describe("a background agent's settings", () => {
       ],
     }));
     await screen.findByRole("spinbutton", { name: "Poll every" });
-    expect(screen.getByText(/^Version 0\.1\.0 · local archive \/synthetic\/release\/whooper-0\.1\.0\.tar\.gz, SHA-256 bbbbbbbbbbbb…$/)).toBeInTheDocument();
+    expect(screen.getByText(/^Version 0\.1\.0 · local archive \/synthetic\/release\/wooper-0\.1\.0\.tar\.gz, SHA-256 bbbbbbbbbbbb…$/)).toBeInTheDocument();
     expect(screen.getByText("Missing slackdump")).toBeInTheDocument();
     expect(screen.getByText("Prompting Time starts it when it opens once nothing below is missing.")).toBeInTheDocument();
-    expect(screen.getByRole("alert")).toHaveTextContent("Missing: slackdump. Install it on the PATH, then reopen Prompting Time to start Whooper.");
+    expect(screen.getByRole("alert")).toHaveTextContent("Missing: slackdump. Install it on the PATH, then reopen Prompting Time to start Wooper.");
     const programs = screen.getByRole("list");
     expect(within(programs).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
       "gh/synthetic/bin/gh",
@@ -337,7 +337,7 @@ describe("a background agent's settings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(screen.getByText("Saved.")).toBeInTheDocument());
-    expect(savePluginSettings).toHaveBeenCalledExactlyOnceWith({ plugin: "whooper", values: JSON.stringify({ review: { timeout_minutes: 50 } }) });
+    expect(savePluginSettings).toHaveBeenCalledExactlyOnceWith({ plugin: "wooper", values: JSON.stringify({ review: { timeout_minutes: 50 } }) });
     expect(screen.queryByText(/hidden by the search/)).not.toBeInTheDocument();
   });
 

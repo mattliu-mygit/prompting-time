@@ -1,11 +1,11 @@
-# Settings search in Whooper, Golem, and Prompting Time
+# Settings search in Wooper, Golem, and Prompting Time
 
 Status: draft for Matt's approval, 2026-12-16. A small change: this is the short design.
 
 ## Intent
 
-Matt wants to find a setting by typing, as VS Code's settings editor allows, in Whooper's Settings
-tab, Golem's Settings page, and Prompting Time's settings. The lists are long enough (Whooper's
+Matt wants to find a setting by typing, as VS Code's settings editor allows, in Wooper's Settings
+tab, Golem's Settings page, and Prompting Time's settings. The lists are long enough (Wooper's
 schedule, review, poll, agents, and cache groups) that scrolling for one field is slow.
 
 ## What exists
@@ -13,18 +13,18 @@ schedule, review, poll, agents, and cache groups) that scrolling for one field i
 All three settings screens draw their fields with the settings-form logic in `solid-ditto` (Matt's
 component library, `github.com/mattliu-mygit/solid-ditto`): `settingFields` turns a JSON Schema into
 a tree of `SettingField`s (groups, numbers, text, lists, switches, choices), each with a `path`,
-`title`, `description`, and for choices `options`. Whooper's tab is `page/src/Settings.tsx`, Golem's
+`title`, `description`, and for choices `options`. Wooper's tab is `page/src/Settings.tsx`, Golem's
 page `page/src/Settings.tsx`, and Prompting Time's plugin settings form
-`src/features/agents/PluginSettings.tsx`, which edits Whooper's and Golem's settings too. Prompting
+`src/features/agents/PluginSettings.tsx`, which edits Wooper's and Golem's settings too. Prompting
 Time has no settings of its own yet; the execution providers' settings screen (execution providers,
-plan 4) is its first, and gets the search too. Whooper and Prompting Time use `solid-ditto` 0.1.0;
+plan 4) is its first, and gets the search too. Wooper and Prompting Time use `solid-ditto` 0.1.0;
 Golem uses 0.6.0.
 
 ## Approaches
 
 - **One implementation in `solid-ditto` (chosen, Matt's call to confirm).** A search function and a
   search box in the library, which the three screens call, so a query finds the same settings
-  everywhere. Costs: publishing `solid-ditto` 0.7.0, moving Whooper and Prompting Time from 0.1.0
+  everywhere. Costs: publishing `solid-ditto` 0.7.0, moving Wooper and Prompting Time from 0.1.0
   (the changes between are chart breaking changes the two don't use, plus settings-form fixes), and,
   for Prompting Time, an exact-version entry in `pnpm-workspace.yaml`'s `minimumReleaseAgeExclude`
   for `solid-ditto@0.7.0`, as 0.1.0 had, until it's a week old. That file is a security setting, so
@@ -52,5 +52,5 @@ Golem uses 0.6.0.
 ## Done when
 
 The three screens and Prompting Time's plugin settings form use the library's search, each with a
-test that types a query and sees only the matching fields, and Whooper's and Prompting Time's other
+test that types a query and sees only the matching fields, and Wooper's and Prompting Time's other
 tests pass on `solid-ditto` 0.7.0.

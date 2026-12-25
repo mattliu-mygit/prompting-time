@@ -5,7 +5,7 @@ import type { PluginActions, PluginStatusRead } from "../../app/store";
 import { needRisk } from "./needs";
 import { describeAgent, missingPrograms } from "./status";
 
-/** Prints the settings as one JSON object; the host's convention, as Whooper's whooper-settings get. */
+/** Prints the settings as one JSON object; the host's convention, as Wooper's wooper-settings get. */
 const GET_SETTINGS = "get-settings";
 /** Checks and saves the settings given as one JSON argument; the host's save_plugin_settings runs it. */
 const SAVE_SETTINGS = "save-settings";

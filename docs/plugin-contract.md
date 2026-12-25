@@ -10,7 +10,7 @@ README's Plugins section describes what the user sees.
 
 - A release is a `.tar.gz` (or any archive the `tar` on Prompting Time's `PATH` reads: macOS's
   bsdtar, or GNU tar on Linux) holding exactly one folder, such as
-  `whooper-0.1.0/`, with the manifest and the files it names. Prompting Time refuses an archive whose
+  `wooper-0.1.0/`, with the manifest and the files it names. Prompting Time refuses an archive whose
   SHA-256 is not the one the user gives, a download over 256 MiB, and an archive that unpacks to more
   than 1 GiB or 100,000 files, folders, and links.
 - An archive install is copied to `<Application Support>/plugins/<name>/`. A folder install, for
@@ -220,8 +220,8 @@ restored from a snapshot. Its state folder, under `/data`, is what a snapshot ke
 - A running start command holds `<state folder>/run.lock/pid`, which holds its process ID in decimal.
 - Prompting Time counts the lock as held when that process is alive, its ID is above 1, and its
   command line, as `ps -o command=` prints it, names the start program (the file name of `start[0]`,
-  such as `whooper-run`) as a whole word or as a path's last component, as a script's interpreter
-  shows it: `/bin/sh /…/bin/whooper-run`. A lock whose process ended, or whose process ID now
+  such as `wooper-run`) as a whole word or as a path's last component, as a script's interpreter
+  shows it: `/bin/sh /…/bin/wooper-run`. A lock whose process ended, or whose process ID now
   belongs to another program, is stale; the start command should apply the same rule to a lock it
   finds and take a stale one over.
 - When Prompting Time opens, installs the plugin, the user chooses Start, or the plugin's page sends
@@ -440,8 +440,8 @@ A page that shows images or PDFs from the plugin's state folder can let the user
 Mac's default app for it, such as Preview, to zoom or print it. The manifest lists the folders in
 `page.open_files`, relative to the state folder, and the page sends `open_file {id, path}` with the
 file's absolute path. With `"open_files": ["runs"]` and the state folder
-`~/.local/state/whooper`, Prompting Time opens `~/.local/state/whooper/runs/r1/description/1.png`
-and refuses `~/.local/state/whooper/config.toml`, `~/.local/state/whooper/runs/r1/x.command`, and a
+`~/.local/state/wooper`, Prompting Time opens `~/.local/state/wooper/runs/r1/description/1.png`
+and refuses `~/.local/state/wooper/config.toml`, `~/.local/state/wooper/runs/r1/x.command`, and a
 `runs/r1/a.png` that is a symlink to a file outside `runs`. It resolves symlinks in both the path
 and the folders before comparing them, opens only regular files, and only those ending in .png,
 .jpg, .jpeg, .gif, .webp, .avif, .heic, .tif, .tiff, .bmp, or .pdf, in any case, because opening
@@ -457,7 +457,7 @@ Prompting Time starts only the page's own plugin's start command, under the rule
 [Start command and run lock](#start-command-and-run-lock), as the user's Start does, and does
 nothing while it runs. The page gets `result` with `json: null` once it runs, whether Prompting Time
 started it now or before or another copy holds the lock, or `error` with why it did not start, such
-as `Prompting Time did not start Whooper: Missing gh.` A `result` says the process started, not that
+as `Prompting Time did not start Wooper: Missing gh.` A `result` says the process started, not that
 it took its run lock yet, so a page that next runs an action that needs the lock should retry that
 action for a few seconds. Send `start` only when the user asks for it, since it also starts a plugin
 the user stopped. A Prompting Time from before `start` drops the message without an answer, so a

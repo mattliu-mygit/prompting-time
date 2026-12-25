@@ -164,7 +164,7 @@ pub struct ExecutionSettings {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProductSettings {
-    /// The product's table in the config, such as `whooper`.
+    /// The product's table in the config, such as `wooper`.
     pub section: String,
     /// What the screen calls the product: a plugin's title.
     pub title: String,
