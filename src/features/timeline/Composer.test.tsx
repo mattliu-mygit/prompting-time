@@ -511,8 +511,11 @@ describe("Composer", () => {
     fire.input(field, { target: { value: "long\n".repeat(8) } });
     expect(parseFloat(field.style.height)).toBeGreaterThanOrEqual(160);
     Object.defineProperty(field, "scrollHeight", { configurable: true, value: 48 });
-    fire.input(field, { target: { value: "" } });
+    fire.input(field, { target: { value: "short" } });
     expect(parseFloat(field.style.height)).toBeLessThan(160);
+    // An empty box goes back to its rows' height without measuring (Ditto 0.18.0's Composer).
+    fire.input(field, { target: { value: "" } });
+    expect(field.style.height).toBe("");
   });
 
   it("defers width-driven resizing outside observer delivery and cancels pending work on unmount", () => {
