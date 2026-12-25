@@ -18,7 +18,7 @@
 - No permission changes anywhere: chips only report. Wooper's asks keep their levels (its AGENTS.md).
 - Every option a picker offers today stays reachable.
 - Public repos: no personal paths, employer names, or real IDs. No compatibility code for formats nothing writes; data written by released builds (older chats) is real and must keep working.
-- Each repo: its AGENTS.md checks, a Wooper review (`/Users/mliu/wooper-public-contract/bin/wooper review-local-work <checkout> --base origin/<default> --committed --wait --json`), then a fast-forward push.
+- Each repo: its AGENTS.md checks, a Wooper review (`wooper review-local-work <checkout> --base origin/<default> --committed --wait --json`), then a fast-forward push.
 
 ## Review Focus
 
