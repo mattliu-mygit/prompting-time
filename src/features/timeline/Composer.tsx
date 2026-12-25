@@ -1,9 +1,11 @@
-import { createEffect, createMemo, createSignal, createUniqueId, For, Show, untrack } from "solid-js";
-import { Button, ConfirmDialog, HelpIcon, IconButton, Markdown } from "solid-ditto";
-import { Composer as ChatComposer } from "solid-ditto/chat";
-import type { ConversationSummary, ProviderId, ProviderInstallation, RoutingProfile, ThinkingPreference } from "../../bridge/types";
+import { createEffect, createMemo, createSignal, Show, untrack } from "solid-js";
+import { Button, ConfirmDialog, Markdown } from "solid-ditto";
+import { AgentPicker, Composer as ChatComposer, ComposerChip, type AgentChoice } from "solid-ditto/chat";
+import type { ContextBudget, ConversationSummary, ProviderId, ProviderInstallation, RoutingProfile, ThinkingPreference } from "../../bridge/types";
 import { createSnapshot, type AppStore, type ConversationActions } from "../../app/store";
+import { readComposerChoice, saveComposerChoice } from "../../app/preferences";
 import { providerNames } from "../../bridge/providerNames";
+import { EditIcon, PreviewIcon } from "./composerIcons";
 
 type ProviderChoice = "auto" | ProviderId;
 type PendingInterruption = { choice: ProviderId | "interrupt"; provider: ProviderId; runId: string };
@@ -25,7 +27,21 @@ type ComposerProps = {
 };
 
 const profileNames: Record<RoutingProfile, string> = { balanced: "Balanced", bestFit: "Best fit", usageBalance: "Usage balance" };
-const CONTEXT_BUDGETS = [200000, 300000, 400000, 500000];
+/** The ways Auto routes, as router.rs chooses: Best fit and Balanced choose alike today. */
+const ROUTING_PROFILES: { value: RoutingProfile; label: string; description: string }[] = [
+  { value: "bestFit", label: profileNames.bestFit, description: "Keeps the conversation's AI, else the least used" },
+  { value: "balanced", label: profileNames.balanced, description: "Routes as Best fit does" },
+  { value: "usageBalance", label: profileNames.usageBalance, description: "The least used AI each turn" },
+];
+/** The context sizes Prompting Time offers, in tokens; not Ditto's CONTEXT_BUDGETS, which are eevee-chat's per AI. */
+const COMPOSER_CONTEXT_BUDGETS = [200000, 300000, 400000, 500000];
+/** Prompting Time's thinking choices that aren't a model's effort: the picker lists them first. */
+const THINKING_EFFORTS = [
+  { value: "auto", label: "Auto", description: "Picks the effort for each turn" },
+  { value: "providerDefault", label: "Provider default", description: "Your CLI's own setting" },
+];
+/** eevee's limit: Codex's shared app-server on this Mac keeps the model it started with. */
+const CODEX_ON_MAC = "On this Mac, Codex runs the model it started with: a chosen model applies only on the cloud instance.";
 
 /**
  * The message editor under a conversation's timeline. The draft, provider choice, and preview live
@@ -33,23 +49,33 @@ const CONTEXT_BUDGETS = [200000, 300000, 400000, 500000];
  * adds direction to a running one where the provider supports it, and Interrupt stops a run after a
  * confirmation; Esc in the message stops it at once. Switching provider during a run asks to
  * interrupt it first.
+ *
+ * Ditto's compact AgentPicker, by Send, chooses Auto and its routing profile, or an AI and its model,
+ * and the thinking effort and context budget, each saved for the next turn. A new conversation
+ * starts from the last choice made in any composer.
  */
 export function Composer(props: ComposerProps) {
   const conversationId = untrack(() => props.conversation.id);
   const snapshot = createSnapshot(untrack(() => props.store));
   const store = untrack(() => props.store);
-  const helpId = createUniqueId();
-  const [helpOpen, setHelpOpen] = createSignal(false);
   const [pendingInterruption, setPendingInterruption] = createSignal<PendingInterruption | null>(null);
   const [interruptRequestedFor, setInterruptRequestedFor] = createSignal<string | null>(null);
   const [localSubmitting, setSubmitting] = createSignal(false);
   const [localError, setError] = createSignal<string | null>(null);
+  // A model or routing profile on its way to the store, shown while it saves; the store keeps no
+  // pending state for them.
+  const [modelSave, setModelSave] = createSignal<{ ai: ProviderId; model: string | null } | null>(null);
+  const [profileSave, setProfileSave] = createSignal<RoutingProfile | null>(null);
+  const [refreshing, setRefreshing] = createSignal(false);
   let messageField: HTMLTextAreaElement | undefined;
-  let providerSelect: HTMLSelectElement | undefined;
+  let pickerBox: HTMLFieldSetElement | undefined;
   // Focus to restore once nothing blocks it: the message after a send or after preview, and a
   // composer control after the interruption dialog closes.
   let restoreDraftFocus = false;
   let restoreFocus = false;
+  // A conversation no turn has run in starts from the last choice, read as the composer opens.
+  const remembered = readComposerChoice();
+  const startsNew = untrack(() => props.conversation.provider === null && props.conversation.currentRunId === null);
 
   const text = () => snapshot().draftsById[conversationId]?.text ?? "";
   const submission = () => snapshot().submissionsById[conversationId];
@@ -58,8 +84,13 @@ export function Composer(props: ComposerProps) {
   const thinkingPreference = () => thinkingSave()?.preference ?? props.conversation.thinkingPreference;
   const contextBudget = () => contextBudgetSave()?.preference ?? props.conversation.contextBudget;
   const preview = () => snapshot().composerViewsById[conversationId]?.preview ?? false;
-  const setPreview = (next: boolean) => store.setComposerView(conversationId, { preview: next });
-  const choice = (): ProviderChoice => snapshot().composerViewsById[conversationId]?.choice ?? submission()?.providerOverride ?? "auto";
+  // Keeps the choice shown with the preview, so a remembered provider stays once the view exists.
+  const setPreview = (next: boolean) => store.setComposerView(conversationId, { preview: next, choice: untrack(choice) });
+  const startingChoice = (): ProviderChoice => {
+    if (!startsNew || remembered?.kind !== "provider" || !props.conversation.capabilities.canRoute) return "auto";
+    return props.providers.some(({ id, available }) => id === remembered.provider && available) ? remembered.provider : "auto";
+  };
+  const choice = (): ProviderChoice => snapshot().composerViewsById[conversationId]?.choice ?? submission()?.providerOverride ?? startingChoice();
   const setChoice = (next: ProviderChoice) => store.setComposerView(conversationId, { choice: next });
   const submitting = () => localSubmitting() || submission()?.pending === true;
   const error = () => localError() ?? contextBudgetSave()?.error ?? thinkingSave()?.error ?? submission()?.error ?? null;
@@ -78,8 +109,12 @@ export function Composer(props: ComposerProps) {
   // Interrupt shows for a root turn the conversation can interrupt; it is off while the provider can't.
   const showsInterrupt = () => props.conversation.capabilities.canInterrupt && rootTurnActive() && !interruptionPending();
   const dialogOpen = () => pendingInterruption() !== null;
-  const canSubmit = () => props.conversation.capabilities.canSend && !submitting() && !thinkingSave()?.pending && !contextBudgetSave()?.pending
+  // A setting on its way: the picker waits, and so does Send, whose turn would miss it.
+  const settingSaving = () => !!thinkingSave()?.pending || !!contextBudgetSave()?.pending || modelSave() !== null || profileSave() !== null;
+  const canSubmit = () => props.conversation.capabilities.canSend && !submitting() && !settingSaving()
     && !!text().trim() && (!active() || canSteer() || retrying()) && !dialogOpen();
+  // Another AI waits while a child conversation runs or an interruption is pending.
+  const switchBlocked = () => submitting() || descendantOnlyActive() || interruptionPending();
   const configuration = () => (choice() === "auto" || choice() === props.conversation.provider ? props.conversation.thinkingConfiguration : null);
   const effortChoices = () => [...new Set(["low", "medium", "high", ...(configuration()?.supportedEfforts ?? [])])];
   const savedLevel = () => {
@@ -92,9 +127,71 @@ export function Composer(props: ComposerProps) {
     const reported = configuration();
     return reported ? !reported.supportedEfforts.includes(level) : !effortChoices().includes(level);
   };
-  const thinkingValue = () => (savedLevel() === null ? thinkingPreference()?.kind ?? "auto" : `manual:${savedLevel()}`);
+  // The levels to offer, with a saved one the provider doesn't report, so it stays visible.
+  const levels = () => {
+    const saved = savedLevel();
+    return saved && !effortChoices().includes(saved) ? [...effortChoices(), saved] : effortChoices();
+  };
   const activeName = () => (props.conversation.provider ? providerNames[props.conversation.provider] : "provider");
   const submitLabel = () => (submitting() ? "Working…" : canSteer() ? `Steer ${activeName()}` : retrying() ? "Retry send" : "Send");
+
+  // The AI the picker shows: the one chosen, or while Auto routes, the one it ran last.
+  const pickerAi = createMemo((): ProviderId => {
+    const chosen = choice();
+    if (chosen !== "auto") return chosen;
+    return props.conversation.provider ?? props.providers.find(({ available }) => available)?.id ?? props.providers[0]?.id ?? "codex";
+  });
+  const pickerModel = (ai: ProviderId) => {
+    const saving = modelSave();
+    return saving?.ai === ai ? (saving.model ?? undefined) : props.conversation.modelChoices?.[ai];
+  };
+  const pickerChoice = createMemo((): AgentChoice => {
+    const ai = pickerAi();
+    const model = pickerModel(ai);
+    const budget = contextBudget();
+    return { ai, ...(model ? { model } : {}), effort: effortOf(thinkingPreference()), ...(budget.kind === "tokens" ? { context_budget: budget.tokens } : {}) };
+  });
+  const pickerChoices = () => snapshot().modelChoicesByProvider[pickerAi()];
+  // Whether the chosen model is in the AI's list, so the picker offers its own efforts.
+  const modelListed = () => {
+    const { model } = pickerChoice();
+    return !!model && !!pickerChoices()?.families.some((family) => family.options.some((option) => option.model === model));
+  };
+  // A level needs no model: until the AI's model is one the list has, the levels show with Auto and
+  // Provider default, as Auto's efforts do. Devin's model carries its effort, so it takes no level.
+  const extraEfforts = () => (choice() === "auto" || pickerAi() === "devin" || modelListed()
+    ? THINKING_EFFORTS
+    : [...THINKING_EFFORTS, ...levels().map((level) => ({ value: level, label: effortName(level) }))]);
+  const pickerBusy = () => submitting() || settingSaving();
+  const showsNotice = () => (!!error() && !pendingInterruption()) || unreportedChoice() || retrying();
+
+  /** What the last turn ran, in words, then why; and that a change waits while a turn runs. */
+  const detail = () => {
+    const decision = props.conversation.thinkingDecision;
+    const parts: string[] = [];
+    if (decision) {
+      const provider = props.conversation.provider;
+      const configured = props.conversation.thinkingConfiguration;
+      const effort = decision.requestedEffort ? `${effortName(decision.requestedEffort)} effort` : "its default effort";
+      const cli = !configured
+        ? "your CLI didn't say how it is set"
+        : configured.configuredEffort !== null
+          ? `your CLI is set to ${effortName(configured.configuredEffort)}`
+          : "your CLI sets no effort";
+      parts.push(`Last turn: ${decision.preference.kind === "auto" ? "Auto ran" : "ran"} ${provider ? providerNames[provider] : "the provider"} at ${effort}; ${cli}.`, decision.reason);
+    }
+    if (active()) parts.push("Applies from the next turn.");
+    return parts.join(" ") || undefined;
+  };
+  // Ditto's compact picker takes no tooltip while an AI is chosen, so the facts go on that AI's row.
+  const aiDescription = (provider: ProviderInstallation) => {
+    if (!provider.available) return provider.diagnostic ?? "Unavailable";
+    const parts = [
+      provider.id === "codex" && props.conversation.instance === "local" ? CODEX_ON_MAC : undefined,
+      choice() === provider.id ? detail() : undefined,
+    ].filter(Boolean);
+    return parts.join(" ") || undefined;
+  };
 
   // Focus asked for by the app (the palette's Focus message, a new conversation). Preview ends first.
   createEffect(
@@ -157,8 +254,98 @@ export function Composer(props: ComposerProps) {
     },
   );
 
+  // Loads the models of the AI the picker shows, once each, as it comes to show it.
+  const asked = new Set<ProviderId>();
+  createEffect(
+    () => (props.conversation.capabilities.canSend ? pickerAi() : null),
+    (ai) => {
+      if (ai === null || asked.has(ai)) return;
+      asked.add(ai);
+      const kept = untrack(() => snapshot().modelChoicesByProvider[ai]);
+      if (!kept) void loadChoices(ai, false);
+      else if (kept.stale) void loadChoices(ai, true);
+    },
+  );
+
+  // A new conversation that starts on the remembered provider takes its model too, unless it has one.
+  let rememberedModelApplied = false;
+  createEffect(startingChoice, (start) => {
+    if (rememberedModelApplied || start === "auto" || remembered?.kind !== "provider" || !remembered.model) return;
+    rememberedModelApplied = true;
+    const chosenHere = untrack(() => snapshot().composerViewsById[conversationId]?.choice) !== undefined;
+    const hasModel = untrack(() => props.conversation.modelChoices?.[start]) !== undefined;
+    if (!chosenHere && !hasModel) void saveModel(start, remembered.model);
+  });
+
+  /**
+   * Reads the AI's models; a list over an hour old is read again with a refresh, which waits for
+   * the CLI. A list that can't be read leaves the choice as it is, and says why only when the user
+   * asked with Refresh.
+   */
+  async function loadChoices(ai: ProviderId, refresh: boolean) {
+    if (refresh) setRefreshing(true);
+    try {
+      const choices = await store.loadModelChoices(ai, refresh);
+      if (!refresh && choices?.stale) void loadChoices(ai, true);
+    } catch (reason) {
+      if (refresh) setError(`${providerNames[ai]}'s models could not be read: ${reason instanceof Error ? reason.message : "try again"}`);
+    } finally {
+      if (refresh) setRefreshing(false);
+    }
+  }
+
+  /** Keeps the choice for the next new conversation: Auto with its profile, or the AI and its model. */
+  function rememberChoice(next: ProviderChoice) {
+    if (next === "auto") saveComposerChoice({ kind: "auto", profile: profileSave() ?? props.routingProfile });
+    else {
+      const model = props.conversation.modelChoices?.[next];
+      saveComposerChoice(model ? { kind: "provider", provider: next, model } : { kind: "provider", provider: next });
+    }
+  }
+
+  /** The user chose a model, an effort, or a context size in the picker: each saves for the next turn. */
+  function chooseInPicker(next: AgentChoice) {
+    if (pickerBusy() || !props.conversation.capabilities.canSend) return;
+    setError(null);
+    const now = pickerChoice();
+    if (next.effort !== undefined && next.effort !== now.effort) void store.setThinkingPreference(conversationId, preferenceOf(next.effort));
+    if (next.ai === now.ai && next.model !== now.model) void saveModel(next.ai, next.model ?? null);
+    if (next.context_budget !== now.context_budget) {
+      const budget: ContextBudget = next.context_budget === undefined ? { kind: "providerDefault" } : { kind: "tokens", tokens: next.context_budget };
+      void store.setContextBudget(conversationId, budget);
+    }
+  }
+
+  async function saveModel(ai: ProviderId, model: string | null) {
+    setModelSave({ ai, model });
+    try {
+      await store.setModelChoice(conversationId, ai, model);
+      if (choice() === ai) saveComposerChoice(model ? { kind: "provider", provider: ai, model } : { kind: "provider", provider: ai });
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "The model could not be saved.");
+    } finally {
+      setModelSave(null);
+    }
+  }
+
+  async function saveProfile(profile: RoutingProfile) {
+    if (pickerBusy() || profile === props.routingProfile) return;
+    setError(null);
+    setProfileSave(profile);
+    try {
+      await store.setRoutingProfile(conversationId, profile);
+      saveComposerChoice({ kind: "auto", profile });
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "The routing profile could not be saved.");
+    } finally {
+      setProfileSave(null);
+    }
+  }
+
   function restoreComposerFocus() {
-    if (providerSelect && !providerSelect.disabled) providerSelect.focus();
+    const picker = pickerBox?.querySelector<HTMLButtonElement>("button[aria-haspopup]");
+    // The picker, unless another AI has to wait, as the provider select was off then.
+    if (picker && !picker.disabled && !switchBlocked()) picker.focus();
     else if (preview()) {
       restoreDraftFocus = true;
       setPreview(false);
@@ -166,13 +353,15 @@ export function Composer(props: ComposerProps) {
   }
 
   function selectProvider(next: ProviderChoice) {
-    if (!props.conversation.capabilities.canSend || !props.conversation.capabilities.canRoute) return;
+    if (!props.conversation.capabilities.canSend || !props.conversation.capabilities.canRoute || switchBlocked()) return;
+    if (next === choice()) return;
     const { currentRunId, provider } = props.conversation;
     if (active() && currentRunId && provider && next !== "auto" && next !== provider) {
       setPendingInterruption({ choice: next, provider, runId: currentRunId });
       return;
     }
     setChoice(next);
+    rememberChoice(next);
     store.resetDraftCommand(conversationId);
   }
 
@@ -196,7 +385,10 @@ export function Composer(props: ComposerProps) {
       }
     }
     await interrupt(pending.runId, () => {
-      if (nextChoice) setChoice(nextChoice);
+      if (nextChoice) {
+        setChoice(nextChoice);
+        rememberChoice(nextChoice);
+      }
       restoreFocus = true;
       setPendingInterruption(null);
     });
@@ -221,6 +413,8 @@ export function Composer(props: ComposerProps) {
   async function submitDraft() {
     if (!canSubmit()) return;
     const provider = choice() === "auto" ? null : (choice() as ProviderId);
+    // The choice the turn ran with stays the composer's, a remembered one included.
+    setChoice(choice());
     setSubmitting(true);
     setError(null);
     try {
@@ -344,7 +538,17 @@ export function Composer(props: ComposerProps) {
             </Show>
           </section>
         ) : undefined}
-        notice={error() && !pendingInterruption() ? <p role="alert" class="inline-error">{error()}</p> : undefined}
+        notice={showsNotice() ? (
+          <>
+            <Show when={error() && !pendingInterruption()}><p role="alert" class="inline-error">{error()}</p></Show>
+            <Show when={unreportedChoice()}>
+              <p class="composer-explanation">{effortName(savedLevel()!)} is not reported as supported for this provider/model. The saved choice is retained and dispatch will validate it.</p>
+            </Show>
+            <Show when={retrying()}>
+              <p class="composer-explanation">Retry sends the original request with the thinking and context budget it had. Edit the message or choose another AI to start a new one.</p>
+            </Show>
+          </>
+        ) : undefined}
         disabledReason={active() && !canSteer() && !retrying()
           ? interruptionPending()
             ? `Waiting for ${activeName()} to stop before another turn.`
@@ -367,131 +571,51 @@ export function Composer(props: ComposerProps) {
         stopLabel={`Interrupt ${activeName()}`}
         stopDisabled={!canInterrupt()}
         toolbar={
-          <>
-            <Show when={props.conversation.capabilities.canRoute}>
-              <label class="composer-provider">
-                <span class="pt-visually-hidden">Provider</span>
-                <span class="pt-select">
-                  <select
-                    class="pt-select-input"
-                    ref={providerSelect}
-                    value={choice()}
-                    disabled={submitting() || descendantOnlyActive() || interruptionPending()}
-                    onChange={(event) => selectProvider(event.currentTarget.value as ProviderChoice)}
-                  >
-                    <option value="auto">Auto · {profileNames[props.routingProfile]}</option>
-                    <For each={props.providers}>
-                      {(provider) => (
-                        <option value={provider.id} disabled={!provider.available}>
-                          {providerNames[provider.id]}{provider.available ? "" : ` — ${provider.diagnostic ?? "Unavailable"}`}
-                        </option>
-                      )}
-                    </For>
-                  </select>
-                </span>
-              </label>
-            </Show>
-            <label class="composer-thinking">
-              <span>{active() ? "Thinking · Next turn" : "Thinking"}</span>
-              <span class="pt-select">
-                <select
-                  class="pt-select-input"
-                  aria-label="Thinking"
-                  aria-describedby={helpId}
-                  value={thinkingValue()}
-                  disabled={submitting() || thinkingSave()?.pending}
-                  onChange={(event) => {
-                    setError(null);
-                    const value = event.currentTarget.value;
-                    const preference: ThinkingPreference = value.startsWith("manual:")
-                      ? { kind: "manual", level: value.slice(7) }
-                      : { kind: value as "auto" | "providerDefault" };
-                    void store.setThinkingPreference(conversationId, preference);
-                  }}
-                >
-                  <option value="auto">Auto</option>
-                  <option value="providerDefault">Provider default</option>
-                  <For each={effortChoices()}>{(level) => <option value={`manual:${level}`}>{effortName(level)}</option>}</For>
-                  <Show when={savedLevel() && !effortChoices().includes(savedLevel()!)}>
-                    <option value={`manual:${savedLevel()}`}>{effortName(savedLevel()!)} (saved)</option>
-                  </Show>
-                </select>
-              </span>
-            </label>
-            <label class="composer-context-budget">
-              <span>{active() ? "Context budget · Next turn" : "Context budget"}</span>
-              <span class="pt-select">
-                <select
-                  class="pt-select-input"
-                  aria-label="Context budget"
-                  aria-describedby={helpId}
-                  value={contextBudget().kind === "tokens" ? String((contextBudget() as { tokens: number }).tokens) : "providerDefault"}
-                  disabled={submitting() || contextBudgetSave()?.pending}
-                  onChange={(event) => {
-                    setError(null);
-                    const value = event.currentTarget.value;
-                    void store.setContextBudget(conversationId, value === "providerDefault" ? { kind: "providerDefault" } : { kind: "tokens", tokens: Number(value) });
-                  }}
-                >
-                  <For each={CONTEXT_BUDGETS}>{(tokens) => <option value={String(tokens)}>{tokens / 1000}k</option>}</For>
-                  <option value="providerDefault">Provider default</option>
-                </select>
-              </span>
-            </label>
-            <IconButton class="composer-help" label="Composer help" aria-expanded={helpOpen() ? "true" : "false"} aria-controls={helpId} onClick={() => setHelpOpen((open) => !open)}>
-              <HelpIcon />
-            </IconButton>
-            <Button
-              aria-label={preview() ? "Edit Markdown" : "Preview Markdown"}
-              title={preview() ? "Edit Markdown" : "Preview Markdown"}
-              disabled={submitting()}
+          // A disabled fieldset turns off the chip's button; its box takes no room.
+          <fieldset role="none" class="composer-controls" disabled={submitting()}>
+            <ComposerChip
+              icon={preview() ? <EditIcon /> : <PreviewIcon />}
+              label={preview() ? "Edit Markdown" : "Preview Markdown"}
               onClick={() => {
+                if (submitting()) return;
                 if (preview()) restoreDraftFocus = true;
                 setPreview(!preview());
               }}
-            >
-              {preview() ? "Edit" : "Preview"}
-            </Button>
-          </>
+            />
+          </fieldset>
         }
-        footer={
-          <>
-            <Show when={props.conversation.thinkingDecision}>
-              {(decision) => (
-                <span class="thinking-decision" title={decision().reason}>
-                  {decision().preference.kind === "auto" ? "Auto → " : "Requested "}
-                  {decision().requestedEffort ? effortName(decision().requestedEffort!) : "Provider default"}
-                  {props.conversation.thinkingConfiguration
-                    ? props.conversation.thinkingConfiguration.configuredEffort !== null
-                      ? ` · configured ${effortName(props.conversation.thinkingConfiguration.configuredEffort)}`
-                      : " · configured effort not set"
-                    : " · configuration unreported"}
-                </span>
-              )}
-            </Show>
-            <Show when={unreportedChoice()}>
-              <p class="composer-explanation">{effortName(savedLevel()!)} is not reported as supported for this provider/model. The saved choice is retained and dispatch will validate it.</p>
-            </Show>
-            <div id={helpId} class="composer-help-content" hidden={!helpOpen()}>
-              <p class="route-note">{choice() === "auto" ? "Prompting Time will explain the selected route." : `Pinned to ${providerNames[choice() as ProviderId]}.`}</p>
-              <p class="route-note">Auto chooses effort locally for each new turn. Provider default uses the native CLI configuration without an app override. Manual levels depend on the provider and model; dispatch validates support.</p>
-              <p class="route-note">Context budget requests native automatic compaction for the next new turn; 1k is 1,000 tokens. Providers may compact earlier for model capacity or response headroom. Provider default removes the app override.</p>
-              <Show when={choice() === "auto" && configuration()}>
-                <p class="route-note">Choices use the latest {props.conversation.provider ? providerNames[props.conversation.provider] : "provider"} model report ({configuration()!.model}); automatic routing revalidates them at dispatch.</p>
-              </Show>
-              <Show when={active()}><p class="route-note">Thinking changes apply to the next turn. Steering keeps the active turn's frozen decision.</p></Show>
-              <Show when={props.conversation.thinkingDecision}>
-                <p class="route-note">Latest run: {props.conversation.thinkingDecision!.reason} Configured effort reports a provider setting, not a thinking-token count.</p>
-              </Show>
-              <Show when={retrying()}><p class="route-note">Retry sends the original command with its frozen Thinking and context budget choices. Edit the message or provider to start a new request.</p></Show>
-              <Show when={!active() || canSteer() || retrying()}>
-                <p class="composer-shortcut">Enter to {canSteer() ? "steer" : "send"} · Shift + Enter for newline · ⌘ / Ctrl + Enter also {canSteer() ? "steers" : "sends"}</p>
-              </Show>
-              <Show when={showsInterrupt() && canInterrupt()}>
-                <p class="composer-shortcut">Esc in the message interrupts {activeName()} at once</p>
-              </Show>
-            </div>
-          </>
+        toolbarEnd={
+          <fieldset ref={pickerBox} role="none" class="composer-controls" disabled={pickerBusy()}>
+            <AgentPicker
+              variant="compact"
+              showAi
+              ais={props.providers.map((provider) => ({
+                id: provider.id,
+                label: providerNames[provider.id],
+                disabled: !provider.available || switchBlocked() || !props.conversation.capabilities.canRoute,
+                description: aiDescription(provider),
+              }))}
+              choice={pickerChoice()}
+              choices={pickerChoices()}
+              loading={refreshing()}
+              onChoose={chooseInPicker}
+              onSwitchAi={(ai) => selectProvider(ai)}
+              onRefresh={() => void loadChoices(pickerAi(), true)}
+              extraEfforts={extraEfforts()}
+              budgets={COMPOSER_CONTEXT_BUDGETS}
+              auto={props.conversation.capabilities.canRoute ? {
+                label: `Auto · ${profileNames[profileSave() ?? props.routingProfile]}`,
+                description: "Picks the AI for each turn",
+                chosen: choice() === "auto",
+                onChoose: () => selectProvider("auto"),
+                detail: detail(),
+                efforts: levels(),
+                profiles: ROUTING_PROFILES,
+                profile: profileSave() ?? props.routingProfile,
+                onProfile: (profile) => void saveProfile(profile as RoutingProfile),
+              } : undefined}
+            />
+          </fieldset>
         }
       />
       <ConfirmDialog
@@ -515,6 +639,16 @@ export function Composer(props: ComposerProps) {
 
 function messageFor(reason: unknown) {
   return reason instanceof Error ? reason.message : "Prompting Time could not submit this request.";
+}
+
+/** The picker's effort for a thinking preference: Auto, Provider default, or the manual level. */
+function effortOf(preference: ThinkingPreference): string {
+  return preference.kind === "manual" ? preference.level : preference.kind;
+}
+
+/** The thinking preference for an effort the picker chose. */
+function preferenceOf(effort: string): ThinkingPreference {
+  return effort === "auto" || effort === "providerDefault" ? { kind: effort } : { kind: "manual", level: effort };
 }
 
 function effortName(level: string) {

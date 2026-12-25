@@ -228,7 +228,8 @@ Use `?composer=send&thinking=controls&context=controls` for invented per-convers
 context budgets. The fixture records preferences and submissions in browser memory;
 it does not apply a native setting, count tokens, or invoke compaction.
 
-Verify the five choices, a 300k initial selection, and draft preservation after
+Open the composer's picker by Send: its Compacts at line must offer Default and
+200k–500k, with 300k checked first, and keep the draft after
 changing conversations. Submit at 500k and inspect the frozen request with
 `contextBudgetFixtureStats()` from `/tests/browser/context-budget-fixture.ts`.
 Use `failNextContextBudgetSave()` to reject the next save, and
@@ -237,7 +238,7 @@ saves block new sends. A failed save must retain the previous preference and dra
 Repeat with `?composer=steer&thinking=controls&context=controls`: a setting change
 must not add context configuration to steering. Recorded children remain read-only.
 
-Run `checkContextBudgetLayout()` from `/tests/browser/check-context-budget-layout.ts`
+With the picker open, run `checkContextBudgetLayout()` from `/tests/browser/check-context-budget-layout.ts`
 at 1440 × 900, 960 × 600, and 768 × 480. The last size approximates the minimum
 window's available content at 125% zoom; it is not a native-WebView zoom test.
 
@@ -251,8 +252,8 @@ tests own event attribution, persistence and cross-run deduplication.
 ### Thinking preferences
 
 Use `?composer=send&thinking=controls` for invented thinking settings and provider
-configuration. Before the first synthetic send, only common requested levels are
-available. Send a coding request on Codex to reveal its invented Xhigh choice;
+configuration. The picker's Effort line lists Auto and Provider default first.
+Before the first synthetic send, only common requested levels are available. Send a coding request on Codex to reveal its invented Xhigh choice;
 switch to Claude and confirm the stale Codex-only choice is not advertised there.
 After a synthetic Claude send, its invented Max choice becomes available. No
 model, native configuration or Rust policy is invoked by this browser fixture.
@@ -269,11 +270,11 @@ playwright-cli -s=thinking eval 'async () => (await import("/tests/browser/think
 Trigger a synthetic save error with `failNextThinkingSave()` from the same module;
 the next selection must show an error and retain its draft and previously saved
 preference. At 1440 × 900, 960 × 600 and 768 × 480 (the effective content size
-of the minimum window at 125% zoom), run
+of the minimum window at 125% zoom), with the picker open, run
 `checkThinkingLayout()` from `/tests/browser/check-thinking-layout.ts` to check
 that controls remain inside the composer, do not overlap, and do not overflow the
 window. This is reflow evidence, not native WebView zoom acceptance. Inspect an
-observed child: it must not expose a Thinking control.
+observed child: it must not expose the picker.
 
 ### Sending and editing
 
@@ -331,7 +332,7 @@ before acceptance. Capture fresh window errors so optimizer reloads are not
 mistaken for a persistent production error.
 
 For modal focus integration, use `?chat=approval`, type a draft, open Preview, open
-Interrupt, then choose Keep running. After the dialog closes the provider selector
+Interrupt, then choose Keep running. After the dialog closes the composer's picker
 must regain focus, with the preview/draft preserved. A real browser is necessary:
 jsdom does not model native inert focus suppression or the same rendering schedule.
 
@@ -391,11 +392,8 @@ near its top edge, and the empty composer should contain a field and one footer:
 playwright-cli -s=layout-check eval 'async () => (await import("/tests/browser/check-compact-layout.ts")).checkCompactLayout()'
 ```
 
-Open Composer help using Space and close it using Enter. While expanded, run
-`checkComposerHelpLayout()` from the same module: help must appear below every
-footer action, not force Send onto a separate row. Verify Preview/Edit preserves
-the raw draft and restores input focus. Errors and blocked-send explanations
-must remain visible with help closed.
+Verify Preview/Edit preserves the raw draft and restores input focus. Errors and
+blocked-send explanations show under the box.
 
 Use `?chat=reading&labels=long` to check an invented long root title and child
 conversation name. The header remains one row and tree controls stay reachable.

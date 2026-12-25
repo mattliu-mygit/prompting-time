@@ -2,7 +2,7 @@ import { render } from "@solidjs/web";
 import "solid-ditto/styles.css";
 import { App } from "../../src/app/App";
 import { createAppStore, type AppApi } from "../../src/app/store";
-import type { ConversationSummary, ExecutionSettings } from "../../src/bridge/types";
+import type { AgentChoices, ConversationSummary, ExecutionSettings, ProviderId } from "../../src/bridge/types";
 import { chatApproval, chatDiagnostics, chatScenario, chatTimeline, listenToChatEvents } from "./chat-fixture";
 import { composerMessages, composerScenario, steerComposerRun, submitComposerMessage } from "./composer-fixture";
 import { listenToToolEvents, toolEventDetail, toolProvider, toolScenario, toolTimeline } from "./tool-operations-fixture";
@@ -134,7 +134,7 @@ const api: AppApi = {
   setContextBudget: unsupported,
   setModelChoice: unsupported,
   setRoutingProfile: unsupported,
-  listModelChoices: unsupported,
+  listModelChoices: async ({ provider }) => syntheticModelChoices(provider),
   steerRun: composerScenario ? steerComposerRun : unsupported,
   respondToApproval: unsupported,
   interruptRun: unsupported,
@@ -259,6 +259,19 @@ const fixtureApi = treeScenario ? {
     archiveSyntheticRoot();
   },
 } : api;
+
+/** Invented model lists for the composer's picker; no CLI is asked. */
+function syntheticModelChoices(provider: ProviderId): AgentChoices {
+  const family = (id: string, label: string, efforts: string[]) => ({
+    id, label, options: efforts.map(effort => ({ model: id, effort, fast: false, label: `${label} ${effort}`, window: null })),
+  });
+  return {
+    ai: provider, fetchedAt: "2026-01-01T00:00:00Z", stale: false,
+    families: provider === "devin"
+      ? [{ id: "synthetic-swe", label: "Synthetic SWE", options: [{ model: "synthetic-swe", effort: null, fast: false, label: "Synthetic SWE", window: null }] }]
+      : [family(`synthetic-${provider}-large`, `Synthetic ${provider} Large`, ["low", "medium", "high"]), family(`synthetic-${provider}-small`, `Synthetic ${provider} Small`, ["low", "high"])],
+  };
+}
 
 const thinkingApi = thinkingScenario ? withThinkingFixture(fixtureApi) : fixtureApi;
 const budgetApi = contextBudgetScenario ? withContextBudgetFixture(thinkingApi) : thinkingApi;

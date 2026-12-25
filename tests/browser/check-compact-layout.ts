@@ -38,19 +38,6 @@ export function checkCompactLayout() {
   return measurements;
 }
 
-export function checkComposerHelpLayout() {
-  const help = document.querySelector<HTMLElement>(".composer-help-content");
-  const toggle = document.querySelector<HTMLElement>(".composer-help");
-  if (!help || toggle?.getAttribute("aria-expanded") !== "true" || help.hidden) {
-    throw new Error("Open Composer help before checking its layout");
-  }
-  const footerControls = [...document.querySelectorAll<HTMLElement>(".sc-composer-bar button, .sc-composer-bar select")];
-  const helpTop = help.getBoundingClientRect().top;
-  const footerBottom = Math.max(...footerControls.map(element => element.getBoundingClientRect().bottom));
-  if (helpTop < footerBottom) throw new Error(JSON.stringify({ helpTop, footerBottom }));
-  return { helpTop, footerBottom };
-}
-
 /** With a notice up, such as a row action's refusal or a confirmed action's progress: it must not cover the composer's or a save bar's controls. */
 export function checkNoticePlacement() {
   const notice = document.querySelector<HTMLElement>(".app-notice");

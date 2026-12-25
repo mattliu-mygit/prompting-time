@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/dom";
 import { createSignal, flush, Show, type ComponentProps } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ConversationSummary, ProviderInstallation, TimelineItem } from "../../bridge/types";
+import type { AgentChoices, ConversationSummary, ProviderInstallation, TimelineItem } from "../../bridge/types";
 import { BridgeError } from "../../bridge/api";
 import { createAppStore, createSnapshot, type AppApi, type AppStore, type ConversationActions } from "../../app/store";
 import { render, settle } from "../../test/render";
@@ -13,6 +13,9 @@ let testStore: AppStore;
 let currentActions: ConversationActions;
 let saveThinking: AppApi["setThinkingPreference"];
 let saveContextBudget: AppApi["setContextBudget"];
+let saveModel: AppApi["setModelChoice"];
+let saveProfile: AppApi["setRoutingProfile"];
+let listChoices: AppApi["listModelChoices"];
 
 beforeEach(async () => {
   currentActions = actions();
@@ -23,6 +26,13 @@ beforeEach(async () => {
   saveContextBudget = vi.fn(async ({ conversationId, preference }) => {
     savedConversations = savedConversations.map(item => item.id === conversationId ? { ...item, contextBudget: preference } : item);
   });
+  saveModel = vi.fn(async ({ conversationId, provider, model }) => {
+    savedConversations = savedConversations.map(item => item.id === conversationId ? { ...item, modelChoices: { ...item.modelChoices, [provider]: model ?? undefined } } : item);
+  });
+  saveProfile = vi.fn(async ({ conversationId, routingProfile }) => {
+    savedConversations = savedConversations.map(item => item.id === conversationId ? { ...item, routingProfile } : item);
+  });
+  listChoices = vi.fn(async ({ provider }) => (provider === "claude" ? CLAUDE_CHOICES : CODEX_CHOICES));
   testStore = createAppStore({
     ...noPlugins(),
     ...currentActions,
@@ -31,7 +41,7 @@ beforeEach(async () => {
     getBootstrap: vi.fn().mockResolvedValue({ providers, startupDiagnostic: null }),
     setThinkingPreference: request => saveThinking(request),
     setContextBudget: request => saveContextBudget(request),
-    setModelChoice: vi.fn(), setRoutingProfile: vi.fn(), listModelChoices: vi.fn(),
+    setModelChoice: request => saveModel(request), setRoutingProfile: request => saveProfile(request), listModelChoices: request => listChoices(request),
     listConversations: vi.fn(async () => ({ items: savedConversations, nextCursor: null, cloud: "off" as const })),
     loadConversation: vi.fn(async ({ conversationId }) => savedConversations.find(item => item.id === conversationId)!), listChildConversations: vi.fn(), loadConversationPath: vi.fn(),
     listenToAppEvents: vi.fn().mockResolvedValue(() => {}), listRunAudits: vi.fn(),
@@ -105,6 +115,49 @@ function act(run: () => unknown): Promise<void> {
   return Promise.resolve();
 }
 
+/** The compact picker's button by Send, named "Agent: " and what it shows. */
+const picker = () => screen.getByRole("button", { name: /^Agent: / });
+/** The AI the picker shows chosen, from its tooltip ("Codex · GPT-6 Sol · Auto"), or "Auto" while Auto routes. */
+const shownAi = () => (picker().textContent!.startsWith("Auto · ") ? "Auto" : picker().getAttribute("title")!.split(" · ")[0]);
+/** A group in the picker's menu by its label, such as "AI · applies from the next turn" or "Route". */
+const menuGroup = (name: string) => within(screen.getByRole("group", { name: new RegExp(`^${name}($|\\s*·)`) }));
+
+async function openPicker() {
+  if (picker().getAttribute("aria-expanded") !== "true") fire.click(picker());
+  await waitFor(() => expect(picker()).toHaveAttribute("aria-expanded", "true"));
+}
+
+/** Opens the picker and chooses `name` in its `group`. */
+async function pick(group: string, name: string) {
+  await openPicker();
+  fire.click(menuGroup(group).getByRole("menuitemradio", { name }));
+  await settle();
+}
+
+const chooseAi = (name: string) => pick("AI", name);
+
+/** Whether every AI in the picker's menu is off, as while a switch has to wait. */
+async function aisDisabled() {
+  await openPicker();
+  const rows = menuGroup("AI").getAllByRole("menuitemradio");
+  const off = rows.every(row => row.getAttribute("aria-disabled") === "true");
+  fire.keyDown(screen.getByRole("menu"), { key: "Escape" });
+  await waitFor(() => expect(picker()).toHaveAttribute("aria-expanded", "false"));
+  return off;
+}
+
+const CODEX_CHOICES: AgentChoices = {
+  ai: "codex", fetchedAt: "2026-12-24T09:30:00Z", stale: false,
+  families: [
+    { id: "sol", label: "GPT-6 Sol", options: ["low", "medium", "high"].map(effort => ({ model: "gpt-6-sol", effort, fast: false, label: `GPT-6 Sol ${effort}`, window: null })) },
+    { id: "mini", label: "GPT-6 Mini", options: ["low", "high"].map(effort => ({ model: "gpt-6-mini", effort, fast: false, label: `GPT-6 Mini ${effort}`, window: null })) },
+  ],
+};
+const CLAUDE_CHOICES: AgentChoices = {
+  ai: "claude", fetchedAt: "2026-12-24T09:30:00Z", stale: false,
+  families: [{ id: "opus", label: "Opus 5.5", options: ["low", "medium", "high"].map(effort => ({ model: "opus", effort, fast: false, label: `Opus 5.5 ${effort}`, window: null })) }],
+};
+
 const providers: ProviderInstallation[] = [
   { id: "codex", installed: true, available: true, version: "1", diagnostic: null, capabilities: ["steering", "interruption"] },
   { id: "claude", installed: true, available: true, version: "2", diagnostic: null, capabilities: ["interruption"] },
@@ -137,58 +190,56 @@ describe("Composer", () => {
     saveContextBudget = vi.fn(() => new Promise<void>((_, fail) => { reject = fail; }));
     renderConnectedComposer();
     fire.input(screen.getByLabelText("Message"), { target: { value: "keep draft" } });
-    fire.change(screen.getByRole("combobox", { name: "Context budget" }), { target: { value: "500000" } });
+    await pick("Compacts at", "500k");
     expect(saveContextBudget).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", preference: { kind: "tokens", tokens: 500000 } });
-    expect(screen.getByRole("combobox", { name: "Context budget" })).toBeDisabled();
+    expect(picker()).toBeDisabled();
     expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
     fire.keyDown(screen.getByLabelText("Message"), { key: "Enter" });
     expect(currentActions.submitMessage).not.toHaveBeenCalled();
     await act(async () => reject(new Error("Context save failed")));
     expect(screen.getByRole("alert")).toHaveTextContent("Context save failed");
-    expect(screen.getByRole("combobox", { name: "Context budget" })).toHaveValue("300000");
+    expect(picker()).toBeEnabled();
+    expect(menuGroup("Compacts at").getByRole("menuitemradio", { name: "300k" })).toHaveAttribute("aria-checked", "true");
     expect(screen.getByLabelText("Message")).toHaveValue("keep draft");
   });
 
   it("saves next-turn context while busy and sends unchanged steering", async () => {
     renderComposer({ conversation: conversation({ currentRunId: "run", runStatus: "running", provider: "codex" }), providers: providers, routingProfile: "balanced", actions: currentActions, onMutation: vi.fn() });
-    expect(screen.getByText("Context budget · Next turn")).toBeVisible();
-    fire.change(screen.getByRole("combobox", { name: "Context budget" }), { target: { value: "providerDefault" } });
-    await waitFor(() => expect(screen.getByRole("combobox", { name: "Context budget" })).toBeEnabled());
+    expect(picker()).toHaveAttribute("title", "Applies from the next turn.");
+    await pick("Compacts at", "Default");
+    await waitFor(() => expect(picker()).toBeEnabled());
     fire.input(screen.getByLabelText("Message"), { target: { value: "direction" } });
     fire.click(screen.getByRole("button", { name: "Steer Codex" }));
     await waitFor(() => expect(currentActions.steerRun).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", runId: "run", text: "direction" }));
     expect(saveContextBudget).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", preference: { kind: "providerDefault" } });
     expect(currentActions.submitMessage).not.toHaveBeenCalled();
   });
-  it("offers the five context budgets with the saved 300k default and qualified help", () => {
+  it("offers Provider default and the four context budgets, the saved 300k checked", async () => {
     renderComposer({ conversation: conversation(), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
-    const select = screen.getByRole("combobox", { name: "Context budget" });
-    expect(within(select).getAllByRole("option").map(option => option.textContent)).toEqual(["200k", "300k", "400k", "500k", "Provider default"]);
-    expect(select).toHaveValue("300000");
-    fire.click(screen.getByRole("button", { name: "Composer help" }));
-    expect(screen.getByText(/Providers may compact earlier/)).toBeVisible();
+    await openPicker();
+    expect(menuGroup("Compacts at").getAllByRole("menuitemradio").map(item => item.textContent)).toEqual(["Default", "200k", "300k", "400k", "500k"]);
+    expect(menuGroup("Compacts at").getByRole("menuitemradio", { name: "300k" })).toHaveAttribute("aria-checked", "true");
   });
   it("saves immediately, disables send and choice while pending, and restores choice on failure", async () => {
     let reject!: (reason: Error) => void;
     saveThinking = vi.fn(() => new Promise<void>((_, fail) => { reject = fail; }));
     renderConnectedComposer();
     fire.input(screen.getByLabelText("Message"), { target: { value: "keep draft" } });
-    fire.change(screen.getByRole("combobox", { name: "Thinking" }), { target: { value: "manual:high" } });
+    await pick("Effort", "High");
     expect(saveThinking).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", preference: { kind: "manual", level: "high" } });
-    expect(screen.getByRole("combobox", { name: "Thinking" })).toBeDisabled();
+    expect(picker()).toBeDisabled();
     expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
     expect(screen.getByLabelText("Message")).toBeEnabled();
     await act(async () => reject(new Error("Preference save failed")));
     expect(screen.getByRole("alert")).toHaveTextContent("Preference save failed");
-    expect(screen.getByRole("combobox", { name: "Thinking" })).toHaveValue("auto");
+    expect(menuGroup("Effort").getByRole("menuitemradio", { name: "Auto" })).toHaveAttribute("aria-checked", "true");
     expect(screen.getByLabelText("Message")).toHaveValue("keep draft");
   });
 
   it("allows next-turn preference changes while steering keeps the active request unchanged", async () => {
     renderComposer({ conversation: conversation({ currentRunId: "run", runStatus: "running", provider: "codex" }), providers: providers, routingProfile: "balanced", actions: currentActions, onMutation: vi.fn() });
-    expect(screen.getByText("Thinking · Next turn")).toBeVisible();
-    fire.change(screen.getByRole("combobox", { name: "Thinking" }), { target: { value: "manual:low" } });
-    await waitFor(() => expect(screen.getByRole("combobox", { name: "Thinking" })).toBeEnabled());
+    await pick("Effort", "Low");
+    await waitFor(() => expect(picker()).toBeEnabled());
     fire.input(screen.getByLabelText("Message"), { target: { value: "direction" } });
     fire.click(screen.getByRole("button", { name: "Steer Codex" }));
     await waitFor(() => expect(currentActions.steerRun).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", runId: "run", text: "direction" }));
@@ -209,35 +260,38 @@ describe("Composer", () => {
     expect(vi.mocked(api.submitMessage).mock.calls[1]![0]).toEqual(original);
     expect(api.steerRun).not.toHaveBeenCalled();
   });
-  it("offers saved Auto and common Thinking levels with honest pre-dispatch help", () => {
+  it("offers saved Auto, Provider default, and the common levels as efforts, each saying what it does", async () => {
     renderComposer({ conversation: conversation(), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
-    const thinking = screen.getByRole("combobox", { name: "Thinking" });
-    expect(thinking).toHaveValue("auto");
-    expect(within(thinking).getAllByRole("option").map(option => option.textContent)).toEqual(["Auto", "Provider default", "Low", "Medium", "High"]);
-    expect(screen.queryByText(/configured High/)).not.toBeInTheDocument();
-    fire.click(screen.getByRole("button", { name: "Composer help" }));
-    expect(screen.getByText(/Auto chooses effort locally/)).toBeVisible();
+    await openPicker();
+    expect(menuGroup("Effort").getAllByRole("menuitemradio").map(item => item.textContent)).toEqual(["Auto", "Provider default", "Low", "Medium", "High"]);
+    expect(menuGroup("Effort").getByRole("menuitemradio", { name: "Auto" })).toHaveAttribute("aria-checked", "true");
+    expect(menuGroup("Effort").getByRole("menuitemradio", { name: "Auto" })).toHaveAttribute("title", "Picks the effort for each turn");
+    expect(menuGroup("Effort").getByRole("menuitemradio", { name: "Provider default" })).toHaveAttribute("title", "Your CLI's own setting");
   });
 
   it("distinguishes a reported configuration with no effort setting from an unreported configuration", () => {
-    renderComposer({ conversation: conversation({ thinkingDecision: { preference: { kind: "providerDefault" }, requestedEffort: null, reason: "Native default." },
+    const view = renderComposer({ conversation: conversation({ provider: "codex", thinkingDecision: { preference: { kind: "providerDefault" }, requestedEffort: null, reason: "Native default." },
       thinkingConfiguration: { model: "fixture", supportedEfforts: [], configuredEffort: null } }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
-    expect(screen.getByText("Requested Provider default · configured effort not set")).toBeVisible();
-    expect(screen.queryByText(/configuration unreported/)).not.toBeInTheDocument();
+    expect(picker()).toHaveAttribute("title", "Last turn: ran Codex at its default effort; your CLI sets no effort. Native default.");
+    view.rerender({ conversation: conversation({ provider: "codex", thinkingDecision: { preference: { kind: "providerDefault" }, requestedEffort: null, reason: "Native default." } }),
+      providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    expect(picker()).toHaveAttribute("title", "Last turn: ran Codex at its default effort; your CLI didn't say how it is set. Native default.");
   });
 
-  it("filters extra effort levels by provider and preserves an unsupported saved choice", () => {
+  it("filters extra effort levels by provider and preserves an unsupported saved choice", async () => {
     const saved = conversation({ provider: "codex", thinkingPreference: { kind: "manual", level: "xhigh" },
       thinkingConfiguration: { model: "fixture-model", supportedEfforts: ["low", "medium", "high", "xhigh"], configuredEffort: "medium" },
       thinkingDecision: { preference: { kind: "auto" }, requestedEffort: "high", reason: "Engineering task." } });
     const view = renderComposer({ conversation: saved, providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
-    expect(screen.getByRole("option", { name: "Xhigh" })).toBeInTheDocument();
-    expect(screen.getByText("Auto → High · configured Medium")).toBeVisible();
-    fire.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "claude" } });
-    expect(screen.getByRole("option", { name: /Xhigh.*saved/ })).toBeInTheDocument();
+    await openPicker();
+    expect(menuGroup("Effort").getByRole("menuitemradio", { name: "Xhigh" })).toHaveAttribute("aria-checked", "true");
+    expect(picker()).toHaveAttribute("title", "Last turn: Auto ran Codex at High effort; your CLI is set to Medium. Engineering task.");
+    await chooseAi("Claude");
+    await openPicker();
+    expect(menuGroup("Effort").getByRole("menuitemradio", { name: "Xhigh" })).toHaveAttribute("aria-checked", "true");
     expect(screen.getByText(/Xhigh is not reported/)).toBeVisible();
     view.rerender({ conversation: { ...saved, thinkingPreference: { kind: "auto" } }, providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
-    expect(screen.queryByRole("option", { name: /Xhigh/ })).not.toBeInTheDocument();
+    expect(menuGroup("Effort").queryByRole("menuitemradio", { name: "Xhigh" })).not.toBeInTheDocument();
   });
 
   it.each(["empty", "lifecycle", "tool", "message"] as const)("keeps the child completeness caveat visible with %s history", async kind => {
@@ -321,15 +375,15 @@ describe("Composer", () => {
     expect(composer.queryByRole("button", { name: "Call off the move" })).not.toBeInTheDocument();
   });
 
-  it("restores provider choice, preview and draft across a recorded child visit", () => {
+  it("restores provider choice, preview and draft across a recorded child visit", async () => {
     const api = actions();
     const view = renderComposer({ key: "parent", conversation: conversation(), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
     fire.input(screen.getByLabelText("Message"), { target: { value: "**Parent draft**" } });
-    fire.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "claude" } });
+    await chooseAi("Claude");
     fire.click(screen.getByRole("button", { name: "Preview Markdown" }));
     view.rerender({ key: "child", conversation: conversation({ id: "reviewer", parentId: "conversation-1", capabilities: { canSend: false, canInterrupt: false, canArchive: false, canRoute: false, canRebuildWorktree: false, unavailableReason: "Recorded activity only." } }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
     view.rerender({ key: "parent", conversation: conversation(), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
-    expect(screen.getByRole("combobox", { name: "Provider" })).toHaveValue("claude");
+    expect(shownAi()).toBe("Claude");
     expect(screen.getByRole("region", { name: "Message preview" })).toHaveTextContent("Parent draft");
     fire.click(screen.getByRole("button", { name: "Edit Markdown" }));
     expect(screen.getByLabelText("Message")).toHaveValue("**Parent draft**");
@@ -346,39 +400,157 @@ describe("Composer", () => {
     expect(api.steerRun).not.toHaveBeenCalled();
     expect(api.interruptRun).not.toHaveBeenCalled();
   });
-  it("explains the supported keyboard action without implying a queue", () => {
-    const api = actions();
-    const view = renderComposer({ conversation: conversation(), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
-    const help = screen.getByRole("button", { name: "Composer help" });
-    expect(help).toHaveAttribute("aria-expanded", "false");
-    expect(screen.getByText("Enter to send · Shift + Enter for newline · ⌘ / Ctrl + Enter also sends")).not.toBeVisible();
-    fire.click(screen.getByRole("button", { name: "Composer help" }));
-    expect(help).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByText("Enter to send · Shift + Enter for newline · ⌘ / Ctrl + Enter also sends")).toBeVisible();
-    expect(api.submitMessage).not.toHaveBeenCalled();
-    view.rerender({ conversation: conversation({ currentRunId: "run", runStatus: "running", provider: "codex" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
-    expect(screen.getByText("Enter to steer · Shift + Enter for newline · ⌘ / Ctrl + Enter also steers")).toBeVisible();
-    view.rerender({ conversation: conversation({ currentRunId: "run", runStatus: "running", provider: "claude" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
-    expect(screen.queryByText(/Enter to/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/queued/i)).not.toBeInTheDocument();
-  });
-  it("places the visible provider choice with the actions below the message and keeps routine routing help collapsed", () => {
+  it("shows the picker by Send with Auto chosen and the profile in its label", async () => {
     renderComposer({ conversation: conversation(), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
-    const field = screen.getByLabelText("Message");
-    const provider = screen.getByRole("combobox", { name: "Provider" });
-    expect(field.compareDocumentPosition(provider) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(provider.closest(".sc-composer-bar")).toContainElement(screen.getByRole("button", { name: "Send" }));
-    expect(screen.getByText("Prompting Time will explain the selected route.")).not.toBeVisible();
-    fire.click(screen.getByRole("button", { name: "Composer help" }));
-    expect(screen.getByText("Prompting Time will explain the selected route.")).toBeVisible();
-    const content = screen.getByText("Prompting Time will explain the selected route.").parentElement!;
-    const row = provider.closest(".sc-composer-box")!;
-    expect(row).not.toContainElement(content);
-    expect(row.nextElementSibling).toContainElement(content);
-    expect(screen.getByRole("button", { name: "Composer help" })).toHaveAttribute("aria-controls", content.id);
-    fire.click(screen.getByRole("button", { name: "Composer help" }));
-    expect(content).not.toBeVisible();
+    expect(picker()).toHaveTextContent(/^Auto · Balanced$/);
+    expect(picker()).toHaveAccessibleName("Agent: Auto · Balanced");
+    expect(picker().closest(".sc-composer-toolbar-end")).not.toBeNull();
+    const bar = picker().closest(".sc-composer-bar")!;
+    expect(bar).toContainElement(screen.getByRole("button", { name: "Send" }));
+    expect(picker().compareDocumentPosition(screen.getByRole("button", { name: "Send" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByLabelText("Message").compareDocumentPosition(picker()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await openPicker();
+    expect(menuGroup("Route").getByRole("menuitemradio", { name: "Auto" })).toHaveAttribute("aria-checked", "true");
+    expect(menuGroup("Route").getByRole("menuitemradio", { name: "Auto" })).toHaveAccessibleDescription("Picks the AI for each turn");
+    // Routes by shows only while Auto is chosen, the conversation's profile checked.
+    expect(menuGroup("Routes by").getAllByRole("menuitemradio").map(item => item.getAttribute("aria-label"))).toEqual(["Best fit", "Balanced", "Usage balance"]);
+    expect(menuGroup("Routes by").getByRole("menuitemradio", { name: "Balanced" })).toHaveAttribute("aria-checked", "true");
+    expect(menuGroup("AI").getAllByRole("menuitemradio").map(item => item.getAttribute("aria-label") ?? item.textContent)).toEqual(["Codex", "Claude"]);
+    await pick("Routes by", "Usage balance");
+    await waitFor(() => expect(saveProfile).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", routingProfile: "usageBalance" }));
+    expect(JSON.parse(localStorage.getItem("prompting-time.composer-choice")!)).toEqual({ kind: "auto", profile: "usageBalance" });
+    await chooseAi("Claude");
+    expect(shownAi()).toBe("Claude");
+    await openPicker();
+    expect(screen.queryByRole("group", { name: /^Routes by/ })).not.toBeInTheDocument();
   });
+
+  it("has no help button and no decision line", () => {
+    renderComposer({ conversation: conversation({ provider: "codex", thinkingDecision: { preference: { kind: "auto" }, requestedEffort: "high", reason: "Engineering task." },
+      thinkingConfiguration: { model: "fixture", supportedEfforts: ["high"], configuredEffort: "high" } }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    expect(screen.queryByRole("button", { name: "Composer help" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Auto →|configured High|Prompting Time will explain/)).not.toBeInTheDocument();
+    expect(document.querySelector(".thinking-decision, .composer-help-content")).toBeNull();
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+  });
+
+  it("choosing an effort saves the thinking preference, including Auto and Provider default", async () => {
+    renderConnectedComposer();
+    await pick("Effort", "High");
+    await waitFor(() => expect(saveThinking).toHaveBeenLastCalledWith({ instance: "local", conversationId: "conversation-1", preference: { kind: "manual", level: "high" } }));
+    await waitFor(() => expect(menuGroup("Effort").getByRole("menuitemradio", { name: "High" })).toHaveAttribute("aria-checked", "true"));
+    await pick("Effort", "Provider default");
+    await waitFor(() => expect(saveThinking).toHaveBeenLastCalledWith({ instance: "local", conversationId: "conversation-1", preference: { kind: "providerDefault" } }));
+    await waitFor(() => expect(menuGroup("Effort").getByRole("menuitemradio", { name: "Provider default" })).toHaveAttribute("aria-checked", "true"));
+    // On a chosen AI too, before and after its models load.
+    await chooseAi("Codex");
+    await pick("Effort", "Auto");
+    await waitFor(() => expect(saveThinking).toHaveBeenLastCalledWith({ instance: "local", conversationId: "conversation-1", preference: { kind: "auto" } }));
+    await waitFor(() => expect(picker()).toHaveTextContent("Default model · Auto"));
+    await pick("Effort", "Medium");
+    await waitFor(() => expect(saveThinking).toHaveBeenLastCalledWith({ instance: "local", conversationId: "conversation-1", preference: { kind: "manual", level: "medium" } }));
+    expect(saveThinking).toHaveBeenCalledTimes(4);
+  });
+
+  it("choosing a model saves it for that provider", async () => {
+    renderConnectedComposer();
+    await chooseAi("Codex");
+    expect(JSON.parse(localStorage.getItem("prompting-time.composer-choice")!)).toEqual({ kind: "provider", provider: "codex" });
+    await pick("Model", "GPT-6 Mini");
+    await waitFor(() => expect(saveModel).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", provider: "codex", model: "gpt-6-mini" }));
+    await waitFor(() => expect(picker()).toHaveTextContent("GPT-6 Mini · Auto"));
+    expect(saveThinking).not.toHaveBeenCalled();
+    expect(testStore.getSnapshot().conversationsById["conversation-1"]!.modelChoices).toEqual({ codex: "gpt-6-mini" });
+    expect(JSON.parse(localStorage.getItem("prompting-time.composer-choice")!)).toEqual({ kind: "provider", provider: "codex", model: "gpt-6-mini" });
+    // A model's own effort saves the thinking level; the model stays.
+    await pick("Effort", "High");
+    await waitFor(() => expect(saveThinking).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", preference: { kind: "manual", level: "high" } }));
+    expect(saveModel).toHaveBeenCalledTimes(1);
+  });
+
+  it("says a model chosen for Codex on this Mac applies only on the cloud instance", async () => {
+    const view = renderComposer({ conversation: conversation(), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    await openPicker();
+    expect(menuGroup("AI").getByRole("menuitemradio", { name: "Codex" })).toHaveAccessibleDescription(/On this Mac, Codex runs the model it started with/);
+    expect(menuGroup("AI").getByRole("menuitemradio", { name: "Claude" })).not.toHaveAccessibleDescription(/On this Mac/);
+    view.rerender({ conversation: conversation({ instance: "cloud" }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    await openPicker();
+    expect(menuGroup("AI").getByRole("menuitemradio", { name: "Codex" })).not.toHaveAccessibleDescription(/On this Mac/);
+  });
+
+  it("the tooltip says what Auto ran last turn, in words", () => {
+    const ran = conversation({ provider: "claude", thinkingDecision: { preference: { kind: "auto" }, requestedEffort: "high", reason: "Engineering task." },
+      thinkingConfiguration: { model: "fixture", supportedEfforts: ["low", "high"], configuredEffort: "high" } });
+    const view = renderComposer({ conversation: ran, providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
+    expect(picker()).toHaveAttribute("title", "Last turn: Auto ran Claude at High effort; your CLI is set to High. Engineering task.");
+    view.rerender({ conversation: { ...ran, currentRunId: "run-1", runStatus: "running" }, providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
+    expect(picker()).toHaveAttribute("title", "Last turn: Auto ran Claude at High effort; your CLI is set to High. Engineering task. Applies from the next turn.");
+    view.rerender({ conversation: conversation(), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
+    expect(picker()).toHaveAttribute("title", "Auto · Best fit");
+  });
+
+  it("a remembered provider that is unavailable starts the composer on Auto", async () => {
+    localStorage.setItem("prompting-time.composer-choice", JSON.stringify({ kind: "provider", provider: "claude", model: "opus" }));
+    const view = renderComposer({ key: "unavailable", conversation: conversation(), providers: [providers[0]!, { ...providers[1]!, available: false, diagnostic: "Sign in first" }], routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    expect(shownAi()).toBe("Auto");
+    // A conversation that can't route has no Auto: it shows the AI Auto would run, not the remembered one.
+    view.rerender({ key: "unroutable", conversation: conversation({ capabilities: { ...conversation().capabilities, canRoute: false } }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    expect(shownAi()).toBe("Codex");
+    expect(saveModel).not.toHaveBeenCalled();
+    // An available one starts a new conversation on it, with its model.
+    view.rerender({ key: "available", conversation: conversation(), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    expect(shownAi()).toBe("Claude");
+    await waitFor(() => expect(saveModel).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", provider: "claude", model: "opus" }));
+    // One that has run keeps today's Auto.
+    view.rerender({ key: "ran", conversation: conversation({ id: "conversation-2", provider: "codex" }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    expect(shownAi()).toBe("Auto");
+  });
+
+  it("models that fail to load leave the choice alone, disabled, and Refresh asks again", async () => {
+    listChoices = vi.fn().mockRejectedValueOnce(new Error("codex models failed")).mockResolvedValueOnce(CODEX_CHOICES);
+    renderComposer({ conversation: conversation({ modelChoices: { codex: "gpt-6-sol" } }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    await chooseAi("Codex");
+    await waitFor(() => expect(listChoices).toHaveBeenCalledExactlyOnceWith({ instance: "local", provider: "codex", refresh: false }));
+    expect(picker()).toHaveTextContent("GPT-6 Sol · Auto");
+    await openPicker();
+    const shown = menuGroup("Model").getByRole("menuitemradio", { name: "GPT-6 Sol" });
+    expect(shown).toHaveAttribute("aria-checked", "true");
+    expect(shown).toHaveAttribute("aria-disabled", "true");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    fire.click(screen.getByRole("menuitem", { name: "Refresh models" }));
+    await waitFor(() => expect(listChoices).toHaveBeenLastCalledWith({ instance: "local", provider: "codex", refresh: true }));
+    await waitFor(() => expect(menuGroup("Model").getByRole("menuitemradio", { name: "GPT-6 Sol" })).not.toHaveAttribute("aria-disabled", "true"));
+    expect(menuGroup("Model").getByRole("menuitemradio", { name: "GPT-6 Mini" })).toBeInTheDocument();
+    expect(saveModel).not.toHaveBeenCalled();
+  });
+
+  it("says when a model can't be saved", async () => {
+    saveModel = vi.fn().mockRejectedValue(new Error("Model save failed"));
+    renderConnectedComposer();
+    await chooseAi("Codex");
+    await pick("Model", "GPT-6 Mini");
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Model save failed"));
+    expect(picker()).toHaveTextContent("Default model · Auto");
+    expect(picker()).toBeEnabled();
+  });
+
+  it("choosing another AI while a turn runs asks to interrupt first", async () => {
+    const api = actions();
+    const view = renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    await chooseAi("Claude");
+    expect(await screen.findByRole("alertdialog", { name: "Interrupt Codex to switch provider" })).toBeVisible();
+    expect(shownAi()).toBe("Auto");
+    expect(api.interruptRun).not.toHaveBeenCalled();
+    fire.click(await screen.findByRole("button", { name: "Interrupt and switch to Claude" }));
+    await waitFor(() => expect(api.interruptRun).toHaveBeenCalledExactlyOnceWith({ conversationId: "conversation-1", runId: "run-1" }));
+    await act(async () => {});
+    expect(shownAi()).toBe("Claude");
+    // Until Codex stops, no AI can be chosen.
+    expect(await aisDisabled()).toBe(true);
+    view.rerender({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "interrupted", rollupStatus: "interrupted" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    expect(await aisDisabled()).toBe(false);
+  });
+
   it.each([{}, { metaKey: true }, { ctrlKey: true }])("sends on Enter with %j", async (modifiers) => {
     const api = actions();
     renderComposer({ conversation: conversation(), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
@@ -591,7 +763,7 @@ describe("Composer", () => {
     fire.input(screen.getByLabelText("Message"), { target: { value: "old draft" } });
     fire.click(screen.getByRole("button", { name: "Send" }));
     view.rerender({ key: "new", conversation: conversation({ id: "conversation-2" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: onMutation });
-    const provider = screen.getByRole("combobox", { name: "Provider" });
+    const provider = picker();
     provider.focus();
     await act(async () => finish({ runId: "run", status: "queued", provider: "codex", duplicate: false, routingExplanation: "test", thinkingDecision: { preference: { kind: "auto" }, requestedEffort: "high", reason: "fixture" } }));
     expect(provider).toHaveFocus();
@@ -656,7 +828,7 @@ describe("Composer", () => {
   it("lets an open dialog take Esc first: Esc cancels it, and only the next Esc in the message interrupts", async () => {
     const api = actions();
     renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
-    fire.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "claude" } });
+    await chooseAi("Claude");
     const dialog = await screen.findByRole("alertdialog", { name: "Interrupt Codex to switch provider" });
     fire.keyDown(dialog, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
@@ -686,7 +858,7 @@ describe("Composer", () => {
     const interruptRun = vi.fn(() => new Promise<void>((resolve) => { finishInterrupt = resolve; }));
     const api = actions({ interruptRun });
     renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
-    fire.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "claude" } });
+    await chooseAi("Claude");
     fire.click(await screen.findByRole("button", { name: "Interrupt and switch to Claude" }));
     expect(screen.getByRole("region", { name: "Message composer" })).toHaveAttribute("aria-busy", "true");
     await act(async () => finishInterrupt());
@@ -699,17 +871,20 @@ describe("Composer", () => {
     renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
     fire.input(screen.getByLabelText("Message"), { target: { value: "**keep this draft**" } });
     fire.click(screen.getByRole("button", { name: "Preview Markdown" }));
-    fire.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "claude" } });
+    await chooseAi("Claude");
     fire.click(await screen.findByRole("button", { name: "Interrupt and switch to Claude" }));
     await waitFor(() => expect(screen.queryByRole("region", { name: "Message preview" })).not.toBeInTheDocument());
     expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus();
     expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue("**keep this draft**");
   });
 
-  it("shows Auto with its active profile and excludes unavailable manual routes", () => {
+  it("shows Auto with its active profile and excludes unavailable manual routes", async () => {
     renderComposer({ conversation: conversation(), providers: [providers[0]!, { ...providers[1]!, available: false, diagnostic: "Sign in first" }], routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
-    expect(screen.getByRole("option", { name: "Auto · Balanced" })).toBeVisible();
-    expect(screen.getByRole("option", { name: /Claude — Sign in first/ })).toBeDisabled();
+    expect(picker()).toHaveTextContent("Auto · Balanced");
+    await openPicker();
+    const claude = menuGroup("AI").getByRole("menuitemradio", { name: "Claude" });
+    expect(claude).toHaveAttribute("aria-disabled", "true");
+    expect(claude).toHaveAccessibleDescription("Sign in first");
   });
 
   it("reuses one command ID when retrying a failed logical send", async () => {
@@ -721,7 +896,7 @@ describe("Composer", () => {
     fire.input(screen.getByLabelText("Message"), { target: { value: "Run tests" } });
     fire.click(screen.getByRole("button", { name: "Send" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("transport disconnected");
-    fire.click(screen.getByRole("button", { name: "Retry send" }));
+    fire.click(await screen.findByRole("button", { name: "Retry send" }));
     await waitFor(() => expect(submitMessage).toHaveBeenCalledTimes(2));
     expect(submitMessage.mock.calls[0]?.[0].commandId).toBe(submitMessage.mock.calls[1]?.[0].commandId);
     expect(submitMessage.mock.calls[0]?.[0].commandId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
@@ -745,7 +920,7 @@ describe("Composer", () => {
     fire.input(screen.getByLabelText("Message"), { target: { value: "Run tests" } });
     fire.click(screen.getByRole("button", { name: "Send" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Request rejected");
-    expect(screen.getByRole("button", { name: "Send" })).toBeVisible();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeVisible());
     fire.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(submitMessage).toHaveBeenCalledTimes(2));
     expect(submitMessage.mock.calls[0]?.[0].commandId).not.toBe(submitMessage.mock.calls[1]?.[0].commandId);
@@ -754,7 +929,7 @@ describe("Composer", () => {
   it("requires explicit interruption before switching an active provider", async () => {
     const api = actions();
     const view = renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
-    fire.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "claude" } });
+    await chooseAi("Claude");
     const dialog = await screen.findByRole("alertdialog", { name: "Interrupt Codex to switch provider" });
     expect(dialog).toBeVisible();
     expect(api.interruptRun).not.toHaveBeenCalled();
@@ -762,18 +937,18 @@ describe("Composer", () => {
     fire.click(await screen.findByRole("button", { name: "Interrupt and switch to Claude" }));
     await waitFor(() => expect(api.interruptRun).toHaveBeenCalledWith({ conversationId: "conversation-1", runId: "run-1" }));
     await act(async () => {});
-    expect(screen.getByRole("combobox", { name: "Provider" })).toHaveValue("claude");
-    expect(screen.getByRole("combobox", { name: "Provider" })).toBeDisabled();
+    expect(shownAi()).toBe("Claude");
+    expect(await aisDisabled()).toBe(true);
     expect(screen.getByText(/Waiting for Codex to stop/)).toBeVisible();
 
     view.rerender({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "interrupted", rollupStatus: "interrupted" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
-    expect(screen.getByRole("combobox", { name: "Provider" })).toBeEnabled();
+    expect(await aisDisabled()).toBe(false);
   });
 
   it("portals the interrupt modal outside an inert composer surface and restores interaction on close", async () => {
     renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
     const composer = screen.getByRole("region", { name: "Message composer" });
-    fire.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "claude" } });
+    await chooseAi("Claude");
     const dialog = await screen.findByRole("alertdialog", { name: "Interrupt Codex to switch provider" });
 
     expect(composer).toHaveAttribute("inert");
@@ -785,7 +960,7 @@ describe("Composer", () => {
   it("renders interrupt failure feedback inside the active dialog", async () => {
     const api = actions({ interruptRun: vi.fn().mockRejectedValue(new Error("Interrupt failed")) });
     renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
-    fire.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "claude" } });
+    await chooseAi("Claude");
     const dialog = await screen.findByRole("alertdialog", { name: "Interrupt Codex to switch provider" });
     fire.click(within(dialog).getByRole("button", { name: "Interrupt and switch to Claude" }));
 
@@ -802,34 +977,35 @@ describe("Composer", () => {
     fire.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Interrupt Codex" }));
     expect(await within(await screen.findByRole("alertdialog")).findByRole("alert")).toHaveTextContent("Interrupt failed");
     fire.click(await screen.findByRole("button", { name: "Keep Codex running" }));
-    fire.change(screen.getByRole("combobox", { name: "Thinking" }), { target: { value: "manual:high" } });
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    await pick("Effort", "High");
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Thinking save failed"));
     expect(screen.queryByText("Interrupt failed")).not.toBeInTheDocument();
-    expect(screen.getByRole("combobox", { name: "Thinking" })).toHaveValue("auto");
+    expect(menuGroup("Effort").getByRole("menuitemradio", { name: "Auto" })).toHaveAttribute("aria-checked", "true");
     expect(screen.getByLabelText("Message")).toHaveValue("keep draft");
   });
 
   it("closes a pending provider switch when the active run becomes terminal", async () => {
     const api = actions();
     const view = renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
-    fire.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "claude" } });
+    await chooseAi("Claude");
     expect(await screen.findByRole("alertdialog")).toBeVisible();
 
     view.rerender({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "completed", rollupStatus: "completed" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
-    await waitFor(() => expect(screen.getByRole("combobox", { name: "Provider" })).toHaveFocus());
+    await waitFor(() => expect(picker()).toHaveFocus());
     expect(api.interruptRun).not.toHaveBeenCalled();
   });
 
   it("does not let a stale switch dialog interrupt a replacement run", async () => {
     const api = actions();
     const view = renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
-    fire.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "claude" } });
+    await chooseAi("Claude");
     expect(await screen.findByRole("alertdialog")).toBeVisible();
 
     view.rerender({ conversation: conversation({ currentRunId: "run-2", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
-    await waitFor(() => expect(screen.getByRole("combobox", { name: "Provider" })).toHaveFocus());
+    await waitFor(() => expect(picker()).toHaveFocus());
     expect(api.interruptRun).not.toHaveBeenCalled();
   });
 
@@ -837,7 +1013,7 @@ describe("Composer", () => {
     const api = actions();
     const activeConversation = conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" });
     const view = renderComposer({ conversation: activeConversation, providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
-    fire.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "claude" } });
+    await chooseAi("Claude");
     expect(await screen.findByRole("alertdialog")).toBeVisible();
 
     view.rerender({ conversation: activeConversation, providers: [providers[0]!, { ...providers[1]!, available: false, diagnostic: "Sign in again" }], routingProfile: "balanced", actions: api, onMutation: vi.fn() });
@@ -846,28 +1022,27 @@ describe("Composer", () => {
     expect(api.interruptRun).not.toHaveBeenCalled();
     expect(await screen.findByRole("alert")).toHaveTextContent("Claude is unavailable: Sign in again");
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
-    expect(screen.getByRole("combobox", { name: "Provider" })).toHaveValue("auto");
+    expect(shownAi()).toBe("Auto");
   });
 
   it("restores focus to an enabled composer control when descendants remain active", async () => {
     const api = actions();
     const view = renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
-    fire.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "claude" } });
+    await chooseAi("Claude");
 
     view.rerender({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "completed", rollupStatus: "active" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
 
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
     await waitFor(() => expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus());
-    expect(screen.getByRole("combobox", { name: "Provider" })).toBeDisabled();
+    expect(await aisDisabled()).toBe(true);
   });
 
   it("closes the switch confirmation with Escape and restores provider focus", async () => {
     renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
-    const select = screen.getByRole("combobox", { name: "Provider" });
-    fire.change(select, { target: { value: "claude" } });
+    await chooseAi("Claude");
     fire.keyDown(await screen.findByRole("alertdialog"), { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
-    await waitFor(() => expect(select).toHaveFocus());
+    await waitFor(() => expect(picker()).toHaveFocus());
   });
 
   it("steers only when the active provider reports steering", async () => {
@@ -890,15 +1065,15 @@ describe("Composer", () => {
       ? { ...provider, capabilities: ["steering"] as ProviderInstallation["capabilities"] }
       : provider);
     renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: noInterrupt, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
-    fire.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "claude" } });
+    await chooseAi("Claude");
     const dialog = await screen.findByRole("alertdialog", { name: "Interrupt Codex to switch provider" });
     expect(within(dialog).getByText(/does not report interruption support/i)).toBeVisible();
     expect(await screen.findByRole("button", { name: "Interruption unavailable" })).toBeDisabled();
   });
 
-  it("treats active descendants as an active turn boundary", () => {
+  it("treats active descendants as an active turn boundary", async () => {
     renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "completed", rollupStatus: "active" }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
-    expect(screen.getByRole("combobox", { name: "Provider" })).toBeDisabled();
+    expect(await aisDisabled()).toBe(true);
     expect(screen.getByText(/Active child conversations must finish/i)).toBeVisible();
   });
 });

@@ -12,13 +12,15 @@ const knownFailures = {};
 
 const openChats = (page) => page.getByRole("button", { name: /^Chats · no folder/ }).click();
 const showInspector = (page) => page.getByRole("button", { name: "Show inspector" }).click();
+const openPicker = async (page) => {
+  await page.getByRole("button", { name: /^Agent: / }).click();
+  await page.locator(".sc-agent-menu:not([hidden])").waitFor();
+};
 
 /** [scenario query, viewport, module, call, setup] */
 const checks = [
   ["?chat=reading", [1440, 900], "check-compact-layout.ts", "checkCompactLayout()"],
   ["?chat=reading", [960, 600], "check-compact-layout.ts", "checkCompactLayout()"],
-  ["?chat=reading", [1440, 900], "check-compact-layout.ts", "checkComposerHelpLayout()",
-    (page) => page.getByRole("button", { name: "Composer help" }).click()],
   ["?chat=reading", [1440, 900], "check-layout.ts", "checkLayout([\".sc-thread-scroll\"])"],
   ["?chat=reading", [1280, 720], "check-layout.ts", "checkLayout()", showInspector],
   ["?chat=reading", [1440, 900], "check-readability.ts", "checkReadability()", openChats],
@@ -33,10 +35,10 @@ const checks = [
   ["?chat=density", [960, 600], "check-message-density.ts", "checkMessageDensity()"],
   ["?agents=reviews&work=1", [1440, 900], "check-sidebar-panes.ts", "checkSidebarPanes()"],
   ["?agents=reviews&work=1", [1440, 640], "check-sidebar-panes.ts", "checkSidebarPanes()"],
-  ["?composer=send&thinking=controls&context=controls", [1440, 900], "check-context-budget-layout.ts", "checkContextBudgetLayout()"],
-  ["?composer=send&thinking=controls&context=controls", [768, 480], "check-context-budget-layout.ts", "checkContextBudgetLayout()"],
-  ["?thinking=controls", [1440, 900], "check-thinking-layout.ts", "checkThinkingLayout()"],
-  ["?thinking=controls", [768, 480], "check-thinking-layout.ts", "checkThinkingLayout()"],
+  ["?composer=send&thinking=controls&context=controls", [1440, 900], "check-context-budget-layout.ts", "checkContextBudgetLayout()", openPicker],
+  ["?composer=send&thinking=controls&context=controls", [768, 480], "check-context-budget-layout.ts", "checkContextBudgetLayout()", openPicker],
+  ["?thinking=controls", [1440, 900], "check-thinking-layout.ts", "checkThinkingLayout()", openPicker],
+  ["?thinking=controls", [768, 480], "check-thinking-layout.ts", "checkThinkingLayout()", openPicker],
 ];
 
 /** Opens Chats · no folder and expands the selected root's child, so three generations show. */

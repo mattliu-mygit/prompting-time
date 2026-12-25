@@ -71,6 +71,20 @@ afterEach(() => {
   document.documentElement.removeAttribute("data-theme");
 });
 
+
+/** The composer's AI picker by Send. */
+const agentPicker = () => screen.getByRole("button", { name: /^Agent: / });
+
+/** Opens the composer's picker and chooses the AI named `name`. */
+async function chooseAi(name: string) {
+  if (agentPicker().getAttribute("aria-expanded") !== "true") fireEvent.click(agentPicker());
+  flush();
+  await waitFor(() => expect(agentPicker()).toHaveAttribute("aria-expanded", "true"));
+  fireEvent.click(within(screen.getByRole("group", { name: /^AI/ })).getByRole("menuitemradio", { name }));
+  flush();
+  await settle();
+}
+
 describe("conversation hierarchy", () => {
   function hierarchyApi() {
     const root = createdConversation({ id: "compiler", title: "Compiler", hasChildren: true,
@@ -2260,8 +2274,7 @@ describe("composer and drafts", () => {
     let fail!: (reason: Error) => void;
     const submitMessage = vi.fn<AppApi["submitMessage"]>(() => new Promise((_, reject) => { fail = reject; }));
     const { select } = await openDrafts({ submitMessage });
-    fireEvent.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "codex" } });
-    flush();
+    await chooseAi("Codex");
     input(screen.getByLabelText("Message"), "A draft");
     click(screen.getByRole("button", { name: "Send" }));
     await select("b");
@@ -2302,14 +2315,13 @@ describe("composer and drafts", () => {
     const { store } = renderApp(api);
     const draft = "    indented code\n\nKeep **parent draft**\n";
     input(await screen.findByRole("textbox", { name: "Message" }), draft);
-    fireEvent.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "claude" } });
-    flush();
+    await chooseAi("Claude");
     click(screen.getByRole("button", { name: "Preview Markdown" }));
     await store.selectConversation("child-1");
     await settle();
     click(within(screen.getByRole("navigation", { name: "Conversation ancestry" })).getByRole("button", { name: "Auth refactor" }));
     await screen.findByRole("region", { name: "Message preview" });
-    expect(screen.getByRole("combobox", { name: "Provider" })).toHaveValue("claude");
+    expect(agentPicker()).toHaveAttribute("title", expect.stringMatching(/^Claude · /));
     expect(screen.getByRole("region", { name: "Message preview" })).toHaveTextContent("parent draft");
     click(screen.getByRole("button", { name: "Edit Markdown" }));
     expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(draft);
@@ -2341,14 +2353,13 @@ describe("composer and drafts", () => {
       { id: "codex", installed: true, available: true, version: "1", diagnostic: null, capabilities: ["interruption"] },
       { id: "claude", installed: true, available: true, version: "2", diagnostic: null, capabilities: ["interruption"] },
     ] }) }));
-    const provider = await screen.findByRole("combobox", { name: "Provider" });
+    const provider = await screen.findByRole("button", { name: /^Agent: / });
     if (preview) {
       input(screen.getByRole("textbox", { name: "Message" }), "**keep draft**");
       click(screen.getByRole("button", { name: "Preview Markdown" }));
       click(screen.getByRole("button", { name: "Interrupt Codex" }));
     } else {
-      fireEvent.change(provider, { target: { value: "claude" } });
-      flush();
+      await chooseAi("Claude");
     }
     const dialog = await screen.findByRole("alertdialog", { name: preview ? "Interrupt Codex" : "Interrupt Codex to switch provider" });
     expect(document.querySelector(".app-shell")).toHaveAttribute("inert");
@@ -2633,7 +2644,7 @@ describe("creating and archiving", () => {
     expect(store.getSnapshot().conversationsById.saved!.routingProfile).toBe("balanced");
     await store.selectConversation("saved");
     await settle();
-    expect(screen.getByRole("option", { name: "Auto · Balanced" })).toBeInTheDocument();
+    expect(agentPicker()).toHaveAccessibleName("Agent: Auto · Balanced");
   });
 
   it("asks before archiving the current conversation, then clears the workspace", async () => {

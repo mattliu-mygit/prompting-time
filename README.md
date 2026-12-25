@@ -179,7 +179,7 @@ Devin loads your own Devin config, rules, and MCP servers, unlike Claude Code ab
 }
 ```
 
-`ai` is `"codex"`, `"claude"`, `"devin"`, or `"auto"`. Set to a provider, automatic routing sends every turn to it while it is available, including turns in a conversation another provider started, which switch with the usual context handoff; the composer's provider menu still picks another for one turn. Left out or `"auto"`, routing keeps the current provider and balances usage as before. Each agent's `model` is passed to its CLI: `devin acp --model`, `claude --model`, and `codex app-server -c model=`; left out, the CLI's own default applies (`devin models` lists Devin's). A Devin model applies to conversations Devin starts after the change. `archivedWorktreeDays` is how many days an archived chat keeps its worktree (see [Workspaces](#workspaces)); left out, it is 30. Prompting Time reads the file when it starts, so quit and reopen it after an edit; a file it can't read stops conversations from starting and says what is wrong.
+`ai` is `"codex"`, `"claude"`, `"devin"`, or `"auto"`. Set to a provider, automatic routing sends every turn to it while it is available, including turns in a conversation another provider started, which switch with the usual context handoff; the composer's picker still picks another for one turn. Left out or `"auto"`, routing keeps the current provider and balances usage as before. Each agent's `model` is passed to its CLI: `devin acp --model`, `claude --model`, and `codex app-server -c model=`; left out, the CLI's own default applies (`devin models` lists Devin's). A Devin model applies to conversations Devin starts after the change. `archivedWorktreeDays` is how many days an archived chat keeps its worktree (see [Workspaces](#workspaces)); left out, it is 30. Prompting Time reads the file when it starts, so quit and reopen it after an edit; a file it can't read stops conversations from starting and says what is wrong.
 
 ## Workspaces
 
@@ -192,8 +192,9 @@ folder automatically, creates the chat, and puts the cursor in the composer. No 
 objective, typed path, or manual directory check is required. The folder name supplies
 the initial title; your first message supplies the task.
 
-New chats use **Auto · Best fit**. The collapsed **Advanced** options let you
-change routing or choose the current Git checkout before choosing a folder. Isolated
+New chats start from the last choice made in a composer: Auto with its routing
+profile (**Auto · Best fit** until you choose another), or an AI and its model. The
+collapsed **Advanced** options let you change routing or choose the current Git checkout before choosing a folder. Isolated
 worktrees do not copy uncommitted checkout edits, and failed isolation never silently
 falls back to the current checkout. Existing conversations keep their saved settings.
 
@@ -280,18 +281,23 @@ The composer edits Markdown source with an optional preview. **Enter** submits;
 **Shift+Enter** inserts a newline. The input grows with the draft, then scrolls within
 its height limit. Successful submission clears the draft and restores input focus;
 failure keeps the draft available. Submitted text preserves Markdown whitespace.
-Provider selection and message actions share one footer below the input.
-**Context budget**, beside Thinking, offers 200k–500k presets (300k by default)
-or **Provider default**. Changes apply to the next new turn; native model limits
-and response headroom may cause earlier compaction. Your visible history stays
-intact. See the [native compaction contract](docs/superpowers/specs/2026-09-17-context-compaction-design.md)
-for supported CLI versions and compatibility limits.
-**Composer help** reveals routing guidance and keyboard hints; errors and reasons
-that sending is blocked remain visible without opening help.
+The row under the input holds a Preview chip and, by Send, a picker as in the
+plugins' chats. It chooses **Auto** with how it routes (**Routes by**: Best fit,
+Balanced, or Usage balance), or an AI and its model, from the lists the CLIs give;
+the **Effort**, where **Auto** picks one per turn and **Provider default** leaves
+your CLI's setting; and **Compacts at**, 200k–500k (300k by default) or
+**Default**. Each choice applies from the next turn; on this Mac, Codex keeps the
+model its app-server started with, so a Codex model applies on the cloud instance.
+Native model limits and response headroom may cause earlier compaction. Your
+visible history stays intact. See the [native compaction contract](docs/superpowers/specs/2026-09-17-context-compaction-design.md)
+for supported CLI versions and compatibility limits. The picker's tooltip says what
+Auto ran last turn ("Last turn: Auto ran Claude at High effort; your CLI is set
+to High."); errors and reasons that sending is blocked show under the input.
 
 Unsent drafts, provider choices, and Markdown preview stay with each conversation
 when you switch away and back. They are kept in memory only and are discarded when
-the app closes; no draft autosave files are created. A completed send clears only
+the app closes; no draft autosave files are created. Only the last choice made in a
+picker is kept, in the window's storage on this device, for new chats. A completed send clears only
 the submitted draft, not newer edits or another conversation's text.
 
 Returning to a recently visited conversation restores your reading position and

@@ -969,19 +969,33 @@ button.queue-count:hover {
   border-radius: var(--s-radius-input);
 }
 
-.composer .sc-composer-toolbar label {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--s-space-4);
-  color: var(--s-text-muted);
-  font-size: var(--s-size-xs);
+/* Holds a toolbar's controls so they turn off together; its own box takes no room, so the picker
+   still shrinks before Send. */
+.composer-controls {
+  display: contents;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
 }
 
+.composer-controls:disabled .sc-composer-chip {
+  background: transparent;
+  color: var(--s-text-disabled);
+  cursor: default;
+}
 
-.thinking-decision,
+/* The chips are Sigil's 30px controls here too (controls.height-sm), as Send is. */
+.composer .sc-composer-chip {
+  min-block-size: 30px;
+}
+
+.composer .sc-composer-chip:not(:has(.sc-composer-chip-text)) {
+  inline-size: 30px;
+}
+
 .composer-explanation,
-.route-note,
-.composer-shortcut {
+.route-note {
   margin: 0;
   color: var(--s-text-muted);
   font-size: var(--s-size-xs);
@@ -1012,15 +1026,6 @@ button.queue-count:hover {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--s-space-8);
-}
-
-.composer-help-content {
-  display: grid;
-  gap: var(--s-space-4);
-}
-
-.composer-help-content[hidden] {
-  display: none;
 }
 
 /* New conversation */
