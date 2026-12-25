@@ -2,7 +2,7 @@ import type { PluginActions } from "../../app/store";
 import { PLUGIN_ACTION_OUTPUT_LIMIT, type PluginActionResult, type PluginSnapshot } from "../../bridge/types";
 import type { ConfirmOutcome } from "../agents/ConfirmActionDialog";
 import { describeAgent } from "../agents/status";
-import { CallError, callArgsRefusal, confirmFlagsRefusal, MAX_CALLS_IN_FLIGHT, MAX_CALLS_QUEUED, PROTOCOL_VERSION, readPageMessage, type ActionStage, type HostMessage, type HostUpdate, type ThemeMode } from "solid-ditto/plugin-page";
+import { allowedUrl, CallError, callArgsRefusal, confirmFlagsRefusal, MAX_CALLS_IN_FLIGHT, MAX_CALLS_QUEUED, PROTOCOL_VERSION, readPageMessage, type ActionStage, type HostMessage, type HostUpdate, type ThemeMode } from "solid-ditto/plugin-page";
 
 export type PageHostOptions = {
   /** The plugin's latest snapshot: its name, title, declared actions, each with its confirm flag, and the origins its page may open. */
@@ -74,21 +74,11 @@ export function createPageHost(options: PageHostOptions): PageHost {
   /**
    * Opens `text` in the user's browser when it is an https URL whose origin the manifest's
    * `page.open_urls` lists exactly; `https://github.com` allows `https://github.com/org/repo/pull/7`
-   * and not `https://gist.github.com/…`. Refuses anything else with the reason.
+   * and not `https://gist.github.com/…`. Ditto's `allowedUrl` checks it and refuses anything else
+   * with the reason.
    */
   async function openUrl(text: string): Promise<null> {
-    const plugin = options.plugin();
-    let url: URL;
-    try {
-      url = new URL(text);
-    } catch {
-      throw new Error(`Prompting Time opens only a full https URL, and ${JSON.stringify(text.slice(0, 200))} is not a URL.`);
-    }
-    if (url.protocol !== "https:") throw new Error(`Prompting Time opens only https URLs, not ${url.protocol} ones.`);
-    if (!plugin.openUrls.includes(url.origin)) {
-      throw new Error(`${plugin.title}'s manifest does not list ${url.origin} in page.open_urls, so Prompting Time did not open it.`);
-    }
-    await options.actions.openUrl(url.href);
+    await options.actions.openUrl(allowedUrl(text, options.plugin()));
     return null;
   }
 
