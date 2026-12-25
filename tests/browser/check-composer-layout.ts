@@ -1,9 +1,10 @@
 // Run on the invented composer fixture with Auto naming the longest last turn, the longest mode chip,
 // an unavailable provider's long diagnostic, and the context ring
-// (`?composer=send&labels=long&profile=usageBalance`): Send, the ring, and the picker each stay in
-// the window with nothing over them, and nothing in the composer reaches past its box's right edge.
-// This measures real layout only.
-export function checkComposerLayout() {
+// (`?composer=send&labels=long&profile=usageBalance`, and `&ring=empty` for the ring before any
+// turn has reported the context, `checkComposerLayout({ emptyRing: true })`): Send, the ring, and
+// the picker each stay in the window with nothing over them, and nothing in the composer reaches
+// past its box's right edge. This measures real layout only.
+export function checkComposerLayout({ emptyRing = false } = {}) {
   const composer = document.querySelector<HTMLElement>(".composer");
   if (!composer) throw new Error("Missing composer");
   const buttons = [...composer.querySelectorAll<HTMLElement>("button")];
@@ -11,8 +12,9 @@ export function checkComposerLayout() {
   const picker = named(/^Agent: /);
   if (!picker?.textContent?.startsWith("Auto · Codex Synthetic")) throw new Error("Open a conversation Auto ran on Codex before checking the composer layout");
   if (!composer.textContent?.includes("Workspace sandbox")) throw new Error("Missing the mode chip");
+  const ring = named(emptyRing ? /^Context: no turn has reported yet$/ : /^Context: \d/);
   const failures: string[] = [];
-  const shown = { Send: named(/^Send$/), ring: named(/^Context: /), picker };
+  const shown = { Send: named(/^Send$/), ring, picker };
   const boxes: Record<string, string> = {};
   for (const [label, control] of Object.entries(shown)) {
     if (!control) {

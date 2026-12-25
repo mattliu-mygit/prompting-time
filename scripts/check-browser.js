@@ -50,6 +50,10 @@ const checks = [
   ["?composer=send&labels=long&profile=usageBalance", [1024, 768], "check-composer-layout.ts", "checkComposerLayout()"],
   ["?composer=send&labels=long&profile=usageBalance", [960, 600], "check-composer-layout.ts", "checkComposerLayout()"],
   ["?composer=send&labels=long&profile=usageBalance", [768, 480], "check-composer-layout.ts", "checkComposerLayout()"],
+  // The same with no context reported yet: the ring is empty, and still visible.
+  ["?composer=send&labels=long&profile=usageBalance&ring=empty", [1024, 768], "check-composer-layout.ts", "checkComposerLayout({ emptyRing: true })"],
+  ["?composer=send&labels=long&profile=usageBalance&ring=empty", [960, 600], "check-composer-layout.ts", "checkComposerLayout({ emptyRing: true })"],
+  ["?composer=send&labels=long&profile=usageBalance&ring=empty", [768, 480], "check-composer-layout.ts", "checkComposerLayout({ emptyRing: true })"],
 ];
 
 /** Opens Chats · no folder and expands the selected root's child, so three generations show. */

@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, Show, untrack } from "solid-js";
 import { Button, ConfirmDialog, Markdown, ShieldIcon } from "solid-ditto";
-import { AgentPicker, Composer as ChatComposer, ComposerChip, ContextRing, type AgentChoice } from "solid-ditto/chat";
+import { AgentPicker, Composer as ChatComposer, ComposerChip, ContextRing, readableModel, shortModel, type AgentChoice } from "solid-ditto/chat";
 import type { ContextBudget, ConversationSummary, ProviderId, ProviderInstallation, RoutingProfile, ThinkingPreference } from "../../bridge/types";
 import { createSnapshot, type AppStore, type ConversationActions } from "../../app/store";
 import { readComposerChoice, saveComposerChoice } from "../../app/preferences";
@@ -64,8 +64,8 @@ const CODEX_ON_MAC = "On this Mac, Codex runs the model it started with: a chose
  * by Send, Ditto's ContextRing, how full the context is, whose popover sets the size it compacts
  * at, then the compact AgentPicker, which chooses Auto and its routing profile, or an AI and its
  * model, and the thinking effort. Each is saved for the next turn. Until a turn reports the context
- * there is no ring, and the picker offers "Compacts at" instead. A new conversation starts from
- * the last choice made in any composer.
+ * the ring is empty, its popover still offering "Compacts at". A new conversation starts from the
+ * last choice made in any composer.
  */
 export function Composer(props: ComposerProps) {
   const conversationId = untrack(() => props.conversation.id);
@@ -163,13 +163,13 @@ export function Composer(props: ComposerProps) {
     const budget = contextBudget();
     return budget.kind === "tokens" ? budget.tokens : undefined;
   };
-  // The size it compacts at is the ring's while it shows, else the picker's.
+  // How full the context is; null until a turn reports it, when the ring is empty.
   const context = () => props.conversation.context ?? null;
+  // The size it compacts at is the ring's, so the picker's choice carries none.
   const pickerChoice = createMemo((): AgentChoice => {
     const ai = pickerAi();
     const model = pickerModel(ai);
-    const budget = context() ? undefined : chosenBudget();
-    return { ai, ...(model ? { model } : {}), effort: effortOf(thinkingPreference()), ...(budget === undefined ? {} : { context_budget: budget }) };
+    return { ai, ...(model ? { model } : {}), effort: effortOf(thinkingPreference()) };
   });
   const pickerChoices = () => snapshot().modelChoicesByProvider[pickerAi()];
   // Whether the chosen model is in the AI's list, so the picker offers its own efforts.
@@ -189,21 +189,28 @@ export function Composer(props: ComposerProps) {
     : descendantOnlyActive()
       ? "Active child conversations must finish before another turn or provider switch."
       : submitting() ? "Waiting for the message to send." : undefined);
-  // How the AI runs: the one chosen, or while Auto routes, the one it ran last, else Claude.
-  const mode = () => MODES[choice() !== "auto" ? (choice() as ProviderId) : (props.conversation.provider ?? "claude")];
+  // How the AI runs: the one the picker shows, so while Auto routes, the one it ran last, else the one it would run.
+  const mode = () => MODES[pickerAi()];
 
   /** What Auto ran last turn, for its face: "Claude Opus 5.5 High", what of it the turn said; before any turn, nothing. */
   const autoRan = () => {
     const provider = props.conversation.provider;
     if (!provider) return undefined;
     const configured = props.conversation.thinkingConfiguration;
-    const effort = props.conversation.thinkingDecision?.requestedEffort ?? configured?.configuredEffort;
-    return [providerNames[provider], configured ? modelName(provider, configured.model) : null, effort ? effortName(effort) : null].filter(Boolean).join(" ");
+    const effort = props.conversation.thinkingDecision?.requestedEffort ?? configured?.configuredEffort ?? null;
+    return [providerNames[provider], ...(configured ? ranModel(provider, configured.model, effort) : effort ? [effortName(effort)] : [])].join(" ");
   };
-  /** A model by the name its AI's list gives its family, else its id in words, without a leading maker word, as Ditto's face reads. */
-  const modelName = (ai: ProviderId, model: string) => {
-    const family = snapshot().modelChoicesByProvider[ai]?.families.find((candidate) => candidate.options.some((option) => option.model === model));
-    return withoutMaker(family?.label ?? readableModel(model));
+  /**
+   * The model and effort a turn ran, as Ditto's face names them: the AI's list's option at that
+   * effort, else the model's family or its id in words with the effort after, without a leading maker word.
+   */
+  const ranModel = (ai: ProviderId, model: string, effort: string | null): string[] => {
+    const families = snapshot().modelChoicesByProvider[ai]?.families ?? [];
+    const options = families.flatMap((family) => family.options).filter((option) => option.model === model && option.effort === effort);
+    const option = options.find((candidate) => !candidate.fast) ?? options[0];
+    if (option) return [shortModel(option.label)];
+    const family = families.find((candidate) => candidate.options.some((listed) => listed.model === model));
+    return [shortModel(family?.label ?? readableModel(model)), ...(effort ? [effortName(effort)] : [])];
   };
   const showsNotice = () => (!!error() && !pendingInterruption()) || unreportedChoice() || retrying();
 
@@ -349,17 +356,16 @@ export function Composer(props: ComposerProps) {
     }
   }
 
-  /** The user chose a model, an effort, or a context size in the picker: each saves for the next turn. */
+  /** The user chose a model or an effort in the picker: each saves for the next turn. */
   function chooseInPicker(next: AgentChoice) {
     if (pickerBusy() || !props.conversation.capabilities.canSend) return;
     setError(null);
     const now = pickerChoice();
     if (next.effort !== undefined && next.effort !== now.effort) void store.setThinkingPreference(conversationId, preferenceOf(next.effort));
     if (next.ai === now.ai && next.model !== now.model) void saveModel(next.ai, next.model ?? null);
-    if (next.context_budget !== now.context_budget) chooseBudget(next.context_budget);
   }
 
-  /** The user chose the size the context compacts at, in the ring's popover or the picker; undefined is the AI's default. */
+  /** The user chose the size the context compacts at in the ring's popover; undefined is the AI's default. */
   function chooseBudget(size: number | undefined) {
     if (pickerBusy() || !props.conversation.capabilities.canSend || size === chosenBudget()) return;
     setError(null);
@@ -624,7 +630,7 @@ export function Composer(props: ComposerProps) {
         toolbar={
           <>
             {/* Says how the AI runs; it only reports, so it takes no clicks. */}
-            <ComposerChip class="composer-mode" icon={<ShieldIcon />} label={`Permissions: ${mode().label}`} title={mode().title}>
+            <ComposerChip class="composer-mode" icon={<ShieldIcon />} label={`Mode: ${mode().label}`} title={mode().title}>
               {mode().label}
             </ComposerChip>
             {/* A disabled fieldset turns off the chip's button; its box takes no room. */}
@@ -642,48 +648,51 @@ export function Composer(props: ComposerProps) {
           </>
         }
         toolbarEnd={
-          // Opening the picker, by pointer or keyboard, asks again for a model list that failed to load.
-          <fieldset ref={pickerBox} role="none" class="composer-controls" disabled={pickerBusy()} onClick={askShownModels} onFocusIn={askShownModels}>
-            {/* Mounted only with a context to show, so a composer without one starts no popover. */}
-            <Show when={context()}>
-              {(shown) => <ContextRing context={shown()} budgets={COMPOSER_CONTEXT_BUDGETS} budget={chosenBudget()} onBudget={chooseBudget} />}
-            </Show>
-            <AgentPicker
-              variant="compact"
-              // Ditto's face names the model and effort; the default model names the AI too.
-              showAi={!pickerChoice().model}
-              ais={props.providers.map((provider) => ({
-                id: provider.id,
-                label: providerNames[provider.id],
-                disabled: !provider.available || switchBlocked() || !props.conversation.capabilities.canRoute,
-                description: provider.available ? undefined : (provider.diagnostic ?? "Unavailable"),
-              }))}
-              choice={pickerChoice()}
-              choices={pickerChoices()}
-              loading={refreshing()}
-              onChoose={chooseInPicker}
-              onSwitchAi={(ai) => selectProvider(ai)}
-              onRefresh={() => void loadChoices(pickerAi(), true)}
-              // The picker's own label is Auto's tooltip; with no Auto offered, the AI it shows has its own.
-              title={props.conversation.capabilities.canRoute && choice() === "auto" ? undefined : detail(pickerAi())}
-              extraEfforts={extraEfforts()}
-              budgets={context() ? undefined : COMPOSER_CONTEXT_BUDGETS}
-              auto={props.conversation.capabilities.canRoute ? {
-                label: `Auto · ${autoRan() ?? profileNames[profileSave() ?? props.routingProfile]}`,
-                description: "Picks the AI for each turn",
-                chosen: choice() === "auto",
-                onChoose: () => selectProvider("auto"),
-                detail: detail("auto"),
-                efforts: levels(),
-                profiles: ROUTING_PROFILES,
-                profile: profileSave() ?? props.routingProfile,
-                onProfile: (profile) => void saveProfile(profile as RoutingProfile),
-                // Choosing Auto switches the AI, so it waits as the AIs do; once chosen, its profiles don't.
-                disabled: choice() !== "auto" && switchBlocked(),
-                disabledReason: switchReason(),
-              } : undefined}
-            />
-          </fieldset>
+          <>
+            {/* Empty until a turn reports the context; its popover offers Compacts at either way. Prompting Time
+                doesn't know the size a CLI's own default compacts at, so it passes no defaultBudget. Off while a
+                setting saves, as the picker is; its own box, so the picker's holds the picker alone. */}
+            <fieldset role="none" class="composer-controls" disabled={pickerBusy()}>
+              <ContextRing context={context()} budgets={COMPOSER_CONTEXT_BUDGETS} budget={chosenBudget()} onBudget={chooseBudget} />
+            </fieldset>
+            {/* Opening the picker, by pointer or keyboard, asks again for a model list that failed to load. */}
+            <fieldset ref={pickerBox} role="none" class="composer-controls" disabled={pickerBusy()} onClick={askShownModels} onFocusIn={askShownModels}>
+              <AgentPicker
+                variant="compact"
+                // Ditto's face names the model and effort; the default model names the AI too.
+                showAi={!pickerChoice().model}
+                ais={props.providers.map((provider) => ({
+                  id: provider.id,
+                  label: providerNames[provider.id],
+                  disabled: !provider.available || switchBlocked() || !props.conversation.capabilities.canRoute,
+                  description: provider.available ? undefined : (provider.diagnostic ?? "Unavailable"),
+                }))}
+                choice={pickerChoice()}
+                choices={pickerChoices()}
+                loading={refreshing()}
+                onChoose={chooseInPicker}
+                onSwitchAi={(ai) => selectProvider(ai)}
+                onRefresh={() => void loadChoices(pickerAi(), true)}
+                // The picker's own label is Auto's tooltip; with no Auto offered, the AI it shows has its own.
+                title={props.conversation.capabilities.canRoute && choice() === "auto" ? undefined : detail(pickerAi())}
+                extraEfforts={extraEfforts()}
+                auto={props.conversation.capabilities.canRoute ? {
+                  label: `Auto · ${autoRan() ?? profileNames[profileSave() ?? props.routingProfile]}`,
+                  description: "Picks the AI for each turn",
+                  chosen: choice() === "auto",
+                  onChoose: () => selectProvider("auto"),
+                  detail: detail("auto"),
+                  efforts: levels(),
+                  profiles: ROUTING_PROFILES,
+                  profile: profileSave() ?? props.routingProfile,
+                  onProfile: (profile) => void saveProfile(profile as RoutingProfile),
+                  // Choosing Auto switches the AI, so it waits as the AIs do; once chosen, its profiles don't.
+                  disabled: choice() !== "auto" && switchBlocked(),
+                  disabledReason: switchReason(),
+                } : undefined}
+              />
+            </fieldset>
+          </>
         }
       />
       <ConfirmDialog
@@ -722,27 +731,3 @@ function preferenceOf(effort: string): ThinkingPreference {
 function effortName(level: string) {
   return level.charAt(0).toUpperCase() + level.slice(1);
 }
-
-/** Words that only name a model's maker before its family, as Ditto's compact face drops them: "Claude Opus 5.5" reads "Opus 5.5". */
-const MAKER_WORDS = new Set(["Claude"]);
-
-function withoutMaker(label: string) {
-  const [first = "", ...rest] = label.split(" ");
-  return MAKER_WORDS.has(first) && /^\p{L}/u.test(rest[0] ?? "") ? rest.join(" ") : label;
-}
-
-/** A model id no list names, in words, as Ditto reads one: claude-sonnet-5-1 is "Claude Sonnet 5.1", gpt-6-sol "GPT-6 Sol". */
-function readableModel(id: string) {
-  const words: string[] = [];
-  let last = "";
-  for (const token of id.split("-").filter(Boolean)) {
-    if (/^\d{1,2}$/.test(token) && /^\d{1,2}$/.test(last)) words[words.length - 1] += `.${token}`;
-    else if (/^\d/.test(token) && ACRONYMS.has(last)) words[words.length - 1] += `-${token}`;
-    else words.push(ACRONYMS.has(token) ? token.toUpperCase() : token.charAt(0).toUpperCase() + token.slice(1));
-    last = token;
-  }
-  return words.join(" ");
-}
-
-/** Words in model ids that read as capitals. */
-const ACRONYMS = new Set(["gpt", "swe"]);

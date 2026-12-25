@@ -285,16 +285,16 @@ The row under the input is laid out as in the plugins' chats. On the left, a chi
 the AI runs, which it only reports: **Asks first** for Claude and Devin, whose calls their
 own settings don't allow wait for your approval in the timeline, and **Workspace sandbox**
 for Codex, which writes only in the chat's folder and asks before going past it; while
-Auto routes, it is the AI that ran last turn, else Claude's. Then a Preview chip. By Send,
-a ring fills as the context nears the size it compacts at, once a turn has reported it;
-its popover breaks the count down and sets **Compacts at**, 200k–500k (300k by default)
-or **Default**. Then a picker, whose face names the model and effort, or while Auto is
+Auto routes, it is the AI that ran last turn, else the one Auto would run. Then a Preview chip. By Send,
+a ring fills as the context nears the size it compacts at; it is empty until a turn has
+reported the context. Its popover breaks the count down and sets **Compacts at**,
+200k–500k (300k by default) or **Default**. Then a picker, whose face names the model and effort, or while Auto is
 chosen what Auto ran last turn ("Auto · Claude Opus 5.5 High"; "Auto · Best fit" before
 any turn). It chooses **Auto** with how it routes (**Routes by**: Best fit,
 Balanced, or Usage balance), or an AI and its model, from the lists the CLIs give
 (**Default** leaves the model your CLI is set to), and
 the **Effort**, where **Auto** picks one per turn and **Provider default** leaves
-your CLI's setting; until a turn reports the context, it offers **Compacts at** too.
+your CLI's setting.
 Each choice applies from the next turn; on this Mac, Codex keeps the
 model its app-server started with, so a Codex model applies on the cloud instance.
 Native model limits and response headroom may cause earlier compaction. Your

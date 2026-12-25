@@ -129,6 +129,8 @@ const picker = () => screen.getByRole("button", { name: /^Agent: / });
 const shownAi = () => picker().textContent!.split(" · ")[0];
 /** The read-only chip on the left saying how the agent runs. */
 const modeChip = () => document.querySelector<HTMLElement>(".composer-mode")!;
+/** The words the mode chip shows. */
+const modeText = () => modeChip().querySelector(".sc-composer-chip-text")!.textContent;
 const asksFirst = (ai: string) => `${ai} asks you here before each command or edit its own settings don't already allow.`;
 const WORKSPACE_SANDBOX = "Codex writes only in the chat's folder, in its sandbox, and asks you here before going past it.";
 /** A group in the picker's menu by its label, such as "AI · applies from the next turn" or "Route". */
@@ -269,16 +271,24 @@ describe("Composer", () => {
     expect(menuGroup("Effort").getAllByRole("menuitemradio").length).toBeGreaterThan(0);
   });
 
-  it("with no context reported, there is no ring and the picker keeps Compacts at, so a size can still be chosen", async () => {
+  it("before any turn reports the context, the ring is empty, with no usage, and still sets Compacts at; the picker never offers it", async () => {
     const view = renderComposer({ conversation: conversation({ context: null }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
-    expect(screen.queryByRole("button", { name: /^Context: / })).toBeNull();
-    expect(document.querySelector(".sc-context-ring")).toBeNull();
-    await pick("Compacts at", "400k");
+    expect(ring()).toHaveAccessibleName("Context: no turn has reported yet");
+    expect(ring().closest(".sc-composer-toolbar-end")).not.toBeNull();
+    await openRing();
+    // No "0 of 0" and no turn's tokens: only the sizes.
+    const popover = ring().closest(".sc-context-root")!;
+    expect(popover).not.toHaveTextContent(/\d+k? of |Last turn|This chat|read from cache/);
+    expect(sizes().getAllByRole("radio").map(radio => radio.closest("label")!.textContent)).toEqual(["Default", "200k", "300k", "400k", "500k"]);
+    expect(sizes().getByRole("radio", { name: "300k" })).toBeChecked();
+    await chooseSize("400k");
     await waitFor(() => expect(saveContextBudget).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", preference: { kind: "tokens", tokens: 400000 } }));
-    // A summary from an older cloud build leaves it out, as conversation() does.
+    await openPicker();
+    expect(within(screen.getByRole("menu")).queryByRole("group", { name: /^Compacts at/ })).toBeNull();
+    // A summary from an older cloud build leaves it out, as conversation() does: the same empty ring.
     expect("context" in conversation()).toBe(false);
     view.rerender({ key: "older", conversation: conversation(), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
-    expect(screen.queryByRole("button", { name: /^Context: / })).toBeNull();
+    expect(ring()).toHaveAccessibleName("Context: no turn has reported yet");
   });
 
   it("saves immediately, disables send and choice while pending, and restores choice on failure", async () => {
@@ -489,29 +499,38 @@ describe("Composer", () => {
   it("says how the agent runs in a read-only chip on the left: Asks first for Claude and Devin, Workspace sandbox for Codex", async () => {
     const withDevin = [...providers, { id: "devin", installed: true, available: true, version: "3", diagnostic: null, capabilities: [] } satisfies ProviderInstallation];
     const view = renderComposer({ conversation: conversation(), providers: withDevin, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
-    // Auto before any turn: Claude's, though the picker shows Codex, the first available AI.
-    expect(modeChip()).toHaveTextContent(/^Asks first$/);
-    expect(modeChip()).toHaveAttribute("title", asksFirst("Claude"));
+    // Auto before any turn: the AI the picker shows, the first available, Codex here.
+    expect(modeText()).toBe("Workspace sandbox");
+    expect(modeChip()).toHaveAttribute("title", WORKSPACE_SANDBOX);
+    expect(screen.getByText("Mode: Workspace sandbox")).toBeInTheDocument();
     expect(modeChip().closest(".sc-composer-toolbar")).not.toBeNull();
     expect(modeChip().compareDocumentPosition(screen.getByRole("button", { name: "Preview Markdown" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // It only reports: it opens nothing and changes nothing.
-    expect(modeChip()).not.toHaveAttribute("aria-haspopup");
-    fire.click(modeChip());
-    expect(modeChip()).toHaveTextContent(/^Asks first$/);
-    await chooseAi("Codex");
-    expect(modeChip()).toHaveTextContent(/^Workspace sandbox$/);
-    expect(modeChip()).toHaveAttribute("title", WORKSPACE_SANDBOX);
-    await chooseAi("Devin");
-    expect(modeChip()).toHaveTextContent(/^Asks first$/);
-    expect(modeChip()).toHaveAttribute("title", asksFirst("Devin"));
+    // It only reports: no button, nothing to open or change.
+    expect(modeChip().closest("button")).toBeNull();
+    expect(modeChip().querySelector("button")).toBeNull();
     await chooseAi("Claude");
-    expect(modeChip()).toHaveTextContent(/^Asks first$/);
+    expect(modeText()).toBe("Asks first");
+    expect(modeChip()).toHaveAttribute("title", asksFirst("Claude"));
+    expect(screen.getByText("Mode: Asks first")).toBeInTheDocument();
+    await chooseAi("Devin");
+    expect(modeText()).toBe("Asks first");
+    expect(modeChip()).toHaveAttribute("title", asksFirst("Devin"));
+    await chooseAi("Codex");
+    expect(modeText()).toBe("Workspace sandbox");
     // Auto after a turn: the AI that ran it.
-    view.rerender({ key: "ran", conversation: conversation({ id: "conversation-2", provider: "codex" }), providers: withDevin, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
-    expect(shownAi()).toBe("Auto");
-    expect(modeChip()).toHaveTextContent(/^Workspace sandbox$/);
     view.rerender({ key: "ran on Claude", conversation: conversation({ id: "conversation-2", provider: "claude" }), providers: withDevin, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
-    expect(modeChip()).toHaveTextContent(/^Asks first$/);
+    expect(shownAi()).toBe("Auto");
+    expect(modeText()).toBe("Asks first");
+    view.rerender({ key: "ran on Codex", conversation: conversation({ id: "conversation-2", provider: "codex" }), providers: withDevin, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    expect(modeText()).toBe("Workspace sandbox");
+  });
+
+  it("on an install with Devin alone, Auto's mode chip names Devin, the AI Auto would run", () => {
+    const devinOnly: ProviderInstallation[] = [{ id: "devin", installed: true, available: true, version: "3", diagnostic: null, capabilities: [] }];
+    renderComposer({ conversation: conversation(), providers: devinOnly, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    expect(shownAi()).toBe("Auto");
+    expect(modeText()).toBe("Asks first");
+    expect(modeChip()).toHaveAttribute("title", asksFirst("Devin"));
   });
 
   it("names a chosen model and effort on the picker as Ditto does, and the AI only for its default model", async () => {
@@ -528,9 +547,9 @@ describe("Composer", () => {
     const ran = conversation({ provider: "claude", thinkingDecision: { preference: { kind: "auto" }, requestedEffort: "high", reason: "Engineering task." },
       thinkingConfiguration: { model: "opus", supportedEfforts: ["low", "high"], configuredEffort: "medium" } });
     const view = renderComposer({ conversation: ran, providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
-    // The model by the name Claude's list gives it, once the list loads.
-    await waitFor(() => expect(picker()).toHaveTextContent(/^Auto · Claude Opus 5\.5 High$/));
-    expect(picker()).toHaveAccessibleName("Agent: Auto · Claude Opus 5.5 High");
+    // The model and effort by the name of Claude's list's option, once the list loads.
+    await waitFor(() => expect(picker()).toHaveTextContent(/^Auto · Claude Opus 5\.5 high$/));
+    expect(picker()).toHaveAccessibleName("Agent: Auto · Claude Opus 5.5 high");
     // At the CLI's own effort, the effort it is set to; a model no list names, in words, without a maker word the AI repeats.
     view.rerender({ conversation: { ...ran, thinkingDecision: { preference: { kind: "providerDefault" }, requestedEffort: null, reason: "Native default." },
       thinkingConfiguration: { model: "claude-sonnet-5-1", supportedEfforts: [], configuredEffort: "medium" } }, providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
@@ -930,6 +949,8 @@ describe("Composer", () => {
       Object.defineProperty(field, "scrollHeight", { configurable: true, value: 160 });
       fire.input(field, { target: { value: "wrapped draft" } });
       const previousHeight = field.style.height;
+      // Frames asked for before, such as by the context ring's popover as it mounts, aren't the resize's.
+      const asked = requestFrame.mock.calls.length;
       Object.defineProperty(field, "clientWidth", { configurable: true, value: 700 });
       Object.defineProperty(field, "scrollHeight", { configurable: true, value: 80 });
       act(() => notifyResize([], {} as ResizeObserver));
@@ -937,12 +958,12 @@ describe("Composer", () => {
       Object.defineProperty(field, "clientWidth", { configurable: true, value: 400 });
       Object.defineProperty(field, "scrollHeight", { configurable: true, value: 200 });
       act(() => notifyResize([], {} as ResizeObserver));
-      expect(requestFrame).toHaveBeenCalledTimes(1);
+      expect(requestFrame).toHaveBeenCalledTimes(asked + 1);
       act(() => resizeFrame(0));
       expect(parseFloat(field.style.height)).toBeGreaterThanOrEqual(200);
       Object.defineProperty(field, "clientWidth", { configurable: true, value: 300 });
       act(() => notifyResize([], {} as ResizeObserver));
-      expect(requestFrame).toHaveBeenCalledTimes(2);
+      expect(requestFrame).toHaveBeenCalledTimes(asked + 2);
       disconnect.mockClear();
       view.unmount();
       expect(disconnect).toHaveBeenCalledTimes(1);

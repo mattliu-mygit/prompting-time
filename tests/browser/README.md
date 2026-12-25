@@ -401,7 +401,9 @@ Codex ("Auto · Codex Synthetic codex Large High"), the longest mode chip (Works
 context ring, and an unavailable provider whose diagnostic is as long as a real one. At 1024 × 768,
 960 × 600 (the narrowest window) and 768 × 480, Send, the ring, and the picker must each lie
 inside the window with nothing over them, and nothing in the composer may reach past its box's
-right edge:
+right edge. Add `&ring=empty` for a conversation no turn has reported the context for: the ring
+is empty ("Context: no turn has reported yet") and must stay visible too
+(`checkComposerLayout({ emptyRing: true })`):
 
 ```sh
 playwright-cli -s=layout-check eval 'async () => (await import("/tests/browser/check-composer-layout.ts")).checkComposerLayout()'

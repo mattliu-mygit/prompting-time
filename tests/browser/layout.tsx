@@ -21,6 +21,7 @@ const syntheticProfile = (new URLSearchParams(location.search).get("profile") ??
 // With ?labels=long, an unavailable provider's diagnostic as long as a real one, which an option label carries.
 const syntheticLongDiagnostic = "Synthetic unavailable provider: its CLI is not installed or not signed in; install it, sign in from a terminal, and check again";
 const syntheticProvider = toolScenario ? toolProvider : "codex";
+const emptyRing = new URLSearchParams(location.search).get("ring") === "empty";
 /** An invented turn Auto ran on Codex, with the context it left. */
 const syntheticLastTurn: Partial<ConversationSummary> = {
   thinkingDecision: { preference: { kind: "auto" }, requestedEffort: "high", reason: "Synthetic routing decision." },
@@ -46,6 +47,8 @@ const conversations: ConversationSummary[] = Array.from({ length: 60 }, (_, inde
   contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null,
   // With ?labels=long, the longest Auto face, what Auto ran last turn, and the context ring by Send.
   ...(longLabels ? syntheticLastTurn : {}),
+  // With ?ring=empty, no turn has reported the context: the ring by Send is empty.
+  ...(emptyRing ? { context: null } : {}),
   workspaceId: null,
   archived: false,
   projectRoot: null,

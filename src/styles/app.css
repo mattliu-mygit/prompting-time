@@ -994,6 +994,11 @@ button.queue-count:hover {
   inline-size: 30px;
 }
 
+/* The context ring by Send is a 30px target too. */
+.composer .sc-context-ring {
+  block-size: 30px;
+}
+
 .composer-explanation,
 .route-note {
   margin: 0;
