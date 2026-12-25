@@ -400,6 +400,15 @@ export function AllWork(props: Props) {
 
   function navigate(event: KeyboardEvent, row: Row) {
     if (checkKey(event, row)) return;
+    // The row's ⋯ takes no Tab stop of its own, so the tree stays one; Shift+F10 or the context-menu key opens it.
+    if ((event.key === "F10" && event.shiftKey) || event.key === "ContextMenu") {
+      const actions = items.get(row.key)?.querySelector<HTMLElement>(":scope .work-entry-menu button");
+      if (actions) {
+        event.preventDefault();
+        actions.click();
+      }
+      return;
+    }
     const all = rows();
     const index = all.findIndex((item) => item.key === row.key);
     switch (event.key) {
@@ -431,6 +440,20 @@ export function AllWork(props: Props) {
       case "Enter": case " ": event.preventDefault(); props.onSelect(id); break;
     }
   }
+
+  /**
+   * A row's ⋯ menu: a click on it neither opens nor selects the row, and its button takes no Tab
+   * stop (Ditto's Menu sets none itself), since the row opens it with Shift+F10.
+   */
+  const rowMenu = (menu: JSX.Element) => (
+    <span
+      class="work-entry-menu"
+      onClick={(event) => event.stopPropagation()}
+      ref={(element: HTMLSpanElement) => queueMicrotask(() => element.querySelector("button")?.setAttribute("tabindex", "-1"))}
+    >
+      {menu}
+    </span>
+  );
 
   /** The tree attributes and handlers every row shares, the tab stop as a getter so it stays live; `key` never changes for a row. */
   const treeItem = (key: string, row: () => Row) => ({
@@ -488,9 +511,10 @@ export function AllWork(props: Props) {
           title={title()}
           status={item()?.dot ?? blocker()?.dot ?? "idle"}
           meta={meta()}
+          aria-keyshortcuts="Shift+F10"
           trailing={
             // The menu opens on a click and runs the choice; neither opens the row.
-            <span class="work-entry-menu" onClick={(event) => event.stopPropagation()}>
+            rowMenu(
               <Menu
                 label={`Actions for ${title()}`}
                 icon={<EllipsisIcon />}
@@ -500,8 +524,8 @@ export function AllWork(props: Props) {
                   const shown = item();
                   props.onEntryAction(current().plugin, value.slice("action:".length), shown ? ["--item", shown.id] : [], title());
                 }}
-              />
-            </span>
+              />,
+            )
           }
           onClick={() => open(current())}
         />
@@ -525,6 +549,7 @@ export function AllWork(props: Props) {
         aria-selected={props.selectedId === id ? "true" : "false"}
         aria-expanded={expandable() ? (expanded() ? "true" : "false") : undefined}
         aria-checked={ariaChecked(row())}
+        aria-keyshortcuts={hideable ? "Shift+F10" : undefined}
         class={["work-row", { "work-row-unreachable": props.cloud === "unreachable" && conversation().instance === "cloud" }]}
         style={{ "--work-depth": String(Math.min(row().depth, 8)) }}
         icon={<ChatIcon />}
@@ -535,9 +560,7 @@ export function AllWork(props: Props) {
         trailing={
           <>
           <Show when={hideable}>
-            <span class="work-entry-menu" onClick={(event) => event.stopPropagation()}>
-              <Menu label={`Actions for ${conversation().title}`} icon={<EllipsisIcon />} items={[HIDE_ITEM]} onSelect={() => props.onHide({ key: id, plugin: null, version: chatVersion(conversation()) }, conversation().title)} />
-            </span>
+            {rowMenu(<Menu label={`Actions for ${conversation().title}`} icon={<EllipsisIcon />} items={[HIDE_ITEM]} onSelect={() => props.onHide({ key: id, plugin: null, version: chatVersion(conversation()) }, conversation().title)} />)}
           </Show>
           <Show when={expandable()}>
             <button

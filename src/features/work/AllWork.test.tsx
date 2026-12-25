@@ -456,6 +456,25 @@ describe("AllWork", () => {
       expect(view.onOpenEntry).not.toHaveBeenCalled();
     });
 
+    it("keeps a row's ⋯ out of the Tab order, and opens it from its row with Shift+F10 or the context-menu key", async () => {
+      renderWork({ conversations: [], pluginWork: work(), open: {} });
+      const actions = screen.getByRole("button", { name: `Actions for ${failedTitle}` });
+      await waitFor(() => expect(actions).toHaveAttribute("tabindex", "-1"));
+      const row = screen.getByRole("treeitem", { name: /^Review this stack of PRs/ });
+      expect(row).toHaveAttribute("aria-keyshortcuts", "Shift+F10");
+      row.focus();
+      fireEvent.keyDown(row, { key: "F10", shiftKey: true });
+      flush();
+      expect(await screen.findByRole("menuitem", { name: "Rerun" })).toBeInTheDocument();
+      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+      const blocker = screen.getByRole("treeitem", { name: /^Codex is signed out/ });
+      blocker.focus();
+      fireEvent.keyDown(blocker, { key: "ContextMenu" });
+      flush();
+      expect(await screen.findByRole("menuitem", { name: "Check-providers" })).toBeInTheDocument();
+    });
+
     it("shows no Needs you when nothing needs you", () => {
       renderWork({ conversations: [], pluginWork: work({ ...fixtureV2Status(), blockers: [], items: [fixtureV2Status().items[2]] }), open: {} });
       expect(toggles()).toEqual([]);

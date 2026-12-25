@@ -79,6 +79,8 @@ the rest. Resize to 1440 × 640 and repeat: the open sections share the space ev
 scrolls.
 Tab reaches every heading, and Enter or Space on one opens or folds its section with the
 focus staying on it.
+Each tree is one Tab stop: a row's ⋯ takes none, and Shift+F10 or the context-menu key on the row
+opens it.
 
 Add `&plugins=4` to `?agents=v2&work=1` for four plugins, as on a Mac with Wooper, Golem, Rotom,
 and Trubbish. At 960 × 600 and 768 × 480, `checkNeedsYouRoom()` in the same module throws unless
@@ -506,6 +508,8 @@ playwright-cli -s=layout-check eval 'async () => (await import("/tests/browser/c
 the density limits. Check copy is visible without hover, sits beside the sender,
 and works with Enter/Space. Success and rejected clipboard writes must show visible
 status feedback without losing keyboard focus or creating horizontal overflow.
+The messages' Copy buttons are one Tab stop: Tab reaches the newest message's, and ↑ ↓ Home
+End move between them.
 Repeat with long provider/agent attribution; text must wrap without overlapping
 the copy control. Use `?chat=reading` to retain long-form Markdown/code/table checks,
 `?chat=failure` for visible errors and `?chat=approval` for visible approval requests.
