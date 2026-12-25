@@ -192,6 +192,43 @@ describe("the Settings screen", () => {
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   });
 
+  it("marks each job whose provider has no key yet, with Add key, which goes to the provider's key field", async () => {
+    const settings = fixtureExecution();
+    // The cloud instance keeps this provider's key itself, so it knows none is set.
+    settings.providers[0] = { ...settings.providers[0]!, forgeKeySet: false };
+    settings.products[2]!.default = "coreweave";
+    const actions = renderScreen(settings, "connected", "cloud");
+    const judge = await screen.findByRole("combobox", { name: "Judge calls" });
+    const badges = () => screen.queryAllByRole("group", { name: /^Needs API key/ });
+    // Judge calls and Tool-using calls follow Climber's default; Reviews runs on this Mac.
+    expect(badges().map((badge) => badge.getAttribute("aria-label"))).toEqual([
+      "Needs API key for Fake Sandboxes: Judge calls",
+      "Needs API key for Fake Sandboxes: Tool-using calls",
+    ]);
+    expect(badges()[0]).toHaveTextContent("Needs API key — Add key");
+    expect(badges()[0]!.querySelector("svg")).not.toBeNull();
+    expect(judge).toBeEnabled();
+    // A job moved onto the provider is marked as the form stands.
+    choose(screen.getByRole("combobox", { name: "Reviews" }), "coreweave");
+    expect(badges()).toHaveLength(3);
+    fireEvent.click(within(badges()[1]!).getByRole("button", { name: "Add key" }));
+    expect(screen.getByLabelText("Fake Sandboxes API key")).toHaveFocus();
+    // Once the key is set, the screen reads the providers again and the marks go.
+    actions.loadExecutionSettings.mockResolvedValue({ ...settings, providers: [{ ...settings.providers[0]!, forgeKeySet: true }, settings.providers[1]!] });
+    input(screen.getByLabelText("Fake Sandboxes API key"), "invented-key");
+    fireEvent.click(screen.getByRole("button", { name: "Set key" }));
+    await waitFor(() => expect(badges()).toEqual([]));
+    expect(screen.getByRole("combobox", { name: "Reviews" })).toHaveValue("coreweave");
+  });
+
+  it("marks no job on a provider that keeps its own key, which Prompting Time can't see", async () => {
+    const settings = fixtureExecution();
+    settings.products[2]!.default = "coreweave";
+    renderScreen(settings);
+    await screen.findByRole("combobox", { name: "Judge calls" });
+    expect(screen.queryByText(/Needs API key/)).toBeNull();
+  });
+
   it("shows the save bar only once a setting changed, and while it says Saved.", async () => {
     renderScreen();
     const reviews = await screen.findByRole("combobox", { name: "Reviews" });

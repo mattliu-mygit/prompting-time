@@ -1,5 +1,5 @@
-import { createMemo, createSignal, createUniqueId, For, onSettled, Show, untrack } from "solid-js";
-import { Button, ConfirmDialog, fieldKey, Highlight, leafFields, searchSettingFields, Select, SettingsSearch, SettingsSearchNotes, TextField, type LeafField, type SettingField } from "solid-ditto";
+import { createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
+import { AlertIcon, Button, ConfirmDialog, fieldKey, Highlight, leafFields, searchSettingFields, Select, SettingsSearch, SettingsSearchNotes, TextField, type LeafField, type SettingField } from "solid-ditto";
 import type { BackupActions, CloudSetupActions, EnvironmentActions, ExecutionActions, SecretActions } from "../../app/store";
 import type { Appearance, CloudStatus, ExecutionProvider, ExecutionSettingChange, Instance, ExecutionSettings, ProviderSource } from "../../bridge/types";
 import { Backups } from "./Backups";
@@ -194,7 +194,7 @@ export function SettingsScreen(props: Props) {
                     {(product) => <p class="plugin-note">{`${product.title} uses the same config section as ${product.sharesWith}; its jobs are listed under ${product.sharesWith}.`}</p>}
                   </For>
                 </form>
-                <Providers settings={current()} actions={actions} onInstall={() => setInstalling(true)} />
+                <Providers settings={current()} actions={actions} onInstall={() => setInstalling(true)} onKeySaved={() => void load()} />
               </>
             )}
           </Show>
@@ -282,15 +282,34 @@ function FieldView(props: FieldProps & { field: SettingField }) {
           ...field.options.map((option) => ({ value: option, label: providerLabel(props.settings, option) })),
         ];
       };
+      // The provider the job runs on as the form stands, when it takes a key and is known to have none.
+      const missingKey = () => {
+        const job = located();
+        if (!job?.job.editable) return null;
+        const name = props.value(field) || props.productDefault(job.product.section);
+        const provider = props.settings.providers.find((item) => item.name === name);
+        return provider?.needsKey && provider.forgeKeySet === false ? provider : null;
+      };
       return (
-        <Select
-          label={<Highlight text={field.title} words={props.words} />}
-          hint={field.description ? <Highlight text={field.description} words={props.words} /> : undefined}
-          options={options()}
-          value={props.value(field)}
-          disabled={props.disabled || !editable()}
-          onChange={(event) => props.onChange(field, event.currentTarget.value)}
-        />
+        <div class="settings-job">
+          <Select
+            label={<Highlight text={field.title} words={props.words} />}
+            hint={field.description ? <Highlight text={field.description} words={props.words} /> : undefined}
+            options={options()}
+            value={props.value(field)}
+            disabled={props.disabled || !editable()}
+            onChange={(event) => props.onChange(field, event.currentTarget.value)}
+          />
+          <Show when={missingKey()}>
+            {(provider) => (
+              <div class="settings-job-needs" role="group" aria-label={`Needs API key for ${provider().title}: ${field.title}`}>
+                <AlertIcon />
+                <span>Needs API key —</span>{" "}
+                <Button onClick={() => document.getElementById(providerKeyId(provider().name))?.focus()}>Add key</Button>
+              </div>
+            )}
+          </Show>
+        </div>
       );
     }
     case "text":
@@ -330,14 +349,14 @@ function usable(provider: ExecutionProvider): boolean {
 }
 
 /** The installed providers and those the config names that aren't installed, and Install provider…. */
-function Providers(props: { settings: ExecutionSettings; actions: ExecutionActions; onInstall(): void }) {
+function Providers(props: { settings: ExecutionSettings; actions: ExecutionActions; onInstall(): void; onKeySaved(): void }) {
   return (
     <section class="plugin-section" aria-labelledby="execution-providers-heading">
       <h3 id="execution-providers-heading" class="section-heading">Providers</h3>
       <Show when={props.settings.providers.length > 0} fallback={<p class="plugin-note">No provider is installed, so every job runs on this Mac.</p>}>
         <ul class="provider-rows">
           <For each={props.settings.providers} keyed={(provider) => `${provider.name} ${provider.version ?? ""}`}>
-            {(provider) => <ProviderRow provider={provider()} actions={props.actions} />}
+            {(provider) => <ProviderRow provider={provider()} actions={props.actions} onKeySaved={() => props.onKeySaved()} />}
           </For>
         </ul>
       </Show>
@@ -356,8 +375,8 @@ type KeyState = { kind: "idle" } | { kind: "saving" } | { kind: "saved" } | { ki
  * key, a password field whose key goes once to the provider's set-key. The field clears as the key
  * is sent, so Prompting Time holds it no longer than the request.
  */
-function ProviderRow(props: { provider: ExecutionProvider; actions: ExecutionActions }) {
-  const keyId = createUniqueId();
+function ProviderRow(props: { provider: ExecutionProvider; actions: ExecutionActions; onKeySaved(): void }) {
+  const keyId = providerKeyId(untrack(() => props.provider.name));
   const [check, setCheck] = createSignal<CheckState>({ kind: "idle" });
   const [key, setKey] = createSignal("");
   const [keyState, setKeyState] = createSignal<KeyState>({ kind: "idle" });
@@ -384,7 +403,10 @@ function ProviderRow(props: { provider: ExecutionProvider; actions: ExecutionAct
     setKeyState({ kind: "saving" });
     try {
       await props.actions.setExecutionProviderKey({ provider: props.provider.name, key: entered });
-      if (!disposed) setKeyState({ kind: "saved" });
+      if (disposed) return;
+      setKeyState({ kind: "saved" });
+      // What the screen knows of the key, such as the jobs it marks, comes from the providers' list.
+      props.onKeySaved();
     } catch (reason) {
       if (!disposed) setKeyState({ kind: "failed", message: messageFor(reason, `Prompting Time could not give ${props.provider.title} the key.`) });
     }
@@ -435,6 +457,11 @@ function ProviderRow(props: { provider: ExecutionProvider; actions: ExecutionAct
       </Show>
     </li>
   );
+}
+
+/** The ID of a provider's key field, which a job's Add key focuses. */
+function providerKeyId(name: string): string {
+  return `provider-key-${name}`;
 }
 
 function providerMeta(provider: ExecutionProvider): string {

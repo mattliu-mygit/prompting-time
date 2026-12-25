@@ -1596,6 +1596,25 @@ button.queue-count:hover {
   margin-inline-start: auto;
 }
 
+/* A job's place, and under it, when its provider has no key yet, the mark with Add key. */
+.settings-job {
+  display: grid;
+  gap: var(--s-space-8);
+}
+
+.settings-job-needs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-space-8);
+  font-size: var(--s-size-xs);
+}
+
+.settings-job-needs > svg {
+  flex: none;
+  color: var(--s-warning);
+}
+
 /* What Settings' Cloud row's Manage… shows. */
 .cloud-manage {
   display: grid;
