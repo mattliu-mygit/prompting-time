@@ -266,7 +266,9 @@ const fixtureExecution: ExecutionSettings = {
       sharesWith: null,
     },
   ],
-  providers: [{ name: "fake", title: "Fake Sandboxes", version: "0.1.0", needsKey: true, installed: true, configured: false, runsOtherProgram: false, forgeKeySet: null }],
+  // ?keys=missing: the cloud instance keeps this provider's key and has none, so Golem's job is marked.
+  providers: [{ name: "fake", title: "Fake Sandboxes", version: "0.1.0", needsKey: true, installed: true, configured: false, runsOtherProgram: false,
+    forgeKeySet: new URLSearchParams(location.search).get("keys") === "missing" ? false : null }],
 };
 
 const fixtureApi = treeScenario ? {

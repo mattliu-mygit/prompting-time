@@ -1612,6 +1612,8 @@ button.queue-count:hover {
 
 .settings-job-needs > svg {
   flex: none;
+  inline-size: var(--s-space-16);
+  block-size: var(--s-space-16);
   color: var(--s-warning);
 }
 

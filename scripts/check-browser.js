@@ -60,6 +60,14 @@ const keyboardOpens = {
   },
 };
 
+/** Opens Settings from the sidebar, in light or dark as macOS would be, once its jobs show. */
+const openSettings = (scheme) => Object.defineProperty(async (page) => {
+  await page.emulateMedia({ colorScheme: scheme });
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("combobox", { name: "Where jobs run by default" }).waitFor();
+  await page.getByRole("group", { name: "Cloud instance" }).getByRole("button").waitFor();
+}, "name", { value: `openSettings ${scheme}` });
+
 /** [scenario query, viewport, module, call, setup, engine ("webkit"; else Chrome)] */
 const checks = [
   ["?chat=reading", [1440, 900], "check-compact-layout.ts", "checkCompactLayout()"],
@@ -112,6 +120,12 @@ const checks = [
   ["?composer=send&labels=long&profile=usageBalance&ring=empty", [1024, 768], "check-composer-layout.ts", "checkComposerLayout({ emptyRing: true })"],
   ["?composer=send&labels=long&profile=usageBalance&ring=empty", [960, 600], "check-composer-layout.ts", "checkComposerLayout({ emptyRing: true })"],
   ["?composer=send&labels=long&profile=usageBalance&ring=empty", [768, 480], "check-composer-layout.ts", "checkComposerLayout({ emptyRing: true })"],
+  // Settings: General first, the cloud instance's one row, and the marks of jobs whose provider has
+  // no key, in light and dark, wide and in the narrowest window, with the cloud set up and not.
+  ...["light", "dark"].flatMap((scheme) => [
+    ["?keys=missing", [1440, 900], "check-settings-layout.ts", "checkSettingsLayout({ marks: true })", openSettings(scheme)],
+    ["?keys=missing&cloud=connected", [960, 600], "check-settings-layout.ts", "checkSettingsLayout({ marks: true })", openSettings(scheme)],
+  ]),
 ];
 
 /** Waits for the submit confirmation's preview. */
