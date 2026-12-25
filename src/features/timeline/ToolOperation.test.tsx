@@ -13,7 +13,7 @@ const detail: EventDetailSnapshot = { id: item.id, content: item.content, conten
 describe("Tool operation", () => {
   it("shows an evidence-backed summary and fetches distinct inert details only on disclosure", async () => {
     const loadEventDetail = vi.fn().mockResolvedValue(detail);
-    render(() => <TimelineEntry item={item} actions={{ loadEventDetail }} agentPath="Root" />);
+    render(() => <TimelineEntry item={item} actions={{ loadEventDetail }} />);
     expect(screen.getByText("Running")).toBeVisible();
     expect(screen.getByText("1.25 s")).toBeVisible();
     expect(screen.queryByText("cargo test")).not.toBeInTheDocument();

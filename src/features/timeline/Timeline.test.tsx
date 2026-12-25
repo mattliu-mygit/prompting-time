@@ -345,10 +345,10 @@ describe("Timeline", () => {
     { kind: "progress", presentation: "normal", truncated: false, compact: false },
   ] as const)("classifies $kind/$presentation truncated=$truncated without losing content", ({ kind, presentation, truncated, compact }) => {
     const api = actions();
-    render(() => <TimelineEntry item={event({ id: "entry", sequence: "1", kind, presentation, truncated, role: null, content: "Canonical lifecycle text" })} agentPath="Root / Reviewer" actions={api} />);
+    render(() => <TimelineEntry item={event({ id: "entry", sequence: "1", kind, presentation, truncated, role: null, content: "Canonical lifecycle text" })} actions={api} />);
     const article = screen.getByRole("article");
     expect(article.classList.contains("compact-lifecycle")).toBe(compact);
-    expect(article).toHaveTextContent("Codex · Root / Reviewer");
+    expect(article).toHaveTextContent("Codex");
     expect(article).toHaveTextContent("Canonical lifecycle text");
     expect(article).toHaveAccessibleName(`Codex ${presentation === "failure" ? "failure" : presentation === "notice" ? "notice" : kind === "progress" ? "progress" : "run lifecycle"}`);
     expect(api.loadEventDetail).not.toHaveBeenCalled();
@@ -534,6 +534,41 @@ describe("Timeline", () => {
     click(within(assistant).getByRole("button", { name: "Copy code" }));
     expect(await screen.findByText("Could not copy. Try again.")).toBeVisible();
     expect(writeText).toHaveBeenLastCalledWith("let n = 1;\n");
+  });
+
+  it("names each item's AI without the conversation's title, which the header shows", async () => {
+    const api = actions({ loadTimeline: vi.fn().mockResolvedValue(timelinePage([
+      event({ id: "answer", sequence: "1", content: "Done" }),
+      event({ id: "tool", sequence: "2", kind: "tool", role: null, content: "12 files" }),
+    ], null)) });
+    renderTimeline({ conversation: conversation({ title: "Evaluation rows shift after rescore" }), refreshVersion: 0, actions: api });
+    const answer = await screen.findByRole("article", { name: "Codex assistant message" });
+    expect(answer.querySelector("header")).toHaveTextContent(/^Codex/);
+    expect(document.querySelector(".timeline-list")).not.toHaveTextContent("Evaluation rows shift after rescore");
+  });
+
+  it("keeps the messages' Copy buttons one Tab stop, the arrow keys moving between them", async () => {
+    const api = actions({ loadTimeline: vi.fn().mockResolvedValue(timelinePage([
+      event({ id: "one", sequence: "1", role: "user", content: "First" }),
+      event({ id: "two", sequence: "2", content: "Second" }),
+      event({ id: "three", sequence: "3", content: "Third" }),
+    ], null)) });
+    renderTimeline({ conversation: conversation(), refreshVersion: 0, actions: api });
+    await screen.findByText("Third");
+    await settle();
+    const copies = () => screen.getAllByRole("button", { name: "Copy message" });
+    // The newest message's is the one Tab reaches.
+    await waitFor(() => expect(copies().map((copy) => copy.getAttribute("tabindex"))).toEqual(["-1", "-1", "0"]));
+    copies()[2]!.focus();
+    fireEvent.keyDown(copies()[2]!, { key: "ArrowUp" });
+    expect(copies()[1]).toHaveFocus();
+    await waitFor(() => expect(copies().map((copy) => copy.getAttribute("tabindex"))).toEqual(["-1", "0", "-1"]));
+    fireEvent.keyDown(copies()[1]!, { key: "Home" });
+    expect(copies()[0]).toHaveFocus();
+    fireEvent.keyDown(copies()[0]!, { key: "End" });
+    expect(copies()[2]).toHaveFocus();
+    fireEvent.keyDown(copies()[2]!, { key: "ArrowDown" });
+    expect(copies()[2]).toHaveFocus();
   });
 
   it("copies only the disclosed preview until complete bounded detail has loaded", async () => {

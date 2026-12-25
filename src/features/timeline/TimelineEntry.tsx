@@ -9,7 +9,6 @@ import { providerNames } from "../../bridge/providerNames";
 type EntryProps = {
   item: TimelineItem;
   actions: Pick<ConversationActions, "loadEventDetail">;
-  agentPath?: string;
   grouped?: boolean;
   expanded?: boolean;
   onToggle?(): void;
@@ -64,7 +63,8 @@ function TextEntry(props: EntryProps) {
       : props.item.kind === "progress" ? "Progress"
         : props.item.kind === "lifecycle" ? "Run lifecycle" : "Provider activity");
   const detailLabel = () => (message() ? "full message" : `full ${label().toLowerCase()}`);
-  const attribution = () => `${provider()}${props.agentPath ? ` · ${props.agentPath}` : ""}`;
+  // The AI alone: the header names the conversation, so its title on every item would only repeat it.
+  const attribution = () => provider();
   const compactLifecycle = () => props.item.kind === "lifecycle" && props.item.presentation === "normal" && !props.item.truncated;
 
   return (

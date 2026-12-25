@@ -4,6 +4,7 @@ import type { ApprovalDetailSnapshot, ApprovalSnapshot, CompactionActivity, Conv
 import type { ConversationActions } from "../../app/store";
 import { ApprovalCard } from "../inspector/ApprovalCard";
 import { TimelineEntry } from "./TimelineEntry";
+import { roveMessageCopies } from "./messageCopies";
 import { providerNames } from "../../bridge/providerNames";
 
 const PAGE_SIZE = 80;
@@ -252,6 +253,10 @@ export function Timeline(props: TimelineProps) {
     }
   });
 
+  // The messages' Copy buttons take one Tab stop together, as the list's rows come and go.
+  let timelineList: HTMLOListElement | undefined;
+  onSettled(() => (timelineList ? roveMessageCopies(timelineList) : undefined));
+
   onSettled(() => () => {
     disposed = true;
     if (!props.viewStates || !loaded) return;
@@ -425,20 +430,24 @@ export function Timeline(props: TimelineProps) {
           <Show when={!loading() && items().length === 0}>
             <EmptyState>{props.conversation.capabilities.canSend ? "No activity yet." : "No recorded activity is available."}</EmptyState>
           </Show>
-          <ol class="timeline-list">
+          <ol
+            class="timeline-list"
+            ref={(element: HTMLOListElement) => {
+              timelineList = element;
+            }}
+          >
             <For each={groups()} keyed={(group) => (isGroupActivity(group[0]!) ? `group:${group.find(({ id }) => expandedGroups().has(id) || expandedOperations().has(id))?.id ?? group[0]!.id}` : group[0]!.id)}>
               {(group) => (
                 <Show
                   when={isGroupActivity(group()[0]!)}
                   fallback={
                     <li data-timeline-id={group()[0]!.id}>
-                      <TimelineEntry item={group()[0]!} actions={props.actions} expanded={expandedOperations().has(group()[0]!.id)} onToggle={() => toggleOperation(group()[0]!.id)} agentPath={props.conversation.title} />
+                      <TimelineEntry item={group()[0]!} actions={props.actions} expanded={expandedOperations().has(group()[0]!.id)} onToggle={() => toggleOperation(group()[0]!.id)} />
                     </li>
                   }
                 >
                   <ActivityGroup
                     group={group()}
-                    conversationTitle={props.conversation.title}
                     expanded={group().some(({ id }) => expandedGroups().has(id) || expandedOperations().has(id))}
                     expandedOperations={expandedOperations()}
                     actions={props.actions}
@@ -479,7 +488,6 @@ export function Timeline(props: TimelineProps) {
 
 function ActivityGroup(props: {
   group: TimelineItem[];
-  conversationTitle: string;
   expanded: boolean;
   expandedOperations: ReadonlySet<string>;
   actions: Pick<ConversationActions, "loadEventDetail">;
@@ -491,7 +499,7 @@ function ActivityGroup(props: {
   const label = () => (completed()
     ? `${props.group.length} completed ${props.group.length === 1 ? "operation" : "operations"}`
     : props.group.some(({ kind }) => kind === "tool") ? "tool activity" : "progress");
-  const attribution = () => `${providerNames[first().provider]} · ${props.conversationTitle}`;
+  const attribution = () => providerNames[first().provider];
   return (
     // While folded, the group's row stands for its first item when the reading position is kept.
     <li class="activity-group" data-timeline-id={props.expanded ? undefined : first().id}>
@@ -507,7 +515,7 @@ function ActivityGroup(props: {
         <For each={props.group} keyed={(item) => item.id}>
           {(item) => (
             <li data-timeline-id={item().id}>
-              <TimelineEntry item={item()} actions={props.actions} grouped expanded={props.expandedOperations.has(item().id)} onToggle={() => props.onToggleOperation(item().id)} agentPath={props.conversationTitle} />
+              <TimelineEntry item={item()} actions={props.actions} grouped expanded={props.expandedOperations.has(item().id)} onToggle={() => props.onToggleOperation(item().id)} />
             </li>
           )}
         </For>

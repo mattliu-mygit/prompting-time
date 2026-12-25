@@ -17,7 +17,6 @@ const fields = ["input", "context", "error", "output"] as const;
 export function ToolOperation(props: {
   item: TimelineItem;
   actions: Pick<ConversationActions, "loadEventDetail">;
-  agentPath?: string;
   grouped?: boolean;
   expanded?: boolean;
   onToggle?(): void;
@@ -57,7 +56,7 @@ export function ToolOperation(props: {
     <>
       <Show when={operation()?.durationMs != null}><span>{Number(operation()!.durationMs) / 1000} s</span></Show>
       <Show when={operation()?.exitCode != null}><span>Exit {operation()!.exitCode}</span></Show>
-      <Show when={!props.grouped}><span class="tool-operation-attribution">{provider()}{props.agentPath ? ` · ${props.agentPath}` : ""}</span></Show>
+      <Show when={!props.grouped}><span class="tool-operation-attribution">{provider()}</span></Show>
     </>
   );
   const conflicted = () => operation()?.conflicted === true;
