@@ -283,7 +283,8 @@ its height limit. Successful submission clears the draft and restores input focu
 failure keeps the draft available. Submitted text preserves Markdown whitespace.
 The row under the input holds a Preview chip and, by Send, a picker as in the
 plugins' chats. It chooses **Auto** with how it routes (**Routes by**: Best fit,
-Balanced, or Usage balance), or an AI and its model, from the lists the CLIs give;
+Balanced, or Usage balance), or an AI and its model, from the lists the CLIs give
+(**Default** leaves the model your CLI is set to);
 the **Effort**, where **Auto** picks one per turn and **Provider default** leaves
 your CLI's setting; and **Compacts at**, 200k–500k (300k by default) or
 **Default**. Each choice applies from the next turn; on this Mac, Codex keeps the
@@ -291,8 +292,9 @@ model its app-server started with, so a Codex model applies on the cloud instanc
 Native model limits and response headroom may cause earlier compaction. Your
 visible history stays intact. See the [native compaction contract](docs/superpowers/specs/2026-09-17-context-compaction-design.md)
 for supported CLI versions and compatibility limits. The picker's tooltip says what
-Auto ran last turn ("Last turn: Auto ran Claude at High effort; your CLI is set
-to High."); errors and reasons that sending is blocked show under the input.
+ran last turn ("Last turn: Auto ran Claude at High effort; your CLI is set
+to High."), with Auto or an AI chosen, and for Codex chosen on this Mac that a model
+applies only on the cloud instance; errors and reasons that sending is blocked show under the input.
 
 Unsent drafts, provider choices, and Markdown preview stay with each conversation
 when you switch away and back. They are kept in memory only and are discarded when

@@ -165,8 +165,11 @@ export function Composer(props: ComposerProps) {
   const pickerBusy = () => submitting() || settingSaving();
   const showsNotice = () => (!!error() && !pendingInterruption()) || unreportedChoice() || retrying();
 
-  /** What the last turn ran, in words, then why; and that a change waits while a turn runs. */
-  const detail = () => {
+  /**
+   * The picker's tooltip: what the last turn ran, in words, then why; for Codex chosen on this Mac,
+   * that a chosen model applies only on the cloud instance; and that a change waits while a turn runs.
+   */
+  const detail = (ai: ProviderChoice) => {
     const decision = props.conversation.thinkingDecision;
     const parts: string[] = [];
     if (decision) {
@@ -180,16 +183,8 @@ export function Composer(props: ComposerProps) {
           : "your CLI sets no effort";
       parts.push(`Last turn: ${decision.preference.kind === "auto" ? "Auto ran" : "ran"} ${provider ? providerNames[provider] : "the provider"} at ${effort}; ${cli}.`, decision.reason);
     }
+    if (ai === "codex" && props.conversation.instance === "local") parts.push(CODEX_ON_MAC);
     if (active()) parts.push("Applies from the next turn.");
-    return parts.join(" ") || undefined;
-  };
-  // Ditto's compact picker takes no tooltip while an AI is chosen, so the facts go on that AI's row.
-  const aiDescription = (provider: ProviderInstallation) => {
-    if (!provider.available) return provider.diagnostic ?? "Unavailable";
-    const parts = [
-      provider.id === "codex" && props.conversation.instance === "local" ? CODEX_ON_MAC : undefined,
-      choice() === provider.id ? detail() : undefined,
-    ].filter(Boolean);
     return parts.join(" ") || undefined;
   };
 
@@ -254,18 +249,26 @@ export function Composer(props: ComposerProps) {
     },
   );
 
-  // Loads the models of the AI the picker shows, once each, as it comes to show it.
+  // Loads the models of the AI the picker shows, once each, as it comes to show it; a list that
+  // failed to load is asked for again as the picker is next opened or shown on that AI.
   const asked = new Set<ProviderId>();
+  function askModels(ai: ProviderId) {
+    if (asked.has(ai)) return;
+    asked.add(ai);
+    const kept = snapshot().modelChoicesByProvider[ai];
+    if (!kept) void loadChoices(ai, false);
+    else if (kept.stale) void loadChoices(ai, true);
+  }
   createEffect(
     () => (props.conversation.capabilities.canSend ? pickerAi() : null),
     (ai) => {
-      if (ai === null || asked.has(ai)) return;
-      asked.add(ai);
-      const kept = untrack(() => snapshot().modelChoicesByProvider[ai]);
-      if (!kept) void loadChoices(ai, false);
-      else if (kept.stale) void loadChoices(ai, true);
+      if (ai !== null) untrack(() => askModels(ai));
     },
   );
+  // The picker's button, clicked or focused to open it; not the menu's rows, such as Refresh.
+  const askShownModels = (event: Event) => {
+    if (props.conversation.capabilities.canSend && (event.target as Element).closest("button[aria-haspopup]")) askModels(pickerAi());
+  };
 
   // A new conversation that starts on the remembered provider takes its model too, unless it has one.
   let rememberedModelApplied = false;
@@ -288,6 +291,7 @@ export function Composer(props: ComposerProps) {
       const choices = await store.loadModelChoices(ai, refresh);
       if (!refresh && choices?.stale) void loadChoices(ai, true);
     } catch (reason) {
+      if (!refresh) asked.delete(ai);
       if (refresh) setError(`${providerNames[ai]}'s models could not be read: ${reason instanceof Error ? reason.message : "try again"}`);
     } finally {
       if (refresh) setRefreshing(false);
@@ -329,7 +333,7 @@ export function Composer(props: ComposerProps) {
   }
 
   async function saveProfile(profile: RoutingProfile) {
-    if (pickerBusy() || profile === props.routingProfile) return;
+    if (pickerBusy() || profile === (profileSave() ?? props.routingProfile)) return;
     setError(null);
     setProfileSave(profile);
     try {
@@ -585,7 +589,8 @@ export function Composer(props: ComposerProps) {
           </fieldset>
         }
         toolbarEnd={
-          <fieldset ref={pickerBox} role="none" class="composer-controls" disabled={pickerBusy()}>
+          // Opening the picker, by pointer or keyboard, asks again for a model list that failed to load.
+          <fieldset ref={pickerBox} role="none" class="composer-controls" disabled={pickerBusy()} onClick={askShownModels} onFocusIn={askShownModels}>
             <AgentPicker
               variant="compact"
               showAi
@@ -593,7 +598,7 @@ export function Composer(props: ComposerProps) {
                 id: provider.id,
                 label: providerNames[provider.id],
                 disabled: !provider.available || switchBlocked() || !props.conversation.capabilities.canRoute,
-                description: aiDescription(provider),
+                description: provider.available ? undefined : (provider.diagnostic ?? "Unavailable"),
               }))}
               choice={pickerChoice()}
               choices={pickerChoices()}
@@ -601,6 +606,7 @@ export function Composer(props: ComposerProps) {
               onChoose={chooseInPicker}
               onSwitchAi={(ai) => selectProvider(ai)}
               onRefresh={() => void loadChoices(pickerAi(), true)}
+              title={choice() === "auto" ? undefined : detail(choice())}
               extraEfforts={extraEfforts()}
               budgets={COMPOSER_CONTEXT_BUDGETS}
               auto={props.conversation.capabilities.canRoute ? {
@@ -608,7 +614,7 @@ export function Composer(props: ComposerProps) {
                 description: "Picks the AI for each turn",
                 chosen: choice() === "auto",
                 onChoose: () => selectProvider("auto"),
-                detail: detail(),
+                detail: detail("auto"),
                 efforts: levels(),
                 profiles: ROUTING_PROFILES,
                 profile: profileSave() ?? props.routingProfile,
