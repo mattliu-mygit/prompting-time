@@ -120,8 +120,8 @@ effort; your CLI is set to High."
 **Kept as notices under the box:** the unsupported-level explanation and the retry note.
 
 **Defaults:** a new conversation starts with the last choice the user made: Auto with its
-profile, or a provider and model. That last choice is one app-wide preference, saved in Prompting
-Time's settings, not per workspace. *(Builder-check call.)* Someone who never wants Auto picks a provider once. The New
+profile, or a provider and model. That last choice is one app-wide preference, kept in the app window's local storage, not per
+workspace. *(Builder-check call.)* Someone who never wants Auto picks a provider once. The New
 conversation dialog's routing-profile select defaults to that last choice too.
 
 ### 3. Wooper's Ask panel
