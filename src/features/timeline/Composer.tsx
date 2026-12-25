@@ -87,7 +87,8 @@ export function Composer(props: ComposerProps) {
   // Keeps the choice shown with the preview, so a remembered provider stays once the view exists.
   const setPreview = (next: boolean) => store.setComposerView(conversationId, { preview: next, choice: untrack(choice) });
   const startingChoice = (): ProviderChoice => {
-    if (!startsNew || remembered?.kind !== "provider" || !props.conversation.capabilities.canRoute) return "auto";
+    const { canSend, canRoute } = props.conversation.capabilities;
+    if (!startsNew || remembered?.kind !== "provider" || !canSend || !canRoute) return "auto";
     return props.providers.some(({ id, available }) => id === remembered.provider && available) ? remembered.provider : "auto";
   };
   const choice = (): ProviderChoice => snapshot().composerViewsById[conversationId]?.choice ?? submission()?.providerOverride ?? startingChoice();
@@ -606,7 +607,8 @@ export function Composer(props: ComposerProps) {
               onChoose={chooseInPicker}
               onSwitchAi={(ai) => selectProvider(ai)}
               onRefresh={() => void loadChoices(pickerAi(), true)}
-              title={choice() === "auto" ? undefined : detail(choice())}
+              // The picker's own label is Auto's tooltip; with no Auto offered, the AI it shows has its own.
+              title={props.conversation.capabilities.canRoute && choice() === "auto" ? undefined : detail(pickerAi())}
               extraEfforts={extraEfforts()}
               budgets={COMPOSER_CONTEXT_BUDGETS}
               auto={props.conversation.capabilities.canRoute ? {

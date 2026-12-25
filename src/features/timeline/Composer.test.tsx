@@ -490,6 +490,18 @@ describe("Composer", () => {
     expect(picker()).toHaveAttribute("title", "Codex · Default model · Auto");
   });
 
+  it("a conversation that can't route, so offers no Auto, still has the shown AI's tooltip", () => {
+    const onMac = "On this Mac, Codex runs the model it started with: a chosen model applies only on the cloud instance.";
+    const unroutable = { canSend: true, canInterrupt: true, canArchive: true, canRoute: false, canRebuildWorktree: false, unavailableReason: null };
+    const ran = conversation({ provider: "codex", capabilities: unroutable, thinkingDecision: { preference: { kind: "auto" }, requestedEffort: "high", reason: "Engineering task." },
+      thinkingConfiguration: { model: "fixture", supportedEfforts: ["high"], configuredEffort: "medium" } });
+    const view = renderComposer({ conversation: ran, providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    expect(shownAi()).toBe("Codex");
+    expect(picker()).toHaveAttribute("title", `Last turn: Auto ran Codex at High effort; your CLI is set to Medium. Engineering task. ${onMac}`);
+    view.rerender({ key: "new", conversation: conversation({ capabilities: unroutable }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    expect(picker()).toHaveAttribute("title", onMac);
+  });
+
   it("choosing Default drops the chosen model, so the CLI's configured model applies from the next turn", async () => {
     renderConnectedComposer();
     await chooseAi("Codex");
@@ -539,6 +551,18 @@ describe("Composer", () => {
     // One that has run keeps today's Auto.
     view.rerender({ key: "ran", conversation: conversation({ id: "conversation-2", provider: "codex" }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
     expect(shownAi()).toBe("Auto");
+  });
+
+  it("a remembered model is saved for a new conversation only once it can send", async () => {
+    localStorage.setItem("prompting-time.composer-choice", JSON.stringify({ kind: "provider", provider: "claude", model: "opus" }));
+    const readOnly = conversation({ capabilities: { canSend: false, canInterrupt: false, canArchive: true, canRoute: true, canRebuildWorktree: false, unavailableReason: "Recorded activity only." } });
+    const view = renderComposer({ conversation: readOnly, providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    await settle();
+    expect(saveModel).not.toHaveBeenCalled();
+    view.rerender({ conversation: conversation(), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    expect(shownAi()).toBe("Claude");
+    await waitFor(() => expect(saveModel).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", provider: "claude", model: "opus" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("models that fail to load leave the choice alone, disabled, and Refresh asks again", async () => {
