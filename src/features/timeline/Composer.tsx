@@ -5,6 +5,7 @@ import type { ContextBudget, ConversationSummary, ProviderId, ProviderInstallati
 import { createSnapshot, type AppStore, type ConversationActions } from "../../app/store";
 import { readComposerChoice, saveComposerChoice } from "../../app/preferences";
 import { providerNames } from "../../bridge/providerNames";
+import { profileNames, ROUTING_PROFILES } from "../../bridge/routingProfiles";
 import { EditIcon, PreviewIcon } from "./composerIcons";
 
 type ProviderChoice = "auto" | ProviderId;
@@ -26,12 +27,6 @@ type ComposerProps = {
   onFocusHandled?(): void;
 };
 
-const profileNames: Record<RoutingProfile, string> = { bestFit: "Best fit", usageBalance: "Usage balance" };
-/** The ways Auto routes, as router.rs chooses, each described by what it does; New chat offers them too. */
-export const ROUTING_PROFILES: { value: RoutingProfile; label: string; description: string }[] = [
-  { value: "bestFit", label: profileNames.bestFit, description: "Keeps the conversation's AI, else the least used" },
-  { value: "usageBalance", label: profileNames.usageBalance, description: "The least used AI each turn" },
-];
 /** The context sizes Prompting Time offers, in tokens; not Ditto's CONTEXT_BUDGETS, which are eevee-chat's per AI. */
 const COMPOSER_CONTEXT_BUDGETS = [200000, 300000, 400000, 500000];
 /** Prompting Time's thinking choices that aren't a model's effort: the picker lists them first. */

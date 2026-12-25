@@ -2,7 +2,7 @@ import { createSignal, For, onSettled, Show, untrack } from "solid-js";
 import { Button, ChatIcon, ChevronDownIcon, ChevronRightIcon, FolderIcon, FolderOpenIcon, Select, TextField } from "solid-ditto";
 import type { CloudStatus, CreateConversationRequest, Instance } from "../bridge/types";
 import type { Routed } from "../bridge/api";
-import { ROUTING_PROFILES } from "../features/timeline/Composer";
+import { ROUTING_PROFILES } from "../bridge/routingProfiles";
 import { readComposerChoice } from "./preferences";
 
 type Props = {

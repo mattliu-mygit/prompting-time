@@ -22,8 +22,8 @@ type Kind = CloudLocation["kind"];
 type Draft = { kind: Kind; tag: string; url: string };
 
 /**
- * Settings' Cloud: one row for the cloud instance. Until config.json names one, the row says it
- * isn't set up and offers Set Up Cloud…, a sheet that asks only where the instance is: the tag of
+ * Settings' Cloud: one row for the cloud instance. When config.json can't be read, the row says so
+ * and offers Try Again. Until config.json names one, the row says it isn't set up and offers Set Up Cloud…, a sheet that asks only where the instance is: the tag of
  * the CoreWeave sandbox it runs in, or its WebSocket's URL. Once it names one, the row sums it up
  * with its status, and Manage… shows the rest: where it is, and Sync environment files. Prompting
  * Time connects to an instance it saved from its next start.
@@ -41,7 +41,8 @@ export function Cloud(props: Props) {
   const [managing, setManaging] = createSignal(false);
   let disposed = false;
 
-  onSettled(() => {
+  function load() {
+    setReadError(null);
     actions.loadCloudSetup().then(
       (loaded) => {
         if (disposed) return;
@@ -51,6 +52,10 @@ export function Cloud(props: Props) {
       },
       (reason: unknown) => !disposed && setReadError(messageFor(reason, "Prompting Time could not read config.json.")),
     );
+  }
+
+  onSettled(() => {
+    load();
     return () => {
       disposed = true;
     };
@@ -84,9 +89,13 @@ export function Cloud(props: Props) {
     setSheetOpen(true);
   }
 
+  /** config.json couldn't be read, and the running app knows no instance: whether one is set up is unknown. */
+  const unread = () => readError() !== null && !location() && !known();
+
   /** "Not set up", or where the instance is and what the app knows of it. */
   const summary = () => {
     const where = location();
+    if (unread()) return "Couldn't read whether it is set up";
     if (!where) return known() ? statusText[props.cloud as "connected"] : "Not set up";
     const named = where.kind === "tag" ? `Tag ${where.tag}` : where.url;
     if (savedNow() || !known()) return `${named} · Connects when Prompting Time reopens`;
@@ -100,10 +109,14 @@ export function Cloud(props: Props) {
         <div class="provider-row-head">
           <span class="provider-row-title">Cloud instance</span>
           <span class="plugin-meta" role="status">{summary()}</span>
-          {/* One action: set it up, change where it is before Prompting Time connects, or see the rest. */}
+          {/* One action: read config.json again, set it up, change where it is before Prompting Time connects, or see the rest. */}
           <Show
             when={known() && !savedNow()}
-            fallback={<Button onClick={openSheet}>{location() ? "Change…" : "Set Up Cloud…"}</Button>}
+            fallback={
+              <Show when={!unread()} fallback={<Button onClick={load}>Try Again</Button>}>
+                <Button onClick={openSheet}>{location() ? "Change…" : "Set Up Cloud…"}</Button>
+              </Show>
+            }
           >
             <Button aria-expanded={managing() ? "true" : "false"} aria-controls="cloud-manage" onClick={() => setManaging((open) => !open)}>Manage…</Button>
           </Show>

@@ -67,9 +67,12 @@ export function PluginPage(props: Props) {
   // Each document in the frame fires the frame's load and says ready once, in either order: Chrome
   // hears ready first, WebKit the load. A load with no ready waiting for it is a document that
   // hasn't said ready yet, which is how a page that reloads itself shows: the sandboxed frame's own
-  // unload can't be heard here, so the cover comes back from the new document's load.
+  // unload can't be heard here, so the cover comes back from the new document's load. Only the
+  // first ready between two loads counts: a document that says ready again would otherwise leave
+  // a ready waiting for the next document's load, which then would never be covered.
   let readyAwaitsLoad = false;
   let loadAwaitsReady = false;
+  let readySinceLoad = false;
   const loading = () => {
     clearTimers();
     setStart("loading");
@@ -78,6 +81,7 @@ export function PluginPage(props: Props) {
   wait("slow", LOADING_WORDS_MS, "slow");
   wait("atAll", READY_AT_ALL_MS, "stalled");
   function frameLoaded() {
+    readySinceLoad = false;
     if (readyAwaitsLoad) {
       readyAwaitsLoad = false;
       return;
@@ -87,6 +91,8 @@ export function PluginPage(props: Props) {
     wait("afterLoad", READY_AFTER_LOAD_MS, "stalled");
   }
   function pageReady() {
+    if (readySinceLoad) return;
+    readySinceLoad = true;
     if (loadAwaitsReady) loadAwaitsReady = false;
     else readyAwaitsLoad = true;
     clearTimers();
@@ -95,6 +101,7 @@ export function PluginPage(props: Props) {
   function reload() {
     readyAwaitsLoad = false;
     loadAwaitsReady = false;
+    readySinceLoad = false;
     loading();
     wait("atAll", READY_AT_ALL_MS, "stalled");
     // Setting the address again loads the frame's page anew.

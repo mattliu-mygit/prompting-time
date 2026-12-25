@@ -162,6 +162,46 @@ describe("PluginPages", () => {
     }
   });
 
+  it("covers a reload that never says it is ready after a page said ready twice", async () => {
+    vi.useFakeTimers();
+    try {
+      const { frame, show, ready } = setup();
+      show("a");
+      const element = frame("a")!;
+      // WebKit's order, with one document saying ready twice: its second ready is not the next document's.
+      element.dispatchEvent(new Event("load"));
+      await ready("a");
+      await ready("a");
+      expect(pageStatus()).toBeNull();
+      element.dispatchEvent(new Event("load"));
+      flush();
+      expect(pageStatus()).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(3500);
+      expect(pageStatus()).toHaveTextContent("The page didn't start");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("covers a reload that never says it is ready after a page said ready twice before its load, as in Chrome", async () => {
+    vi.useFakeTimers();
+    try {
+      const { frame, show, ready } = setup();
+      show("a");
+      const element = frame("a")!;
+      await ready("a");
+      await ready("a");
+      element.dispatchEvent(new Event("load"));
+      flush();
+      expect(pageStatus()).toBeNull();
+      element.dispatchEvent(new Event("load"));
+      await vi.advanceTimersByTimeAsync(3500);
+      expect(pageStatus()).toHaveTextContent("The page didn't start");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps a page uncovered whose ready comes before its frame's load, as in Chrome, across its own reloads", async () => {
     vi.useFakeTimers();
     try {

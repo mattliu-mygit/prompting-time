@@ -1,7 +1,8 @@
 // Run in a real browser through Playwright: jsdom doesn't lay out or compute colours. Settings, in
-// light and dark: General's Appearance comes first, the cloud instance is one row whose one button
-// stays inside the column, the column doesn't scroll sideways, and, with `?keys=missing`, the
-// marks of jobs whose provider has no key show their icon and words with enough contrast.
+// light and dark, with the app's theme following the emulated scheme: General's Appearance comes
+// first, the cloud instance is one row whose one button stays inside the column, the column doesn't
+// scroll sideways, and, with `?keys=missing`, the marks of jobs whose provider has no key show
+// their icon and words with enough contrast.
 export function checkSettingsLayout({ marks = false } = {}) {
   const required = (selector: string) => {
     const element = document.querySelector<HTMLElement>(selector);
@@ -26,6 +27,7 @@ export function checkSettingsLayout({ marks = false } = {}) {
   });
   const measurements = {
     theme: document.documentElement.getAttribute("data-theme"),
+    scheme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light",
     headings,
     columnOverflow: column.scrollWidth > column.clientWidth + 1,
     cloudRowHeight: cloudRow.getBoundingClientRect().height,
@@ -35,6 +37,7 @@ export function checkSettingsLayout({ marks = false } = {}) {
   };
   const failures = [];
   if (headings[0] !== "General" || headings[1] !== "Where agent work runs") failures.push("Settings must open on General, then where agent work runs");
+  if (measurements.theme !== measurements.scheme) failures.push(`the app must follow macOS's ${measurements.scheme} appearance until the user chooses`);
   if (measurements.columnOverflow) failures.push("the Settings column scrolls sideways");
   if (!buttonBox || buttonBox.right > columnBox.right + 1 || buttonBox.left < columnBox.left) failures.push("the cloud row's button must stay inside the column");
   if (measurements.cloudRowHeight > 120) failures.push("the cloud row must stay compact");

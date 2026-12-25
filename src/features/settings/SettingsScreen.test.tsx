@@ -53,7 +53,7 @@ function fixtureExecution(): ExecutionSettings {
 const CONFIG_PATH = "/synthetic/Application Support/com.promptingtime.desktop/config.json";
 
 function renderScreen(settings: ExecutionSettings = fixtureExecution(), cloud: CloudStatus = "off", instance: Instance = "local",
-  location: CloudLocation | null = cloud === "off" ? null : { kind: "tag", tag: "prompting-time" }) {
+  location: CloudLocation | null = cloud === "off" ? null : { kind: "tag", tag: "prompting-time" }, cloudReadFails?: Error) {
   const actions = {
     loadExecutionSettings: vi.fn(async () => settings),
     saveExecutionSettings: vi.fn<(request: SaveExecutionSettingsRequest) => Promise<ExecutionSettings>>(async () => settings),
@@ -67,6 +67,7 @@ function renderScreen(settings: ExecutionSettings = fixtureExecution(), cloud: C
     loadCloudSetup: vi.fn(async (): Promise<CloudSetup> => ({ configPath: CONFIG_PATH, location })),
     saveCloudSetup: vi.fn(async (saved: CloudLocation): Promise<CloudSetup> => ({ configPath: CONFIG_PATH, location: saved })),
   } satisfies CloudSetupActions;
+  if (cloudReadFails) cloudSetup.loadCloudSetup.mockRejectedValueOnce(cloudReadFails);
   render(() => <SettingsScreen actions={actions} backups={noBackups()} environments={noEnvironments()} secrets={noSecrets()} cloudSetup={cloudSetup} cloud={cloud} instance={instance} appearance="system" onAppearance={onAppearance} />);
   return Object.assign(actions, { onAppearance, cloudSetup });
 }
@@ -146,6 +147,18 @@ describe("the Settings screen", () => {
     fireEvent.click(within(sheet).getByRole("button", { name: "Save" }));
     expect(await within(sheet).findByRole("alert")).toHaveTextContent("starting with ws:// or wss://");
     expect(cloudSetup.saveCloudSetup).toHaveBeenCalledWith({ kind: "url", url: "https://cloud.example.com" });
+  });
+
+  it("says when it can't read where the cloud instance is, offering Try Again rather than setting it up", async () => {
+    const { cloudSetup } = renderScreen(fixtureExecution(), "off", "local", null, new BridgeError("config-error", "config.json isn't valid JSON.", null));
+    await waitFor(() => expect(cloudRow()).toHaveTextContent("Cloud instanceCouldn't read whether it is set up"));
+    expect(within(cloudRow()).getByRole("alert")).toHaveTextContent("config.json isn't valid JSON.");
+    expect(within(cloudRow()).queryByRole("button", { name: "Set Up Cloud…" })).toBeNull();
+    fireEvent.click(within(cloudRow()).getByRole("button", { name: "Try Again" }));
+    await waitFor(() => expect(cloudRow()).toHaveTextContent("Cloud instanceNot set up"));
+    expect(within(cloudRow()).queryByRole("alert")).toBeNull();
+    expect(within(cloudRow()).getByRole("button", { name: "Set Up Cloud…" })).toBeEnabled();
+    expect(cloudSetup.loadCloudSetup).toHaveBeenCalledTimes(2);
   });
 
   it("sums up a set-up cloud instance with its status, and Manage… shows its settings", async () => {
