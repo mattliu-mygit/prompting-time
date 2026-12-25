@@ -147,19 +147,6 @@ export function SettingsScreen(props: Props) {
     <div class="plugin-settings settings-screen" aria-busy={saving() ? "true" : "false"}>
       <div class="plugin-scroll">
         <div class="plugin-column">
-          <section class="plugin-section" aria-labelledby="cloud-heading">
-            <h3 id="cloud-heading" class="section-heading">Cloud</h3>
-            <p class="plugin-note" role="status">{cloudStatusText[props.cloud]}</p>
-            <Show when={props.instance === "cloud"}>
-              <p class="plugin-note">The jobs and providers below are the cloud instance's.</p>
-              <p class="plugin-note">Backups are this Mac's, and the tasks restored from them show when "Run tasks in the cloud" is off.</p>
-            </Show>
-            <EnvironmentSync actions={props.environments} cloud={props.cloud} />
-          </section>
-          <Show when={props.cloud === "connected"}>
-            <Secrets actions={props.secrets} />
-          </Show>
-          <Backups actions={props.backups} cloud={props.cloud} />
           <Show when={loadError()}>
             {(error) => (
               <div role="alert" class="plugin-note">
@@ -197,9 +184,24 @@ export function SettingsScreen(props: Props) {
               </>
             )}
           </Show>
+          {/* After where agent work runs and its providers, which most visits change: the cloud, its secrets, and backups. */}
+          <section class="plugin-section" aria-labelledby="cloud-heading">
+            <h3 id="cloud-heading" class="section-heading">Cloud</h3>
+            <p class="plugin-note" role="status">{cloudStatusText[props.cloud]}</p>
+            <Show when={props.instance === "cloud"}>
+              <p class="plugin-note">The jobs and providers above are the cloud instance's.</p>
+              <p class="plugin-note">Backups are this Mac's, and the tasks restored from them show when "Run tasks in the cloud" is off.</p>
+            </Show>
+            <EnvironmentSync actions={props.environments} cloud={props.cloud} />
+          </section>
+          <Show when={props.cloud === "connected"}>
+            <Secrets actions={props.secrets} />
+          </Show>
+          <Backups actions={props.backups} cloud={props.cloud} />
         </div>
       </div>
-      <Show when={settings()}>
+      {/* Only once something changed, and while it says what saving did. */}
+      <Show when={settings() && (dirty() || saving() || savedNote() || saveError())}>
         <div class="plugin-save-bar">
           <div class="plugin-save-text">
             <Show when={saveError()} fallback={<p class="plugin-note" role="status">{savedNote() ? "Saved." : "Saving keeps the config's comments and the keys this screen doesn't show."}</p>}>

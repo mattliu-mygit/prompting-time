@@ -88,11 +88,11 @@ describe("the Settings screen", () => {
     renderScreen(fixtureExecution(), "connected");
     expect(screen.getByText("Connected to the cloud instance.")).toBeInTheDocument();
     expect(screen.queryByRole("checkbox", { name: "Run tasks in the cloud" })).toBeNull();
-    expect(screen.queryByText(/below are the cloud instance's/)).toBeNull();
+    expect(screen.queryByText(/above are the cloud instance's/)).toBeNull();
     expect(await axeViolations()).toEqual([]);
     cleanup();
     renderScreen(fixtureExecution(), "connected", "cloud");
-    expect(screen.getByText("The jobs and providers below are the cloud instance's.")).toBeInTheDocument();
+    expect(screen.getByText("The jobs and providers above are the cloud instance's.")).toBeInTheDocument();
   });
 
   it("says when the cloud instance is unreachable, and how to set one up when there is none", () => {
@@ -102,12 +102,36 @@ describe("the Settings screen", () => {
     expect(screen.getByText(/No cloud instance is set up/)).toBeInTheDocument();
   });
 
+  it("opens on where agent work runs and its providers, with the cloud, secrets, and backups after them", async () => {
+    renderScreen(fixtureExecution(), "connected");
+    await screen.findByRole("combobox", { name: "Reviews" });
+    const headings = screen.getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent);
+    expect(headings.slice(0, 2)).toEqual(["Where agent work runs", "Providers"]);
+    expect(headings.indexOf("Cloud")).toBeGreaterThan(1);
+    expect(headings.indexOf("Backups")).toBeGreaterThan(headings.indexOf("Cloud"));
+  });
+
+  it("shows the save bar only once a setting changed, and while it says Saved.", async () => {
+    renderScreen();
+    const reviews = await screen.findByRole("combobox", { name: "Reviews" });
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    choose(reviews, "coreweave");
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Revert" }));
+    flush();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    choose(screen.getByRole("combobox", { name: "Reviews" }), "coreweave");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    flush();
+    expect(await screen.findByText("Saved.")).toBeInTheDocument();
+  });
+
   it("choosing_coreweave_for_reviews_saves_only_that_job", async () => {
     const actions = renderScreen();
     const reviews = await screen.findByRole("combobox", { name: "Reviews" });
     expect(reviews).toHaveValue("local");
     expect(within(reviews).getAllByRole("option").map((option) => option.textContent)).toEqual(["Default (on this Mac)", "On this Mac", "Fake Sandboxes"]);
-    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
 
     choose(reviews, "coreweave");
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
