@@ -950,7 +950,7 @@ export function App(props: { store: AppStore }) {
               when={!settingsOpen()}
               fallback={
                 <Show when={snapshot().instance} keyed>
-                  {(instance: Instance) => <SettingsScreen actions={store.executionActions} backups={store.backupActions} environments={store.environmentActions} secrets={store.secretActions} cloud={snapshot().cloud} instance={instance} appearance={themeChoice()} onAppearance={chooseTheme} />}
+                  {(instance: Instance) => <SettingsScreen actions={store.executionActions} backups={store.backupActions} cloudSetup={store.cloudSetupActions} environments={store.environmentActions} secrets={store.secretActions} cloud={snapshot().cloud} instance={instance} appearance={themeChoice()} onAppearance={chooseTheme} />}
                 </Show>
               }
             >

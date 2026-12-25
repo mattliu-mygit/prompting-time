@@ -32,7 +32,7 @@ out; a missing file is all defaults.
 | `ai` | The AI automatic routing sends every turn to while it is available: `"codex"`, `"claude"`, `"devin"`, or `"auto"`. | `"auto"`: keep the current provider and balance usage |
 | `agents.<cli>.model` | The model that CLI runs: `devin acp --model`, `claude --model`, `codex app-server -c model=`. Devin's names carry their effort (`devin models` lists them). | the CLI's own default |
 | `archivedWorktreeDays` | Days an archived chat keeps its app-owned worktree. | `30` |
-| `cloud.tag` | The tag of the CoreWeave sandbox the cloud instance runs in, which the Mac looks up. | no cloud: the Mac lists only its own chats |
+| `cloud.tag` | The tag of the CoreWeave sandbox the cloud instance runs in, which the Mac looks up. Settings' Set Up Cloud… writes it, or `url`, and the Mac connects from its next start. | no cloud: the Mac lists only its own chats |
 | `cloud.url` | The cloud instance's WebSocket, such as `ws://127.0.0.1:8443/ws` for one on this Mac; wins over `tag`. | none |
 | `cloud.defaultImage` | The image the cloud instance's proposed environment files start from. | the cloud instance's own image |
 | `cloud.imagesByOwner` | The image for a repo owner's proposed files, by owner, before `defaultImage`. | none |

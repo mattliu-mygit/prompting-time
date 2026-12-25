@@ -988,6 +988,63 @@ pub fn update_menu_bar(
     })
 }
 
+/// The config file the Mac app reads the cloud instance from, and the instance it names.
+#[tauri::command]
+#[specta::specta]
+pub fn load_cloud_setup(app: tauri::AppHandle) -> Result<CloudSetup, CommandError> {
+    let folder = config_folder(&app)?;
+    let config = prompting_time_core::ai_config::AiConfig::load(&folder).map_err(config_error)?;
+    Ok(CloudSetup {
+        config_path: folder
+            .join(prompting_time_core::ai_config::CONFIG_FILE)
+            .display()
+            .to_string(),
+        location: config.cloud().map(|location| match location {
+            prompting_time_core::ai_config::CloudLocation::Tag(tag) => {
+                CloudLocation::Tag { tag: tag.clone() }
+            }
+            prompting_time_core::ai_config::CloudLocation::Url(url) => {
+                CloudLocation::Url { url: url.clone() }
+            }
+        }),
+    })
+}
+
+/// Saves where the cloud instance is in the config file; Prompting Time connects to it from its
+/// next start.
+#[tauri::command]
+#[specta::specta]
+pub fn save_cloud_setup(
+    app: tauri::AppHandle,
+    location: CloudLocation,
+) -> Result<CloudSetup, CommandError> {
+    let location = match location {
+        CloudLocation::Tag { tag } => prompting_time_core::ai_config::CloudLocation::Tag(tag),
+        CloudLocation::Url { url } => prompting_time_core::ai_config::CloudLocation::Url(url),
+    };
+    prompting_time_core::ai_config::save_cloud(&config_folder(&app)?, &location)
+        .map_err(config_error)?;
+    load_cloud_setup(app)
+}
+
+/// Prompting Time's Application Support folder, which holds config.json.
+fn config_folder(app: &tauri::AppHandle) -> Result<PathBuf, CommandError> {
+    use tauri::Manager;
+    app.path().app_data_dir().map_err(|_| CommandError {
+        code: "storage-error".into(),
+        message: "Prompting Time could not resolve its Application Support folder.".to_owned(),
+        action: None,
+    })
+}
+
+fn config_error(message: String) -> CommandError {
+    CommandError {
+        code: "config-error".into(),
+        message,
+        action: None,
+    }
+}
+
 /// Checks the View menu's Appearance item for `choice`, as the window chose it, by that menu or
 /// otherwise.
 #[tauri::command]
@@ -1066,6 +1123,8 @@ pub fn binding_builder() -> tauri_specta::Builder<tauri::Wry> {
             approve_secret,
             update_menu_bar,
             show_appearance,
+            load_cloud_setup,
+            save_cloud_setup,
         ])
         .typ::<AppEvent>()
         .typ::<MenuBarCommand>()

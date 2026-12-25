@@ -1596,6 +1596,12 @@ button.queue-count:hover {
   margin-inline-start: auto;
 }
 
+/* What Settings' Cloud row's Manage… shows. */
+.cloud-manage {
+  display: grid;
+  gap: var(--s-space-16);
+}
+
 .provider-row-title {
   font-size: var(--s-size-sm);
   font-weight: var(--s-input-label-weight);

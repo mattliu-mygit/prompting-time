@@ -60,10 +60,11 @@ describe("Backups", () => {
     expect(await screen.findByText(/arrived damaged, so Prompting Time didn't keep it. Press Sync with cloud again/)).toBeInTheDocument();
   });
 
-  it("can't sync without a cloud instance, but still lists this Mac's backups", async () => {
+  it("says it waits for a cloud instance, without Sync with cloud, but still lists this Mac's backups", async () => {
     renderBackups("off");
     expect(await screen.findByRole("button", { name: `Open the backup of ${backupDate(MADE)}` })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Sync with cloud" })).toBeDisabled();
+    expect(screen.getByText("Available once a cloud instance is set up.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Sync with cloud" })).toBeNull();
   });
 
   it("opens a backup, restores the ticked tasks, and asks keep both or replace only for a changed one", async () => {

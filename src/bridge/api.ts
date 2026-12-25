@@ -56,6 +56,8 @@ import type {
   UploadPluginRequest,
   MenuBarCommand,
   Appearance,
+  CloudLocation,
+  CloudSetup,
   OpenPluginFileRequest,
   PluginActionRequest,
   PluginActionResult,
@@ -473,6 +475,16 @@ export async function listenToAppEvents(handler: (event: AppEvent) => void): Pro
 
 export function updateMenuBar(request: UpdateMenuBarRequest): Promise<void> {
   return call("update_menu_bar", { request });
+}
+
+/** The config file the Mac app reads the cloud instance from, and the instance it names. */
+export function loadCloudSetup(): Promise<CloudSetup> {
+  return call("load_cloud_setup");
+}
+
+/** Saves where the cloud instance is in the config file, for Prompting Time's next start. */
+export function saveCloudSetup(location: CloudLocation): Promise<CloudSetup> {
+  return call("save_cloud_setup", { location });
 }
 
 /** Checks the View menu's Appearance item the window shows. */

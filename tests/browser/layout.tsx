@@ -2,7 +2,7 @@ import { render } from "@solidjs/web";
 import "solid-ditto/styles.css";
 import { App } from "../../src/app/App";
 import { createAppStore, type AppApi } from "../../src/app/store";
-import type { AgentChoices, ConversationSummary, ExecutionSettings, ProviderId, RoutingProfile } from "../../src/bridge/types";
+import type { AgentChoices, CloudStatus, ConversationSummary, ExecutionSettings, ProviderId, RoutingProfile } from "../../src/bridge/types";
 import { chatApproval, chatDiagnostics, chatScenario, chatTimeline, listenToChatEvents } from "./chat-fixture";
 import { composerMessages, composerScenario, steerComposerRun, submitComposerMessage } from "./composer-fixture";
 import { listenToToolEvents, toolEventDetail, toolProvider, toolScenario, toolTimeline } from "./tool-operations-fixture";
@@ -22,6 +22,9 @@ const syntheticProfile = (new URLSearchParams(location.search).get("profile") ??
 const syntheticLongDiagnostic = "Synthetic unavailable provider: its CLI is not installed or not signed in; install it, sign in from a terminal, and check again";
 const syntheticProvider = toolScenario ? toolProvider : "codex";
 const emptyRing = new URLSearchParams(location.search).get("ring") === "empty";
+// ?cloud=connected or unreachable: a cloud instance config.json names by its tag, as the list finds it.
+const syntheticCloud = (new URLSearchParams(location.search).get("cloud") ?? "off") as CloudStatus;
+const syntheticConfigPath = "/synthetic/Application Support/com.promptingtime.desktop/config.json";
 /** An invented turn Auto ran on Codex, with the context it left. */
 const syntheticLastTurn: Partial<ConversationSummary> = {
   thinkingDecision: { preference: { kind: "auto" }, requestedEffort: "high", reason: "Synthetic routing decision." },
@@ -97,7 +100,7 @@ const api: AppApi = {
       { id: "claude", installed: toolScenario, available: toolScenario, version: toolScenario ? "synthetic" : null, diagnostic: toolScenario ? null : longLabels ? syntheticLongDiagnostic : "Synthetic unavailable provider", capabilities: [] },
     ],
   }),
-  listConversations: async () => ({ items: conversations, nextCursor: null, cloud: "off" }),
+  listConversations: async () => ({ items: conversations, nextCursor: null, cloud: syntheticCloud }),
   loadConversation: async ({ conversationId }) => loadSyntheticConversation(conversationId),
   listChildConversations: async ({ parentId }) => ({ items: children.filter((child) => child.parentId === parentId), nextCursor: null, cloud: "off" }),
   loadConversationPath: async ({ conversationId }) => {
@@ -212,6 +215,8 @@ const api: AppApi = {
   // The browser has no menu bar extra.
   updateMenuBar: async () => {},
   showAppearance: async () => {},
+  loadCloudSetup: async () => ({ configPath: syntheticConfigPath, location: syntheticCloud === "off" ? null : { kind: "tag", tag: "prompting-time" } }),
+  saveCloudSetup: async (location) => ({ configPath: syntheticConfigPath, location }),
   listenToMenuBar: async () => () => {},
   // ⌘, opens the Settings screen over these invented jobs and providers; nothing is saved or run.
   loadExecutionSettings: async () => fixtureExecution,

@@ -2,7 +2,8 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/dom";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import { BridgeError } from "../../bridge/api";
-import type { CloudStatus, ExecutionProvider, ExecutionSettings, Instance, InstallExecutionProviderRequest, SaveExecutionSettingsRequest, SetExecutionProviderKeyRequest } from "../../bridge/types";
+import type { CloudSetupActions } from "../../app/store";
+import type { CloudLocation, CloudSetup, CloudStatus, ExecutionProvider, ExecutionSettings, Instance, InstallExecutionProviderRequest, SaveExecutionSettingsRequest, SetExecutionProviderKeyRequest } from "../../bridge/types";
 import { axeViolations, cleanup, render } from "../../test/render";
 import { noPlugins, noSecrets } from "../../test/plugins";
 import { executionFields, runsOnProvider } from "./executionFields";
@@ -49,7 +50,10 @@ function fixtureExecution(): ExecutionSettings {
   };
 }
 
-function renderScreen(settings: ExecutionSettings = fixtureExecution(), cloud: CloudStatus = "off", instance: Instance = "local") {
+const CONFIG_PATH = "/synthetic/Application Support/com.promptingtime.desktop/config.json";
+
+function renderScreen(settings: ExecutionSettings = fixtureExecution(), cloud: CloudStatus = "off", instance: Instance = "local",
+  location: CloudLocation | null = cloud === "off" ? null : { kind: "tag", tag: "prompting-time" }) {
   const actions = {
     loadExecutionSettings: vi.fn(async () => settings),
     saveExecutionSettings: vi.fn<(request: SaveExecutionSettingsRequest) => Promise<ExecutionSettings>>(async () => settings),
@@ -59,8 +63,12 @@ function renderScreen(settings: ExecutionSettings = fixtureExecution(), cloud: C
     pickProviderArchive: vi.fn(async (): Promise<string | null> => "/synthetic/release/fake-provider.tar.gz"),
   } satisfies ExecutionActions;
   const onAppearance = vi.fn();
-  render(() => <SettingsScreen actions={actions} backups={noBackups()} environments={noEnvironments()} secrets={noSecrets()} cloud={cloud} instance={instance} appearance="system" onAppearance={onAppearance} />);
-  return Object.assign(actions, { onAppearance });
+  const cloudSetup = {
+    loadCloudSetup: vi.fn(async (): Promise<CloudSetup> => ({ configPath: CONFIG_PATH, location })),
+    saveCloudSetup: vi.fn(async (saved: CloudLocation): Promise<CloudSetup> => ({ configPath: CONFIG_PATH, location: saved })),
+  } satisfies CloudSetupActions;
+  render(() => <SettingsScreen actions={actions} backups={noBackups()} environments={noEnvironments()} secrets={noSecrets()} cloudSetup={cloudSetup} cloud={cloud} instance={instance} appearance="system" onAppearance={onAppearance} />);
+  return Object.assign(actions, { onAppearance, cloudSetup });
 }
 
 /** No backups on this Mac. */
@@ -88,22 +96,80 @@ const choose = (element: HTMLElement, value: string) => {
 };
 
 describe("the Settings screen", () => {
-  it("says whether the cloud instance is connected, and that the jobs are the cloud's while the app is in it", async () => {
+  /** The Cloud section's row for the cloud instance. */
+  const cloudRow = () => screen.getByRole("group", { name: "Cloud instance" });
+
+  it("shows a cloud instance that isn't set up as one row with Set Up Cloud…, and Backups as waiting for it", async () => {
+    renderScreen(fixtureExecution(), "off");
+    await waitFor(() => expect(cloudRow()).toHaveTextContent(`Cloud instanceNot set up`));
+    expect(within(cloudRow()).getByRole("button", { name: "Set Up Cloud…" })).toBeEnabled();
+    expect(await screen.findByText(`Prompting Time keeps where it is in ${CONFIG_PATH}.`)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Sync environment files" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Manage…" })).toBeNull();
+    const backups = screen.getByRole("region", { name: "Backups" });
+    expect(backups).toHaveTextContent("Available once a cloud instance is set up.");
+    expect(within(backups).queryByRole("button")).toBeNull();
+    expect(await axeViolations()).toEqual([]);
+  });
+
+  it("sets up the cloud instance by its tag or URL in a sheet that keeps what was typed, and says it connects once Prompting Time reopens", async () => {
+    const { cloudSetup } = renderScreen(fixtureExecution(), "off");
+    fireEvent.click(await within(cloudRow()).findByRole("button", { name: "Set Up Cloud…" }));
+    flush();
+    let sheet = screen.getByRole("alertdialog", { name: "Set up the cloud instance" });
+    const findBy = within(sheet).getByRole("combobox", { name: "Find it by" });
+    expect([...(findBy as HTMLSelectElement).options].map((option) => option.textContent)).toEqual(["Its sandbox's tag on CoreWeave", "Its WebSocket URL"]);
+    expect(within(sheet).getByRole("button", { name: "Save" })).toBeDisabled();
+    input(within(sheet).getByRole("textbox", { name: "Tag" }), "prompting-time");
+    fireEvent.click(within(sheet).getByRole("button", { name: "Cancel" }));
+    flush();
+    // What was typed waits for the next time the sheet opens.
+    fireEvent.click(within(cloudRow()).getByRole("button", { name: "Set Up Cloud…" }));
+    flush();
+    sheet = screen.getByRole("alertdialog", { name: "Set up the cloud instance" });
+    expect(within(sheet).getByRole("textbox", { name: "Tag" })).toHaveValue("prompting-time");
+    fireEvent.click(within(sheet).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog", { name: "Set up the cloud instance" })).toBeNull());
+    expect(cloudSetup.saveCloudSetup).toHaveBeenCalledExactlyOnceWith({ kind: "tag", tag: "prompting-time" });
+    expect(cloudRow()).toHaveTextContent("Tag prompting-time · Connects when Prompting Time reopens");
+    expect(within(cloudRow()).getByRole("button", { name: "Change…" })).toBeInTheDocument();
+  });
+
+  it("keeps the sheet open with the reason when the config file refuses the address", async () => {
+    const { cloudSetup } = renderScreen(fixtureExecution(), "off");
+    cloudSetup.saveCloudSetup.mockRejectedValueOnce(new BridgeError("config-error", "The cloud instance's address is its WebSocket's URL, starting with ws:// or wss://.", null));
+    fireEvent.click(await within(cloudRow()).findByRole("button", { name: "Set Up Cloud…" }));
+    flush();
+    const sheet = screen.getByRole("alertdialog", { name: "Set up the cloud instance" });
+    choose(within(sheet).getByRole("combobox", { name: "Find it by" }), "url");
+    input(within(sheet).getByRole("textbox", { name: "WebSocket URL" }), "https://cloud.example.com");
+    fireEvent.click(within(sheet).getByRole("button", { name: "Save" }));
+    expect(await within(sheet).findByRole("alert")).toHaveTextContent("starting with ws:// or wss://");
+    expect(cloudSetup.saveCloudSetup).toHaveBeenCalledWith({ kind: "url", url: "https://cloud.example.com" });
+  });
+
+  it("sums up a set-up cloud instance with its status, and Manage… shows its settings", async () => {
     renderScreen(fixtureExecution(), "connected");
-    expect(screen.getByText("Connected to the cloud instance.")).toBeInTheDocument();
-    expect(screen.queryByRole("checkbox", { name: "Run tasks in the cloud" })).toBeNull();
+    await waitFor(() => expect(cloudRow()).toHaveTextContent("Tag prompting-time · Connected"));
+    const manage = within(cloudRow()).getByRole("button", { name: "Manage…" });
+    expect(manage).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("button", { name: "Sync environment files" })).toBeNull();
+    fireEvent.click(manage);
+    flush();
+    expect(manage).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "Sync environment files" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Change where it is…" })).toBeInTheDocument();
     expect(screen.queryByText(/above are the cloud instance's/)).toBeNull();
+    expect(within(screen.getByRole("region", { name: "Backups" })).getByRole("button", { name: "Sync with cloud" })).toBeEnabled();
     expect(await axeViolations()).toEqual([]);
     cleanup();
     renderScreen(fixtureExecution(), "connected", "cloud");
     expect(screen.getByText("The jobs and providers above are the cloud instance's.")).toBeInTheDocument();
   });
 
-  it("says when the cloud instance is unreachable, and how to set one up when there is none", () => {
-    renderScreen(fixtureExecution(), "unreachable");
-    expect(screen.getByText(/^Cloud unreachable/)).toBeInTheDocument();
-    renderScreen(fixtureExecution(), "off");
-    expect(screen.getByText(/No cloud instance is set up/)).toBeInTheDocument();
+  it("says when the cloud instance is unreachable, in the summary", async () => {
+    renderScreen(fixtureExecution(), "unreachable", "local", { kind: "url", url: "wss://cloud.example.com/ws" });
+    await waitFor(() => expect(cloudRow()).toHaveTextContent("wss://cloud.example.com/ws · Unreachable: its chats are grayed until it answers again"));
   });
 
   it("opens on General's Appearance, then where agent work runs and its providers, with the cloud, secrets, and backups after them", async () => {
@@ -463,7 +529,7 @@ describe("the Settings screen", () => {
   it("shows why the settings can't be read, such as a config left at its old path", async () => {
     const actions = renderScreen();
     actions.loadExecutionSettings.mockRejectedValueOnce(new BridgeError("execution-config-error", "the eevee config is now ~/.config/eevee/config.toml, but there is none there and one is left at its old path.", "Fix the eevee config file, then try again."));
-    render(() => <SettingsScreen actions={actions} backups={noBackups()} environments={noEnvironments()} secrets={noSecrets()} cloud="off" instance="local" appearance="system" onAppearance={vi.fn()} />);
+    render(() => <SettingsScreen actions={actions} backups={noBackups()} environments={noEnvironments()} secrets={noSecrets()} cloudSetup={actions.cloudSetup} cloud="off" instance="local" appearance="system" onAppearance={vi.fn()} />);
     expect(await screen.findByText(/one is left at its old path/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Read again" })).toBeInTheDocument();
   });

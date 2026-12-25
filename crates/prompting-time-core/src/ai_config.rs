@@ -11,8 +11,8 @@
 //! `archivedWorktreeDays` left out is 30. `{"cloud": {"tag": "prompting-time"}}` has the Mac app find the cloud
 //! instance on CoreWeave, as the running sandbox with that tag; `{"cloud": {"url":
 //! "ws://127.0.0.1:8443/ws"}}` names its WebSocket instead, for an instance on this Mac, and wins
-//! when both are set. Left out, the Mac app lists only its own chats. The file is read when
-//! Prompting Time starts. `{"cloud": {"defaultImage": "registry.example.com/tools:1",
+//! when both are set. Left out, the Mac app lists only its own chats. Settings' Set Up Cloud… writes
+//! either (`save_cloud`). The file is read when Prompting Time starts. `{"cloud": {"defaultImage": "registry.example.com/tools:1",
 //! "imagesByOwner": {"example-org": "registry.example.com/org-tools:2"}}}` names the images the
 //! cloud instance's proposed environment files start from, which "Sync environment files" sends it,
 //! reading them then.
@@ -110,6 +110,61 @@ struct Agents {
 struct Agent {
     #[serde(default)]
     model: Option<String>,
+}
+
+/// Saves `location` as the cloud instance in `folder`'s config file, which Prompting Time connects
+/// to from its next start, keeping the file's other settings: a tag clears a URL, which would win
+/// over it, and a URL clears a tag. The file is written whole, two-space indented with its keys in
+/// order, so a hand-written file's layout isn't kept. Err says what to fix, and the file stays.
+pub fn save_cloud(folder: &Path, location: &CloudLocation) -> Result<(), String> {
+    let (key, value) = match location {
+        CloudLocation::Tag(tag) => {
+            let tag = tag.trim();
+            if tag.is_empty() {
+                return Err("Enter the tag of the sandbox the cloud instance runs in.".to_owned());
+            }
+            if tag.chars().any(char::is_whitespace) {
+                return Err("A sandbox's tag is one word, without spaces.".to_owned());
+            }
+            ("tag", tag)
+        }
+        CloudLocation::Url(url) => {
+            let url = url.trim();
+            if !(url.starts_with("ws://") || url.starts_with("wss://")) {
+                return Err(
+                    "The cloud instance's address is its WebSocket's URL, starting with ws:// or wss://."
+                        .to_owned(),
+                );
+            }
+            ("url", url)
+        }
+    };
+    let path = folder.join(CONFIG_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "{}".to_owned(),
+        Err(error) => return Err(format!("{CONFIG_FILE} could not be read: {error}")),
+    };
+    let mut file: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|error| format!("{CONFIG_FILE} is not valid: {error}"))?;
+    let root = file
+        .as_object_mut()
+        .ok_or_else(|| format!("{CONFIG_FILE} is not a JSON object."))?;
+    let cloud = root
+        .entry("cloud")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .ok_or_else(|| format!("{CONFIG_FILE}'s cloud is not a JSON object."))?;
+    cloud.remove("url");
+    cloud.remove("tag");
+    cloud.insert(key.to_owned(), value.into());
+    let mut text = serde_json::to_string_pretty(&file).map_err(|error| error.to_string())?;
+    text.push('\n');
+    // What Prompting Time wouldn't start with stays out of the file.
+    AiConfig::parse(&text)?;
+    std::fs::create_dir_all(folder)
+        .and_then(|()| eevee_os::fs::write_atomic(&path, text.as_bytes(), 0o644))
+        .map_err(|error| format!("{CONFIG_FILE} could not be written: {error}"))
 }
 
 impl AiConfig {
@@ -290,6 +345,75 @@ mod tests {
         }
         let error = AiConfig::parse(r#"{"cloud":{"host":"x"}}"#).unwrap_err();
         assert!(error.contains("unknown field `host`"), "{error}");
+    }
+
+    #[test]
+    fn saving_the_cloud_instance_keeps_the_rest_of_the_config_and_reads_back() {
+        let folder = tempfile::tempdir().unwrap();
+        // No config file yet: saving makes one.
+        save_cloud(
+            folder.path(),
+            &CloudLocation::Tag(" prompting-time ".to_owned()),
+        )
+        .unwrap();
+        assert_eq!(
+            AiConfig::load(folder.path()).unwrap().cloud(),
+            Some(&CloudLocation::Tag("prompting-time".to_owned()))
+        );
+        std::fs::write(
+            folder.path().join(CONFIG_FILE),
+            r#"{"ai": "claude", "cloud": {"tag": "old", "defaultImage": "registry.example.com/tools:1"}}"#,
+        )
+        .unwrap();
+        // A URL replaces the tag, and the images and the AI stay.
+        save_cloud(
+            folder.path(),
+            &CloudLocation::Url("wss://cloud.example.com/ws".to_owned()),
+        )
+        .unwrap();
+        let config = AiConfig::load(folder.path()).unwrap();
+        assert_eq!(
+            config.cloud(),
+            Some(&CloudLocation::Url("wss://cloud.example.com/ws".to_owned()))
+        );
+        assert_eq!(config.ai, Some(ProviderId::Claude));
+        assert_eq!(
+            config.proposal_images().default_image.as_deref(),
+            Some("registry.example.com/tools:1")
+        );
+        let text = std::fs::read_to_string(folder.path().join(CONFIG_FILE)).unwrap();
+        assert!(!text.contains("\"old\""), "{text}");
+        // A tag replaces the URL, which would otherwise win.
+        save_cloud(folder.path(), &CloudLocation::Tag("next".to_owned())).unwrap();
+        assert_eq!(
+            AiConfig::load(folder.path()).unwrap().cloud(),
+            Some(&CloudLocation::Tag("next".to_owned()))
+        );
+    }
+
+    #[test]
+    fn saving_the_cloud_instance_refuses_what_wouldn_t_connect_and_leaves_the_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(CONFIG_FILE);
+        std::fs::write(&path, r#"{"ai": "codex"}"#).unwrap();
+        for (location, refusal) in [
+            (CloudLocation::Tag(" ".to_owned()), "Enter the tag"),
+            (CloudLocation::Tag("two words".to_owned()), "one word"),
+            (
+                CloudLocation::Url("https://cloud.example.com".to_owned()),
+                "ws:// or wss://",
+            ),
+        ] {
+            let error = save_cloud(folder.path(), &location).unwrap_err();
+            assert!(error.contains(refusal), "{error}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{"ai": "codex"}"#
+        );
+        std::fs::write(&path, "[1]").unwrap();
+        let error = save_cloud(folder.path(), &CloudLocation::Tag("x".to_owned())).unwrap_err();
+        assert!(error.contains("is not a JSON object"), "{error}");
     }
 
     #[test]

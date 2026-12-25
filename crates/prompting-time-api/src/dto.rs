@@ -1601,6 +1601,24 @@ pub enum MenuBarCommand {
     Appearance { choice: Appearance },
 }
 
+/// Where the Mac app finds the cloud instance, as config.json's `cloud` says: the tag of the
+/// CoreWeave sandbox it runs in, or its WebSocket's URL.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum CloudLocation {
+    Tag { tag: String },
+    Url { url: String },
+}
+
+/// Settings' Cloud: the config file the Mac app reads the cloud instance from, and where it says
+/// the instance is, if it names one. A change applies from Prompting Time's next start.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudSetup {
+    pub config_path: String,
+    pub location: Option<CloudLocation>,
+}
+
 /// Whether the window shows light, dark, or what macOS shows: Settings' Appearance and the View
 /// menu's choose it, and the window keeps it on this device.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]

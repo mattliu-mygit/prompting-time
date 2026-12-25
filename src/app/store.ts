@@ -58,6 +58,8 @@ import type {
   PluginSource,
   MenuBarCommand,
   Appearance,
+  CloudLocation,
+  CloudSetup,
   SavePluginSettingsRequest,
   UpdateMenuBarRequest,
   ExecutionSettings,
@@ -145,6 +147,8 @@ export type AppApi = {
   readPluginLog(request: Routed<{ plugin: string }>): Promise<PluginLog>;
   updateMenuBar(request: UpdateMenuBarRequest): Promise<void>;
   showAppearance(choice: Appearance): Promise<void>;
+  loadCloudSetup(): Promise<CloudSetup>;
+  saveCloudSetup(location: CloudLocation): Promise<CloudSetup>;
   listenToMenuBar(handler: (command: MenuBarCommand) => void): Promise<() => void>;
   loadExecutionSettings(request: { instance: Instance }): Promise<ExecutionSettings>;
   saveExecutionSettings(request: Routed<SaveExecutionSettingsRequest>): Promise<ExecutionSettings>;
@@ -199,6 +203,9 @@ export type ExecutionActions = Unrouted<Pick<AppApi, "saveExecutionSettings" | "
 
 /** What Settings' Backups run: "Sync with cloud", and listing, opening and restoring the backups on this Mac, whichever instance the app is in. */
 export type BackupActions = Pick<AppApi, "syncWithCloud" | "listBackups" | "loadBackup" | "restoreBackup">;
+
+/** What Settings' Cloud reads and writes: where config.json says the cloud instance is. */
+export type CloudSetupActions = Pick<AppApi, "loadCloudSetup" | "saveCloudSetup">;
 
 /** What Settings' "Sync environment files" runs: sending this Mac's eevee environment files to the cloud, and replacing those that differ there, or syncing one without the setup secrets the cloud can't have, once confirmed. */
 export type EnvironmentActions = Pick<AppApi, "syncEnvironmentFiles" | "replaceEnvironmentFiles" | "manageEnvironmentSecrets">;
@@ -357,6 +364,7 @@ export type AppStore = {
   readonly pluginActions: PluginActions;
   readonly executionActions: ExecutionActions;
   readonly backupActions: BackupActions;
+  readonly cloudSetupActions: CloudSetupActions;
   readonly environmentActions: EnvironmentActions;
   readonly secretActions: SecretActions;
 };
@@ -1487,6 +1495,10 @@ export function createAppStore(api: AppApi): AppStore {
       checkExecutionProvider: routed(api.checkExecutionProvider, () => snapshot.instance),
       setExecutionProviderKey: routed(api.setExecutionProviderKey, () => snapshot.instance),
       pickProviderArchive: () => api.pickProviderArchive(),
+    },
+    cloudSetupActions: {
+      loadCloudSetup: () => api.loadCloudSetup(),
+      saveCloudSetup: (location) => api.saveCloudSetup(location),
     },
     backupActions: {
       syncWithCloud: () => api.syncWithCloud(),

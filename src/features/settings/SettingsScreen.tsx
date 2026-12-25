@@ -1,9 +1,9 @@
 import { createMemo, createSignal, createUniqueId, For, onSettled, Show, untrack } from "solid-js";
 import { Button, ConfirmDialog, fieldKey, Highlight, leafFields, searchSettingFields, Select, SettingsSearch, SettingsSearchNotes, TextField, type LeafField, type SettingField } from "solid-ditto";
-import type { BackupActions, EnvironmentActions, ExecutionActions, SecretActions } from "../../app/store";
+import type { BackupActions, CloudSetupActions, EnvironmentActions, ExecutionActions, SecretActions } from "../../app/store";
 import type { Appearance, CloudStatus, ExecutionProvider, ExecutionSettingChange, Instance, ExecutionSettings, ProviderSource } from "../../bridge/types";
 import { Backups } from "./Backups";
-import { EnvironmentSync } from "./EnvironmentSync";
+import { Cloud } from "./Cloud";
 import { Secrets } from "./Secrets";
 import { executionFields, isDefaultField, isProductDefaultField, jobAt, LOCAL } from "./executionFields";
 
@@ -13,6 +13,8 @@ type Props = {
   actions: ExecutionActions;
   /** "Sync with cloud" and the backups on this Mac, whichever instance the app is in. */
   backups: BackupActions;
+  /** Where config.json says the cloud instance is, which Set Up Cloud… writes. */
+  cloudSetup: CloudSetupActions;
   /** "Sync environment files", which sends this Mac's to the cloud, whichever instance the app is in. */
   environments: EnvironmentActions;
   /** The cloud's secrets, shown while the cloud is connected. */
@@ -31,22 +33,15 @@ const APPEARANCES: { value: Appearance; label: string }[] = [
   { value: "dark", label: "Dark" },
 ];
 
-/** What Settings says about the cloud instance, as the last list of chats found it. */
-const cloudStatusText: Record<CloudStatus, string> = {
-  connected: "Connected to the cloud instance.",
-  unreachable: "Cloud unreachable: its chats are grayed until it answers again.",
-  off: "No cloud instance is set up. Add \"cloud\": {\"url\": …} to config.json and reopen Prompting Time.",
-};
-
 /**
- * Prompting Time's Settings screen, which the app menu's Settings… (⌘,) opens: first General's
- * Appearance; then, for the instance the left
- * bar's switch picks, where jobs run by default, then, for each plugin that declares its jobs, where they run by default and where each
- * runs, and where Prompting Time's run,
- * this Mac or a provider installed or set up in the config file, with Golem-style image settings
- * beside them, all saved in eevee's config; and the providers, each
- * with its version, a Check, and, when it needs one, its API key, which goes once to the provider
- * and is never kept. A search box narrows the jobs and settings as the plugin settings form does.
+ * Prompting Time's Settings screen, which the app menu's Settings… (⌘,) opens. First General's
+ * Appearance. Then, for the instance the left bar's switch picks, where agent work runs: where
+ * jobs run by default, and for Prompting Time and each plugin that declares jobs, its default and
+ * each job's place, this Mac or a provider installed or set up in the config file, with image
+ * settings beside them, all saved in eevee's config; a search box narrows them as the plugin
+ * settings form does. Then the providers, each with its version, a Check, and, when it takes one,
+ * its API key, which goes once to the provider and is never kept. Last the cloud instance (one row
+ * until it is set up), its secrets while it is connected, and the backups from it.
  */
 export function SettingsScreen(props: Props) {
   const actions = untrack(() => props.actions);
@@ -204,15 +199,7 @@ export function SettingsScreen(props: Props) {
             )}
           </Show>
           {/* After where agent work runs and its providers, which most visits change: the cloud, its secrets, and backups. */}
-          <section class="plugin-section" aria-labelledby="cloud-heading">
-            <h3 id="cloud-heading" class="section-heading">Cloud</h3>
-            <p class="plugin-note" role="status">{cloudStatusText[props.cloud]}</p>
-            <Show when={props.instance === "cloud"}>
-              <p class="plugin-note">The jobs and providers above are the cloud instance's.</p>
-              <p class="plugin-note">Backups are this Mac's, and the tasks restored from them show when "Run tasks in the cloud" is off.</p>
-            </Show>
-            <EnvironmentSync actions={props.environments} cloud={props.cloud} />
-          </section>
+          <Cloud actions={props.cloudSetup} environments={props.environments} cloud={props.cloud} instance={props.instance} />
           <Show when={props.cloud === "connected"}>
             <Secrets actions={props.secrets} />
           </Show>

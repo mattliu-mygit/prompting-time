@@ -113,14 +113,20 @@ export function Backups(props: Props) {
   return (
     <section class="plugin-section" aria-labelledby="backups-heading">
       <h3 id="backups-heading" class="section-heading">Backups</h3>
-      <p class="plugin-note">Sync with cloud downloads the cloud's finished tasks as a dated backup on this Mac. Restoring a task makes a copy on this Mac; the cloud keeps its own.</p>
-      <div>
-        <Button disabled={props.cloud === "off" || syncing()} onClick={() => void sync()}>{syncing() ? "Syncing…" : "Sync with cloud"}</Button>
-      </div>
+      {/* Backups come from the cloud: without one, nothing here can run, though backups made before stay listed. */}
+      <Show
+        when={props.cloud !== "off"}
+        fallback={<p class="plugin-note">Available once a cloud instance is set up.</p>}
+      >
+        <p class="plugin-note">Sync with cloud downloads the cloud's finished tasks as a dated backup on this Mac. Restoring a task makes a copy on this Mac; the cloud keeps its own.</p>
+        <div>
+          <Button disabled={syncing()} onClick={() => void sync()}>{syncing() ? "Syncing…" : "Sync with cloud"}</Button>
+        </div>
+      </Show>
       <Show when={note()}>{(current) => <p class={current().error ? "inline-error" : "plugin-note"} role="status">{current().text}</p>}</Show>
       <Show when={backups()}>
         {(listed) => (
-          <Show when={listed().length > 0} fallback={<p class="plugin-note">No backups on this Mac yet.</p>}>
+          <Show when={listed().length > 0} fallback={<Show when={props.cloud !== "off"}><p class="plugin-note">No backups on this Mac yet.</p></Show>}>
             <ul class="provider-rows" aria-label="Backups">
               <For each={listed()} keyed={(backup) => backup.id}>
                 {(backup) => (

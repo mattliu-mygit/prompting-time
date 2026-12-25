@@ -193,6 +193,13 @@ export const commands = {
 	 *  otherwise.
 	 */
 	showAppearance: (choice: Appearance) => typedError<null, CommandError>(__TAURI_INVOKE("show_appearance", { choice })),
+	/**  The config file the Mac app reads the cloud instance from, and the instance it names. */
+	loadCloudSetup: () => typedError<CloudSetup, CommandError>(__TAURI_INVOKE("load_cloud_setup")),
+	/**
+	 *  Saves where the cloud instance is in the config file; Prompting Time connects to it from its
+	 *  next start.
+	 */
+	saveCloudSetup: (location: CloudLocation) => typedError<CloudSetup, CommandError>(__TAURI_INVOKE("save_cloud_setup", { location })),
 };
 
 /* Constants */
@@ -376,6 +383,21 @@ export type CleanupBlocker = "notOwned" | "missingWorktree" | "modifiedTrackedFi
 export type CleanupSnapshot = {
 	eligible: boolean,
 	blocker: CleanupBlocker | null,
+};
+
+/**
+ *  Where the Mac app finds the cloud instance, as config.json's `cloud` says: the tag of the
+ *  CoreWeave sandbox it runs in, or its WebSocket's URL.
+ */
+export type CloudLocation = { kind: "tag"; tag: string } | { kind: "url"; url: string };
+
+/**
+ *  Settings' Cloud: the config file the Mac app reads the cloud instance from, and where it says
+ *  the instance is, if it names one. A change applies from Prompting Time's next start.
+ */
+export type CloudSetup = {
+	configPath: string,
+	location: CloudLocation | null,
 };
 
 /**
