@@ -39,6 +39,12 @@ const checks = [
   ["?composer=send&thinking=controls&context=controls", [768, 480], "check-context-budget-layout.ts", "checkContextBudgetLayout()", openPicker],
   ["?thinking=controls", [1440, 900], "check-thinking-layout.ts", "checkThinkingLayout()", openPicker],
   ["?thinking=controls", [768, 480], "check-thinking-layout.ts", "checkThinkingLayout()", openPicker],
+  // Auto with the longest profile label and an unavailable provider's long diagnostic, at 1024 × 768
+  // and the narrowest window (960 × 600, and 768 × 480, its content at 125% zoom), where the
+  // provider select once grew to its longest option and covered Send.
+  ["?composer=send&labels=long&profile=usageBalance", [1024, 768], "check-composer-layout.ts", "checkComposerLayout()"],
+  ["?composer=send&labels=long&profile=usageBalance", [960, 600], "check-composer-layout.ts", "checkComposerLayout()"],
+  ["?composer=send&labels=long&profile=usageBalance", [768, 480], "check-composer-layout.ts", "checkComposerLayout()"],
 ];
 
 /** Opens Chats · no folder and expands the selected root's child, so three generations show. */

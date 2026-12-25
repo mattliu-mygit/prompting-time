@@ -395,6 +395,18 @@ playwright-cli -s=layout-check eval 'async () => (await import("/tests/browser/c
 Verify Preview/Edit preserves the raw draft and restores input focus. Errors and
 blocked-send explanations show under the box.
 
+Use `?composer=send&labels=long&profile=usageBalance` for Auto with the longest routing profile
+label and an unavailable provider whose diagnostic is as long as a real one. At 1024 × 768,
+960 × 600 (the narrowest window) and 768 × 480, Send must lie inside the window with nothing over
+it, and nothing in the composer may reach past its box's right edge:
+
+```sh
+playwright-cli -s=layout-check eval 'async () => (await import("/tests/browser/check-composer-layout.ts")).checkComposerLayout()'
+```
+
+Before the composer used Ditto's picker, the provider select grew to its longest option and
+covered Send.
+
 Use `?chat=reading&labels=long` to check an invented long root title and child
 conversation name. The header remains one row and tree controls stay reachable.
 Navigate to the child and back through its ancestor path using Enter; the parent

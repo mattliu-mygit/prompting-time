@@ -2,7 +2,7 @@ import { render } from "@solidjs/web";
 import "solid-ditto/styles.css";
 import { App } from "../../src/app/App";
 import { createAppStore, type AppApi } from "../../src/app/store";
-import type { AgentChoices, ConversationSummary, ExecutionSettings, ProviderId } from "../../src/bridge/types";
+import type { AgentChoices, ConversationSummary, ExecutionSettings, ProviderId, RoutingProfile } from "../../src/bridge/types";
 import { chatApproval, chatDiagnostics, chatScenario, chatTimeline, listenToChatEvents } from "./chat-fixture";
 import { composerMessages, composerScenario, steerComposerRun, submitComposerMessage } from "./composer-fixture";
 import { listenToToolEvents, toolEventDetail, toolProvider, toolScenario, toolTimeline } from "./tool-operations-fixture";
@@ -16,6 +16,10 @@ import "../../src/styles/app.css";
 // Invented data only. This entry point never uses the native bridge or providers.
 const chatMode = new URLSearchParams(location.search).get("chat");
 const longLabels = new URLSearchParams(location.search).get("labels") === "long";
+// ?profile=usageBalance gives every conversation the routing profile with the longest label.
+const syntheticProfile = (new URLSearchParams(location.search).get("profile") ?? "balanced") as RoutingProfile;
+// With ?labels=long, an unavailable provider's diagnostic as long as a real one, which an option label carries.
+const syntheticLongDiagnostic = "Synthetic unavailable provider: its CLI is not installed or not signed in; install it, sign in from a terminal, and check again";
 const syntheticProvider = toolScenario ? toolProvider : "codex";
 const syntheticStatus = composerScenario === "send" || composerScenario === "failure" || composerScenario === "pending" ? "completed"
   : chatMode === "failure" ? "failed"
@@ -27,7 +31,7 @@ const conversations: ConversationSummary[] = Array.from({ length: 60 }, (_, inde
   parentId: null, hasChildren: true, summary: null,
   capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, canRebuildWorktree: false, unavailableReason: null },
   title: longLabels && index === 0 ? "Synthetic conversation with an intentionally long title for checking the compact header" : `Synthetic conversation ${index}`,
-  routingProfile: "balanced",
+  routingProfile: syntheticProfile,
   thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
   contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null,
   workspaceId: null,
@@ -75,7 +79,7 @@ const api: AppApi = {
   getBootstrap: async () => ({
     providers: [
       { id: "codex", installed: true, available: true, version: "synthetic", diagnostic: null, capabilities: ["steering", "interruption"] },
-      { id: "claude", installed: toolScenario, available: toolScenario, version: toolScenario ? "synthetic" : null, diagnostic: toolScenario ? null : "Synthetic unavailable provider", capabilities: [] },
+      { id: "claude", installed: toolScenario, available: toolScenario, version: toolScenario ? "synthetic" : null, diagnostic: toolScenario ? null : longLabels ? syntheticLongDiagnostic : "Synthetic unavailable provider", capabilities: [] },
     ],
   }),
   listConversations: async () => ({ items: conversations, nextCursor: null, cloud: "off" }),
