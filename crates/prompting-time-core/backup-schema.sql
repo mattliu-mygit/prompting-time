@@ -1,4 +1,4 @@
--- BACKUP_FORMAT_VERSION 3
+-- BACKUP_FORMAT_VERSION 4
 
 CREATE TABLE conversations (
     id TEXT PRIMARY KEY NOT NULL,
@@ -17,7 +17,7 @@ CREATE TABLE conversations (
         CHECK (length(CAST(context_budget_json AS BLOB)) <= 256),
     archived_at INTEGER,
     handoff_state TEXT CHECK (handoff_state IN ('moving', 'moved')),
-    handoff_to TEXT CHECK (handoff_to IN ('cloud', 'mac')), model_choices_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(model_choices_json) AND length(CAST(model_choices_json AS BLOB)) <= 1024),
+    handoff_to TEXT CHECK (handoff_to IN ('cloud', 'mac')), model_choices_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(model_choices_json) AND length(CAST(model_choices_json AS BLOB)) <= 1024), context_json TEXT CHECK (context_json IS NULL OR (json_valid(context_json) AND length(CAST(context_json AS BLOB)) <= 1024)),
     FOREIGN KEY (workspace_id, id) REFERENCES workspaces(id, conversation_id) DEFERRABLE INITIALLY DEFERRED
 );
 

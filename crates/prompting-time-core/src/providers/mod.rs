@@ -316,6 +316,11 @@ pub enum ProviderEvent {
         questions: Vec<UserInputQuestion>,
         auto_resolution_ms: Option<u64>,
     },
+    /// How full the session's context is, or the tokens the turn has used so far; the runtime
+    /// keeps it as the conversation's context (`crate::context_usage`).
+    ContextUsage {
+        report: crate::context_usage::ContextReport,
+    },
     /// A forward-compatible notification retained without its potentially sensitive payload.
     Unrecognized {
         method: String,

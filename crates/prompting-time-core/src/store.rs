@@ -37,6 +37,7 @@ use uuid::Uuid;
 use std::sync::{Arc, Mutex};
 
 use crate::context_budget::{ContextBudget, ContextBudgetError};
+use crate::context_usage::ContextTokens;
 use crate::domain::{
     AgentId, AgentNode, AgentStatus, Approval, ApprovalId, ApprovalRequestDetails,
     ApprovalResolution, ApprovalResponseIntent, ApprovalResponseIntentStatus, ApprovalStatus,
@@ -744,6 +745,9 @@ pub struct SidebarDetails {
     pub run_context_budget: Option<ContextBudget>,
     pub thinking_preference: ThinkingPreference,
     pub model_choices: ModelChoices,
+    /// How full the conversation's context is, as its session last reported it; None until it
+    /// reports, and for an observed agent's conversation.
+    pub context: Option<ContextTokens>,
     pub thinking_decision: Option<ThinkingDecision>,
     pub thinking_configuration: Option<ThinkingConfiguration>,
     pub conversation_id: ConversationId,
@@ -1399,6 +1403,47 @@ impl Store {
                 .fetch_one(&self.pool)
                 .await?;
         serde_json::from_str(&json).map_err(invalid_data("model choices"))
+    }
+
+    /// How full `conversation_id`'s context is, as its session last reported it.
+    pub async fn load_context(
+        &self,
+        conversation_id: ConversationId,
+    ) -> Result<Option<ContextTokens>, StoreError> {
+        let json: Option<String> =
+            sqlx::query_scalar("SELECT context_json FROM conversations WHERE id = ?")
+                .bind(conversation_id.to_string())
+                .fetch_one(&self.pool)
+                .await?;
+        json.as_deref()
+            .map(|json| serde_json::from_str(json).map_err(invalid_data("context")))
+            .transpose()
+    }
+
+    /// Saves `context` as the context of run `run_id`'s conversation, while `expected_owner`
+    /// still dispatches the run.
+    pub(crate) async fn record_context(
+        &self,
+        run_id: RunId,
+        expected_owner: &str,
+        context: &ContextTokens,
+    ) -> Result<(), StoreError> {
+        let json = serde_json::to_string(context).map_err(invalid_data("context"))?;
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        require_dispatch_owner(&mut transaction, run_id, expected_owner).await?;
+        let conversation_id: String =
+            sqlx::query_scalar("SELECT conversation_id FROM provider_runs WHERE id = ?")
+                .bind(run_id.to_string())
+                .fetch_one(&mut *transaction)
+                .await?;
+        sqlx::query("UPDATE conversations SET context_json = ? WHERE id = ?")
+            .bind(json)
+            .bind(&conversation_id)
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        self.notify_conversation_change(parse_uuid("conversation", &conversation_id)?.into());
+        Ok(())
     }
 
     /// Sets the model `conversation_id` runs on `provider` from its next turn there, or with
@@ -2286,6 +2331,25 @@ impl Store {
                 event: "bind native session",
                 status: run_status_label(run.status),
             });
+        }
+        // The context the conversation holds is the last bound session's: a run on another
+        // session, a new one or another provider's, starts from its own first report.
+        let previous: Option<(String, String)> = sqlx::query_as(
+            "SELECT provider, native_session_id FROM provider_runs \
+             WHERE conversation_id = ? AND id != ? AND native_session_id IS NOT NULL \
+             ORDER BY created_at DESC, id DESC LIMIT 1",
+        )
+        .bind(run.conversation_id.to_string())
+        .bind(run_id.to_string())
+        .fetch_optional(&mut *transaction)
+        .await?;
+        if previous.as_ref().is_none_or(|(provider, native)| {
+            provider != provider_label(run.provider) || native != native_session_id
+        }) {
+            sqlx::query("UPDATE conversations SET context_json = NULL WHERE id = ?")
+                .bind(run.conversation_id.to_string())
+                .execute(&mut *transaction)
+                .await?;
         }
         let now = now_millis();
         sqlx::query(
@@ -4644,6 +4708,7 @@ impl Store {
                     COALESCE(conversation_settings.routing_profile, 'balanced') AS routing_profile, \
                     conversations.thinking_preference_json, \
                     conversations.model_choices_json, \
+                    CASE WHEN conversations.observed_agent_id IS NULL THEN conversations.context_json END AS context_json, \
                     conversations.context_budget_json, \
                     CASE WHEN conversations.observed_agent_id IS NULL THEN latest_runs.context_budget_json END AS run_context_budget_json, \
                     CASE WHEN conversations.observed_agent_id IS NULL THEN latest_runs.thinking_decision_json END AS thinking_decision_json, \
@@ -4723,6 +4788,7 @@ impl Store {
                     run_context_budget: None,
                     thinking_preference: ThinkingPreference::Auto,
                     model_choices: ModelChoices::new(),
+                    context: None,
                     thinking_decision: None,
                     thinking_configuration: None,
                     conversation_id: *id,
@@ -4778,6 +4844,11 @@ impl Store {
                 .map_err(invalid_data("thinking preference"))?;
             details.model_choices = serde_json::from_str(&row.model_choices_json)
                 .map_err(invalid_data("model choices"))?;
+            details.context = row
+                .context_json
+                .as_deref()
+                .map(|json| serde_json::from_str(json).map_err(invalid_data("context")))
+                .transpose()?;
             details.thinking_decision = row
                 .thinking_decision_json
                 .as_deref()
@@ -8270,6 +8341,7 @@ struct SidebarDetailRow {
     run_context_budget_json: Option<String>,
     thinking_preference_json: String,
     model_choices_json: String,
+    context_json: Option<String>,
     thinking_decision_json: Option<String>,
     thinking_configuration_json: Option<String>,
     conversation_id: String,

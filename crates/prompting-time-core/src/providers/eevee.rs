@@ -128,6 +128,7 @@ use super::{
     UserInputQuestion, child_path, withheld,
 };
 use crate::context_compaction::{CompactionObservation, CompactionPhase};
+use crate::context_usage::ContextReport;
 use crate::domain::{ConversationId, MutationState, RemoteRepo};
 use crate::thinking::{ThinkingConfiguration, ThinkingPreference};
 use crate::tool_operation::ToolOperation;
@@ -2344,6 +2345,7 @@ impl Pump {
             if let Event::TurnEnded { error, .. } = &event {
                 self.ended_with.clone_from(error);
             }
+            let context = context_report(&event);
             let mapped = match &mut self.mapper {
                 Mapping::Claude(mapper) => mapper.map(event, None),
                 Mapping::Devin(mapper) => mapper.map(event),
@@ -2367,6 +2369,9 @@ impl Pump {
                     continue;
                 }
             };
+            if let Some(report) = context {
+                mapped.insert(0, Ok(ProviderEvent::ContextUsage { report }));
+            }
             let (filed, cancel) = match &mut self.mapper {
                 Mapping::Claude(mapper) => (std::mem::take(&mut mapper.pending), Vec::new()),
                 Mapping::Devin(mapper) => (
@@ -2449,6 +2454,26 @@ impl Pump {
                 }
             }
         }
+    }
+}
+
+/// What `event` says about the session's context, as eevee-chat's host reads it: the size it
+/// holds, a compaction, or the turn's usage so far. A sub-agent's events, which eevee wraps, say
+/// nothing about the session's.
+fn context_report(event: &Event) -> Option<ContextReport> {
+    match event {
+        Event::ContextSize {
+            used_tokens,
+            window_tokens,
+        } => Some(ContextReport::Size {
+            used: *used_tokens,
+            window: *window_tokens,
+        }),
+        Event::Compacted { .. } => Some(ContextReport::Compacted),
+        Event::Usage { tokens, .. } => Some(ContextReport::Turn {
+            tokens: tokens.into(),
+        }),
+        _ => None,
     }
 }
 

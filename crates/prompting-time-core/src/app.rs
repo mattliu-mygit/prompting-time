@@ -11,6 +11,7 @@ use tokio::sync::Mutex;
 
 use crate::ai_config::AiConfig;
 use crate::context_budget::{ContextBudget, ContextBudgetError};
+use crate::context_usage::ContextTokens;
 use crate::domain::{
     AgentStatus, Approval, ApprovalId, ApprovalStatus, Conversation, ConversationId, MessageRole,
     ModelChoices, ProviderRun, RemoteRepo, RollupStatus, RunId, Workspace, WorkspaceId,
@@ -140,6 +141,9 @@ pub struct ConversationOverview {
     pub run_context_budget: Option<ContextBudget>,
     pub thinking_preference: ThinkingPreference,
     pub model_choices: ModelChoices,
+    /// How full the conversation's context is, as its session last reported it; None until it
+    /// reports.
+    pub context: Option<ContextTokens>,
     pub thinking_decision: Option<ThinkingDecision>,
     pub thinking_configuration: Option<ThinkingConfiguration>,
     pub conversation: Conversation,
@@ -431,6 +435,7 @@ impl PromptingTime {
         Ok(ConversationOverview {
             thinking_preference: ThinkingPreference::Auto,
             model_choices: ModelChoices::new(),
+            context: None,
             context_budget: ContextBudget::default(),
             run_context_budget: None,
             thinking_decision: None,
@@ -1912,6 +1917,7 @@ fn overview(conversation: Conversation, details: SidebarDetails) -> Conversation
     ConversationOverview {
         thinking_preference: details.thinking_preference,
         model_choices: details.model_choices,
+        context: details.context,
         context_budget: details.context_budget,
         run_context_budget: details.run_context_budget,
         thinking_decision: details.thinking_decision,

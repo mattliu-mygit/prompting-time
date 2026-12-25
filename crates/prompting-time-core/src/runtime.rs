@@ -11,6 +11,7 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch}
 use tokio::task::{Id, JoinHandle, JoinSet};
 use uuid::Uuid;
 
+use crate::context_usage::ContextFold;
 use crate::domain::{
     AgentId, ApprovalResolution, ApprovalResponseIntentStatus, ConversationId, MutationState,
     RemoteRepo, RunId, RunStatus,
@@ -2740,6 +2741,9 @@ async fn execute_attempt(
             &attempt.dispatch_owner_id,
         )
         .await?;
+    // Read once the session is bound, which empties it for a session other than the last one.
+    let mut context = ContextFold::new(store.load_context(job.request.conversation_id).await?);
+    let budget = (job.request.turn.context_budget.requested_tokens()).map(u64::from);
     let (done, _) = watch::channel(false);
     *job.active
         .attempt
@@ -2915,6 +2919,10 @@ async fn execute_attempt(
                         if let ProviderEvent::MutationEvidence { mutation: observed } = event {
                             store.retain_discarded_operation_mutation(attempt.run_id, &attempt.dispatch_owner_id, observed).await?;
                             mutation = merge_mutation(mutation, observed);
+                            continue;
+                        }
+                        if let ProviderEvent::ContextUsage { report } = event {
+                            store.record_context(attempt.run_id, &attempt.dispatch_owner_id, &context.apply(report, budget)).await?;
                             continue;
                         }
                         // Once a child's terminal waits for its response acknowledgement,
@@ -3238,6 +3246,17 @@ async fn execute_attempt(
                 )
                 .await?;
             mutation = merge_mutation(mutation, observed);
+            continue;
+        }
+        // Not part of the turn's timeline, so not held behind its approvals.
+        if let ProviderEvent::ContextUsage { report } = event {
+            store
+                .record_context(
+                    attempt.run_id,
+                    &attempt.dispatch_owner_id,
+                    &context.apply(report, budget),
+                )
+                .await?;
             continue;
         }
         if started

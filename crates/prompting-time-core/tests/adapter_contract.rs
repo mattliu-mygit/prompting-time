@@ -298,6 +298,7 @@ mod claude {
     use prompting_time_core::app::{ConversationRequest, PromptingTime, SubmitRequest};
     use prompting_time_core::context_budget::ContextBudget;
     use prompting_time_core::context_compaction::CompactionPhase;
+    use prompting_time_core::context_usage::{ContextTokens, Tokens};
     use prompting_time_core::domain::{ConversationId, MutationState, RunStatus};
     use prompting_time_core::providers::eevee::EeveeAdapter;
     use prompting_time_core::providers::{
@@ -1562,6 +1563,68 @@ result()
         app.shutdown().await.unwrap();
     }
 
+    /// In the app: a Claude turn that reports its usage sets the chat's context, as Claude says
+    /// it: what its last model call read (input, cache reads, and cache writes), the window the
+    /// result's `modelUsage` gives its model, and the result's usage as the turn's; the next turn
+    /// adds its usage to the total.
+    #[tokio::test]
+    async fn a_claude_turns_usage_sets_the_chats_context() {
+        let claude = Claude::new(
+            "emit(dict(type='assistant', session_id=session, parent_tool_use_id=None, \
+             message=dict(id='message-1', model='invented-model', content=[{'type':'text','text':'Hi'}], \
+             usage={'input_tokens':12,'cache_read_input_tokens':3000,'cache_creation_input_tokens':400,'output_tokens':50})))\n\
+             result(usage={'input_tokens':20,'cache_read_input_tokens':5000,'cache_creation_input_tokens':400,'output_tokens':80}, \
+             modelUsage={'invented-model':{'contextWindow':200000}})",
+        );
+        let app = model_app(&claude).await;
+        let chat = app
+            .create_conversation(ConversationRequest::projectless("Context"))
+            .await
+            .unwrap()
+            .id;
+        let context = async || app.load_conversation_overview(chat).await.unwrap().context;
+        assert_eq!(context().await, None);
+        let turn = Tokens {
+            input: 20,
+            cache_read: 5_000,
+            cache_write: 400,
+            output: 80,
+        };
+        let mut request = submit(chat, "Go");
+        request.context_budget = Some(ContextBudget::Tokens { tokens: 200_000 });
+        let outcome = timeout(
+            Duration::from_secs(20),
+            app.submit(request).await.unwrap().handle.wait(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(outcome.status, RunStatus::Completed);
+        assert_eq!(
+            context().await,
+            Some(ContextTokens {
+                used: 3_412,
+                window: Some(200_000),
+                compacts_at: Some(200_000),
+                last_turn: Some(turn),
+                turns_total: turn,
+            })
+        );
+
+        complete(&app, chat, "Again").await;
+        assert_eq!(
+            context().await,
+            Some(ContextTokens {
+                used: 3_412,
+                window: Some(200_000),
+                compacts_at: None,
+                last_turn: Some(turn),
+                turns_total: turn.plus(turn),
+            })
+        );
+        app.shutdown().await.unwrap();
+    }
+
     /// Review Focus 2, in the app: a Claude turn that failed after its message is never sent
     /// again, to Claude or to a fallback provider; one refused before it falls back.
     #[tokio::test]
@@ -1678,6 +1741,7 @@ mod devin {
 
     use prompting_time_core::app::{ConversationRequest, PromptingTime, SubmitRequest};
     use prompting_time_core::context_budget::ContextBudget;
+    use prompting_time_core::context_usage::ContextReport;
     use prompting_time_core::domain::{ConversationId, MutationState, RunStatus};
     use prompting_time_core::providers::eevee::{EEVEE_DEVIN_VERSION_CATEGORY, EeveeAdapter};
     use prompting_time_core::providers::{
@@ -1971,9 +2035,18 @@ stop()
                 "{events:?}"
             );
             // The history session/load replays, Devin's thoughts, and its plan never reach
-            // the timeline.
+            // the timeline; its usage update is the context's size.
             assert_eq!(text(&events), "Hello there");
-            assert_eq!(events.len(), 4, "{events:?}");
+            assert_eq!(events.len(), 5, "{events:?}");
+            assert!(
+                events.contains(&ProviderEvent::ContextUsage {
+                    report: ContextReport::Size {
+                        used: 1,
+                        window: Some(2)
+                    }
+                }),
+                "{events:?}"
+            );
             assert_eq!(events.last(), Some(&ProviderEvent::TurnCompleted));
             assert_eq!(
                 devin.read("prompt")["prompt"],
@@ -3077,13 +3150,17 @@ mod codex {
     }
 
     /// Whether `events` are what Prompting Time's own Codex adapter gave the runtime for the same
-    /// turn, kept in `fixtures/codex_turns/<name>.txt`.
+    /// turn, kept in `fixtures/codex_turns/<name>.txt`, aside from the context's reports, which
+    /// that adapter didn't make.
     fn as_before(name: &str, events: &[Result<ProviderEvent, ProviderError>]) {
         let path = format!(
             "{}/tests/fixtures/codex_turns/{name}.txt",
             env!("CARGO_MANIFEST_DIR")
         );
         let before = fs::read_to_string(&path).unwrap();
+        let events: Vec<_> = (events.iter())
+            .filter(|event| !matches!(event, Ok(ProviderEvent::ContextUsage { .. })))
+            .collect();
         assert_eq!(format!("{events:#?}\n"), before, "{path}");
     }
 
@@ -3586,6 +3663,10 @@ mod codex {
             collect(&mut turn).await
         };
         as_before("a_compaction", &events);
+        // The context is empty until Codex says its new size.
+        assert!(events.contains(&Ok(ProviderEvent::ContextUsage {
+            report: prompting_time_core::context_usage::ContextReport::Compacted
+        })));
         let phases: Vec<_> = events
             .iter()
             .filter_map(|event| match event {
