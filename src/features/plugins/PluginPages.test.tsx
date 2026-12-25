@@ -54,6 +54,7 @@ describe("PluginPages", () => {
     const [shown, setShown] = createSignal<{ plugin: string; target: { route: string } } | null>(null);
     const [installs, setInstalls] = createSignal<Record<string, number>>({});
     const listeners = new Set<(change: PluginFilesChange) => void>();
+    const onOpenLogs = vi.fn();
     render(() => (
       <PluginPages
         plugins={plugins()}
@@ -67,6 +68,7 @@ describe("PluginPages", () => {
         }}
         onNotice={() => {}}
         onProgress={() => {}}
+        onOpenLogs={onOpenLogs}
       />
     ));
     const frame = (name: string) => document.querySelector<HTMLIFrameElement>(`iframe[aria-label="${name}'s page"]`);
@@ -89,8 +91,50 @@ describe("PluginPages", () => {
     const change = (files: string[] | null) => {
       for (const listener of listeners) listener({ plugin: "a", files });
     };
-    return { frame, show, ready, change, setPlugins, setInstalls, setShown };
+    return { frame, show, ready, change, setPlugins, setInstalls, setShown, onOpenLogs };
   }
+
+  /** The line over a page that hasn't said it is ready, in the shown page. */
+  const pageStatus = () => document.querySelector<HTMLElement>(".plugin-page:not([hidden]) .plugin-page-status");
+
+  it("covers a page until it says it is ready, saying it loads once that takes a moment", async () => {
+    vi.useFakeTimers();
+    try {
+      const { show, ready } = setup();
+      show("a");
+      expect(pageStatus()).not.toBeNull();
+      expect(pageStatus()).toHaveTextContent("");
+      await vi.advanceTimersByTimeAsync(600);
+      expect(pageStatus()).toHaveTextContent("Loading the page…");
+      await ready("a");
+      expect(pageStatus()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says a page that loads and never says it is ready didn't start, with Reload and Open Logs", async () => {
+    vi.useFakeTimers();
+    try {
+      const { frame, show, ready, onOpenLogs } = setup();
+      show("a");
+      const element = frame("a")!;
+      element.dispatchEvent(new Event("load"));
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(pageStatus()).toHaveTextContent("The page didn't start: it never said it was ready, so its page file may be missing or its script failed. Its Logs may say why.");
+      const buttons = [...pageStatus()!.querySelectorAll("button")];
+      expect(buttons.map((button) => button.textContent)).toEqual(["Reload page", "Open Logs"]);
+      buttons[1]!.click();
+      expect(onOpenLogs).toHaveBeenCalledExactlyOnceWith("a");
+      buttons[0]!.click();
+      flush();
+      expect(pageStatus()).toHaveTextContent("");
+      await ready("a");
+      expect(pageStatus()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("hides a page the user switches away from, and shows the same frame when they come back", () => {
     const { frame, show } = setup();

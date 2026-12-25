@@ -1,5 +1,5 @@
 import { createEffect, createSignal, onSettled, Show, untrack } from "solid-js";
-import type { ThemeMode } from "solid-ditto";
+import { Button, type ThemeMode } from "solid-ditto";
 import type { PluginActions, PluginFilesChange } from "../../app/store";
 import type { PluginSnapshot } from "../../bridge/types";
 import { ConfirmActionDialog, type ConfirmOutcome } from "../agents/ConfirmActionDialog";
@@ -23,7 +23,15 @@ type Props = {
   onNotice(text: string): void;
   /** Shows a confirmed action's latest step in a notice while it runs, and takes it down when it ends, as `ConfirmActionDialog`'s `onProgress`. */
   onProgress(run: string, text: string | null): void;
+  /** Open Logs, offered when the page didn't start. */
+  onOpenLogs(): void;
 };
+
+/** How long a page may take to say it is ready once its frame loaded, and at all, before it reads as not started. */
+const READY_AFTER_LOAD_MS = 3000;
+const READY_AT_ALL_MS = 15_000;
+/** How long a page may load before the cover over it says so, so a quick one doesn't flash the words. */
+const LOADING_WORDS_MS = 500;
 
 type Confirmation = { action: string; args: readonly string[]; resolve(outcome: ConfirmOutcome): void };
 
@@ -39,12 +47,43 @@ export function PluginPage(props: Props) {
   const name = untrack(() => props.plugin.name);
   let frame: HTMLIFrameElement | undefined;
   const [confirmation, setConfirmation] = createSignal<Confirmation | null>(null);
+  // Until the page says it is ready, a cover in the app's own background hides its frame, so a page
+  // drawn before it hears the theme doesn't flash, and the scheme's bare "No such plugin page file."
+  // never shows; it says the page loads once that takes a moment, and that it didn't start after
+  // READY_AFTER_LOAD_MS from its frame's load, or READY_AT_ALL_MS in all.
+  const [start, setStart] = createSignal<"loading" | "slow" | "stalled" | "ready">("loading");
+  let timers: ReturnType<typeof setTimeout>[] = [];
+  const clearTimers = () => {
+    timers.forEach(clearTimeout);
+    timers = [];
+  };
+  const wait = (ms: number, next: "slow" | "stalled") => {
+    timers.push(setTimeout(() => {
+      if (untrack(start) !== "ready") setStart(next);
+    }, ms));
+  };
+  const startTimers = () => {
+    wait(LOADING_WORDS_MS, "slow");
+    wait(READY_AT_ALL_MS, "stalled");
+  };
+  startTimers();
+  createEffect(start, (now) => {
+    if (now === "ready") clearTimers();
+  });
+  function reload() {
+    clearTimers();
+    setStart("loading");
+    startTimers();
+    // Setting the address again loads the frame's page anew.
+    if (frame) frame.src = untrack(() => props.plugin.pageUrl);
+  }
   const host = createPageHost({
     // The host reads the latest plugin each time the page calls; each read is a snapshot.
     plugin: () => untrack(() => props.plugin),
     actions: props.actions,
     // The sandboxed page's origin is opaque, so no origin names it; the message goes to this frame's window only.
     post: (message) => frame?.contentWindow?.postMessage(message, "*"),
+    onReady: () => setStart("ready"),
     confirm: (action, args) => new Promise((resolve, reject) => {
       if (untrack(confirmation)) {
         // The confirmation holds its place until its run for real ends, though it closed as the user confirmed.
@@ -64,6 +103,7 @@ export function PluginPage(props: Props) {
       if (change.plugin === name) host.filesChanged(change.files);
     });
     return () => {
+      clearTimers();
       window.removeEventListener("message", onMessage);
       stopListening();
       host.dispose();
@@ -90,7 +130,30 @@ export function PluginPage(props: Props) {
           // page's CSP (form-action 'none', src-tauri/src/plugin_pages.rs) still blocks any submission.
           sandbox="allow-scripts allow-forms"
           src={props.plugin.pageUrl}
+          onLoad={() => {
+            if (untrack(start) !== "ready") wait(READY_AFTER_LOAD_MS, "stalled");
+          }}
         />
+        <Show when={start() !== "ready"}>
+          <div class="plugin-page-status" role="status">
+            <Show when={start() === "slow"}>
+              <p>Loading the page…</p>
+            </Show>
+            <Show when={start() === "stalled"}>
+              <p>The page didn't start: it never said it was ready, so its page file may be missing or its script failed. Its Logs may say why.</p>
+              {/* The focus, which opening the page put in its frame, moves to Reload page, over the frame. */}
+              <div
+                class="plugin-page-status-actions"
+                ref={(element: HTMLDivElement) => queueMicrotask(() => {
+                  if (frame && document.activeElement === frame) element.querySelector("button")?.focus();
+                })}
+              >
+                <Button onClick={reload}>Reload page</Button>
+                <Button onClick={() => props.onOpenLogs()}>Open Logs</Button>
+              </div>
+            </Show>
+          </div>
+        </Show>
       </div>
       {/* Outside the hidden part, so a confirmation the page asked for stays on screen. */}
       <Show when={confirmation()} keyed>

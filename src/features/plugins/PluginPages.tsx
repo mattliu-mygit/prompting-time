@@ -59,6 +59,8 @@ type Props = {
   onPluginFilesChange(listener: (change: PluginFilesChange) => void): () => void;
   onNotice(text: string): void;
   onProgress(run: string, text: string | null): void;
+  /** Open Logs for a plugin whose page didn't start. */
+  onOpenLogs(plugin: string): void;
 };
 
 /**
@@ -89,6 +91,7 @@ export function PluginPages(props: Props) {
                 onPluginFilesChange={props.onPluginFilesChange}
                 onNotice={props.onNotice}
                 onProgress={props.onProgress}
+                onOpenLogs={() => props.onOpenLogs(page.plugin)}
               />
             )}
           </Show>

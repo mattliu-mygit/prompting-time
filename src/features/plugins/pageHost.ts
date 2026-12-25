@@ -12,6 +12,8 @@ export type PageHostOptions = {
   post(message: HostMessage): void;
   /** Previews a confirm action and runs it for real once the user confirms; says how that ended. */
   confirm(action: string, args: readonly string[]): Promise<ConfirmOutcome>;
+  /** The page said it is ready, on each load. */
+  onReady?(): void;
 };
 
 export type PageHost = {
@@ -166,6 +168,7 @@ export function createPageHost(options: PageHostOptions): PageHost {
         missed = undefined;
         if (mode !== null) post({ type: "theme", mode });
         if (route !== null) post({ type: "open", route });
+        options.onReady?.();
         return;
       }
       const asked = load;

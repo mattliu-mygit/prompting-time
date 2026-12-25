@@ -687,10 +687,38 @@ button.queue-count:hover {
 
 /* A plugin's page fills the workspace. */
 .plugin-page {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;
   min-block-size: 0;
+}
+
+/* Over a page until it says it is ready: the app's background, then "Loading the page…", or why it
+   didn't start with Reload page and Open Logs. */
+.plugin-page-status {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-space-12);
+  padding: var(--s-space-24);
+  background: var(--s-background);
+  color: var(--s-text-muted);
+  font-size: var(--s-size-sm);
+  text-align: center;
+}
+
+.plugin-page-status p {
+  max-inline-size: 36rem;
+  margin: 0;
+}
+
+.plugin-page-status-actions {
+  display: flex;
+  gap: var(--s-space-8);
 }
 
 /* A page the user switched away from stays loaded, out of sight (PluginPages). */

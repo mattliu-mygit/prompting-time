@@ -994,6 +994,7 @@ export function App(props: { store: AppStore }) {
               onPluginFilesChange={(listener) => store.onPluginFilesChange(listener)}
               onNotice={(text) => notify({ text, alert: true })}
               onProgress={showProgress}
+              onOpenLogs={(name) => openPlugin(name, "logs")}
             />
           </main>
 
