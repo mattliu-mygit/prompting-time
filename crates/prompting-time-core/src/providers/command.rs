@@ -39,8 +39,10 @@ pub fn provider_command(binary: impl AsRef<OsStr>) -> Command {
 }
 
 /// The child-only PATH that `provider_command` gives the CLIs it starts. Plugin commands get the
-/// same PATH, and prerequisite checks search it.
-pub(crate) fn child_path() -> OsString {
+/// same PATH, and prerequisite checks search it. The desktop app makes it its own PATH as it
+/// starts, so what reads the process's PATH, such as eevee-chat's model lists, finds the same CLIs;
+/// applied to itself it gives itself back.
+pub fn child_path() -> OsString {
     path_with_environment(
         env::var_os("PATH").as_deref(),
         env::var_os("HOME").as_deref(),
@@ -145,6 +147,25 @@ mod tests {
             ]
             .map(PathBuf::from)
         );
+    }
+
+    #[test]
+    fn the_child_path_keeps_the_cli_locations_and_gives_itself_back() {
+        // A Mac app opened from the Finder starts with this bare PATH.
+        let home = Some(OsStr::new("/example home"));
+        let once = path_with_environment(Some(OsStr::new("/usr/bin:/bin:/usr/sbin:/sbin")), home);
+        let entries: Vec<PathBuf> = env::split_paths(&once).collect();
+        for expected in [
+            "/example home/.local/bin",
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+        ] {
+            assert!(
+                entries.contains(&PathBuf::from(expected)),
+                "{expected} in {once:?}"
+            );
+        }
+        assert_eq!(path_with_environment(Some(&once), home), once);
     }
 
     #[test]
