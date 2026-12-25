@@ -6,7 +6,9 @@
 //! choice that acts on an agent or opens a chat or a screen goes back to the window as a
 //! `MenuBarCommand`, which the window runs as the sidebar would.
 //!
-//! The app menu's Settings… (⌘,) comes back to the window the same way, as `OpenSettings`.
+//! The app menu's Settings… (⌘,) comes back to the window the same way, as `OpenSettings`, and
+//! the View menu's Appearance items as `Appearance`; the window checks the one it shows
+//! (`show_appearance`).
 //!
 //! The icon is a template image: macOS draws it in the menu bar's own color, so it suits light and
 //! dark menu bars, and a dot marks it while a chat waits on you or an agent fails, is blocked, or
@@ -15,13 +17,13 @@
 use std::sync::{Mutex, PoisonError};
 
 use tauri::image::Image;
-#[cfg(target_os = "macos")]
-use tauri::menu::MenuItemKind;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem, Submenu};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::commands::{MenuBarChat, MenuBarCommand, MenuBarSection, UpdateMenuBarRequest};
+use crate::commands::{
+    Appearance, MenuBarChat, MenuBarCommand, MenuBarSection, UpdateMenuBarRequest,
+};
 
 /// The event that carries a `MenuBarCommand` to the window.
 pub const MENU_BAR_EVENT: &str = "prompting-time://menu-bar";
@@ -98,10 +100,44 @@ impl MenuBar {
     }
 }
 
+/// The View menu's Appearance items, in order.
+const APPEARANCES: [(Appearance, &str); 3] = [
+    (Appearance::System, "System"),
+    (Appearance::Light, "Light"),
+    (Appearance::Dark, "Dark"),
+];
+
 /// The app's menu bar: Tauri's default menus, with Settings… (⌘,) after About in the app menu, as
-/// macOS apps place it.
+/// macOS apps place it, and Appearance (System, Light, Dark) first in the View menu. The window
+/// checks the Appearance item it shows once it starts (`show_appearance`).
 pub fn app_menu<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let menu = Menu::default(app)?;
+    #[cfg(target_os = "macos")]
+    for item in menu.items()? {
+        if let MenuItemKind::Submenu(view) = item
+            && view.text()? == "View"
+        {
+            let choices = APPEARANCES
+                .iter()
+                .map(|(choice, text)| {
+                    tauri::menu::CheckMenuItem::with_id(
+                        app,
+                        appearance_id(*choice),
+                        *text,
+                        true,
+                        false,
+                        None::<&str>,
+                    )
+                })
+                .collect::<tauri::Result<Vec<_>>>()?;
+            let items: Vec<&dyn tauri::menu::IsMenuItem<R>> = choices
+                .iter()
+                .map(|item| item as &dyn tauri::menu::IsMenuItem<R>)
+                .collect();
+            let appearance = Submenu::with_items(app, "Appearance", true, &items)?;
+            view.insert_items(&[&appearance, &PredefinedMenuItem::separator(app)?], 0)?;
+        }
+    }
     #[cfg(target_os = "macos")]
     if let Some(MenuItemKind::Submenu(app_menu)) = menu.items()?.into_iter().next() {
         // After About and its separator.
@@ -120,6 +156,43 @@ pub fn app_menu<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>>
         )?;
     }
     Ok(menu)
+}
+
+/// Checks the View menu's Appearance item for `choice` and clears the others: a click toggles the
+/// item it lands on, and ⇧⌘L, Settings, and the palette choose without the menu.
+pub fn show_appearance<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    choice: Appearance,
+) -> tauri::Result<()> {
+    let Some(menu) = app.menu() else {
+        return Ok(());
+    };
+    let mut submenus: Vec<Submenu<R>> = menu
+        .items()?
+        .into_iter()
+        .filter_map(|item| item.as_submenu().cloned())
+        .collect();
+    while let Some(submenu) = submenus.pop() {
+        for item in submenu.items()? {
+            match item {
+                MenuItemKind::Submenu(inner) => submenus.push(inner),
+                MenuItemKind::Check(check) => {
+                    if let Some(Choice::Window(MenuBarCommand::Appearance { choice: its })) =
+                        self::choice(&check.id().0)
+                    {
+                        check.set_checked(its == choice)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// An Appearance item's ID, which `choice` reads as `Appearance`.
+fn appearance_id(choice: Appearance) -> String {
+    command_id(&MenuBarCommand::Appearance { choice })
 }
 
 /// The Settings… item's ID, which `choice` reads as `OpenSettings`.
@@ -758,6 +831,29 @@ mod tests {
         assert_eq!(
             serde_json::to_value(MenuBarCommand::OpenSettings).unwrap(),
             serde_json::json!({ "kind": "openSettings" })
+        );
+    }
+
+    #[test]
+    fn the_view_menus_appearance_items_choose_it() {
+        assert_eq!(
+            APPEARANCES.map(|(_, text)| text),
+            ["System", "Light", "Dark"]
+        );
+        for (appearance, _) in APPEARANCES {
+            assert_eq!(
+                choice(&appearance_id(appearance)),
+                Some(Choice::Window(MenuBarCommand::Appearance {
+                    choice: appearance
+                }))
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(MenuBarCommand::Appearance {
+                choice: Appearance::Dark
+            })
+            .unwrap(),
+            serde_json::json!({ "kind": "appearance", "choice": "dark" })
         );
     }
 

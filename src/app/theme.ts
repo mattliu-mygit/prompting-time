@@ -1,7 +1,8 @@
-import { readStorage, writeStorage, type ThemeMode } from "solid-ditto";
+import { readStorage, writeStorage } from "solid-ditto";
+import type { Appearance } from "../bridge/types";
 
 /** Light or dark as the user chose it in Appearance, or "system" to follow macOS. */
-export type ThemeChoice = "system" | ThemeMode;
+export type ThemeChoice = Appearance;
 
 const THEME_PREFERENCE = "prompting-time.theme";
 

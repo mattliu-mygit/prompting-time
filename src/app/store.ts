@@ -57,6 +57,7 @@ import type {
   PluginSnapshot,
   PluginSource,
   MenuBarCommand,
+  Appearance,
   SavePluginSettingsRequest,
   UpdateMenuBarRequest,
   ExecutionSettings,
@@ -143,6 +144,7 @@ export type AppApi = {
   startPlugin(request: Routed<{ plugin: string }>): Promise<PluginSnapshot>;
   readPluginLog(request: Routed<{ plugin: string }>): Promise<PluginLog>;
   updateMenuBar(request: UpdateMenuBarRequest): Promise<void>;
+  showAppearance(choice: Appearance): Promise<void>;
   listenToMenuBar(handler: (command: MenuBarCommand) => void): Promise<() => void>;
   loadExecutionSettings(request: { instance: Instance }): Promise<ExecutionSettings>;
   saveExecutionSettings(request: Routed<SaveExecutionSettingsRequest>): Promise<ExecutionSettings>;
@@ -347,6 +349,8 @@ export type AppStore = {
   refreshPluginStatus(name: string): void;
   /** Shows the request in the menu bar extra once a listener hears its choices (`onMenuBarCommand`); until then the latest request waits. An unchanged request sends nothing, and a failure leaves the extra as it was. */
   updateMenuBar(request: UpdateMenuBarRequest): void;
+  /** Checks the View menu's Appearance item for `choice`; a failure leaves the menu as it was. */
+  showAppearance(choice: Appearance): void;
   /** Calls the listener with each choice in the menu bar extra that the window carries out, until the returned function is called. */
   onMenuBarCommand(listener: (command: MenuBarCommand) => void): () => void;
   readonly actions: AppActions;
@@ -741,6 +745,11 @@ export function createAppStore(api: AppApi): AppStore {
       if (menuBarSent === sent) menuBarSent = null;
       console.warn("Could not update the menu bar icon.", reason);
     });
+  }
+
+  function showAppearance(choice: Appearance) {
+    if (disposed) return;
+    api.showAppearance(choice).catch((reason: unknown) => console.warn("Could not check the Appearance menu item.", reason));
   }
 
   function onMenuBarCommand(listener: (command: MenuBarCommand) => void) {
@@ -1409,6 +1418,7 @@ export function createAppStore(api: AppApi): AppStore {
     allowPluginAccess: async (plugin, need) => replacePlugin(await api.allowPluginAccess({ instance: snapshot.instance, plugin, need })),
     refreshPluginStatus: requestPluginStatus,
     updateMenuBar,
+    showAppearance,
     onMenuBarCommand,
     retry: async () => {
       if (disposed) return;

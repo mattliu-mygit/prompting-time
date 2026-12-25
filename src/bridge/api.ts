@@ -55,6 +55,7 @@ import type {
   PluginAccessRequest,
   UploadPluginRequest,
   MenuBarCommand,
+  Appearance,
   OpenPluginFileRequest,
   PluginActionRequest,
   PluginActionResult,
@@ -472,6 +473,11 @@ export async function listenToAppEvents(handler: (event: AppEvent) => void): Pro
 
 export function updateMenuBar(request: UpdateMenuBarRequest): Promise<void> {
   return call("update_menu_bar", { request });
+}
+
+/** Checks the View menu's Appearance item the window shows. */
+export function showAppearance(choice: Appearance): Promise<void> {
+  return call("show_appearance", { choice });
 }
 
 /** Calls the handler with each choice in the menu bar extra that the window carries out. */

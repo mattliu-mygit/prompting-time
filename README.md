@@ -250,9 +250,9 @@ On macOS, **⌘+** (or **⌘=**) zooms the whole app in, **⌘−** zooms out, a
 **⌘0** resets to 100%. Zoom ranges from 75% to 200% in 25-point steps and is
 remembered on this device across launches. These shortcuts also work while typing.
 
-The window is light or dark as macOS is, until you choose otherwise in **Appearance**, the
-half-filled circle in the header: System, Light, or Dark, remembered on this device. Plugin pages
-switch with it. **⇧⌘L**, also in the ⌘K palette, switches between light and
+The window is light or dark as macOS is, until you choose otherwise in **Appearance**, at the
+top of Settings (⌘,) or in the menu bar's **View › Appearance**: System, Light, or Dark,
+remembered on this device. Plugin pages switch with it. **⇧⌘L**, also in the ⌘K palette, switches between light and
 dark, and the palette can go back to System.
 
 The center pane prioritizes the conversation: assistant replies and your messages

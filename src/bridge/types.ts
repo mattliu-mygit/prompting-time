@@ -188,6 +188,11 @@ export const commands = {
 	 *  removes the extra when the request says not to show it.
 	 */
 	updateMenuBar: (request: UpdateMenuBarRequest) => typedError<null, CommandError>(__TAURI_INVOKE("update_menu_bar", { request })),
+	/**
+	 *  Checks the View menu's Appearance item for `choice`, as the window chose it, by that menu or
+	 *  otherwise.
+	 */
+	showAppearance: (choice: Appearance) => typedError<null, CommandError>(__TAURI_INVOKE("show_appearance", { choice })),
 };
 
 /* Constants */
@@ -245,6 +250,12 @@ export type AppEvent = { kind: "conversationChanged"; sequence: string; instance
 files: string[] | null } | 
 /**  The cloud's secrets changed: a row, a status, or a refresh due. */
 { kind: "secretsChanged"; sequence: string };
+
+/**
+ *  Whether the window shows light, dark, or what macOS shows: Settings' Appearance and the View
+ *  menu's choose it, and the window keeps it on this device.
+ */
+export type Appearance = "system" | "light" | "dark";
 
 export type ApprovalDetailSnapshot = {
 	id: string,
@@ -892,7 +903,9 @@ export type MenuBarCommand =
 /**  The first item under Needs you. */
 { kind: "openNeedsYou" } | 
 /**  The Settings screen, from the app menu's Settings… (⌘,). */
-{ kind: "openSettings" };
+{ kind: "openSettings" } | 
+/**  Light, dark, or macOS's, from the View menu's Appearance. */
+{ kind: "appearance"; choice: Appearance };
 
 export type MenuBarControl = {
 	action: MenuBarAction,

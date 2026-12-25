@@ -988,6 +988,18 @@ pub fn update_menu_bar(
     })
 }
 
+/// Checks the View menu's Appearance item for `choice`, as the window chose it, by that menu or
+/// otherwise.
+#[tauri::command]
+#[specta::specta]
+pub fn show_appearance(app: tauri::AppHandle, choice: Appearance) -> Result<(), CommandError> {
+    crate::menu_bar::show_appearance(&app, choice).map_err(|_| CommandError {
+        code: "menu-failed".into(),
+        message: "Prompting Time could not check its Appearance menu item.".to_owned(),
+        action: None,
+    })
+}
+
 pub fn binding_builder() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
@@ -1053,6 +1065,7 @@ pub fn binding_builder() -> tauri_specta::Builder<tauri::Wry> {
             delete_secret,
             approve_secret,
             update_menu_bar,
+            show_appearance,
         ])
         .typ::<AppEvent>()
         .typ::<MenuBarCommand>()

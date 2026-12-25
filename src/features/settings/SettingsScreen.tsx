@@ -1,7 +1,7 @@
 import { createMemo, createSignal, createUniqueId, For, onSettled, Show, untrack } from "solid-js";
 import { Button, ConfirmDialog, fieldKey, Highlight, leafFields, searchSettingFields, Select, SettingsSearch, SettingsSearchNotes, TextField, type LeafField, type SettingField } from "solid-ditto";
 import type { BackupActions, EnvironmentActions, ExecutionActions, SecretActions } from "../../app/store";
-import type { CloudStatus, ExecutionProvider, ExecutionSettingChange, Instance, ExecutionSettings, ProviderSource } from "../../bridge/types";
+import type { Appearance, CloudStatus, ExecutionProvider, ExecutionSettingChange, Instance, ExecutionSettings, ProviderSource } from "../../bridge/types";
 import { Backups } from "./Backups";
 import { EnvironmentSync } from "./EnvironmentSync";
 import { Secrets } from "./Secrets";
@@ -20,7 +20,16 @@ type Props = {
   cloud: CloudStatus;
   /** The instance the app is in, whose execution settings the screen edits. */
   instance: Instance;
+  /** Light, dark, or macOS's, which this device keeps; a choice applies at once. */
+  appearance: Appearance;
+  onAppearance(choice: Appearance): void;
 };
+
+const APPEARANCES: { value: Appearance; label: string }[] = [
+  { value: "system", label: "System" },
+  { value: "light", label: "Light" },
+  { value: "dark", label: "Dark" },
+];
 
 /** What Settings says about the cloud instance, as the last list of chats found it. */
 const cloudStatusText: Record<CloudStatus, string> = {
@@ -30,9 +39,8 @@ const cloudStatusText: Record<CloudStatus, string> = {
 };
 
 /**
- * Prompting Time's Settings screen, which the app menu's Settings… (⌘,) opens: first whether the
- * cloud instance is connected, and "Sync environment files", and while it is, the cloud's secrets;
- * then, for the instance the left
+ * Prompting Time's Settings screen, which the app menu's Settings… (⌘,) opens: first General's
+ * Appearance; then, for the instance the left
  * bar's switch picks, where jobs run by default, then, for each plugin that declares its jobs, where they run by default and where each
  * runs, and where Prompting Time's run,
  * this Mac or a provider installed or set up in the config file, with Golem-style image settings
@@ -147,6 +155,17 @@ export function SettingsScreen(props: Props) {
     <div class="plugin-settings settings-screen" aria-busy={saving() ? "true" : "false"}>
       <div class="plugin-scroll">
         <div class="plugin-column">
+          {/* This device's own settings, which apply at once rather than through the save bar. */}
+          <section class="plugin-section" aria-labelledby="general-heading">
+            <h3 id="general-heading" class="section-heading">General</h3>
+            <Select
+              label="Appearance"
+              hint="System follows macOS. View › Appearance in the menu bar and ⇧⌘L switch it too."
+              options={APPEARANCES}
+              value={props.appearance}
+              onChange={(event) => props.onAppearance(event.currentTarget.value as Appearance)}
+            />
+          </section>
           <Show when={loadError()}>
             {(error) => (
               <div role="alert" class="plugin-note">

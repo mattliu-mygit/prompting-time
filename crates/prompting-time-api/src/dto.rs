@@ -1597,6 +1597,18 @@ pub enum MenuBarCommand {
     OpenNeedsYou,
     /// The Settings screen, from the app menu's Settings… (⌘,).
     OpenSettings,
+    /// Light, dark, or macOS's, from the View menu's Appearance.
+    Appearance { choice: Appearance },
+}
+
+/// Whether the window shows light, dark, or what macOS shows: Settings' Appearance and the View
+/// menu's choose it, and the window keeps it on this device.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum Appearance {
+    System,
+    Light,
+    Dark,
 }
 
 /// Where agent work runs: the jobs of Prompting Time and of each plugin that declares an

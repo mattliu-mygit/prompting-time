@@ -1989,13 +1989,22 @@ describe("appearance", () => {
     expect(window.localStorage.getItem("prompting-time.theme")).toBeNull();
   });
 
-  it("keeps the choice from Appearance's menu on this device, over macOS's", async () => {
+  /** Settings' Appearance, from the sidebar's Settings. */
+  const appearanceSelect = async () => {
+    click(screen.getByRole("button", { name: "Settings" }));
+    return screen.findByRole<HTMLSelectElement>("combobox", { name: "Appearance" });
+  };
+
+  it("keeps the choice from Settings' Appearance on this device, over macOS's, with no toolbar button for it", async () => {
     const setSystemDark = systemAppearance(false);
     const { unmount } = renderApp(createApi());
     await screen.findByRole("treeitem", { name: /Auth refactor/ });
-    click(screen.getByRole("button", { name: "Appearance (⇧⌘L switches light and dark)" }));
-    expect(await screen.findByRole("menuitemradio", { name: /^System/ })).toHaveAttribute("aria-checked", "true");
-    click(screen.getByRole("menuitemradio", { name: "Dark" }));
+    expect(screen.queryByRole("button", { name: /^Appearance/ })).toBeNull();
+    const appearance = await appearanceSelect();
+    expect(appearance).toHaveValue("system");
+    expect([...appearance.options].map((option) => option.textContent)).toEqual(["System", "Light", "Dark"]);
+    fireEvent.change(appearance, { target: { value: "dark" } });
+    flush();
     await waitFor(() => expect(theme()).toBe("dark"));
     expect(window.localStorage.getItem("prompting-time.theme")).toBe("dark");
     setSystemDark(true);
@@ -2007,8 +2016,35 @@ describe("appearance", () => {
     renderApp(createApi());
     await screen.findByRole("treeitem", { name: /Auth refactor/ });
     expect(theme()).toBe("dark");
-    click(screen.getByRole("button", { name: "Appearance (⇧⌘L switches light and dark)" }));
-    expect(await screen.findByRole("menuitemradio", { name: "Dark" })).toHaveAttribute("aria-checked", "true");
+    expect(await appearanceSelect()).toHaveValue("dark");
+  });
+
+  it("takes the View menu's Appearance, and shows that menu the choice however it was made", async () => {
+    systemAppearance(false);
+    let menu: (command: MenuBarCommand) => void = () => {};
+    const api = createApi({
+      listenToMenuBar: vi.fn(async (next: (command: MenuBarCommand) => void) => {
+        menu = next;
+        return () => {};
+      }),
+    });
+    renderApp(api);
+    await screen.findByRole("treeitem", { name: /Auth refactor/ });
+    await waitFor(() => expect(api.showAppearance).toHaveBeenLastCalledWith("system"));
+    menu({ kind: "appearance", choice: "dark" });
+    flush();
+    expect(theme()).toBe("dark");
+    expect(window.localStorage.getItem("prompting-time.theme")).toBe("dark");
+    await waitFor(() => expect(api.showAppearance).toHaveBeenLastCalledWith("dark"));
+    // A click on the checked item unchecks it in macOS's menu, so the same choice checks it again.
+    const calls = vi.mocked(api.showAppearance).mock.calls.length;
+    menu({ kind: "appearance", choice: "dark" });
+    flush();
+    await waitFor(() => expect(api.showAppearance).toHaveBeenCalledTimes(calls + 1));
+    expect(api.showAppearance).toHaveBeenLastCalledWith("dark");
+    press("L", { shiftKey: true });
+    expect(theme()).toBe("light");
+    await waitFor(() => expect(api.showAppearance).toHaveBeenLastCalledWith("light"));
   });
 
   it("switches light and dark with ⇧⌘L and from the palette, and goes back to macOS's from the palette", async () => {

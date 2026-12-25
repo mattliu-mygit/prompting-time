@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, Match, onSettled, Show, Switch, untrack } from "solid-js";
-import { applyTheme, Button, Checkbox, CloseIcon, CommandPalette, ConfirmDialog, ContrastIcon, EllipsisIcon, FilterIcon, IconButton, Menu, PanelRightIcon, PlusIcon, SearchIcon, StatusDot, type Status, type ThemeMode } from "solid-ditto";
+import { applyTheme, Button, Checkbox, CloseIcon, CommandPalette, ConfirmDialog, EllipsisIcon, FilterIcon, IconButton, Menu, PanelRightIcon, PlusIcon, SearchIcon, StatusDot, type Status, type ThemeMode } from "solid-ditto";
 import type { ArchivedConversation, Instance, MenuBarCommand, PluginNeed, PluginSnapshot, PluginSource } from "../bridge/types";
 import { ACTIONS, messageOf, runPluginAction } from "../features/agents/actions";
 import { AgentScreen } from "../features/agents/AgentScreen";
@@ -44,11 +44,6 @@ const statusOptions: Array<{ value: StatusFilter; label: string }> = [
   { value: "failed", label: "Failed" },
 ];
 const NARROW_INSPECTOR = "(max-width: 72rem)";
-const themeOptions: Array<{ value: ThemeChoice; label: string; description?: string }> = [
-  { value: "system", label: "System", description: "Follows macOS" },
-  { value: "light", label: "Light" },
-  { value: "dark", label: "Dark" },
-];
 
 /** A short note at the bottom of the window about what a row action did, an alert when it failed, with Undo when it can be undone. */
 /**
@@ -137,6 +132,8 @@ export function App(props: { store: AppStore }) {
     return choice === "system" ? (systemDark() ? "dark" : "light") : choice;
   };
   createEffect(themeMode, applyTheme);
+  // The View menu's Appearance checks the choice, however it was made.
+  createEffect(themeChoice, (choice) => store.showAppearance(choice));
   let inspectorTrigger: HTMLButtonElement | undefined;
   let newConversationTrigger: HTMLButtonElement | undefined;
   let inspectorClose: HTMLButtonElement | undefined;
@@ -448,6 +445,11 @@ export function App(props: { store: AppStore }) {
     else if (command.kind === "openAgent") openHome(command.plugin);
     else if (command.kind === "openChat") selectConversation(command.id);
     else if (command.kind === "openSettings") openSettings();
+    else if (command.kind === "appearance") {
+      chooseTheme(command.choice);
+      // A click on the checked item unchecks it in macOS's menu, and the unchanged choice wouldn't check it again.
+      store.showAppearance(command.choice);
+    }
     else {
       const first = needsYouItems()[0];
       if (first) openNeedsYou(first);
@@ -760,12 +762,6 @@ export function App(props: { store: AppStore }) {
             <IconButton label="Search (⌘K)" disabled={!paletteAvailable()} onClick={() => setPaletteOpen(true)}>
               <SearchIcon />
             </IconButton>
-            <Menu
-              label="Appearance (⇧⌘L switches light and dark)"
-              icon={<ContrastIcon />}
-              items={themeOptions.map((option) => ({ ...option, type: "radio" as const, checked: option.value === themeChoice() }))}
-              onSelect={(value) => chooseTheme(value as ThemeChoice)}
-            />
             <Show when={folded()}>{newConversationButton()}</Show>
             <IconButton
               ref={inspectorTrigger}
@@ -954,7 +950,7 @@ export function App(props: { store: AppStore }) {
               when={!settingsOpen()}
               fallback={
                 <Show when={snapshot().instance} keyed>
-                  {(instance: Instance) => <SettingsScreen actions={store.executionActions} backups={store.backupActions} environments={store.environmentActions} secrets={store.secretActions} cloud={snapshot().cloud} instance={instance} />}
+                  {(instance: Instance) => <SettingsScreen actions={store.executionActions} backups={store.backupActions} environments={store.environmentActions} secrets={store.secretActions} cloud={snapshot().cloud} instance={instance} appearance={themeChoice()} onAppearance={chooseTheme} />}
                 </Show>
               }
             >

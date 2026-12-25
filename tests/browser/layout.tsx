@@ -211,6 +211,7 @@ const api: AppApi = {
   readPluginLog: unsupported,
   // The browser has no menu bar extra.
   updateMenuBar: async () => {},
+  showAppearance: async () => {},
   listenToMenuBar: async () => () => {},
   // ⌘, opens the Settings screen over these invented jobs and providers; nothing is saved or run.
   loadExecutionSettings: async () => fixtureExecution,

@@ -58,8 +58,9 @@ function renderScreen(settings: ExecutionSettings = fixtureExecution(), cloud: C
     setExecutionProviderKey: vi.fn<(request: SetExecutionProviderKeyRequest) => Promise<void>>(async () => undefined),
     pickProviderArchive: vi.fn(async (): Promise<string | null> => "/synthetic/release/fake-provider.tar.gz"),
   } satisfies ExecutionActions;
-  render(() => <SettingsScreen actions={actions} backups={noBackups()} environments={noEnvironments()} secrets={noSecrets()} cloud={cloud} instance={instance} />);
-  return actions;
+  const onAppearance = vi.fn();
+  render(() => <SettingsScreen actions={actions} backups={noBackups()} environments={noEnvironments()} secrets={noSecrets()} cloud={cloud} instance={instance} appearance="system" onAppearance={onAppearance} />);
+  return Object.assign(actions, { onAppearance });
 }
 
 /** No backups on this Mac. */
@@ -72,6 +73,9 @@ function noEnvironments() {
   const { syncEnvironmentFiles, replaceEnvironmentFiles, manageEnvironmentSecrets } = noPlugins();
   return { syncEnvironmentFiles, replaceEnvironmentFiles, manageEnvironmentSecrets };
 }
+
+/** The jobs' form, Where agent work runs. */
+const jobsForm = () => screen.getByRole("form", { name: "Where agent work runs" });
 
 const input = (element: HTMLElement, value: string) => {
   fireEvent.input(element, { target: { value } });
@@ -102,13 +106,24 @@ describe("the Settings screen", () => {
     expect(screen.getByText(/No cloud instance is set up/)).toBeInTheDocument();
   });
 
-  it("opens on where agent work runs and its providers, with the cloud, secrets, and backups after them", async () => {
+  it("opens on General's Appearance, then where agent work runs and its providers, with the cloud, secrets, and backups after them", async () => {
     renderScreen(fixtureExecution(), "connected");
     await screen.findByRole("combobox", { name: "Reviews" });
     const headings = screen.getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent);
-    expect(headings.slice(0, 2)).toEqual(["Where agent work runs", "Providers"]);
+    expect(headings.slice(0, 3)).toEqual(["General", "Where agent work runs", "Providers"]);
     expect(headings.indexOf("Cloud")).toBeGreaterThan(1);
     expect(headings.indexOf("Backups")).toBeGreaterThan(headings.indexOf("Cloud"));
+  });
+
+  it("chooses Appearance at once, without the save bar, and says where else it switches", async () => {
+    const actions = renderScreen();
+    const appearance = screen.getByRole<HTMLSelectElement>("combobox", { name: "Appearance" });
+    expect(appearance).toHaveValue("system");
+    expect([...appearance.options].map((option) => option.textContent)).toEqual(["System", "Light", "Dark"]);
+    expect(appearance).toHaveAccessibleDescription("System follows macOS. View › Appearance in the menu bar and ⇧⌘L switch it too.");
+    choose(appearance, "dark");
+    expect(actions.onAppearance).toHaveBeenCalledExactlyOnceWith("dark");
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   });
 
   it("shows the save bar only once a setting changed, and while it says Saved.", async () => {
@@ -194,7 +209,7 @@ describe("the Settings screen", () => {
   it("the_default_choice_at_the_top_sets_where_unset_jobs_run", async () => {
     const actions = renderScreen();
     const fallback = await screen.findByRole("combobox", { name: "Where jobs run by default" });
-    expect(screen.getAllByRole("combobox")[0]).toBe(fallback);
+    expect(within(jobsForm()).getAllByRole("combobox")[0]).toBe(fallback);
     expect(fallback).toBeEnabled();
     expect(fallback).toHaveValue("local");
     expect(within(fallback).getAllByRole("option").map((option) => option.textContent)).toEqual(["On this Mac", "Fake Sandboxes"]);
@@ -271,7 +286,7 @@ describe("the Settings screen", () => {
     // The search's words are marked in a text field's label too.
     const label = screen.getByRole("textbox", { name: "Image for draft and judge calls" }).closest(".pt-field")!.querySelector(".pt-field-label")!;
     expect([...label.querySelectorAll("mark")].map((mark) => mark.textContent)).toEqual(["Image"]);
-    expect(screen.queryAllByRole("combobox")).toEqual([]);
+    expect(within(jobsForm()).queryAllByRole("combobox")).toEqual([]);
     expect(screen.queryByRole("group", { name: "Reviewer" })).toBeNull();
     expect(screen.getByText("2 of 12 settings")).toBeInTheDocument();
   });
@@ -448,7 +463,7 @@ describe("the Settings screen", () => {
   it("shows why the settings can't be read, such as a config left at its old path", async () => {
     const actions = renderScreen();
     actions.loadExecutionSettings.mockRejectedValueOnce(new BridgeError("execution-config-error", "the eevee config is now ~/.config/eevee/config.toml, but there is none there and one is left at its old path.", "Fix the eevee config file, then try again."));
-    render(() => <SettingsScreen actions={actions} backups={noBackups()} environments={noEnvironments()} secrets={noSecrets()} cloud="off" instance="local" />);
+    render(() => <SettingsScreen actions={actions} backups={noBackups()} environments={noEnvironments()} secrets={noSecrets()} cloud="off" instance="local" appearance="system" onAppearance={vi.fn()} />);
     expect(await screen.findByText(/one is left at its old path/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Read again" })).toBeInTheDocument();
   });
