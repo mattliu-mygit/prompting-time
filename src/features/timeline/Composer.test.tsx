@@ -609,18 +609,19 @@ describe("Composer", () => {
   });
 
   it("choosing a model saves it for that provider", async () => {
-    renderConnectedComposer();
+    // On the cloud instance, where a chosen Codex model applies.
+    await renderConnectedComposer({ instance: "cloud" });
     await chooseAi("Codex");
     expect(JSON.parse(localStorage.getItem("prompting-time.composer-choice")!)).toEqual({ kind: "provider", provider: "codex" });
     await pick("Model", "GPT-6 Mini");
-    await waitFor(() => expect(saveModel).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", provider: "codex", model: "gpt-6-mini" }));
+    await waitFor(() => expect(saveModel).toHaveBeenCalledExactlyOnceWith({ instance: "cloud", conversationId: "conversation-1", provider: "codex", model: "gpt-6-mini" }));
     await waitFor(() => expect(picker()).toHaveTextContent("GPT-6 Mini · Auto"));
     expect(saveThinking).not.toHaveBeenCalled();
     expect(testStore.getSnapshot().conversationsById["conversation-1"]!.modelChoices).toEqual({ codex: "gpt-6-mini" });
     expect(JSON.parse(localStorage.getItem("prompting-time.composer-choice")!)).toEqual({ kind: "provider", provider: "codex", model: "gpt-6-mini" });
     // A model's own effort saves the thinking level; the model stays.
     await pick("Effort", "High");
-    await waitFor(() => expect(saveThinking).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", preference: { kind: "manual", level: "high" } }));
+    await waitFor(() => expect(saveThinking).toHaveBeenCalledExactlyOnceWith({ instance: "cloud", conversationId: "conversation-1", preference: { kind: "manual", level: "high" } }));
     expect(saveModel).toHaveBeenCalledTimes(1);
   });
 
@@ -658,8 +659,31 @@ describe("Composer", () => {
     expect(picker()).toHaveAttribute("title", onMac);
   });
 
+  it("on this Mac, Codex's models can't be chosen: its Model group has Default alone, which says why; on the cloud instance, every model", async () => {
+    const view = renderComposer({ conversation: conversation(), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    await chooseAi("Codex");
+    await openPicker();
+    await waitFor(() => expect(listChoices).toHaveBeenCalledWith({ instance: "local", provider: "codex", refresh: false }));
+    await settle();
+    expect(menuGroup("Model").getAllByRole("menuitemradio").map(item => item.getAttribute("aria-label") ?? item.textContent)).toEqual(["Default"]);
+    expect(menuGroup("Model").getByRole("menuitemradio", { name: "Default" })).toHaveAccessibleDescription("On this Mac, Codex runs the model it started with; a model chosen here applies only on the cloud instance");
+    fire.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(picker()).toHaveAttribute("aria-expanded", "false"));
+    // Claude's models stay choosable on this Mac.
+    await chooseAi("Claude");
+    await openPicker();
+    await settle();
+    await waitFor(() => expect(menuGroup("Model").getAllByRole("menuitemradio").map(item => item.getAttribute("aria-label") ?? item.textContent)).toEqual(["Default", "Opus 5.5"]));
+    fire.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    view.rerender({ key: "cloud", conversation: conversation({ instance: "cloud" }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    await chooseAi("Codex");
+    await openPicker();
+    await waitFor(() => expect(menuGroup("Model").getAllByRole("menuitemradio").map(item => item.getAttribute("aria-label") ?? item.textContent)).toEqual(["Default", "GPT-6 Sol", "GPT-6 Mini"]));
+    expect(menuGroup("Model").getByRole("menuitemradio", { name: "Default" })).toHaveAccessibleDescription("The AI's own default model");
+  });
+
   it("choosing Default drops the chosen model, so the CLI's configured model applies from the next turn", async () => {
-    renderConnectedComposer();
+    await renderConnectedComposer({ instance: "cloud" });
     await chooseAi("Codex");
     await openPicker();
     // Default, the AI's own model, comes first and is checked while no model is chosen.
@@ -667,11 +691,11 @@ describe("Composer", () => {
     expect(menuGroup("Model").getByRole("menuitemradio", { name: "Default" })).toHaveAttribute("aria-checked", "true");
     expect(menuGroup("Model").getByRole("menuitemradio", { name: "Default" })).toHaveAccessibleDescription("The AI's own default model");
     await pick("Model", "GPT-6 Mini");
-    await waitFor(() => expect(saveModel).toHaveBeenLastCalledWith({ instance: "local", conversationId: "conversation-1", provider: "codex", model: "gpt-6-mini" }));
+    await waitFor(() => expect(saveModel).toHaveBeenLastCalledWith({ instance: "cloud", conversationId: "conversation-1", provider: "codex", model: "gpt-6-mini" }));
     await pick("Effort", "Provider default");
-    await waitFor(() => expect(saveThinking).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", preference: { kind: "providerDefault" } }));
+    await waitFor(() => expect(saveThinking).toHaveBeenCalledExactlyOnceWith({ instance: "cloud", conversationId: "conversation-1", preference: { kind: "providerDefault" } }));
     await pick("Model", "Default");
-    await waitFor(() => expect(saveModel).toHaveBeenLastCalledWith({ instance: "local", conversationId: "conversation-1", provider: "codex", model: null }));
+    await waitFor(() => expect(saveModel).toHaveBeenLastCalledWith({ instance: "cloud", conversationId: "conversation-1", provider: "codex", model: null }));
     expect(saveModel).toHaveBeenCalledTimes(2);
     await waitFor(() => expect(picker()).toHaveTextContent("Codex · Default model · Provider default"));
     expect(testStore.getSnapshot().conversationsById["conversation-1"]!.modelChoices?.codex).toBeUndefined();
@@ -729,7 +753,7 @@ describe("Composer", () => {
       if (!refresh) throw new Error("codex models failed");
       return CODEX_CHOICES;
     });
-    renderComposer({ conversation: conversation({ modelChoices: { codex: "gpt-6-sol" } }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    renderComposer({ conversation: conversation({ instance: "cloud", modelChoices: { codex: "gpt-6-sol" } }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
     await chooseAi("Codex");
     await waitFor(() => expect(listChoices).toHaveBeenCalledWith({ instance: "local", provider: "codex", refresh: false }));
     expect(picker()).toHaveTextContent("GPT-6 Sol · Auto");
@@ -747,7 +771,7 @@ describe("Composer", () => {
 
   it("asks again for a model list that failed to load when the menu next opens", async () => {
     listChoices = vi.fn().mockRejectedValueOnce(new Error("codex models failed")).mockResolvedValue(CODEX_CHOICES);
-    renderComposer({ conversation: conversation(), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    renderComposer({ conversation: conversation({ instance: "cloud" }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
     // While Auto routes, the picker shows Codex, so its models are asked for at once.
     await waitFor(() => expect(listChoices).toHaveBeenCalledExactlyOnceWith({ instance: "local", provider: "codex", refresh: false }));
     await settle();
@@ -764,7 +788,7 @@ describe("Composer", () => {
 
   it("says when a model can't be saved", async () => {
     saveModel = vi.fn().mockRejectedValue(new Error("Model save failed"));
-    renderConnectedComposer();
+    await renderConnectedComposer({ instance: "cloud" });
     await chooseAi("Codex");
     await pick("Model", "GPT-6 Mini");
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Model save failed"));
