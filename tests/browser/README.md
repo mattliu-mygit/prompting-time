@@ -427,7 +427,9 @@ Navigate to the child and back through its ancestor path using Enter; the parent
 draft, preview, and reading position must survive the child visit.
 
 Exercise Filter by keyboard, select Completed, fold the sidebar with « and unfold it from its
-rail, and verify the radio selection persists. Search (the palette) stays in the header, and New chat
+rail, and verify the radio selection persists. The filter narrows only the Chats sections and the
+search's chats: Needs you keeps every blocker, item, and waiting chat, the funnel looks pressed, and
+"Chats: Completed only · Show all chats" sits under the search. Search (the palette) stays in the header, and New chat
 must appear only once, moving to the header while the sidebar is folded. Open More → Archive and cancel: focus returns
 to More. Open Command-K from More and cancel: no stale menu item receives focus.
 From Search, use the palette to fold the sidebar, then reopen it from header

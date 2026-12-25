@@ -1858,3 +1858,37 @@ button.queue-count:hover {
   margin: 0;
   color: var(--s-text-muted);
 }
+
+/* While a status narrows the chats, the funnel looks pressed, and a quiet line under the search
+   says which status, with Show all chats. Needs you lists what needs you whatever the status. */
+.sidebar-filter {
+  display: contents;
+}
+
+.sidebar-filter[data-active] .pt-icon-button {
+  background: var(--s-secondary-hover);
+  color: var(--s-text);
+  box-shadow: inset 0 0 0 var(--s-border-thin) var(--s-border-strong);
+}
+
+.status-filter-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--s-space-8);
+  margin: 0;
+  padding: 0 var(--s-space-12);
+  color: var(--s-text-muted);
+  font-size: var(--s-size-xs);
+}
+
+.status-filter-clear {
+  min-block-size: var(--s-control-height-sm);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--s-text);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}

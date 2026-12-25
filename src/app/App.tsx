@@ -11,7 +11,7 @@ import { SettingsScreen } from "../features/settings/SettingsScreen";
 import { createSecretsView, SECRETS, withSecrets } from "../features/settings/secretsWork";
 import { PluginInspector } from "../features/agents/PluginSettings";
 import { describeAgent } from "../features/agents/status";
-import { blockerKey, itemKey, NO_STATUS_V2_WORK, readStatusV2, statusV2Work, type StatusV2Work } from "../features/agents/statusV2";
+import { blockerKey, itemKey, readStatusV2, statusV2Work } from "../features/agents/statusV2";
 import { ConfirmActionDialog } from "../features/agents/ConfirmActionDialog";
 import { BulkConfirmDialog, type BulkOutcome } from "../features/agents/BulkConfirmDialog";
 import { ArchivedChats } from "../features/conversations/ArchivedChats";
@@ -28,7 +28,7 @@ import { CloudIcon } from "./CloudIcon";
 import { GearIcon } from "./GearIcon";
 import { NewConversationDialog } from "./NewConversationDialog";
 import { readSidebarWidth, SidebarResizer } from "./SidebarResizer";
-import { createSnapshot, selectQueuedConversations, selectVisibleConversations, type AppSnapshot, type AppStore, type StatusFilter } from "./store";
+import { createSnapshot, selectActiveConversations, selectQueuedConversations, selectVisibleConversations, type AppSnapshot, type AppStore, type StatusFilter } from "./store";
 import { readThemeChoice, saveThemeChoice, SYSTEM_DARK, type ThemeChoice } from "./theme";
 import { providerNames } from "../bridge/providerNames";
 import { placeName } from "../bridge/placeNames";
@@ -229,14 +229,18 @@ export function App(props: { store: AppStore }) {
       open: () => openEntry(plugin, itemKey(plugin, item.id), item.route),
     }))),
   ];
-  /** The format-2 work the sidebar lists under Needs you: for all statuses and for waiting, none for the rest. */
-  const sidebarPluginWork = (): StatusV2Work => (snapshot().statusFilter === "all" || snapshot().statusFilter === "waiting" ? pluginWork() : NO_STATUS_V2_WORK);
   /** The rail's words: "All work", and how many chats wait on you when any do. */
   const railLabel = () => {
     const count = unhidden().filter(({ kind }) => kind === "chat").length;
     return count > 0 ? `All work · ${count} waiting on you` : "All work";
   };
-  const filterLabel = () => `Filter conversations: ${statusOptions.find((option) => option.value === snapshot().statusFilter)?.label}`;
+  const statusLabel = () => statusOptions.find((option) => option.value === snapshot().statusFilter)?.label ?? "";
+  const filterLabel = () => `Filter conversations: ${statusLabel()}`;
+  /** The status the Chats sections show, with its words; null while they show every status. */
+  const statusFilter = () => {
+    const status = snapshot().statusFilter;
+    return status === "all" ? null : { status, label: statusLabel() };
+  };
 
   /** « and ⌘K fold the sidebar to its rail: while a plugin shows, until a chat is chosen, as opening the plugin did; otherwise until the user unfolds it. */
   const fold = () => (pluginView() ? setRailed(true) : setSidebarOpen(false));
@@ -692,7 +696,7 @@ export function App(props: { store: AppStore }) {
       setQuery("");
     } else if (event.key === "Enter" && query().trim() !== "") {
       event.preventDefault();
-      const { blockers, groups, chats } = searchWork(narrowWork(sidebarPluginWork(), hidden(), filter()), inFilter(filter(), null) ? selectVisibleConversations(snapshot()) : [], query());
+      const { blockers, groups, chats } = searchWork(narrowWork(pluginWork(), hidden(), filter()), inFilter(filter(), null) ? selectVisibleConversations(snapshot()) : [], query());
       const blocker = blockers[0];
       const group = groups[0];
       const item = group?.items[0];
@@ -829,13 +833,24 @@ export function App(props: { store: AppStore }) {
                 />
               </label>
               {newConversationButton()}
-              <Menu
-                label={filterLabel()}
-                icon={<FilterIcon />}
-                items={statusOptions.map((option) => ({ ...option, type: "radio" as const, checked: option.value === snapshot().statusFilter }))}
-                onSelect={(value) => store.setStatusFilter(value as StatusFilter)}
-              />
+              {/* The funnel looks pressed while a status narrows the chats. */}
+              <span class="sidebar-filter" data-active={statusFilter() ? "" : undefined}>
+                <Menu
+                  label={filterLabel()}
+                  icon={<FilterIcon />}
+                  items={statusOptions.map((option) => ({ ...option, type: "radio" as const, checked: option.value === snapshot().statusFilter }))}
+                  onSelect={(value) => store.setStatusFilter(value as StatusFilter)}
+                />
+              </span>
             </div>
+            <Show when={statusFilter()}>
+              {(shown) => (
+                <p class="status-filter-note">
+                  <span>Chats: {shown().label} only</span>
+                  <button type="button" class="status-filter-clear" onClick={() => store.setStatusFilter("all")}>Show all chats</button>
+                </p>
+              )}
+            </Show>
             <Show when={queuedChats().length > 0}>
               <button type="button" class="queue-count" onClick={openNextQueued}>{queuedLabel()}</button>
             </Show>
@@ -845,7 +860,7 @@ export function App(props: { store: AppStore }) {
               cloud={snapshot().cloud}
               instance={snapshot().instance}
               selectedEntry={pluginView() ? currentKey() : null}
-              pluginWork={sidebarPluginWork()}
+              pluginWork={pluginWork()}
               actionTitle={(plugin, action) => pluginNamed(plugin)?.actions.find((item) => item.name === action)?.title ?? action}
               onOpenEntry={openEntry}
               onEntryAction={(plugin, action, args, label) => void runEntryAction(plugin, action, args, label)}
@@ -857,7 +872,8 @@ export function App(props: { store: AppStore }) {
               filter={filter()}
               onFilter={chooseFilter}
               pluginTitle={(plugin) => pluginNamed(plugin)?.title ?? plugin}
-              conversations={selectVisibleConversations(snapshot())}
+              conversations={selectActiveConversations(snapshot())}
+              statusFilter={statusFilter()}
               conversationsById={snapshot().conversationsById}
               childPagesById={snapshot().childPagesById}
               expandedById={snapshot().expandedById}

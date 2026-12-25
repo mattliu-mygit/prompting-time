@@ -294,15 +294,48 @@ describe("All work and ⌘J", () => {
     await waitFor(() => expect(JSON.parse(window.localStorage.getItem("prompting-time.needs-you-hidden")!)).toEqual([{ key: "gone", plugin: null, version: "" }]));
   });
 
-  it("drops the Nothing needs you line while something needs you, and while the status filter hides what does", async () => {
+  it("drops the Nothing needs you line while something needs you, and keeps Needs you whatever the status filter", async () => {
     const waiting = createdConversation({ id: "first", title: "Evaluation rows", provider: "codex", runStatus: "waiting", rollupStatus: "needsAttention", currentRunId: "run-first" });
     const { store } = renderApp(createApi({ listConversations: vi.fn().mockResolvedValue({ items: [waiting], nextCursor: null, cloud: "off" as const }) }));
     await screen.findByRole("tree", { name: "Needs you" });
     expect(screen.queryByText("Nothing needs you")).toBeNull();
     store.setStatusFilter("completed");
     flush();
-    expect(screen.queryByRole("tree", { name: "Needs you" })).toBeNull();
+    expect(within(screen.getByRole("tree", { name: "Needs you" })).getByRole("treeitem", { name: /^Evaluation rows/ })).toBeVisible();
     expect(screen.queryByText("Nothing needs you")).toBeNull();
+  });
+
+  it("narrows only the Chats sections by status, shows that a filter is on, and clears it", async () => {
+    const waiting = createdConversation({ id: "first", title: "Evaluation rows", provider: "codex", runStatus: "waiting", rollupStatus: "needsAttention", currentRunId: "run-first" });
+    const done = createdConversation({ id: "done", title: "Shader cache warmup", provider: "codex", runStatus: "completed", rollupStatus: "completed", currentRunId: "run-done" });
+    const running = createdConversation({ id: "running", title: "Parser cleanup", provider: "claude", runStatus: "running", rollupStatus: "active", currentRunId: "run-running" });
+    const { store } = renderApp(createApi({ listConversations: vi.fn().mockResolvedValue({ items: [waiting, done, running], nextCursor: null, cloud: "off" as const }) }));
+    await screen.findByRole("treeitem", { name: /^Parser cleanup/ });
+    const filterTrigger = () => screen.getByRole("button", { name: /^Filter conversations/ });
+    expect(filterTrigger().closest(".sidebar-filter")).not.toHaveAttribute("data-active");
+    expect(screen.queryByRole("button", { name: "Show all chats" })).toBeNull();
+
+    store.setStatusFilter("completed");
+    flush();
+    expect(screen.getByRole("treeitem", { name: /^Shader cache warmup/ })).toBeVisible();
+    expect(screen.queryByRole("treeitem", { name: /^Parser cleanup/ })).toBeNull();
+    expect(within(screen.getByRole("tree", { name: "Needs you" })).getByRole("treeitem", { name: /^Evaluation rows/ })).toBeVisible();
+    expect(filterTrigger().closest(".sidebar-filter")).toHaveAttribute("data-active");
+    expect(screen.getByText("Chats: Completed only")).toBeVisible();
+
+    click(screen.getByRole("button", { name: "Show all chats" }));
+    expect(store.getSnapshot().statusFilter).toBe("all");
+    expect(screen.getByRole("treeitem", { name: /^Parser cleanup/ })).toBeVisible();
+    expect(screen.queryByText("Chats: Completed only")).toBeNull();
+  });
+
+  it("says when the status filter leaves no chat in the Chats sections", async () => {
+    const running = createdConversation({ id: "running", title: "Parser cleanup", provider: "claude", runStatus: "running", rollupStatus: "active", currentRunId: "run-running" });
+    const { store } = renderApp(createApi({ listConversations: vi.fn().mockResolvedValue({ items: [running], nextCursor: null, cloud: "off" as const }) }));
+    await screen.findByRole("treeitem", { name: /^Parser cleanup/ });
+    store.setStatusFilter("failed");
+    flush();
+    expect(screen.getByText("No Failed chats")).toBeVisible();
   });
 
   it("does nothing on ⌘J when nothing waits on you", async () => {
@@ -1159,6 +1192,17 @@ describe("status format 2", () => {
     await settle();
     await settle();
   }
+
+  it("keeps its blockers and Needs you items under any status filter, which narrows only the chats", async () => {
+    const { api } = v2Api();
+    const { store } = renderApp(api);
+    await screen.findByRole("treeitem", { name: /^Codex is signed out/ });
+    store.setStatusFilter("completed");
+    flush();
+    const needsYou = screen.getByRole("tree", { name: "Needs you" });
+    expect(within(needsYou).getByRole("treeitem", { name: /^Codex is signed out/ })).toBeVisible();
+    expect(within(needsYou).getByRole("treeitem", { name: /^Review this stack of PRs/ })).toBeVisible();
+  });
 
   it("steps through its blockers and Needs you items with Command-J, and counts the items in the menu bar", async () => {
     const { api, choose, lastRequest } = v2Api();
@@ -2121,7 +2165,6 @@ describe("App", () => {
     await waitFor(() => expect(screen.getByRole("menuitemradio", { name: "Completed" })).toHaveAttribute("data-highlighted"));
     fireEvent.keyDown(menu, { key: "Enter" });
     await waitFor(() => expect(screen.queryByRole("treeitem", { name: /Auth refactor/ })).not.toBeInTheDocument());
-    expect(screen.queryByRole("button", { name: /^Needs you/ })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Filter conversations: Completed" })).toBeVisible();
     click(screen.getByRole("button", { name: "Fold All work" }));
     expect(screen.getByRole("button", { name: "All work" })).toHaveAttribute("aria-expanded", "false");

@@ -71,6 +71,7 @@ function renderWork(options: Options = {}) {
       selectedEntry={options.selectedEntry ?? null}
       query={query()}
       nothingNeedsYou={false}
+      statusFilter={null}
       cloud={options.cloud ?? "off"}
       instance={options.instance ?? "local"}
       pluginWork={options.pluginWork ?? NO_STATUS_V2_WORK}

@@ -1609,16 +1609,18 @@ export function selectQueuedConversations(snapshot: AppSnapshot): ConversationSu
   });
 }
 
-export function selectVisibleConversations(snapshot: AppSnapshot): ConversationSummary[] {
+/** The roots that aren't archived, in list order, whatever the status filter shows. */
+export function selectActiveConversations(snapshot: AppSnapshot): ConversationSummary[] {
   return snapshot.conversationIds.flatMap((id) => {
     const conversation = snapshot.conversationsById[id];
-    if (!conversation || conversation.archived) return [];
-    if (
-      snapshot.statusFilter !== "all"
-      && effectiveConversationStatus(conversation) !== snapshot.statusFilter
-    ) return [];
-    return [conversation];
+    return conversation && !conversation.archived ? [conversation] : [];
   });
+}
+
+/** The active roots the status filter shows. */
+export function selectVisibleConversations(snapshot: AppSnapshot): ConversationSummary[] {
+  return selectActiveConversations(snapshot).filter((conversation) => snapshot.statusFilter === "all"
+    || effectiveConversationStatus(conversation) === snapshot.statusFilter);
 }
 
 /**

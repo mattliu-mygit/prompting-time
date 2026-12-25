@@ -9,8 +9,13 @@ import { providerNames } from "../../bridge/providerNames";
 import { placeName, repoName } from "../../bridge/placeNames";
 
 type Props = {
-  /** Active roots in list order, already filtered by status. */
+  /** Active roots in list order, whatever the status filter. */
   conversations: readonly ConversationSummary[];
+  /**
+   * The status the Chats sections and the search's chats show, with its words, such as Completed;
+   * null for all. Needs you lists what needs you whatever it is.
+   */
+  statusFilter: { status: EffectiveStatus; label: string } | null;
   conversationsById: Readonly<Record<string, ConversationSummary>>;
   childPagesById: Readonly<Record<string, ChildPageSnapshot>>;
   expandedById: Readonly<Record<string, boolean>>;
@@ -217,6 +222,8 @@ function readOpenSections(): Record<string, boolean> {
  */
 export function AllWork(props: Props) {
   const marked = () => props.instance === "local" && props.cloud !== "off";
+  /** Whether a chat outside Needs you has the status the filter shows. */
+  const statusShown = (chat: ConversationSummary) => props.statusFilter === null || effectiveConversationStatus(chat) === props.statusFilter.status;
   const [focusedId, setFocusedId] = createSignal<string | null>(null);
   // Toggles read and write `opened`, which holds every toggle at once; the signal shows it, and
   // Solid applies its writes only on the next flush.
@@ -286,17 +293,20 @@ export function AllWork(props: Props) {
         key: "needs-you", label: "Needs you", count: unhidden.length, parts: single("needs-you", needsYou),
         needsYou: { chips: filterChips(unhidden, filter, props.pluginTitle), empty: needsYou.length > 0 ? null : emptyText(filter, props.pluginTitle), hidden: hiddenRows },
       }] : []),
-      ...groups.filter((group) => group.key !== "needs-you").map((group): Section => {
-        return { key: group.key, label: `Chats · ${group.label}`, title: group.path ?? undefined, count: group.conversations.length, parts: single(group.key, chatEntries(group.conversations)) };
-      }),
+      ...groups.filter((group) => group.key !== "needs-you").map((group) => ({ ...group, conversations: group.conversations.filter(statusShown) }))
+        .filter((group) => group.conversations.length > 0).map((group): Section => {
+          return { key: group.key, label: `Chats · ${group.label}`, title: group.path ?? undefined, count: group.conversations.length, parts: single(group.key, chatEntries(group.conversations)) };
+        }),
     ];
   });
+  /** While the status filter leaves no chat in the Chats sections, what the list says in their place. */
+  const noChats = () => (props.statusFilter && !sections().some((section) => section.key !== "needs-you") ? `No ${props.statusFilter.label} chats` : null);
 
   const searching = () => searchTokens(props.query).length > 0;
   /** While searching, the results as parts: the blockers and items under Needs you, then the chats; only those the filter lists, and none the user hid. */
   const results = createMemo((): Part[] => {
     if (!searching()) return [];
-    const { blockers, groups, chats } = searchWork(narrowWork(props.pluginWork, props.hidden, props.filter), inFilter(props.filter, null) ? props.conversations : [], props.query);
+    const { blockers, groups, chats } = searchWork(narrowWork(props.pluginWork, props.hidden, props.filter), inFilter(props.filter, null) ? props.conversations.filter(statusShown) : [], props.query);
     const work = [...blockerEntries(blockers), ...groups.flatMap(groupEntries)];
     return [
       ...(work.length > 0 ? [{ key: "found:needs-you", label: "Needs you", entries: work }] : []),
@@ -707,6 +717,7 @@ export function AllWork(props: Props) {
               );
             }}
           </For>
+          <Show when={noChats()}>{(text) => <p class="work-empty work-quiet">{text()}</p>}</Show>
         </div>
         <Show when={foldedList().length > 0}>
           <div class="work-folded">
