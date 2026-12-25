@@ -64,7 +64,7 @@ copies credentials. It is a work in progress, built with Tauri, Rust, and Solid 
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/images/prompting-time-wooper-page-dark.png">
         <source media="(prefers-color-scheme: light)" srcset="docs/images/prompting-time-wooper-page-light.png">
-        <img src="docs/images/prompting-time-wooper-page-light.png" alt="Wooper's plugin page inside Prompting Time: a pull request's diff with Wooper's draft comment, with the sidebar folded to a rail and Golem and Wooper in the Plugins section.">
+        <img src="docs/images/prompting-time-wooper-page-light.png" alt="Wooper's plugin page inside Prompting Time: a pull request's diff with Wooper's draft comment, with Wooper's list of reviews folded to a rail beside the sidebar's Needs you, and Golem and Wooper in the Plugins section.">
       </picture>
     </td>
   </tr>
@@ -77,7 +77,7 @@ copies credentials. It is a work in progress, built with Tauri, Rust, and Solid 
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/images/prompting-time-plugin-settings-dark.png">
         <source media="(prefers-color-scheme: light)" srcset="docs/images/prompting-time-plugin-settings-light.png">
-        <img src="docs/images/prompting-time-plugin-settings-light.png" alt="A plugin's Settings tab: where it came from, its process, the programs it needs, and its settings form.">
+        <img src="docs/images/prompting-time-plugin-settings-light.png" alt="Wooper's Settings tab: a search over its settings and the form drawn from its settings schema, with Revert and Save.">
       </picture>
     </td>
     <td valign="top">

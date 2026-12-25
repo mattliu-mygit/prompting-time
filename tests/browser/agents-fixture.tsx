@@ -1,6 +1,6 @@
 import { createSignal, Show } from "solid-js";
 import type { AppApi, AppStore } from "../../src/app/store";
-import type { AppEvent, PluginActionRequest, PluginActionResult, PluginSnapshot } from "../../src/bridge/types";
+import type { AppEvent, PluginAction, PluginActionRequest, PluginActionResult, PluginSnapshot, PluginStatusConfig } from "../../src/bridge/types";
 import { ConfirmActionDialog } from "../../src/features/agents/ConfirmActionDialog";
 import { answerReviewAction, dockerCause, fixtureReviewEntries, fixtureRounds, fixtureStatusV2Parts, fixtureSubmitRequest, markFixtureSubmitted, reviewActions } from "./reviews-fixture";
 import { answerV2Action, V2_PLUGIN, v2Plugin } from "./status-v2-fixture";
@@ -15,8 +15,15 @@ import { answerV2Action, V2_PLUGIN, v2Plugin } from "./status-v2-fixture";
  * `?agents=v2` adds an invented plugin that prints status format 2 (status-v2-fixture.ts), whose
  * actions send pluginChanged events, and gives Wooper one review that needs a look.
  * `?agents=none` installs no plugin, but its pickers answer, so Add plugin reaches the install dialog.
+ * `?agents=readme&wooper=/@fs/<Wooper checkout>`, for the README's screenshots
+ * (scripts/readme-screenshots.js), has Wooper's own fake host (page/src/fakeHost.ts in that
+ * checkout) answer its status and every action its page calls, with the reviews of Wooper's
+ * fixtures, takes its actions and groups from that checkout's manifest, and adds the format-2 plugin
+ * of `?agents=v2` titled Golem.
  */
 export const agentsScenario = new URLSearchParams(location.search).get("agents");
+/** Whether the format-2 plugin is installed beside Wooper. */
+const withV2 = agentsScenario === "v2" || agentsScenario === "readme";
 
 const schema = {
   title: "Wooper settings",
@@ -154,10 +161,48 @@ const result = (overrides: Partial<PluginActionResult>): PluginActionResult => (
 const appListeners = new Set<(event: AppEvent) => void>();
 let appSequence = 0;
 
+type WooperManifest = {
+  actions: PluginAction[];
+  status: { format: number; groups: Array<{ id: string; title: string; needs_you: boolean; order: number }>; item_actions: string[] };
+};
+type FakeWooper = { fromTerminal: (action: string, args: string[]) => Promise<unknown> };
+
+/** `?agents=readme`: Wooper's manifest and its own fake host, from the checkout `?wooper=` names. */
+async function loadWooper(folder: string): Promise<{ actions: PluginAction[]; status: PluginStatusConfig; host: FakeWooper }> {
+  const manifest = ((await import(/* @vite-ignore */ `${folder}/prompting-time-plugin.json`)) as { default: WooperManifest }).default;
+  const { createFakeWooper } = (await import(/* @vite-ignore */ `${folder}/page/src/fakeHost.ts`)) as { createFakeWooper: () => FakeWooper };
+  return {
+    actions: manifest.actions.map(({ name, title, description, confirm }) => ({ name, title, description, confirm })),
+    status: {
+      format: manifest.status.format,
+      groups: manifest.status.groups.map(({ id, title, needs_you, order }) => ({ id, title, needsYou: needs_you, order })),
+      itemActions: manifest.status.item_actions,
+    },
+    host: createFakeWooper(),
+  };
+}
+
+const wooperFolder = agentsScenario === "readme" ? new URLSearchParams(location.search).get("wooper") : null;
+const readme = wooperFolder ? await loadWooper(wooperFolder) : null;
+const shownV2Plugin = agentsScenario === "readme" ? { ...v2Plugin, title: "Golem" } : v2Plugin;
+
+/** Runs an action on Wooper's fake host and prints what it returns, as Wooper's command would. */
+async function answerFromFakeWooper(host: FakeWooper, sent: PluginActionRequest): Promise<PluginActionResult> {
+  try {
+    const value = await host.fromTerminal(sent.action, sent.args);
+    return result({ stdout: typeof value === "string" ? value : JSON.stringify(value) });
+  } catch (error) {
+    const exitCode = (error as { failure?: { exit_code?: number } }).failure?.exit_code ?? 1;
+    return result({ exitCode, stderr: error instanceof Error ? error.message : String(error) });
+  }
+}
+
 async function pluginRequest(sent: PluginActionRequest): Promise<PluginActionResult> {
   if (sent.plugin === V2_PLUGIN) {
     return answerV2Action(sent, (files) => appListeners.forEach((listener) => listener({ kind: "pluginChanged", sequence: "", instance: "local", plugin: V2_PLUGIN, files })));
   }
+  // The settings stay the fixture's, as the snapshot's schema is.
+  if (readme && sent.action !== "get-settings") return answerFromFakeWooper(readme.host, sent);
   const answered = agentsScenario === "reviews" ? answerReviewAction(sent) : null;
   if (answered) return answered;
   if (agentsScenario === "reviews" && sent.action === "submit") {
@@ -213,8 +258,8 @@ export function withAgentsFixture(base: AppApi): AppApi {
   return {
     ...base,
     listPlugins: async () => (agentsScenario === "none" ? [] : [
-      { ...plugin, process: running ? plugin.process : { kind: "notRunning" as const, exit: null } },
-      ...(agentsScenario === "v2" ? [v2Plugin] : []),
+      { ...plugin, ...(readme ? { actions: readme.actions, status: readme.status } : {}), process: running ? plugin.process : { kind: "notRunning" as const, exit: null } },
+      ...(withV2 ? [shownV2Plugin] : []),
     ]),
     stopPlugin: async () => {
       running = false;
@@ -225,7 +270,7 @@ export function withAgentsFixture(base: AppApi): AppApi {
       paused = false;
       return plugin;
     },
-    ...(agentsScenario === "v2" ? {
+    ...(withV2 ? {
       listenToAppEvents: async (listener: (event: AppEvent) => void) => {
         const forward = (event: AppEvent) => listener({ ...event, sequence: String(++appSequence) });
         appListeners.add(forward);

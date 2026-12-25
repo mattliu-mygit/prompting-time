@@ -180,6 +180,13 @@ Wooper's reason and an earlier answer) itself. Submit review opens the confirmat
 request built from the drafts. The fixture sends no pluginChanged events for Wooper, so a change
 shows after the next status read. None of this shows how WKWebView treats `pt-plugin://`.
 
+`?agents=readme&wooper=/@fs/<Wooper checkout>` is what `scripts/readme-screenshots.js` takes the
+README's images from: the fake host in that checkout's `page/src/fakeHost.ts` answers Wooper's
+status and every action its page calls, with the reviews of Wooper's own fixtures, its manifest
+gives Wooper's actions and groups, and the `?agents=v2` plugin sits beside it titled Golem. The
+server must serve that checkout (`server.fs.allow`) and its built page
+(`PROMPTING_TIME_FIXTURE_PAGE`); the script sets both.
+
 ## Chat readability and streaming
 
 Use `?chat=reading` for a formatted coding answer, a table/code block, compact activity,

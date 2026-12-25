@@ -45,6 +45,15 @@ Prompting Time and the plugins move to the same eevee commit and Ditto version i
   speaks, comes from `solid-ditto/plugin-page`; read the release commits' breaking changes.
 - Run the checks above.
 
+## README screenshots
+
+`scripts/readme-screenshots.js` retakes `docs/images/prompting-time-*-{light,dark}.png` in the
+installed Google Chrome from the browser fixture's `?agents=readme` scenario, in which a Wooper
+checkout's own fake host answers Wooper and its built page draws the review. Build that page first
+(`npm ci && npm run build` in its `page/`), then run
+`WOOPER=<Wooper checkout> node scripts/readme-screenshots.js` and look at each image before
+committing it.
+
 ## Install a new build on Matt's Mac
 
 The installed app is `~/Applications/Prompting Time.app` (not `/Applications`). pnpm is not on
