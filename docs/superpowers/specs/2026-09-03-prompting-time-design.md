@@ -505,8 +505,10 @@ Automatic routing is deterministic and explainable in Milestone 1. Selection use
 5. Task signals available from the message and conversation type.
 6. Usage balancing among otherwise suitable providers.
 
-New conversations default to Best fit. Advanced options also expose Balanced and Usage balance.
-Existing conversations retain their saved profile. Profiles adjust the relative weight of task
+New conversations default to Best fit, which keeps the conversation's provider and else picks
+the least used. Advanced options also expose Usage balance, the least used provider each turn.
+Balanced, which routed as Best fit does, is gone: migration 0005 makes each stored one Best fit,
+and an older build's `balanced` reads as Best fit. Existing conversations retain their saved profile. Profiles adjust the relative weight of task
 suitability and distribution; they do not bypass eligibility or manual overrides.
 
 Every run records and displays the selected provider and a concise reason. Prompt classification runs locally in Rust and does not add a separate model call. The application records manual overrides and outcomes locally so a learned router can be evaluated in later work instead of being guessed into Milestone 1.

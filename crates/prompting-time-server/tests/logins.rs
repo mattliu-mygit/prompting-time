@@ -784,7 +784,7 @@ async fn a_login_saved_to_forge_but_unrecorded_lets_its_agent_work_and_says_so()
                 objective: String::new(),
                 constraints: Vec::new(),
                 workspace: ConversationWorkspaceRequest::Projectless,
-                routing_profile: RoutingProfile::Balanced,
+                routing_profile: RoutingProfile::BestFit,
             }),
             &|_| {},
         )
@@ -886,7 +886,7 @@ async fn submit_to_codex(host: &prompting_time_api::Host) -> Result<Response, Co
         objective: String::new(),
         constraints: Vec::new(),
         workspace: ConversationWorkspaceRequest::Projectless,
-        routing_profile: RoutingProfile::Balanced,
+        routing_profile: RoutingProfile::BestFit,
     });
     let task: ConversationSummary = (host.handler().handle(create, &|_| {}).await)
         .unwrap()

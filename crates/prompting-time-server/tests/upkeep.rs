@@ -200,7 +200,7 @@ impl Instance {
             objective: String::new(),
             constraints: Vec::new(),
             workspace: ConversationWorkspaceRequest::Projectless,
-            routing_profile: RoutingProfile::Balanced,
+            routing_profile: RoutingProfile::BestFit,
         });
         tokio::spawn(async move {
             host.handler().handle(request, &|_| {}).await.unwrap();
@@ -252,7 +252,7 @@ async fn submitted(host: &Host, text: &str, command_id: &str) -> String {
             objective: String::new(),
             constraints: Vec::new(),
             workspace: ConversationWorkspaceRequest::Projectless,
-            routing_profile: RoutingProfile::Balanced,
+            routing_profile: RoutingProfile::BestFit,
         }),
     )
     .await

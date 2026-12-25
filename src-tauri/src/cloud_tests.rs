@@ -158,7 +158,7 @@ fn projectless(title: &str) -> CreateConversationRequest {
         objective: String::new(),
         constraints: Vec::new(),
         workspace: ConversationWorkspaceRequest::Projectless,
-        routing_profile: RoutingProfile::Balanced,
+        routing_profile: RoutingProfile::BestFit,
     }
 }
 

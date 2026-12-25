@@ -61,7 +61,6 @@ impl From<ProviderId> for CoreProviderId {
 impl From<RoutingProfile> for CoreRoutingProfile {
     fn from(value: RoutingProfile) -> Self {
         match value {
-            RoutingProfile::Balanced => Self::Balanced,
             RoutingProfile::BestFit => Self::BestFit,
             RoutingProfile::UsageBalance => Self::UsageBalance,
         }
@@ -157,7 +156,6 @@ impl From<ConversationOverview> for ConversationSummary {
                 unavailable_reason: value.capabilities.unavailable_reason,
             },
             routing_profile: match value.routing_profile {
-                CoreRoutingProfile::Balanced => RoutingProfile::Balanced,
                 CoreRoutingProfile::BestFit => RoutingProfile::BestFit,
                 CoreRoutingProfile::UsageBalance => RoutingProfile::UsageBalance,
             },
@@ -861,7 +859,6 @@ fn routing_snapshot(routing: prompting_time_core::router::RoutingDecision) -> Ro
     RoutingSnapshot {
         provider: routing.provider.into(),
         profile: match routing.profile {
-            CoreRoutingProfile::Balanced => RoutingProfile::Balanced,
             CoreRoutingProfile::BestFit => RoutingProfile::BestFit,
             CoreRoutingProfile::UsageBalance => RoutingProfile::UsageBalance,
         },

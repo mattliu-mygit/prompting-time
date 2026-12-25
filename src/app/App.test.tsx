@@ -2524,7 +2524,7 @@ describe("creating and archiving", () => {
     await waitFor(() => expect(api.createConversation).toHaveBeenCalledWith(expect.objectContaining({ workspace: { kind: "direct", path: "/tmp/synthetic-project" } })));
   });
 
-  it.each(["balanced", "usageBalance"] as const)("honors Current checkout and the %s routing choice", async (routingProfile) => {
+  it.each(["bestFit", "usageBalance"] as const)("honors Current checkout and the %s routing choice", async (routingProfile) => {
     const { api, choose, dialog } = await openChooser();
     click(within(dialog).getByRole("button", { name: "Advanced" }));
     fireEvent.change(within(dialog).getByLabelText("In a Git folder, work in"), { target: { value: "direct" } });
@@ -2696,15 +2696,15 @@ describe("creating and archiving", () => {
     expect(document.querySelector(".command-center")).not.toHaveAttribute("inert");
   });
 
-  it("keeps an existing conversation's Balanced routing after creating a Best fit one", async () => {
-    const saved = createdConversation({ id: "saved", title: "Saved Balanced", routingProfile: "balanced" });
+  it("keeps an existing conversation's Usage balance routing after creating a Best fit one", async () => {
+    const saved = createdConversation({ id: "saved", title: "Saved Usage balance", routingProfile: "usageBalance" });
     const { store, dialog } = await openChooser({ listConversations: vi.fn().mockResolvedValue({ items: [saved], nextCursor: null, cloud: "off" as const }) });
     click(within(dialog).getByRole("button", { name: /^No folder/ }));
     await waitFor(() => expect(dialog).not.toBeInTheDocument());
-    expect(store.getSnapshot().conversationsById.saved!.routingProfile).toBe("balanced");
+    expect(store.getSnapshot().conversationsById.saved!.routingProfile).toBe("usageBalance");
     await store.selectConversation("saved");
     await settle();
-    expect(agentPicker()).toHaveAccessibleName("Agent: Auto · Balanced");
+    expect(agentPicker()).toHaveAccessibleName("Agent: Auto · Usage balance");
   });
 
   it("asks before archiving the current conversation, then clears the workspace", async () => {

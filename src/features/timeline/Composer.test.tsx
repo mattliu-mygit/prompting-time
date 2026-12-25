@@ -92,7 +92,7 @@ function renderComposer(initial: ComposerMount) {
 function renderConnectedComposer(saved?: Partial<ConversationSummary>): Promise<void> {
   function Connected() {
     const snapshot = createSnapshot(testStore);
-    return <Composer conversation={snapshot().conversationsById["conversation-1"]!} providers={providers} routingProfile="balanced" actions={currentActions} store={testStore} onMutation={vi.fn()} />;
+    return <Composer conversation={snapshot().conversationsById["conversation-1"]!} providers={providers} routingProfile="bestFit" actions={currentActions} store={testStore} onMutation={vi.fn()} />;
   }
   if (!saved) {
     render(() => <Connected />);
@@ -125,7 +125,7 @@ function act(run: () => unknown): Promise<void> {
 
 /** The compact picker's button by Send, named "Agent: " and what it shows. */
 const picker = () => screen.getByRole("button", { name: /^Agent: / });
-/** The AI the picker shows chosen, from its text on the AI's default model ("Codex · Default model · Auto"), or "Auto" while Auto routes ("Auto · Balanced"). A chosen model's face names no AI ("GPT-6 Sol · Auto"). */
+/** The AI the picker shows chosen, from its text on the AI's default model ("Codex · Default model · Auto"), or "Auto" while Auto routes ("Auto · Best fit"). A chosen model's face names no AI ("GPT-6 Sol · Auto"). */
 const shownAi = () => picker().textContent!.split(" · ")[0];
 /** The read-only chip on the left saying how the agent runs. */
 const modeChip = () => document.querySelector<HTMLElement>(".composer-mode")!;
@@ -207,7 +207,7 @@ function conversation(overrides: Partial<ConversationSummary> = {}): Conversatio
     id: "conversation-1", title: "Work", workspaceId: null, archived: false,
     parentId: null, hasChildren: false, summary: null,
     capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, canRebuildWorktree: false, unavailableReason: null },
-    projectRoot: null, remote: null, routingProfile: "balanced", currentRunId: null, provider: null, runStatus: null,
+    projectRoot: null, remote: null, routingProfile: "bestFit", currentRunId: null, provider: null, runStatus: null,
     rollupStatus: null, newestPendingApprovalId: null, restoredFrom: null, handoff: null, ...overrides,
   };
 }
@@ -244,7 +244,7 @@ describe("Composer", () => {
   });
 
   it("saves next-turn context while busy and sends unchanged steering", async () => {
-    renderComposer({ conversation: conversation({ currentRunId: "run", runStatus: "running", provider: "codex", context: CONTEXT }), providers: providers, routingProfile: "balanced", actions: currentActions, onMutation: vi.fn() });
+    renderComposer({ conversation: conversation({ currentRunId: "run", runStatus: "running", provider: "codex", context: CONTEXT }), providers: providers, routingProfile: "bestFit", actions: currentActions, onMutation: vi.fn() });
     expect(picker()).toHaveAttribute("title", "Applies from the next turn.");
     await chooseSize("Default");
     await waitFor(() => expect(ring()).toBeEnabled());
@@ -257,7 +257,7 @@ describe("Composer", () => {
 
   it("the ring by Send shows the conversation's context, its popover offering Default and the four sizes, the conversation's 300k checked", async () => {
     // The ring reports the budget of the turn that last ran (200k); the choice is the conversation's (300k).
-    renderComposer({ conversation: conversation({ context: { ...CONTEXT, compacts_at: 200000 } }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    renderComposer({ conversation: conversation({ context: { ...CONTEXT, compacts_at: 200000 } }), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     expect(ring()).toHaveAccessibleName("Context: 150k of 200k tokens before it compacts");
     // On the right, before the picker and Send.
     expect(ring().closest(".sc-composer-toolbar-end")).not.toBeNull();
@@ -272,7 +272,7 @@ describe("Composer", () => {
   });
 
   it("before any turn reports the context, the ring is empty, with no usage, and still sets Compacts at; the picker never offers it", async () => {
-    const view = renderComposer({ conversation: conversation({ context: null }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    const view = renderComposer({ conversation: conversation({ context: null }), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     expect(ring()).toHaveAccessibleName("Context: no turn has reported yet");
     expect(ring().closest(".sc-composer-toolbar-end")).not.toBeNull();
     await openRing();
@@ -287,7 +287,7 @@ describe("Composer", () => {
     expect(within(screen.getByRole("menu")).queryByRole("group", { name: /^Compacts at/ })).toBeNull();
     // A summary from an older cloud build leaves it out, as conversation() does: the same empty ring.
     expect("context" in conversation()).toBe(false);
-    view.rerender({ key: "older", conversation: conversation(), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    view.rerender({ key: "older", conversation: conversation(), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     expect(ring()).toHaveAccessibleName("Context: no turn has reported yet");
   });
 
@@ -308,7 +308,7 @@ describe("Composer", () => {
   });
 
   it("allows next-turn preference changes while steering keeps the active request unchanged", async () => {
-    renderComposer({ conversation: conversation({ currentRunId: "run", runStatus: "running", provider: "codex" }), providers: providers, routingProfile: "balanced", actions: currentActions, onMutation: vi.fn() });
+    renderComposer({ conversation: conversation({ currentRunId: "run", runStatus: "running", provider: "codex" }), providers: providers, routingProfile: "bestFit", actions: currentActions, onMutation: vi.fn() });
     await pick("Effort", "Low");
     await waitFor(() => expect(picker()).toBeEnabled());
     fire.input(screen.getByLabelText("Message"), { target: { value: "direction" } });
@@ -320,19 +320,19 @@ describe("Composer", () => {
 
   it("retries the frozen command even after refreshed metadata reveals an active run", async () => {
     const api = actions({ submitMessage: vi.fn().mockRejectedValue(new BridgeError("outcome-unknown", "Unknown outcome", null)) });
-    const view = renderComposer({ conversation: conversation(), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    const view = renderComposer({ conversation: conversation(), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     fire.input(screen.getByLabelText("Message"), { target: { value: "review this" } });
     fire.click(screen.getByRole("button", { name: "Send" }));
     await screen.findByRole("button", { name: "Retry send" });
     const original = vi.mocked(api.submitMessage).mock.calls[0]![0];
-    view.rerender({ conversation: conversation({ currentRunId: "accepted", runStatus: "running", provider: "codex" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    view.rerender({ conversation: conversation({ currentRunId: "accepted", runStatus: "running", provider: "codex" }), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     fire.click(screen.getByRole("button", { name: "Retry send" }));
     await waitFor(() => expect(api.submitMessage).toHaveBeenCalledTimes(2));
     expect(vi.mocked(api.submitMessage).mock.calls[1]![0]).toEqual(original);
     expect(api.steerRun).not.toHaveBeenCalled();
   });
   it("offers saved Auto, Provider default, and the common levels as efforts, each saying what it does", async () => {
-    renderComposer({ conversation: conversation(), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    renderComposer({ conversation: conversation(), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     await openPicker();
     expect(menuGroup("Effort").getAllByRole("menuitemradio").map(item => item.textContent)).toEqual(["Auto", "Provider default", "Low", "Medium", "High"]);
     expect(menuGroup("Effort").getByRole("menuitemradio", { name: "Auto" })).toHaveAttribute("aria-checked", "true");
@@ -342,10 +342,10 @@ describe("Composer", () => {
 
   it("distinguishes a reported configuration with no effort setting from an unreported configuration", () => {
     const view = renderComposer({ conversation: conversation({ provider: "codex", thinkingDecision: { preference: { kind: "providerDefault" }, requestedEffort: null, reason: "Native default." },
-      thinkingConfiguration: { model: "fixture", supportedEfforts: [], configuredEffort: null } }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+      thinkingConfiguration: { model: "fixture", supportedEfforts: [], configuredEffort: null } }), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     expect(picker()).toHaveAttribute("title", "Last turn: ran Codex at its default effort; your CLI sets no effort. Native default.");
     view.rerender({ conversation: conversation({ provider: "codex", thinkingDecision: { preference: { kind: "providerDefault" }, requestedEffort: null, reason: "Native default." } }),
-      providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+      providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     expect(picker()).toHaveAttribute("title", "Last turn: ran Codex at its default effort; your CLI didn't say how it is set. Native default.");
   });
 
@@ -353,7 +353,7 @@ describe("Composer", () => {
     const saved = conversation({ provider: "codex", thinkingPreference: { kind: "manual", level: "xhigh" },
       thinkingConfiguration: { model: "fixture-model", supportedEfforts: ["low", "medium", "high", "xhigh"], configuredEffort: "medium" },
       thinkingDecision: { preference: { kind: "auto" }, requestedEffort: "high", reason: "Engineering task." } });
-    const view = renderComposer({ conversation: saved, providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    const view = renderComposer({ conversation: saved, providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     await openPicker();
     expect(menuGroup("Effort").getByRole("menuitemradio", { name: "Xhigh" })).toHaveAttribute("aria-checked", "true");
     expect(picker()).toHaveAttribute("title", "Last turn: Auto ran Codex at High effort; your CLI is set to Medium. Engineering task.");
@@ -361,7 +361,7 @@ describe("Composer", () => {
     await openPicker();
     expect(menuGroup("Effort").getByRole("menuitemradio", { name: "Xhigh" })).toHaveAttribute("aria-checked", "true");
     expect(screen.getByText(/Xhigh is not reported/)).toBeVisible();
-    view.rerender({ conversation: { ...saved, thinkingPreference: { kind: "auto" } }, providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    view.rerender({ conversation: { ...saved, thinkingPreference: { kind: "auto" } }, providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     expect(menuGroup("Effort").queryByRole("menuitemradio", { name: "Xhigh" })).not.toBeInTheDocument();
   });
 
@@ -377,7 +377,7 @@ describe("Composer", () => {
     }) });
     currentActions = api;
     render(() => <><Timeline conversation={child} refreshVersion={0} actions={api} />
-      <Composer conversation={child} providers={providers} routingProfile="balanced" actions={api} store={testStore} onMutation={vi.fn()} /></>);
+      <Composer conversation={child} providers={providers} routingProfile="bestFit" actions={api} store={testStore} onMutation={vi.fn()} /></>);
     await waitFor(() => expect(screen.queryByText("Loading activity…")).not.toBeInTheDocument());
     const composer = within(screen.getByRole("region", { name: "Message composer" }));
     expect(composer.getByText("Captured activity may be incomplete.")).toBeVisible();
@@ -390,7 +390,7 @@ describe("Composer", () => {
   });
 
   it("does not present the recorded-child completeness caveat on a managed root", () => {
-    renderComposer({ conversation: conversation(), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    renderComposer({ conversation: conversation(), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     expect(screen.queryByText("Captured activity may be incomplete.")).not.toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Message" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Send" })).toBeVisible();
@@ -399,7 +399,7 @@ describe("Composer", () => {
   it("explains a read-only root chat without the recorded-child caveat", () => {
     const reason = "This chat's worktree was removed while it was archived, and Prompting Time could not rebuild it.";
     renderComposer({ conversation: conversation({ capabilities: { canSend: false, canInterrupt: false, canArchive: true, canRoute: false, canRebuildWorktree: false, unavailableReason: reason } }),
-      providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+      providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     const composer = within(screen.getByRole("region", { name: "Message composer" }));
     expect(composer.getByText(reason)).toBeVisible();
     expect(screen.queryByText("Captured activity may be incomplete.")).not.toBeInTheDocument();
@@ -412,7 +412,7 @@ describe("Composer", () => {
       .mockResolvedValueOnce({ kind: "notRebuilt", reason: "something else now uses its folder" })
       .mockResolvedValueOnce({ kind: "rebuilt" });
     renderComposer({ conversation: conversation({ capabilities: { canSend: false, canInterrupt: false, canArchive: true, canRoute: false, canRebuildWorktree: true, unavailableReason: reason } }),
-      providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+      providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     const composer = within(screen.getByRole("region", { name: "Message composer" }));
     fireEvent.click(composer.getByRole("button", { name: "Try again" }));
     expect(await composer.findByText("Still couldn't rebuild it: something else now uses its folder.")).toBeVisible();
@@ -426,7 +426,7 @@ describe("Composer", () => {
     const reason = "Moving to the cloud. It takes messages again once the move ends.";
     const callOff = vi.spyOn(testStore, "cancelMove").mockRejectedValueOnce(new Error("The cloud instance didn't answer.")).mockResolvedValueOnce(undefined);
     renderComposer({ conversation: conversation({ handoff: { moved: false, to: "cloud" }, capabilities: { canSend: false, canInterrupt: false, canArchive: false, canRoute: false, canRebuildWorktree: false, unavailableReason: reason } }),
-      providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+      providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     const composer = within(screen.getByRole("region", { name: "Message composer" }));
     expect(composer.getByText(reason)).toBeVisible();
     expect(composer.queryByRole("textbox")).not.toBeInTheDocument();
@@ -440,7 +440,7 @@ describe("Composer", () => {
   it("shows a moved chat's marker without a way to call the move off", () => {
     const reason = "Moved to the cloud. Continue it there.";
     renderComposer({ conversation: conversation({ handoff: { moved: true, to: "cloud" }, capabilities: { canSend: false, canInterrupt: false, canArchive: true, canRoute: false, canRebuildWorktree: false, unavailableReason: reason } }),
-      providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+      providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     const composer = within(screen.getByRole("region", { name: "Message composer" }));
     expect(composer.getByText(reason)).toBeVisible();
     expect(composer.queryByRole("button", { name: "Call off the move" })).not.toBeInTheDocument();
@@ -448,12 +448,12 @@ describe("Composer", () => {
 
   it("restores provider choice, preview and draft across a recorded child visit", async () => {
     const api = actions();
-    const view = renderComposer({ key: "parent", conversation: conversation(), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    const view = renderComposer({ key: "parent", conversation: conversation(), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     fire.input(screen.getByLabelText("Message"), { target: { value: "**Parent draft**" } });
     await chooseAi("Claude");
     fire.click(screen.getByRole("button", { name: "Preview Markdown" }));
-    view.rerender({ key: "child", conversation: conversation({ id: "reviewer", parentId: "conversation-1", capabilities: { canSend: false, canInterrupt: false, canArchive: false, canRoute: false, canRebuildWorktree: false, unavailableReason: "Recorded activity only." } }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
-    view.rerender({ key: "parent", conversation: conversation(), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    view.rerender({ key: "child", conversation: conversation({ id: "reviewer", parentId: "conversation-1", capabilities: { canSend: false, canInterrupt: false, canArchive: false, canRoute: false, canRebuildWorktree: false, unavailableReason: "Recorded activity only." } }), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
+    view.rerender({ key: "parent", conversation: conversation(), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     expect(shownAi()).toBe("Claude");
     expect(screen.getByRole("region", { name: "Message preview" })).toHaveTextContent("Parent draft");
     fire.click(screen.getByRole("button", { name: "Edit Markdown" }));
@@ -461,7 +461,7 @@ describe("Composer", () => {
   });
   it("explains recorded children without exposing parent controls", () => {
     const api = actions();
-    renderComposer({ conversation: conversation({ id: "reviewer", parentId: "conversation-1", currentRunId: "parent-run", provider: "codex", runStatus: "running", capabilities: { canSend: false, canInterrupt: false, canArchive: false, canRoute: false, canRebuildWorktree: false, unavailableReason: "Recorded activity only." } }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    renderComposer({ conversation: conversation({ id: "reviewer", parentId: "conversation-1", currentRunId: "parent-run", provider: "codex", runStatus: "running", capabilities: { canSend: false, canInterrupt: false, canArchive: false, canRoute: false, canRebuildWorktree: false, unavailableReason: "Recorded activity only." } }), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     expect(screen.getByText("Recorded activity only.")).toBeVisible();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
@@ -472,9 +472,9 @@ describe("Composer", () => {
     expect(api.interruptRun).not.toHaveBeenCalled();
   });
   it("shows the picker by Send with Auto chosen and the profile in its label", async () => {
-    renderComposer({ conversation: conversation(), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
-    expect(picker()).toHaveTextContent(/^Auto · Balanced$/);
-    expect(picker()).toHaveAccessibleName("Agent: Auto · Balanced");
+    renderComposer({ conversation: conversation(), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
+    expect(picker()).toHaveTextContent(/^Auto · Best fit$/);
+    expect(picker()).toHaveAccessibleName("Agent: Auto · Best fit");
     expect(picker().closest(".sc-composer-toolbar-end")).not.toBeNull();
     const bar = picker().closest(".sc-composer-bar")!;
     expect(bar).toContainElement(screen.getByRole("button", { name: "Send" }));
@@ -484,8 +484,10 @@ describe("Composer", () => {
     expect(menuGroup("Route").getByRole("menuitemradio", { name: "Auto" })).toHaveAttribute("aria-checked", "true");
     expect(menuGroup("Route").getByRole("menuitemradio", { name: "Auto" })).toHaveAccessibleDescription("Picks the AI for each turn");
     // Routes by shows only while Auto is chosen, the conversation's profile checked.
-    expect(menuGroup("Routes by").getAllByRole("menuitemradio").map(item => item.getAttribute("aria-label"))).toEqual(["Best fit", "Balanced", "Usage balance"]);
-    expect(menuGroup("Routes by").getByRole("menuitemradio", { name: "Balanced" })).toHaveAttribute("aria-checked", "true");
+    expect(menuGroup("Routes by").getAllByRole("menuitemradio").map(item => item.getAttribute("aria-label"))).toEqual(["Best fit", "Usage balance"]);
+    expect(menuGroup("Routes by").getByRole("menuitemradio", { name: "Best fit" })).toHaveAttribute("aria-checked", "true");
+    expect(menuGroup("Routes by").getByRole("menuitemradio", { name: "Best fit" })).toHaveAccessibleDescription("Keeps the conversation's AI, else the least used");
+    expect(menuGroup("Routes by").getByRole("menuitemradio", { name: "Usage balance" })).toHaveAccessibleDescription("The least used AI each turn");
     expect(menuGroup("AI").getAllByRole("menuitemradio").map(item => item.getAttribute("aria-label") ?? item.textContent)).toEqual(["Codex", "Claude"]);
     await pick("Routes by", "Usage balance");
     await waitFor(() => expect(saveProfile).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", routingProfile: "usageBalance" }));
@@ -498,7 +500,7 @@ describe("Composer", () => {
 
   it("says how the agent runs in a read-only chip on the left: Asks first for Claude and Devin, Workspace sandbox for Codex", async () => {
     const withDevin = [...providers, { id: "devin", installed: true, available: true, version: "3", diagnostic: null, capabilities: [] } satisfies ProviderInstallation];
-    const view = renderComposer({ conversation: conversation(), providers: withDevin, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    const view = renderComposer({ conversation: conversation(), providers: withDevin, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     // Auto before any turn: the AI the picker shows, the first available, Codex here.
     expect(modeText()).toBe("Workspace sandbox");
     expect(modeChip()).toHaveAttribute("title", WORKSPACE_SANDBOX);
@@ -518,16 +520,16 @@ describe("Composer", () => {
     await chooseAi("Codex");
     expect(modeText()).toBe("Workspace sandbox");
     // Auto after a turn: the AI that ran it.
-    view.rerender({ key: "ran on Claude", conversation: conversation({ id: "conversation-2", provider: "claude" }), providers: withDevin, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    view.rerender({ key: "ran on Claude", conversation: conversation({ id: "conversation-2", provider: "claude" }), providers: withDevin, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     expect(shownAi()).toBe("Auto");
     expect(modeText()).toBe("Asks first");
-    view.rerender({ key: "ran on Codex", conversation: conversation({ id: "conversation-2", provider: "codex" }), providers: withDevin, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    view.rerender({ key: "ran on Codex", conversation: conversation({ id: "conversation-2", provider: "codex" }), providers: withDevin, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     expect(modeText()).toBe("Workspace sandbox");
   });
 
   it("on an install with Devin alone, Auto's mode chip names Devin, the AI Auto would run", () => {
     const devinOnly: ProviderInstallation[] = [{ id: "devin", installed: true, available: true, version: "3", diagnostic: null, capabilities: [] }];
-    renderComposer({ conversation: conversation(), providers: devinOnly, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    renderComposer({ conversation: conversation(), providers: devinOnly, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     expect(shownAi()).toBe("Auto");
     expect(modeText()).toBe("Asks first");
     expect(modeChip()).toHaveAttribute("title", asksFirst("Devin"));
@@ -563,9 +565,9 @@ describe("Composer", () => {
 
   it("while another AI has to wait, Auto can't be chosen either and says why; Routes by stays open while Auto is chosen", async () => {
     const api = actions();
-    const view = renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "completed", rollupStatus: "completed" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    const view = renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "completed", rollupStatus: "completed" }), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     await chooseAi("Codex");
-    view.rerender({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "completed", rollupStatus: "active" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    view.rerender({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "completed", rollupStatus: "active" }), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     await openPicker();
     const auto = menuGroup("Route").getByRole("menuitemradio", { name: "Auto" });
     expect(auto).toHaveAttribute("aria-disabled", "true");
@@ -575,7 +577,7 @@ describe("Composer", () => {
     expect(picker()).not.toHaveTextContent(/^Auto/);
     fire.keyDown(screen.getByRole("menu"), { key: "Escape" });
     // On Auto, nothing switches by choosing it, so its routing profiles can still change.
-    view.rerender({ key: "auto", conversation: conversation({ id: "conversation-2", currentRunId: "run-1", provider: "codex", runStatus: "completed", rollupStatus: "active" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    view.rerender({ key: "auto", conversation: conversation({ id: "conversation-2", currentRunId: "run-1", provider: "codex", runStatus: "completed", rollupStatus: "active" }), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     await openPicker();
     expect(menuGroup("Route").getByRole("menuitemradio", { name: "Auto" })).not.toHaveAttribute("aria-disabled", "true");
     expect(menuGroup("Routes by").getByRole("menuitemradio", { name: "Usage balance" })).not.toHaveAttribute("aria-disabled", "true");
@@ -583,7 +585,7 @@ describe("Composer", () => {
 
   it("has no help button and no decision line", () => {
     renderComposer({ conversation: conversation({ provider: "codex", thinkingDecision: { preference: { kind: "auto" }, requestedEffort: "high", reason: "Engineering task." },
-      thinkingConfiguration: { model: "fixture", supportedEfforts: ["high"], configuredEffort: "high" } }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+      thinkingConfiguration: { model: "fixture", supportedEfforts: ["high"], configuredEffort: "high" } }), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     expect(screen.queryByRole("button", { name: "Composer help" })).not.toBeInTheDocument();
     expect(screen.queryByText(/Auto →|configured High|Prompting Time will explain/)).not.toBeInTheDocument();
     expect(document.querySelector(".thinking-decision, .composer-help-content")).toBeNull();
@@ -629,7 +631,7 @@ describe("Composer", () => {
     const onMac = "On this Mac, Codex runs the model it started with: a chosen model applies only on the cloud instance.";
     const ran = conversation({ provider: "codex", thinkingDecision: { preference: { kind: "auto" }, requestedEffort: "high", reason: "Engineering task." },
       thinkingConfiguration: { model: "fixture", supportedEfforts: ["high"], configuredEffort: "medium" } });
-    const view = renderComposer({ conversation: ran, providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    const view = renderComposer({ conversation: ran, providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     await chooseAi("Codex");
     expect(picker()).toHaveAttribute("title", `Last turn: Auto ran Codex at High effort; your CLI is set to Medium. Engineering task. ${onMac}`);
     // The tooltip says it, not the AIs' rows.
@@ -637,13 +639,13 @@ describe("Composer", () => {
     for (const name of ["Codex", "Claude"]) expect(menuGroup("AI").getByRole("menuitemradio", { name })).not.toHaveAccessibleDescription(/Last turn|On this Mac/);
     await chooseAi("Claude");
     expect(picker()).toHaveAttribute("title", "Last turn: Auto ran Codex at High effort; your CLI is set to Medium. Engineering task.");
-    view.rerender({ conversation: { ...ran, currentRunId: "run-1", runStatus: "running" }, providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    view.rerender({ conversation: { ...ran, currentRunId: "run-1", runStatus: "running" }, providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     expect(picker()).toHaveAttribute("title", "Last turn: Auto ran Codex at High effort; your CLI is set to Medium. Engineering task. Applies from the next turn.");
     // Before any turn, Codex on this Mac has the note alone; on the cloud instance, nothing of PT's.
-    view.rerender({ key: "new", conversation: conversation(), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    view.rerender({ key: "new", conversation: conversation(), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     await chooseAi("Codex");
     expect(picker()).toHaveAttribute("title", onMac);
-    view.rerender({ key: "new", conversation: conversation({ instance: "cloud" }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    view.rerender({ key: "new", conversation: conversation({ instance: "cloud" }), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     expect(picker()).toHaveAttribute("title", "Codex · Default model · Auto");
   });
 
@@ -652,15 +654,15 @@ describe("Composer", () => {
     const unroutable = { canSend: true, canInterrupt: true, canArchive: true, canRoute: false, canRebuildWorktree: false, unavailableReason: null };
     const ran = conversation({ provider: "codex", capabilities: unroutable, thinkingDecision: { preference: { kind: "auto" }, requestedEffort: "high", reason: "Engineering task." },
       thinkingConfiguration: { model: "fixture", supportedEfforts: ["high"], configuredEffort: "medium" } });
-    const view = renderComposer({ conversation: ran, providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    const view = renderComposer({ conversation: ran, providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     expect(shownAi()).toBe("Codex");
     expect(picker()).toHaveAttribute("title", `Last turn: Auto ran Codex at High effort; your CLI is set to Medium. Engineering task. ${onMac}`);
-    view.rerender({ key: "new", conversation: conversation({ capabilities: unroutable }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    view.rerender({ key: "new", conversation: conversation({ capabilities: unroutable }), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     expect(picker()).toHaveAttribute("title", onMac);
   });
 
   it("on this Mac, Codex's models can't be chosen: its Model group has Default alone, which says why; on the cloud instance, every model", async () => {
-    const view = renderComposer({ conversation: conversation(), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    const view = renderComposer({ conversation: conversation(), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     await chooseAi("Codex");
     await openPicker();
     await waitFor(() => expect(listChoices).toHaveBeenCalledWith({ instance: "local", provider: "codex", refresh: false }));
@@ -675,7 +677,7 @@ describe("Composer", () => {
     await settle();
     await waitFor(() => expect(menuGroup("Model").getAllByRole("menuitemradio").map(item => item.getAttribute("aria-label") ?? item.textContent)).toEqual(["Default", "Opus 5.5"]));
     fire.keyDown(screen.getByRole("menu"), { key: "Escape" });
-    view.rerender({ key: "cloud", conversation: conversation({ instance: "cloud" }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    view.rerender({ key: "cloud", conversation: conversation({ instance: "cloud" }), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     await chooseAi("Codex");
     await openPicker();
     await waitFor(() => expect(menuGroup("Model").getAllByRole("menuitemradio").map(item => item.getAttribute("aria-label") ?? item.textContent)).toEqual(["Default", "GPT-6 Sol", "GPT-6 Mini"]));
@@ -718,30 +720,30 @@ describe("Composer", () => {
 
   it("a remembered provider that is unavailable starts the composer on Auto", async () => {
     localStorage.setItem("prompting-time.composer-choice", JSON.stringify({ kind: "provider", provider: "claude", model: "opus" }));
-    const view = renderComposer({ key: "unavailable", conversation: conversation(), providers: [providers[0]!, { ...providers[1]!, available: false, diagnostic: "Sign in first" }], routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    const view = renderComposer({ key: "unavailable", conversation: conversation(), providers: [providers[0]!, { ...providers[1]!, available: false, diagnostic: "Sign in first" }], routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     expect(shownAi()).toBe("Auto");
     // A conversation that can't route has no Auto: it shows the AI Auto would run, not the remembered one.
-    view.rerender({ key: "unroutable", conversation: conversation({ capabilities: { ...conversation().capabilities, canRoute: false } }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    view.rerender({ key: "unroutable", conversation: conversation({ capabilities: { ...conversation().capabilities, canRoute: false } }), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     expect(shownAi()).toBe("Codex");
     expect(saveModel).not.toHaveBeenCalled();
     // An available one starts a new conversation on it, with its model.
-    view.rerender({ key: "available", conversation: conversation(), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    view.rerender({ key: "available", conversation: conversation(), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     // The face names the remembered model, not the AI; the mode chip names Claude.
     expect(shownAi()).not.toBe("Auto");
     expect(modeChip()).toHaveAttribute("title", asksFirst("Claude"));
     await waitFor(() => expect(saveModel).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", provider: "claude", model: "opus" }));
     // One that has run keeps today's Auto.
-    view.rerender({ key: "ran", conversation: conversation({ id: "conversation-2", provider: "codex" }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    view.rerender({ key: "ran", conversation: conversation({ id: "conversation-2", provider: "codex" }), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     expect(shownAi()).toBe("Auto");
   });
 
   it("a remembered model is saved for a new conversation only once it can send", async () => {
     localStorage.setItem("prompting-time.composer-choice", JSON.stringify({ kind: "provider", provider: "claude", model: "opus" }));
     const readOnly = conversation({ capabilities: { canSend: false, canInterrupt: false, canArchive: true, canRoute: true, canRebuildWorktree: false, unavailableReason: "Recorded activity only." } });
-    const view = renderComposer({ conversation: readOnly, providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    const view = renderComposer({ conversation: readOnly, providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     await settle();
     expect(saveModel).not.toHaveBeenCalled();
-    view.rerender({ conversation: conversation(), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    view.rerender({ conversation: conversation(), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     expect(shownAi()).not.toBe("Auto");
     expect(modeChip()).toHaveAttribute("title", asksFirst("Claude"));
     await waitFor(() => expect(saveModel).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", provider: "claude", model: "opus" }));
@@ -753,7 +755,7 @@ describe("Composer", () => {
       if (!refresh) throw new Error("codex models failed");
       return CODEX_CHOICES;
     });
-    renderComposer({ conversation: conversation({ instance: "cloud", modelChoices: { codex: "gpt-6-sol" } }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    renderComposer({ conversation: conversation({ instance: "cloud", modelChoices: { codex: "gpt-6-sol" } }), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     await chooseAi("Codex");
     await waitFor(() => expect(listChoices).toHaveBeenCalledWith({ instance: "local", provider: "codex", refresh: false }));
     expect(picker()).toHaveTextContent("GPT-6 Sol · Auto");
@@ -771,7 +773,7 @@ describe("Composer", () => {
 
   it("asks again for a model list that failed to load when the menu next opens", async () => {
     listChoices = vi.fn().mockRejectedValueOnce(new Error("codex models failed")).mockResolvedValue(CODEX_CHOICES);
-    renderComposer({ conversation: conversation({ instance: "cloud" }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    renderComposer({ conversation: conversation({ instance: "cloud" }), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     // While Auto routes, the picker shows Codex, so its models are asked for at once.
     await waitFor(() => expect(listChoices).toHaveBeenCalledExactlyOnceWith({ instance: "local", provider: "codex", refresh: false }));
     await settle();
@@ -798,7 +800,7 @@ describe("Composer", () => {
 
   it("choosing another AI while a turn runs asks to interrupt first", async () => {
     const api = actions();
-    const view = renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    const view = renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     await chooseAi("Claude");
     expect(await screen.findByRole("alertdialog", { name: "Interrupt Codex to switch provider" })).toBeVisible();
     expect(shownAi()).toBe("Auto");
@@ -809,13 +811,13 @@ describe("Composer", () => {
     expect(shownAi()).toBe("Claude");
     // Until Codex stops, no AI can be chosen.
     expect(await aisDisabled()).toBe(true);
-    view.rerender({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "interrupted", rollupStatus: "interrupted" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    view.rerender({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "interrupted", rollupStatus: "interrupted" }), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     expect(await aisDisabled()).toBe(false);
   });
 
   it.each([{}, { metaKey: true }, { ctrlKey: true }])("sends on Enter with %j", async (modifiers) => {
     const api = actions();
-    renderComposer({ conversation: conversation(), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    renderComposer({ conversation: conversation(), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     fire.input(screen.getByLabelText("Message"), { target: { value: "**Hello**" } });
     expect(fire.keyDown(screen.getByLabelText("Message"), { key: "Enter", ...modifiers })).toBe(false);
     await waitFor(() => expect(api.submitMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: "**Hello**" })));
@@ -826,7 +828,7 @@ describe("Composer", () => {
     { altKey: true }, { altKey: true, ctrlKey: true }, { isComposing: true, metaKey: true }, { keyCode: 229, ctrlKey: true },
   ])("preserves native editing without sending for %j", (modifiers) => {
     const api = actions();
-    renderComposer({ conversation: conversation(), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    renderComposer({ conversation: conversation(), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     fire.input(screen.getByLabelText("Message"), { target: { value: "draft" } });
     expect(fire.keyDown(screen.getByLabelText("Message"), { key: "Enter", ...modifiers })).toBe(true);
     expect(api.submitMessage).not.toHaveBeenCalled();
@@ -837,7 +839,7 @@ describe("Composer", () => {
   it("suppresses repeated Enter and duplicate events while a send is pending", async () => {
     let finish!: (value: Awaited<ReturnType<ConversationActions["submitMessage"]>>) => void;
     const submitMessage = vi.fn(() => new Promise<Awaited<ReturnType<ConversationActions["submitMessage"]>>>((resolve) => { finish = resolve; }));
-    renderComposer({ conversation: conversation(), providers: providers, routingProfile: "balanced", actions: actions({ submitMessage }), onMutation: vi.fn() });
+    renderComposer({ conversation: conversation(), providers: providers, routingProfile: "bestFit", actions: actions({ submitMessage }), onMutation: vi.fn() });
     const field = screen.getByLabelText("Message");
     fire.input(field, { target: { value: "draft" } });
     expect(fire.keyDown(field, { key: "Enter", repeat: true })).toBe(false);
@@ -861,7 +863,7 @@ describe("Composer", () => {
     { provider: "codex" as const, runStatus: "completed" as const, rollupStatus: "active" as const },
   ])("does not let Enter bypass active-run restrictions: %j", (state) => {
     const api = actions();
-    renderComposer({ conversation: conversation({ currentRunId: "run", ...state }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    renderComposer({ conversation: conversation({ currentRunId: "run", ...state }), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     fire.input(screen.getByLabelText("Message"), { target: { value: "draft" } });
     fire.keyDown(screen.getByLabelText("Message"), { key: "Enter" });
     expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
@@ -872,7 +874,7 @@ describe("Composer", () => {
 
   it("retains exact Markdown on ambiguous failure and gives whitespace edits a new command identity", async () => {
     const submitMessage = vi.fn().mockRejectedValue(new BridgeError("outcome-unknown", "Disconnected", null));
-    renderComposer({ conversation: conversation(), providers: providers, routingProfile: "balanced", actions: actions({ submitMessage }), onMutation: vi.fn() });
+    renderComposer({ conversation: conversation(), providers: providers, routingProfile: "bestFit", actions: actions({ submitMessage }), onMutation: vi.fn() });
     const draft = "    indented code\n\n**bold**\n";
     const field = screen.getByLabelText("Message");
     fire.input(field, { target: { value: draft } });
@@ -893,7 +895,7 @@ describe("Composer", () => {
 
   it.each([false, true])("clears accepted raw text and restores edit focus after %s steering", async (steering) => {
     const api = actions();
-    renderComposer({ conversation: conversation(steering ? { currentRunId: "run", runStatus: "running", provider: "codex" } : {}), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    renderComposer({ conversation: conversation(steering ? { currentRunId: "run", runStatus: "running", provider: "codex" } : {}), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     const field = screen.getByLabelText("Message");
     const draft = "    code\n\n**direction**\n";
     fire.input(field, { target: { value: draft } });
@@ -907,7 +909,7 @@ describe("Composer", () => {
 
   it("does not retry accepted text when refreshing fails", async () => {
     const api = actions();
-    renderComposer({ conversation: conversation(), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn().mockRejectedValue(new BridgeError("outcome-unknown", "Refresh failed", null)) });
+    renderComposer({ conversation: conversation(), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn().mockRejectedValue(new BridgeError("outcome-unknown", "Refresh failed", null)) });
     fire.input(screen.getByLabelText("Message"), { target: { value: "accepted" } });
     fire.click(screen.getByRole("button", { name: "Send" }));
     await screen.findByRole("alert");
@@ -917,7 +919,7 @@ describe("Composer", () => {
 
   it("previews safe Markdown and returns to the exact source selection without submitting", () => {
     const api = actions();
-    const view = renderComposer({ conversation: conversation(), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    const view = renderComposer({ conversation: conversation(), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     const field = screen.getByLabelText<HTMLTextAreaElement>("Message");
     const draft = "**bold**\n\n- item\n\n```js\nalert('code')\n```\n\n![remote](https://remote.invalid/image.png) [unsafe](javascript:alert%281%29)\n";
     fire.input(field, { target: { value: draft } });
@@ -939,7 +941,7 @@ describe("Composer", () => {
   });
 
   it("resizes to measured content after editing and shrinking", () => {
-    renderComposer({ conversation: conversation(), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    renderComposer({ conversation: conversation(), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     const field = screen.getByLabelText("Message");
     expect(field).toHaveAttribute("rows", "2");
     Object.defineProperty(field, "scrollHeight", { configurable: true, value: 160 });
@@ -968,7 +970,7 @@ describe("Composer", () => {
     });
     const cancelFrame = vi.spyOn(window, "cancelAnimationFrame");
     try {
-      const view = renderComposer({ conversation: conversation(), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+      const view = renderComposer({ conversation: conversation(), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
       const field = screen.getByLabelText("Message");
       Object.defineProperty(field, "scrollHeight", { configurable: true, value: 160 });
       fire.input(field, { target: { value: "wrapped draft" } });
@@ -1002,7 +1004,7 @@ describe("Composer", () => {
   it("retains a failed steer and excludes duplicate steering before React updates", async () => {
     let reject!: (reason: Error) => void;
     const steerRun = vi.fn(() => new Promise<void>((_resolve, fail) => { reject = fail; }));
-    renderComposer({ conversation: conversation({ currentRunId: "run", runStatus: "running", provider: "codex" }), providers: providers, routingProfile: "balanced", actions: actions({ steerRun }), onMutation: vi.fn() });
+    renderComposer({ conversation: conversation({ currentRunId: "run", runStatus: "running", provider: "codex" }), providers: providers, routingProfile: "bestFit", actions: actions({ steerRun }), onMutation: vi.fn() });
     const field = screen.getByLabelText("Message");
     const draft = "    exact direction\n";
     fire.input(field, { target: { value: draft } });
@@ -1023,10 +1025,10 @@ describe("Composer", () => {
     const submitMessage = vi.fn(() => new Promise<Awaited<ReturnType<ConversationActions["submitMessage"]>>>((resolve) => { finish = resolve; }));
     const onMutation = vi.fn();
     const api = actions({ submitMessage });
-    const view = renderComposer({ key: "old", conversation: conversation(), providers: providers, routingProfile: "balanced", actions: api, onMutation: onMutation });
+    const view = renderComposer({ key: "old", conversation: conversation(), providers: providers, routingProfile: "bestFit", actions: api, onMutation: onMutation });
     fire.input(screen.getByLabelText("Message"), { target: { value: "old draft" } });
     fire.click(screen.getByRole("button", { name: "Send" }));
-    view.rerender({ key: "new", conversation: conversation({ id: "conversation-2" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: onMutation });
+    view.rerender({ key: "new", conversation: conversation({ id: "conversation-2" }), providers: providers, routingProfile: "bestFit", actions: api, onMutation: onMutation });
     const provider = picker();
     provider.focus();
     await act(async () => finish({ runId: "run", status: "queued", provider: "codex", duplicate: false, routingExplanation: "test", thinkingDecision: { preference: { kind: "auto" }, requestedEffort: "high", reason: "fixture" } }));
@@ -1034,7 +1036,7 @@ describe("Composer", () => {
   });
   it("can interrupt steerable Codex when the other provider is unavailable", async () => {
     const api = actions();
-    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: [providers[0]!, { ...providers[1]!, available: false }], routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: [providers[0]!, { ...providers[1]!, available: false }], routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     // While a run goes, Interrupt takes the send button's place, which comes back beside it once there is text.
     expect(screen.queryByRole("button", { name: "Steer Codex" })).not.toBeInTheDocument();
     fire.input(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Also check the tests." } });
@@ -1050,7 +1052,7 @@ describe("Composer", () => {
     let finishInterrupt!: () => void;
     const interruptRun = vi.fn(() => new Promise<void>((resolve) => { finishInterrupt = resolve; }));
     const api = actions({ interruptRun });
-    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     const message = screen.getByRole("textbox", { name: "Message" });
     fire.input(message, { target: { value: "half a thought" } });
     message.focus();
@@ -1071,7 +1073,7 @@ describe("Composer", () => {
   ])("leaves Esc alone when $name", ({ canInterrupt, codex }) => {
     const api = actions();
     const capabilities = { ...conversation().capabilities, canInterrupt };
-    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running", capabilities }), providers: [{ ...providers[0]!, capabilities: codex }, providers[1]!], routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running", capabilities }), providers: [{ ...providers[0]!, capabilities: codex }, providers[1]!], routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     expect(fire.keyDown(screen.getByRole("textbox", { name: "Message" }), { key: "Escape" })).toBe(true);
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     expect(api.interruptRun).not.toHaveBeenCalled();
@@ -1079,19 +1081,19 @@ describe("Composer", () => {
 
   it("leaves Esc alone with a modifier, while an IME composes, and with no active run; a held Esc's repeats don't interrupt", () => {
     const api = actions();
-    const view = renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    const view = renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     const message = () => screen.getByRole("textbox", { name: "Message" });
     for (const init of [{ shiftKey: true }, { metaKey: true }, { ctrlKey: true }, { altKey: true }, { isComposing: true }, { keyCode: 229 }])
       expect(fire.keyDown(message(), { key: "Escape", ...init })).toBe(true);
     expect(fire.keyDown(message(), { key: "Escape", repeat: true })).toBe(false);
-    view.rerender({ conversation: conversation({ provider: "codex" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    view.rerender({ conversation: conversation({ provider: "codex" }), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     expect(fire.keyDown(message(), { key: "Escape" })).toBe(true);
     expect(api.interruptRun).not.toHaveBeenCalled();
   });
 
   it("lets an open dialog take Esc first: Esc cancels it, and only the next Esc in the message interrupts", async () => {
     const api = actions();
-    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     await chooseAi("Claude");
     const dialog = await screen.findByRole("alertdialog", { name: "Interrupt Codex to switch provider" });
     fire.keyDown(dialog, { key: "Escape" });
@@ -1108,10 +1110,10 @@ describe("Composer", () => {
   ])("dismisses an explicit interruption after its run changes: %j", async (change) => {
     const api = actions();
     const active = conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" });
-    const view = renderComposer({ conversation: active, providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    const view = renderComposer({ conversation: active, providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     fire.click(screen.getByRole("button", { name: "Interrupt Codex" }));
     const confirmation = within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Interrupt Codex" });
-    view.rerender({ conversation: { ...active, ...change }, providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    view.rerender({ conversation: { ...active, ...change }, providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
     fire.click(confirmation);
     expect(api.interruptRun).not.toHaveBeenCalled();
@@ -1121,7 +1123,7 @@ describe("Composer", () => {
     let finishInterrupt!: () => void;
     const interruptRun = vi.fn(() => new Promise<void>((resolve) => { finishInterrupt = resolve; }));
     const api = actions({ interruptRun });
-    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     await chooseAi("Claude");
     fire.click(await screen.findByRole("button", { name: "Interrupt and switch to Claude" }));
     expect(screen.getByRole("region", { name: "Message composer" })).toHaveAttribute("aria-busy", "true");
@@ -1132,7 +1134,7 @@ describe("Composer", () => {
 
   it("returns from preview before restoring fallback focus after interruption", async () => {
     const api = actions();
-    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     fire.input(screen.getByLabelText("Message"), { target: { value: "**keep this draft**" } });
     fire.click(screen.getByRole("button", { name: "Preview Markdown" }));
     await chooseAi("Claude");
@@ -1143,8 +1145,8 @@ describe("Composer", () => {
   });
 
   it("shows Auto with its active profile and excludes unavailable manual routes", async () => {
-    renderComposer({ conversation: conversation(), providers: [providers[0]!, { ...providers[1]!, available: false, diagnostic: "Sign in first" }], routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
-    expect(picker()).toHaveTextContent("Auto · Balanced");
+    renderComposer({ conversation: conversation(), providers: [providers[0]!, { ...providers[1]!, available: false, diagnostic: "Sign in first" }], routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
+    expect(picker()).toHaveTextContent("Auto · Best fit");
     await openPicker();
     const claude = menuGroup("AI").getByRole("menuitemradio", { name: "Claude" });
     expect(claude).toHaveAttribute("aria-disabled", "true");
@@ -1156,7 +1158,7 @@ describe("Composer", () => {
       .mockRejectedValueOnce(new BridgeError("outcome-unknown", "transport disconnected", null))
       .mockResolvedValueOnce({ runId: "run-2", status: "queued", provider: "codex", duplicate: true, routingExplanation: "Continuity" });
     const api = actions({ submitMessage });
-    renderComposer({ conversation: conversation(), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    renderComposer({ conversation: conversation(), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     fire.input(screen.getByLabelText("Message"), { target: { value: "Run tests" } });
     fire.click(screen.getByRole("button", { name: "Send" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("transport disconnected");
@@ -1180,7 +1182,7 @@ describe("Composer", () => {
     const submitMessage = vi.fn()
       .mockRejectedValueOnce(new BridgeError(code, "Request rejected", null))
       .mockResolvedValueOnce({ runId: "run-2", status: "queued", provider: "codex", duplicate: false, routingExplanation: "Continuity" });
-    renderComposer({ conversation: conversation(), providers: providers, routingProfile: "balanced", actions: actions({ submitMessage }), onMutation: vi.fn() });
+    renderComposer({ conversation: conversation(), providers: providers, routingProfile: "bestFit", actions: actions({ submitMessage }), onMutation: vi.fn() });
     fire.input(screen.getByLabelText("Message"), { target: { value: "Run tests" } });
     fire.click(screen.getByRole("button", { name: "Send" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Request rejected");
@@ -1192,7 +1194,7 @@ describe("Composer", () => {
 
   it("requires explicit interruption before switching an active provider", async () => {
     const api = actions();
-    const view = renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    const view = renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     await chooseAi("Claude");
     const dialog = await screen.findByRole("alertdialog", { name: "Interrupt Codex to switch provider" });
     expect(dialog).toBeVisible();
@@ -1205,12 +1207,12 @@ describe("Composer", () => {
     expect(await aisDisabled()).toBe(true);
     expect(screen.getByText(/Waiting for Codex to stop/)).toBeVisible();
 
-    view.rerender({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "interrupted", rollupStatus: "interrupted" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    view.rerender({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "interrupted", rollupStatus: "interrupted" }), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     expect(await aisDisabled()).toBe(false);
   });
 
   it("portals the interrupt modal outside an inert composer surface and restores interaction on close", async () => {
-    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     const composer = screen.getByRole("region", { name: "Message composer" });
     await chooseAi("Claude");
     const dialog = await screen.findByRole("alertdialog", { name: "Interrupt Codex to switch provider" });
@@ -1223,7 +1225,7 @@ describe("Composer", () => {
 
   it("renders interrupt failure feedback inside the active dialog", async () => {
     const api = actions({ interruptRun: vi.fn().mockRejectedValue(new Error("Interrupt failed")) });
-    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     await chooseAi("Claude");
     const dialog = await screen.findByRole("alertdialog", { name: "Interrupt Codex to switch provider" });
     fire.click(within(dialog).getByRole("button", { name: "Interrupt and switch to Claude" }));
@@ -1235,7 +1237,7 @@ describe("Composer", () => {
   it("shows a Thinking save failure after a prior interruption failure", async () => {
     const api = actions({ interruptRun: vi.fn().mockRejectedValue(new Error("Interrupt failed")) });
     saveThinking = vi.fn().mockRejectedValue(new Error("Thinking save failed"));
-    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     fire.input(screen.getByLabelText("Message"), { target: { value: "keep draft" } });
     fire.click(screen.getByRole("button", { name: "Interrupt Codex" }));
     fire.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Interrupt Codex" }));
@@ -1251,11 +1253,11 @@ describe("Composer", () => {
 
   it("closes a pending provider switch when the active run becomes terminal", async () => {
     const api = actions();
-    const view = renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    const view = renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     await chooseAi("Claude");
     expect(await screen.findByRole("alertdialog")).toBeVisible();
 
-    view.rerender({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "completed", rollupStatus: "completed" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    view.rerender({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "completed", rollupStatus: "completed" }), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
     await waitFor(() => expect(picker()).toHaveFocus());
     expect(api.interruptRun).not.toHaveBeenCalled();
@@ -1263,11 +1265,11 @@ describe("Composer", () => {
 
   it("does not let a stale switch dialog interrupt a replacement run", async () => {
     const api = actions();
-    const view = renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    const view = renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     await chooseAi("Claude");
     expect(await screen.findByRole("alertdialog")).toBeVisible();
 
-    view.rerender({ conversation: conversation({ currentRunId: "run-2", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    view.rerender({ conversation: conversation({ currentRunId: "run-2", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
     await waitFor(() => expect(picker()).toHaveFocus());
     expect(api.interruptRun).not.toHaveBeenCalled();
@@ -1276,11 +1278,11 @@ describe("Composer", () => {
   it("revalidates target availability before interrupting", async () => {
     const api = actions();
     const activeConversation = conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" });
-    const view = renderComposer({ conversation: activeConversation, providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    const view = renderComposer({ conversation: activeConversation, providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     await chooseAi("Claude");
     expect(await screen.findByRole("alertdialog")).toBeVisible();
 
-    view.rerender({ conversation: activeConversation, providers: [providers[0]!, { ...providers[1]!, available: false, diagnostic: "Sign in again" }], routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    view.rerender({ conversation: activeConversation, providers: [providers[0]!, { ...providers[1]!, available: false, diagnostic: "Sign in again" }], routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     fire.click(await screen.findByRole("button", { name: "Interrupt and switch to Claude" }));
 
     expect(api.interruptRun).not.toHaveBeenCalled();
@@ -1291,10 +1293,10 @@ describe("Composer", () => {
 
   it("restores focus to an enabled composer control when descendants remain active", async () => {
     const api = actions();
-    const view = renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    const view = renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     await chooseAi("Claude");
 
-    view.rerender({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "completed", rollupStatus: "active" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    view.rerender({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "completed", rollupStatus: "active" }), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
 
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
     await waitFor(() => expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus());
@@ -1302,7 +1304,7 @@ describe("Composer", () => {
   });
 
   it("closes the switch confirmation with Escape and restores provider focus", async () => {
-    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     await chooseAi("Claude");
     fire.keyDown(await screen.findByRole("alertdialog"), { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
@@ -1311,7 +1313,7 @@ describe("Composer", () => {
 
   it("steers only when the active provider reports steering", async () => {
     const api = actions();
-    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: providers, routingProfile: "bestFit", actions: api, onMutation: vi.fn() });
     fire.input(screen.getByLabelText("Message"), { target: { value: "Focus on tests" } });
     fire.click(screen.getByRole("button", { name: "Steer Codex" }));
     await waitFor(() => expect(api.steerRun).toHaveBeenCalledWith({ instance: "local", conversationId: "conversation-1", runId: "run-1", text: "Focus on tests" }));
@@ -1332,7 +1334,7 @@ describe("Composer", () => {
     card.append(review);
     document.body.append(card);
     try {
-      renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "waiting", rollupStatus: "needsAttention", newestPendingApprovalId: "approval-1" }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+      renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "waiting", rollupStatus: "needsAttention", newestPendingApprovalId: "approval-1" }), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
       expect(screen.getByText("Codex is waiting for your answer to the request above.")).toBeVisible();
       expect(screen.queryByText(/cannot be steered/)).toBeNull();
       expect(screen.getByRole("textbox", { name: "Message" })).toHaveAttribute("placeholder", "Answer Codex's request above first");
@@ -1347,7 +1349,7 @@ describe("Composer", () => {
     const noInterrupt = providers.map((provider) => provider.id === "codex"
       ? { ...provider, capabilities: ["steering"] as ProviderInstallation["capabilities"] }
       : provider);
-    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: noInterrupt, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "running" }), providers: noInterrupt, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     await chooseAi("Claude");
     const dialog = await screen.findByRole("alertdialog", { name: "Interrupt Codex to switch provider" });
     expect(within(dialog).getByText(/does not report interruption support/i)).toBeVisible();
@@ -1355,7 +1357,7 @@ describe("Composer", () => {
   });
 
   it("treats active descendants as an active turn boundary", async () => {
-    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "completed", rollupStatus: "active" }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "completed", rollupStatus: "active" }), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     expect(await aisDisabled()).toBe(true);
     expect(screen.getByText(/Active child conversations must finish/i)).toBeVisible();
   });

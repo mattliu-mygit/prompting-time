@@ -583,7 +583,7 @@ async fn switching_back_resumes_provider_and_sends_only_unseen_context() {
             objective: "Implement the fixture".to_owned(),
             constraints: vec!["Keep the API stable".to_owned()],
             workspace: ConversationWorkspace::Projectless,
-            routing_profile: RoutingProfile::Balanced,
+            routing_profile: RoutingProfile::BestFit,
         })
         .await
         .unwrap();
@@ -741,7 +741,7 @@ async fn failed_conversation_persistence_removes_owned_isolated_state() {
             objective: "verify cleanup".to_owned(),
             constraints: Vec::new(),
             workspace: ConversationWorkspace::Isolated(repository.clone()),
-            routing_profile: RoutingProfile::Balanced,
+            routing_profile: RoutingProfile::BestFit,
         })
         .await
         .unwrap_err();
@@ -783,7 +783,7 @@ async fn failed_conversation_persistence_never_removes_a_direct_workspace() {
             objective: "preserve user files".to_owned(),
             constraints: Vec::new(),
             workspace: ConversationWorkspace::Direct(direct),
-            routing_profile: RoutingProfile::Balanced,
+            routing_profile: RoutingProfile::BestFit,
         })
         .await
         .unwrap_err();

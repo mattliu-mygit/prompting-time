@@ -500,12 +500,27 @@ pub struct ToolOperationDetailSnapshot {
     pub detail_revision: String,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum RoutingProfile {
-    Balanced,
     BestFit,
     UsageBalance,
+}
+
+/// Reads an older build's `"balanced"`, which routed as Best fit does, as `BestFit`: a cloud
+/// instance on such a build still sends it. Written out rather than `#[serde(alias)]`, which
+/// specta would split into a type to read and one to write throughout `types.ts` and `wire.ts`.
+impl<'de> Deserialize<'de> for RoutingProfile {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match &*Cow::<str>::deserialize(deserializer)? {
+            "bestFit" | "balanced" => Ok(Self::BestFit),
+            "usageBalance" => Ok(Self::UsageBalance),
+            other => Err(serde::de::Error::unknown_variant(
+                other,
+                &["bestFit", "usageBalance"],
+            )),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use prompting_time_api::{
     ArchivedConversation, ClientFrame, ConversationPage, ConversationSummary, ExecutionProvider,
-    HandoffManifest, PROTOCOL_VERSION, PluginSnapshot, Response, ServerFrame,
+    HandoffManifest, PROTOCOL_VERSION, PluginSnapshot, Response, RoutingProfile, ServerFrame,
 };
 use serde_json::{Value, json};
 use specta::datatype::DataType;
@@ -40,6 +40,8 @@ fn an_earlier_builds_answers_read_without_the_fields_added_since() {
     assert_eq!(summary.handoff, None);
     assert!(summary.model_choices.is_empty());
     assert_eq!(summary.context, None);
+    // An older build's Balanced routed as Best fit does, and reads as it.
+    assert_eq!(summary.routing_profile, RoutingProfile::BestFit);
 
     let reply = json!({"frame": "reply", "id": 1, "result": {"Ok": {
         "response": "conversation_page",

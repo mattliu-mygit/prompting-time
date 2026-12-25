@@ -467,7 +467,7 @@ impl Bot {
                         objective: String::new(),
                         constraints: Vec::new(),
                         workspace,
-                        routing_profile: RoutingProfile::Balanced,
+                        routing_profile: RoutingProfile::BestFit,
                     }))
                     .await?;
                 let conversation_id = parse_conversation_id(&task.id).map_err(|e| e.message)?;

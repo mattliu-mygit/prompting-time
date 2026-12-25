@@ -47,8 +47,10 @@ impl ProviderRoutingState {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RoutingProfile {
+    /// Keeps the conversation's AI, else the least used. An older build's Balanced, which routed
+    /// alike, reads as it: a cloud instance on such a build and its backups still write it.
     #[default]
-    Balanced,
+    #[serde(alias = "balanced")]
     BestFit,
     UsageBalance,
 }
@@ -632,7 +634,19 @@ mod tests {
     }
 
     #[test]
-    fn balanced_prefers_continuity_before_usage() {
+    fn best_fit_is_the_default_and_reads_an_older_build_s_balanced() {
+        assert_eq!(RoutingProfile::default(), RoutingProfile::BestFit);
+        let read = |text: &str| serde_json::from_str::<RoutingProfile>(text).unwrap();
+        assert_eq!(read(r#""balanced""#), RoutingProfile::BestFit);
+        assert_eq!(read(r#""bestFit""#), RoutingProfile::BestFit);
+        assert_eq!(
+            serde_json::to_string(&RoutingProfile::BestFit).unwrap(),
+            r#""bestFit""#
+        );
+    }
+
+    #[test]
+    fn best_fit_prefers_continuity_before_usage() {
         let request = RouteRequest::builder("continue the implementation")
             .current_provider(ProviderId::Codex)
             .eligible([healthy(ProviderId::Codex), healthy(ProviderId::Claude)])
@@ -1106,7 +1120,7 @@ mod tests {
             let profile = if use_balance {
                 RoutingProfile::UsageBalance
             } else {
-                RoutingProfile::Balanced
+                RoutingProfile::BestFit
             };
             let request = RouteRequest::builder("implement the next change")
                 .profile(profile)

@@ -244,7 +244,7 @@ describe("desktop bridge", () => {
       objective: "Explore an idea",
       constraints: [],
       workspace: { kind: "projectless" },
-      routingProfile: "balanced",
+      routingProfile: "bestFit",
     });
     await steerRun({ instance: "cloud", conversationId: "c-1", runId: "run-1", text: "focus on tests" });
     await respondToApproval({
@@ -312,7 +312,7 @@ describe("desktop bridge", () => {
             objective: "Explore an idea",
             constraints: [],
             workspace: { kind: "projectless" },
-            routingProfile: "balanced",
+            routingProfile: "bestFit",
           },
         },
       ],

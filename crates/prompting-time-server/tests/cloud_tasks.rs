@@ -136,7 +136,7 @@ async fn create(
         objective: String::new(),
         constraints: Vec::new(),
         workspace,
-        routing_profile: RoutingProfile::Balanced,
+        routing_profile: RoutingProfile::BestFit,
     });
     call(host, create).await
 }

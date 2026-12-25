@@ -1511,7 +1511,7 @@ mod tests {
                             objective: String::new(),
                             constraints: Vec::new(),
                             workspace: crate::ConversationWorkspaceRequest::Projectless,
-                            routing_profile: crate::RoutingProfile::Balanced,
+                            routing_profile: crate::RoutingProfile::BestFit,
                         }),
                         &|_| {},
                     )
@@ -1544,7 +1544,7 @@ mod tests {
                         objective: String::new(),
                         constraints: Vec::new(),
                         workspace: crate::ConversationWorkspaceRequest::Projectless,
-                        routing_profile: crate::RoutingProfile::Balanced,
+                        routing_profile: crate::RoutingProfile::BestFit,
                     });
                 host.handler().handle(request, &|_| {}).await.map(drop)
             })
@@ -1588,7 +1588,7 @@ mod tests {
                     objective: String::new(),
                     constraints: Vec::new(),
                     workspace: crate::ConversationWorkspaceRequest::Projectless,
-                    routing_profile: crate::RoutingProfile::Balanced,
+                    routing_profile: crate::RoutingProfile::BestFit,
                 }),
                 &|_| {},
             )

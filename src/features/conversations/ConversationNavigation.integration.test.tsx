@@ -19,7 +19,7 @@ it("navigates a known descendant from the palette to its parent and root without
     instance: "local", updatedAt: "0", contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null, thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
     id: "root", parentId: null, title: "Compiler", hasChildren: true, summary: null,
     capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, canRebuildWorktree: false, unavailableReason: null },
-    routingProfile: "balanced", workspaceId: null, archived: false, projectRoot: null, remote: null,
+    routingProfile: "bestFit", workspaceId: null, archived: false, projectRoot: null, remote: null,
     currentRunId: "run", provider: "codex", runStatus: "running", rollupStatus: "active", newestPendingApprovalId: null, restoredFrom: null, handoff: null,
   };
   const child: ConversationSummary = { ...root, id: "child", parentId: "root", title: "Reviewer",

@@ -24,7 +24,7 @@ const COMPOSER_CHOICE_PREFERENCE = "prompting-time.composer-choice";
  */
 export type ComposerChoice = { kind: "auto"; profile: RoutingProfile } | { kind: "provider"; provider: ProviderId; model?: string };
 
-const PROFILES: readonly RoutingProfile[] = ["balanced", "bestFit", "usageBalance"];
+const PROFILES: readonly RoutingProfile[] = ["bestFit", "usageBalance"];
 const PROVIDERS: readonly ProviderId[] = ["codex", "claude", "devin"];
 
 /** The last composer choice, or null when none was saved or what is saved isn't one. */
@@ -37,6 +37,8 @@ export function readComposerChoice(): ComposerChoice | null {
   }
   if (typeof saved !== "object" || saved === null) return null;
   const choice = saved as Record<string, unknown>;
+  // An older build's Balanced routed as Best fit does.
+  if (choice.kind === "auto" && choice.profile === "balanced") return { kind: "auto", profile: "bestFit" };
   if (choice.kind === "auto" && PROFILES.includes(choice.profile as RoutingProfile)) return { kind: "auto", profile: choice.profile as RoutingProfile };
   if (choice.kind === "provider" && PROVIDERS.includes(choice.provider as ProviderId)) {
     const provider = choice.provider as ProviderId;

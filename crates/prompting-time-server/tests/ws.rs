@@ -372,7 +372,7 @@ async fn a_submitted_message_sends_events_and_the_stand_ins_answer_reaches_the_t
             objective: String::new(),
             constraints: Vec::new(),
             workspace: ConversationWorkspaceRequest::Projectless,
-            routing_profile: RoutingProfile::Balanced,
+            routing_profile: RoutingProfile::BestFit,
         }))
         .await
         .try_into()

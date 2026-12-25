@@ -13,7 +13,7 @@ function node(id: string, title: string, parentId: string | null = null, overrid
   return { id, title, parentId, hasChildren: false, summary: null,
     instance: "local", updatedAt: "0", contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null, thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
     capabilities: { canSend: parentId === null, canInterrupt: parentId === null, canArchive: parentId === null, canRoute: parentId === null, canRebuildWorktree: false, unavailableReason: parentId ? "Recorded activity only." : null },
-    routingProfile: "balanced", workspaceId: null, archived: false, projectRoot: "/work/alpha", remote: null,
+    routingProfile: "bestFit", workspaceId: null, archived: false, projectRoot: "/work/alpha", remote: null,
     currentRunId: "run-1", provider: "codex", runStatus: "running", rollupStatus: "active", newestPendingApprovalId: null, restoredFrom: null, handoff: null, ...overrides };
 }
 const root = node("root", "Auth refactor", null, { hasChildren: true });

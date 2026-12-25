@@ -320,7 +320,7 @@ function conversation(
     title: `Conversation ${id}`,
     parentId: null, hasChildren: false, summary: null,
     capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, canRebuildWorktree: false, unavailableReason: null },
-    routingProfile: "balanced",
+    routingProfile: "bestFit",
     workspaceId: null,
     archived: false,
     projectRoot: null,
@@ -416,7 +416,7 @@ describe("models and routing", () => {
     await expect(store.setModelChoice("c1", "claude", "opus")).rejects.toThrow("The conversation is archived.");
     await expect(store.setRoutingProfile("c1", "usageBalance")).rejects.toThrow("The conversation is archived.");
     expect(store.getSnapshot().conversationsById.c1?.modelChoices).toBeUndefined();
-    expect(store.getSnapshot().conversationsById.c1?.routingProfile).toBe("balanced");
+    expect(store.getSnapshot().conversationsById.c1?.routingProfile).toBe("bestFit");
   });
 
   it("refuses an observed child's settings without asking the instance", async () => {
@@ -653,7 +653,7 @@ describe("app store", () => {
 
     await store.createConversation({
       instance: "local", title: "Fresh work", objective: "Explore", constraints: [],
-      workspace: { kind: "projectless" }, routingProfile: "balanced",
+      workspace: { kind: "projectless" }, routingProfile: "bestFit",
     });
 
     expect(fake.api.createConversation).toHaveBeenCalledWith(expect.objectContaining({

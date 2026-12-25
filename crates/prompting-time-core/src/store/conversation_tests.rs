@@ -1790,7 +1790,7 @@ async fn model_and_routing_settings_are_refused_on_archived_and_observed_convers
         Err(crate::app::AppError::Store(StoreError::ConversationArchived(id))) if id == archived.id
     ));
     assert!(matches!(
-        app.set_routing_profile(archived.id, RoutingProfile::Balanced)
+        app.set_routing_profile(archived.id, RoutingProfile::UsageBalance)
             .await,
         Err(crate::app::AppError::Store(StoreError::ConversationArchived(id))) if id == archived.id
     ));
@@ -1820,7 +1820,7 @@ async fn model_and_routing_settings_are_refused_on_archived_and_observed_convers
         Err(crate::app::AppError::UnsupportedConversationControl { .. })
     ));
     assert!(matches!(
-        app.set_routing_profile(child, RoutingProfile::Balanced)
+        app.set_routing_profile(child, RoutingProfile::UsageBalance)
             .await,
         Err(crate::app::AppError::UnsupportedConversationControl { .. })
     ));
@@ -1832,9 +1832,102 @@ async fn model_and_routing_settings_are_refused_on_archived_and_observed_convers
     ));
     assert!(matches!(
         store
-            .set_routing_profile(child, RoutingProfile::Balanced)
+            .set_routing_profile(child, RoutingProfile::UsageBalance)
             .await,
         Err(StoreError::InvalidData { .. })
     ));
     assert!(store.load_model_choices(child).await.unwrap().is_empty());
+}
+
+/// Balanced routed as Best fit does, so migration 0005 makes each stored Balanced Best fit: the
+/// conversation's setting and its runs' recorded decisions.
+#[tokio::test]
+async fn migration_0005_makes_each_stored_balanced_profile_best_fit() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("prompting-time.sqlite3");
+    let options = SqliteConnectOptions::new()
+        .filename(&path)
+        .create_if_missing(true)
+        .foreign_keys(true);
+    let pool = SqlitePool::connect_with(options).await.unwrap();
+    MIGRATOR.run_to(4, &pool).await.unwrap();
+    for (id, profile) in [
+        ("019b0000-0000-7000-8000-000000000001", "balanced"),
+        ("019b0000-0000-7000-8000-000000000002", "usage_balance"),
+    ] {
+        sqlx::query(
+            "INSERT INTO conversations (id, title, status, created_at, updated_at) \
+             VALUES (?, 'chat', 'active', 1, 1)",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO conversation_settings \
+             (conversation_id, objective, constraints_json, routing_profile) VALUES (?, 'chat', '[]', ?)",
+        )
+        .bind(id)
+        .bind(profile)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    pool.close().await;
+
+    let store = Store::open(&path).await.unwrap();
+    let profile = |id: &'static str| {
+        let store = &store;
+        async move {
+            let id = ConversationId::from(parse_uuid("conversation", id).unwrap());
+            store
+                .load_conversation_settings(id)
+                .await
+                .unwrap()
+                .routing_profile
+        }
+    };
+    assert_eq!(
+        profile("019b0000-0000-7000-8000-000000000001").await,
+        RoutingProfile::BestFit
+    );
+    assert_eq!(
+        profile("019b0000-0000-7000-8000-000000000002").await,
+        RoutingProfile::UsageBalance
+    );
+    let balanced: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM conversation_settings WHERE routing_profile = 'balanced'",
+    )
+    .fetch_one(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(balanced, 0);
+}
+
+/// A backup an older Prompting Time made, or a chat moved from an older cloud instance, carries
+/// the stored text "balanced", which reads as Best fit.
+#[tokio::test]
+async fn a_restored_balanced_profile_reads_as_best_fit() {
+    let store = Store::open_in_memory().await.unwrap();
+    let restored = store
+        .create_conversation(NewConversation::projectless("restored"))
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO conversation_settings \
+         (conversation_id, objective, constraints_json, routing_profile) \
+         VALUES (?, 'restored', '[]', 'balanced')",
+    )
+    .bind(restored.id.to_string())
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        store
+            .load_conversation_settings(restored.id)
+            .await
+            .unwrap()
+            .routing_profile,
+        RoutingProfile::BestFit
+    );
 }

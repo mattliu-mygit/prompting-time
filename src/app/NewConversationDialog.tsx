@@ -2,6 +2,7 @@ import { createSignal, For, onSettled, Show, untrack } from "solid-js";
 import { Button, ChatIcon, ChevronDownIcon, ChevronRightIcon, FolderIcon, FolderOpenIcon, Select, TextField } from "solid-ditto";
 import type { CloudStatus, CreateConversationRequest, Instance } from "../bridge/types";
 import type { Routed } from "../bridge/api";
+import { ROUTING_PROFILES } from "../features/timeline/Composer";
 import { readComposerChoice } from "./preferences";
 
 type Props = {
@@ -203,7 +204,8 @@ export function NewConversationDialog(props: Props) {
               label="Routing profile"
               value={routingProfile()}
               disabled={busy()}
-              options={[{ value: "bestFit", label: "Best fit" }, { value: "balanced", label: "Balanced" }, { value: "usageBalance", label: "Usage balance" }]}
+              hint={ROUTING_PROFILES.find((profile) => profile.value === routingProfile())?.description}
+              options={ROUTING_PROFILES.map(({ value, label }) => ({ value, label }))}
               onChange={(event) => setRoutingProfile(event.currentTarget.value as CreateConversationRequest["routingProfile"])}
             />
           </div>

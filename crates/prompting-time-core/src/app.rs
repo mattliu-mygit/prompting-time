@@ -3198,7 +3198,7 @@ mod tests {
                 objective: "x".repeat(MAX_OBJECTIVE_BYTES + 1),
                 constraints: Vec::new(),
                 workspace: ConversationWorkspace::Projectless,
-                routing_profile: RoutingProfile::Balanced,
+                routing_profile: RoutingProfile::BestFit,
             })
             .await
             .unwrap_err();
@@ -4489,7 +4489,7 @@ mod tests {
                     objective: "verify exact rollback".to_owned(),
                     constraints: Vec::new(),
                     workspace: ConversationWorkspace::Isolated(task_repository),
-                    routing_profile: RoutingProfile::Balanced,
+                    routing_profile: RoutingProfile::BestFit,
                 })
                 .await
         });

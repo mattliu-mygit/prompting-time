@@ -26,11 +26,10 @@ type ComposerProps = {
   onFocusHandled?(): void;
 };
 
-const profileNames: Record<RoutingProfile, string> = { balanced: "Balanced", bestFit: "Best fit", usageBalance: "Usage balance" };
-/** The ways Auto routes, as router.rs chooses: Best fit and Balanced choose alike today. */
-const ROUTING_PROFILES: { value: RoutingProfile; label: string; description: string }[] = [
+const profileNames: Record<RoutingProfile, string> = { bestFit: "Best fit", usageBalance: "Usage balance" };
+/** The ways Auto routes, as router.rs chooses, each described by what it does; New chat offers them too. */
+export const ROUTING_PROFILES: { value: RoutingProfile; label: string; description: string }[] = [
   { value: "bestFit", label: profileNames.bestFit, description: "Keeps the conversation's AI, else the least used" },
-  { value: "balanced", label: profileNames.balanced, description: "Routes as Best fit does" },
   { value: "usageBalance", label: profileNames.usageBalance, description: "The least used AI each turn" },
 ];
 /** The context sizes Prompting Time offers, in tokens; not Ditto's CONTEXT_BUDGETS, which are eevee-chat's per AI. */

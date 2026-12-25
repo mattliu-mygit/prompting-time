@@ -214,7 +214,7 @@ async fn finished_task(host: &Host, title: &str) -> ConversationSummary {
         objective: String::new(),
         constraints: Vec::new(),
         workspace: ConversationWorkspaceRequest::Projectless,
-        routing_profile: RoutingProfile::Balanced,
+        routing_profile: RoutingProfile::BestFit,
     });
     let task: ConversationSummary = call(host, create).await;
     finish_turn(host, &task.id, "Invented question?").await;
@@ -1327,7 +1327,7 @@ async fn a_restored_copy_keeps_the_tasks_context() {
         objective: String::new(),
         constraints: Vec::new(),
         workspace: ConversationWorkspaceRequest::Projectless,
-        routing_profile: RoutingProfile::Balanced,
+        routing_profile: RoutingProfile::BestFit,
     });
     let task: ConversationSummary = call(&pair.cloud, create).await;
     assert_eq!(task.context, None);

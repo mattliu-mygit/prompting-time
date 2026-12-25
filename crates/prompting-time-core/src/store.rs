@@ -4705,7 +4705,7 @@ impl Store {
              SELECT selected.id AS conversation_id, \
                     conversations.observed_agent_id, latest_runs.conversation_id AS run_conversation_id, \
                     EXISTS (SELECT 1 FROM conversations AS child WHERE child.parent_id = selected.id AND child.status = 'active') AS has_children, \
-                    COALESCE(conversation_settings.routing_profile, 'balanced') AS routing_profile, \
+                    COALESCE(conversation_settings.routing_profile, 'best_fit') AS routing_profile, \
                     conversations.thinking_preference_json, \
                     conversations.model_choices_json, \
                     CASE WHEN conversations.observed_agent_id IS NULL THEN conversations.context_json END AS context_json, \
@@ -4794,7 +4794,7 @@ impl Store {
                     conversation_id: *id,
                     binding: ConversationBinding::Managed,
                     has_children: false,
-                    routing_profile: RoutingProfile::Balanced,
+                    routing_profile: RoutingProfile::BestFit,
                     project_root: None,
                     remote: None,
                     run: None,
@@ -7432,7 +7432,6 @@ fn parse_task_kind(value: &str) -> Result<TaskKind, StoreError> {
 
 fn routing_profile_label(profile: RoutingProfile) -> &'static str {
     match profile {
-        RoutingProfile::Balanced => "balanced",
         RoutingProfile::BestFit => "best_fit",
         RoutingProfile::UsageBalance => "usage_balance",
     }
@@ -7440,8 +7439,8 @@ fn routing_profile_label(profile: RoutingProfile) -> &'static str {
 
 fn parse_routing_profile(value: &str) -> Result<RoutingProfile, StoreError> {
     match value {
-        "balanced" => Ok(RoutingProfile::Balanced),
-        "best_fit" => Ok(RoutingProfile::BestFit),
+        // An older build's Balanced, in a backup it made or a chat moved from it.
+        "balanced" | "best_fit" => Ok(RoutingProfile::BestFit),
         "usage_balance" => Ok(RoutingProfile::UsageBalance),
         value => Err(StoreError::InvalidData {
             entity: "routing profile",
@@ -10525,7 +10524,7 @@ mod tests {
             let settings = ConversationSettings {
                 objective: String::new(),
                 constraints: Vec::new(),
-                routing_profile: crate::router::RoutingProfile::Balanced,
+                routing_profile: crate::router::RoutingProfile::BestFit,
             };
             store
                 .create_configured_conversation(
@@ -10579,7 +10578,7 @@ mod tests {
         let settings = ConversationSettings {
             objective: "x".repeat(MAX_OBJECTIVE_BYTES + 1),
             constraints: Vec::new(),
-            routing_profile: crate::router::RoutingProfile::Balanced,
+            routing_profile: crate::router::RoutingProfile::BestFit,
         };
 
         let write_error = store

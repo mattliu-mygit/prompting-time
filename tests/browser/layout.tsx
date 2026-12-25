@@ -17,7 +17,7 @@ import "../../src/styles/app.css";
 const chatMode = new URLSearchParams(location.search).get("chat");
 const longLabels = new URLSearchParams(location.search).get("labels") === "long";
 // ?profile=usageBalance gives every conversation the routing profile with the longest label.
-const syntheticProfile = (new URLSearchParams(location.search).get("profile") ?? "balanced") as RoutingProfile;
+const syntheticProfile = (new URLSearchParams(location.search).get("profile") ?? "bestFit") as RoutingProfile;
 // With ?labels=long, an unavailable provider's diagnostic as long as a real one, which an option label carries.
 const syntheticLongDiagnostic = "Synthetic unavailable provider: its CLI is not installed or not signed in; install it, sign in from a terminal, and check again";
 const syntheticProvider = toolScenario ? toolProvider : "codex";

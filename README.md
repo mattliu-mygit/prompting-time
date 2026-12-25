@@ -290,8 +290,10 @@ a ring fills as the context nears the size it compacts at; it is empty until a t
 reported the context. Its popover breaks the count down and sets **Compacts at**,
 200k–500k (300k by default) or **Default**. Then a picker, whose face names the model and effort, or while Auto is
 chosen what Auto ran last turn ("Auto · Claude Opus 5.5 High"; "Auto · Best fit" before
-any turn). It chooses **Auto** with how it routes (**Routes by**: Best fit,
-Balanced, or Usage balance), or an AI and its model, from the lists the CLIs give
+any turn). It chooses **Auto** with how it routes (**Routes by**: **Best fit**, which keeps the
+chat's AI and else picks the least used, or **Usage balance**, the least used AI each turn; a
+chat an older build set to Balanced, which routed as Best fit does, reads as Best fit), or an AI
+and its model, from the lists the CLIs give
 (**Default** leaves the model your CLI is set to), and
 the **Effort**, where **Auto** picks one per turn and **Provider default** leaves
 your CLI's setting.

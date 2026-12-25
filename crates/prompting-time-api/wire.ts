@@ -875,7 +875,7 @@ export type RoutingBlocker = { kind: "unavailable"; value: ProviderUnavailabilit
 
 export type RoutingCriterion = { kind: "manualOverride"; provider: ProviderId } | { kind: "eligibleProviders"; providers: ProviderId[] } | { kind: "requiredCapabilities"; capabilities: ProviderCapability[] } | { kind: "continuity"; provider: ProviderId } | { kind: "rankedCandidates"; candidates: ProviderRank[] } | { kind: "safeFallback"; from: ProviderId; to: ProviderId };
 
-export type RoutingProfile = "balanced" | "bestFit" | "usageBalance";
+export type RoutingProfile = "bestFit" | "usageBalance";
 
 export type RoutingReason = "manualOverride" | "configuredDefault" | "requiredCapabilities" | "continuity" | "onlyEligibleProvider" | "leastUsed" | "deterministicTieBreak" | "safeFallback";
 

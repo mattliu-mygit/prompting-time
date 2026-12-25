@@ -26,7 +26,7 @@ function actions(overrides: Partial<AppActions> = {}): AppActions {
       cleanup: { eligible: false, blocker: "modifiedTrackedFiles" },
       currentRun: { id: "run-1", provider: "codex", status: "running" },
       routing: {
-        provider: "codex", profile: "balanced", reason: "continuity", taskKind: "implementation",
+        provider: "codex", profile: "bestFit", reason: "continuity", taskKind: "implementation",
         overrideProvider: null, eligibleProviders: ["codex"], requiredCapabilities: ["steering"],
         evaluations: [
           { provider: "codex", eligible: true, blockers: [] },
@@ -54,7 +54,7 @@ const conversation: ConversationSummary = {
   parentId: null, hasChildren: false, summary: null,
   capabilities: { canSend: true, canInterrupt: true, canArchive: true, canRoute: true, canRebuildWorktree: false, unavailableReason: null },
   id: "conversation-1", title: "Work", workspaceId: "workspace-1", archived: false,
-  projectRoot: "/repo", remote: null, routingProfile: "balanced", currentRunId: "run-1", provider: "codex", runStatus: "running",
+  projectRoot: "/repo", remote: null, routingProfile: "bestFit", currentRunId: "run-1", provider: "codex", runStatus: "running",
   rollupStatus: "active", newestPendingApprovalId: null, restoredFrom: null, handoff: null,
 };
 

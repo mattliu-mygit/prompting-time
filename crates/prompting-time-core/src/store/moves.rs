@@ -629,7 +629,7 @@ mod tests {
         let settings = ConversationSettings {
             objective: String::new(),
             constraints: Vec::new(),
-            routing_profile: RoutingProfile::Balanced,
+            routing_profile: RoutingProfile::BestFit,
         };
         store
             .create_configured_conversation(
@@ -911,7 +911,7 @@ mod tests {
         let settings = ConversationSettings {
             objective: String::new(),
             constraints: Vec::new(),
-            routing_profile: RoutingProfile::Balanced,
+            routing_profile: RoutingProfile::BestFit,
         };
         let scratch = workspace(unstarted, "/invented/scratch");
         store
