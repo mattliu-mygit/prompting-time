@@ -14,13 +14,13 @@ use prompting_time_api::transfer::{self, FileManifest};
 use prompting_time_api::{
     AgentChoices, ApprovalListKind, ApprovalPage, ApprovalResponse, BACKUP_FORMAT_VERSION,
     BackupChunk, BackupContents, BackupManifest, BackupSummary, BackupTask, CommandError,
-    ConversationPage, ConversationSummary, ConversationWorkspaceRequest, CopyState,
+    ContextTokens, ConversationPage, ConversationSummary, ConversationWorkspaceRequest, CopyState,
     CreateConversationRequest, ExportBackupRequest, Host, HostOptions, ListConversationsRequest,
     ListModelChoicesRequest, LoadApprovalsRequest, LoadBackupRequest, LoadConversationRequest,
     LoadTimelineRequest, OnChanged, ProviderId, ReadBackupChunkRequest, Request,
     RespondToApprovalRequest, Response, RestoreBackupRequest, RestoreOutcome, RestoreResult,
     RollupStatus, RoutingProfile, SetModelChoiceRequest, SetRoutingProfileRequest,
-    SubmitMessageRequest, TimelinePage, keep_out_of_backups, sync_with_cloud,
+    SubmitMessageRequest, TimelinePage, Tokens, keep_out_of_backups, sync_with_cloud,
 };
 use prompting_time_core::providers::ProviderHealth;
 use tempfile::TempDir;
@@ -1310,6 +1310,73 @@ async fn sync_task(pair: &Pair, task_id: &str, content: &[u8]) -> BackupSummary 
     .expect("a backup")
 }
 
+/// A restored copy keeps how full the task's context was, as its Claude reported it.
+#[tokio::test]
+async fn a_restored_copy_keeps_the_tasks_context() {
+    let pair = Pair::start_with(|_| {
+        "emit(dict(type='assistant', session_id=session, parent_tool_use_id=None, \
+         message=dict(id='message-1', model='invented-model', content=[{'type':'text','text':'Hi'}], \
+         usage={'input_tokens':12,'cache_read_input_tokens':3000,'output_tokens':50})))\n\
+         result(usage={'input_tokens':20,'cache_read_input_tokens':5000,'output_tokens':80}, \
+         modelUsage={'invented-model':{'contextWindow':200000}})"
+            .to_owned()
+    })
+    .await;
+    let create = Request::CreateConversation(CreateConversationRequest {
+        title: "Invented context".to_owned(),
+        objective: String::new(),
+        constraints: Vec::new(),
+        workspace: ConversationWorkspaceRequest::Projectless,
+        routing_profile: RoutingProfile::Balanced,
+    });
+    let task: ConversationSummary = call(&pair.cloud, create).await;
+    assert_eq!(task.context, None);
+    let submit = Request::SubmitMessage(SubmitMessageRequest {
+        context_budget: None,
+        thinking: None,
+        conversation_id: task.id.clone(),
+        text: "Invented question?".to_owned(),
+        provider_override: Some(ProviderId::Claude),
+        command_id: uuid::Uuid::now_v7().to_string(),
+    });
+    pair.cloud.handler().handle(submit, &|_| {}).await.unwrap();
+    let task = timeout(WAIT, async {
+        loop {
+            let task = load(&pair.cloud, &task.id).await;
+            if task.context.is_some() && task.rollup_status == Some(RollupStatus::Completed) {
+                return task;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the turn reports its context");
+    let turn = Tokens {
+        input: 20,
+        cache_read: 5_000,
+        cache_write: 0,
+        output: 80,
+    };
+    assert_eq!(
+        task.context,
+        Some(Box::new(ContextTokens {
+            used: 3_012,
+            window: Some(200_000),
+            compacts_at: None,
+            last_turn: Some(turn),
+            turns_total: turn,
+        }))
+    );
+
+    let backup = pair.sync().await;
+    let restored = restore(&pair.mac, &backup.id, &task.id, OnChanged::KeepBoth)
+        .await
+        .unwrap();
+    let copy = load(&pair.mac, restored.tasks[0].local_id.as_ref().unwrap()).await;
+    assert_eq!(copy.context, task.context);
+    pair.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_restored_value_the_mac_cant_read_or_must_not_take_is_refused_as_damaged() {
     let pair = Pair::start().await;
@@ -1325,6 +1392,8 @@ async fn a_restored_value_the_mac_cant_read_or_must_not_take_is_refused_as_damag
         ("conversations", "context_budget_json", not_json.clone()),
         // JSON, but not a context budget.
         ("conversations", "context_budget_json", "{}".into()),
+        // JSON, but not a context's size and tokens.
+        ("conversations", "context_json", "{}".into()),
         // JSON, but not a model for each provider.
         (
             "conversations",

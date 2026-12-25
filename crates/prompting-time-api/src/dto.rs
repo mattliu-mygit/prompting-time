@@ -186,6 +186,45 @@ pub struct AgentChoiceOption {
     pub window: Option<u64>,
 }
 
+/// How many tokens a conversation's context holds, where it compacts, and the tokens its turns
+/// used: eevee-chat's `ContextTokens`, which is Ditto's, field for field. Its counts, here and in
+/// [`Tokens`], are `u64`s typed as `u32` for TypeScript, whose `number` holds them, since an
+/// `f64`'s type there is nullable.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+pub struct ContextTokens {
+    /// Tokens the context holds now; 0 right after the agent compacted it, or when it said its
+    /// turn's usage but not yet the context's size.
+    #[specta(type = u32)]
+    pub used: u64,
+    /// The model's context window, when the agent has said it.
+    #[specta(type = Option<u32>)]
+    pub window: Option<u64>,
+    /// The size at which the agent compacts the context: the context budget the last turn ran
+    /// with; null for the provider's default.
+    #[specta(type = Option<u32>)]
+    pub compacts_at: Option<u64>,
+    /// The tokens of the last turn that said its usage; null until a turn has.
+    pub last_turn: Option<Tokens>,
+    /// The tokens of every turn of the session that said its usage, added up.
+    pub turns_total: Tokens,
+}
+
+/// Tokens a turn, or the turns, used; 0 for a count the CLI doesn't say.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, Type)]
+pub struct Tokens {
+    /// Input tokens not read from the cache.
+    #[specta(type = u32)]
+    pub input: u64,
+    /// Input tokens read from the cache.
+    #[specta(type = u32)]
+    pub cache_read: u64,
+    /// Input tokens written to the cache.
+    #[specta(type = u32)]
+    pub cache_write: u64,
+    #[specta(type = u32)]
+    pub output: u64,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ConversationSummary {
@@ -202,6 +241,11 @@ pub struct ConversationSummary {
     /// configured model.
     #[serde(default)]
     pub model_choices: BTreeMap<ProviderId, String>,
+    /// How full the conversation's context is, as its session last reported it, for Ditto's
+    /// context ring; null until it reports, and absent from a peer that predates it.
+    // Boxed, so a summary stays small enough for `Response` to hold.
+    #[serde(default)]
+    pub context: Option<Box<ContextTokens>>,
     pub id: String,
     pub parent_id: Option<String>,
     pub title: String,

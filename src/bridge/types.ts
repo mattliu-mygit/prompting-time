@@ -387,6 +387,31 @@ export type CompactionActivity = {
 
 export type ContextBudget = { kind: "providerDefault" } | { kind: "tokens"; tokens: number };
 
+/**
+ *  How many tokens a conversation's context holds, where it compacts, and the tokens its turns
+ *  used: eevee-chat's `ContextTokens`, which is Ditto's, field for field. Its counts, here and in
+ *  [`Tokens`], are `u64`s typed as `u32` for TypeScript, whose `number` holds them, since an
+ *  `f64`'s type there is nullable.
+ */
+export type ContextTokens = {
+	/**
+	 *  Tokens the context holds now; 0 right after the agent compacted it, or when it said its
+	 *  turn's usage but not yet the context's size.
+	 */
+	used: number,
+	/**  The model's context window, when the agent has said it. */
+	window: number | null,
+	/**
+	 *  The size at which the agent compacts the context: the context budget the last turn ran
+	 *  with; null for the provider's default.
+	 */
+	compacts_at: number | null,
+	/**  The tokens of the last turn that said its usage; null until a turn has. */
+	last_turn: Tokens | null,
+	/**  The tokens of every turn of the session that said its usage, added up. */
+	turns_total: Tokens,
+};
+
 export type ConversationCapabilities = {
 	canSend: boolean,
 	canInterrupt: boolean,
@@ -434,6 +459,11 @@ export type ConversationSummary = {
 	 *  configured model.
 	 */
 	modelChoices?: Partial<{ [key in ProviderId]: string }>,
+	/**
+	 *  How full the conversation's context is, as its session last reported it, for Ditto's
+	 *  context ring; null until it reports, and absent from a peer that predates it.
+	 */
+	context?: ContextTokens | null,
 	id: string,
 	parentId: string | null,
 	title: string,
@@ -1455,6 +1485,17 @@ export type TimelinePage = {
 };
 
 export type TimelinePresentation = "normal" | "notice" | "failure" | "telemetry";
+
+/**  Tokens a turn, or the turns, used; 0 for a count the CLI doesn't say. */
+export type Tokens = {
+	/**  Input tokens not read from the cache. */
+	input: number,
+	/**  Input tokens read from the cache. */
+	cache_read: number,
+	/**  Input tokens written to the cache. */
+	cache_write: number,
+	output: number,
+};
 
 export type ToolOperationDetailSnapshot = {
 	title: string,

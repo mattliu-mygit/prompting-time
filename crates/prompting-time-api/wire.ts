@@ -204,6 +204,14 @@ export type CompleteSecretRefreshRequest = {
 
 export type ContextBudget = { kind: "providerDefault" } | { kind: "tokens"; tokens: number };
 
+export type ContextTokens = {
+	used: number,
+	window: number | null,
+	compacts_at: number | null,
+	last_turn: Tokens | null,
+	turns_total: Tokens,
+};
+
 export type ConversationCapabilities = {
 	canSend: boolean,
 	canInterrupt: boolean,
@@ -239,6 +247,7 @@ export type ConversationSummary = {
 	thinkingDecision: ThinkingDecision | null,
 	thinkingConfiguration: ThinkingConfiguration | null,
 	modelChoices?: Partial<{ [key in ProviderId]: string }>,
+	context?: ContextTokens | null,
 	id: string,
 	parentId: string | null,
 	title: string,
@@ -1109,6 +1118,13 @@ export type TimelinePage = {
 };
 
 export type TimelinePresentation = "normal" | "notice" | "failure" | "telemetry";
+
+export type Tokens = {
+	input: number,
+	cache_read: number,
+	cache_write: number,
+	output: number,
+};
 
 export type ToolOperationDetailSnapshot = {
 	title: string,

@@ -97,6 +97,29 @@ impl From<CreateConversationRequest> for CoreConversationRequest {
     }
 }
 
+impl From<prompting_time_core::context_usage::ContextTokens> for ContextTokens {
+    fn from(value: prompting_time_core::context_usage::ContextTokens) -> Self {
+        Self {
+            used: value.used,
+            window: value.window,
+            compacts_at: value.compacts_at,
+            last_turn: value.last_turn.map(Into::into),
+            turns_total: value.turns_total.into(),
+        }
+    }
+}
+
+impl From<prompting_time_core::context_usage::Tokens> for Tokens {
+    fn from(value: prompting_time_core::context_usage::Tokens) -> Self {
+        Self {
+            input: value.input,
+            cache_read: value.cache_read,
+            cache_write: value.cache_write,
+            output: value.output,
+        }
+    }
+}
+
 impl From<CoreRemoteRepo> for RemoteRepo {
     fn from(value: CoreRemoteRepo) -> Self {
         Self {
@@ -119,6 +142,7 @@ impl From<ConversationOverview> for ConversationSummary {
             model_choices: (value.model_choices.into_iter())
                 .map(|(provider, model)| (provider.into(), model))
                 .collect(),
+            context: value.context.map(|context| Box::new(context.into())),
             id: value.conversation.id.to_string(),
             parent_id: value.conversation.parent_id.map(|id| id.to_string()),
             title: value.conversation.title,
