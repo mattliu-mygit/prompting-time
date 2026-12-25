@@ -377,7 +377,7 @@ export function App(props: { store: AppStore }) {
     }
     setBulkProgress(null);
     setChecked([]);
-    void store.refreshPlugins();
+    store.refreshPluginStatus(plugin.name);
     notify({ text: `${bulkSummary(declared.title, outcome)}${outcome.failure ? `: ${outcome.failure}` : ""}`, alert: outcome.failed > 0 });
   }
 
@@ -407,7 +407,7 @@ export function App(props: { store: AppStore }) {
       else if (action === "start") await store.startPlugin(name);
       else {
         await runPluginAction(store.pluginActions, plugin, action === "poll" ? ACTIONS.round : action === "pause" ? ACTIONS.pause : ACTIONS.resume);
-        void store.refreshPlugins();
+        store.refreshPluginStatus(name);
       }
     } catch (reason) {
       setAgentError({ plugin: name, text: messageOf(reason) });
@@ -446,7 +446,7 @@ export function App(props: { store: AppStore }) {
     }
     try {
       await runPluginAction(store.pluginActions, plugin, action, args);
-      void store.refreshPlugins();
+      store.refreshPluginStatus(pluginName);
       notify({ text: `${declared.title} · ${label}` });
     } catch (reason) {
       notify({ text: messageOf(reason), alert: true });
@@ -1059,7 +1059,7 @@ export function App(props: { store: AppStore }) {
               onClose={(outcome) => {
                 setEntryConfirmation(null);
                 setEntrySending(false);
-                if ("result" in outcome && outcome.stage === "run" && outcome.result.exitCode === 0) void store.refreshPlugins();
+                if ("result" in outcome && outcome.stage === "run" && outcome.result.exitCode === 0) store.refreshPluginStatus(confirmation.plugin.name);
               }}
             />
           )}

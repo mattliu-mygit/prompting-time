@@ -200,8 +200,8 @@ export type EnvironmentActions = Pick<AppApi, "syncEnvironmentFiles" | "replaceE
 export type SecretActions = Pick<AppApi, "listSecrets" | "saveSecretSource" | "setSecretValue" | "refreshSecret" | "deleteSecret" | "approveSecret">
   & Pick<AppStore, "onSecretsChange">;
 
-/** What a background agent's controls run besides its actions: stop, start, its log, and reading its status again. */
-export type AgentControls = Pick<AppStore, "stopPlugin" | "startPlugin" | "readPluginLog" | "refreshPlugins" | "removePluginAccess" | "allowPluginAccess">;
+/** What a background agent's controls run besides its actions: stop, start, its log, and its access. */
+export type AgentControls = Pick<AppStore, "stopPlugin" | "startPlugin" | "readPluginLog" | "removePluginAccess" | "allowPluginAccess">;
 
 /** Files changed in a plugin's state folder: their paths relative to it, or null for any of them. */
 export type PluginFilesChange = Readonly<{ plugin: string; files: readonly string[] | null }>;
@@ -330,8 +330,8 @@ export type AppStore = {
   removePluginAccess(name: string, need: PluginNeed): Promise<void>;
   /** Gives plugin `name` one of the needs its manifest declares, from Settings → the plugin → Access. */
   allowPluginAccess(name: string, need: PluginNeed): Promise<void>;
-  /** Reads the plugins again, as after a change in their state folders, and then each status, which shows once its own read ends. */
-  refreshPlugins(): Promise<void>;
+  /** Reads plugin `name`'s status again, as after a change in its state folder, after one of its actions ran: an action changes only its plugin's status, not the list. */
+  refreshPluginStatus(name: string): void;
   /** Shows the request in the menu bar extra once a listener hears its choices (`onMenuBarCommand`); until then the latest request waits. An unchanged request sends nothing, and a failure leaves the extra as it was. */
   updateMenuBar(request: UpdateMenuBarRequest): void;
   /** Calls the listener with each choice in the menu bar extra that the window carries out, until the returned function is called. */
@@ -1352,7 +1352,7 @@ export function createAppStore(api: AppApi): AppStore {
     readPluginLog: (plugin) => api.readPluginLog({ instance: snapshot.instance, plugin }),
     removePluginAccess: async (plugin, need) => replacePlugin(await api.removePluginAccess({ instance: snapshot.instance, plugin, need })),
     allowPluginAccess: async (plugin, need) => replacePlugin(await api.allowPluginAccess({ instance: snapshot.instance, plugin, need })),
-    refreshPlugins: () => requestPluginRefresh(),
+    refreshPluginStatus: requestPluginStatus,
     updateMenuBar,
     onMenuBarCommand,
     retry: async () => {

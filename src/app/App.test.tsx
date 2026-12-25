@@ -30,6 +30,22 @@ function mediaQueries(matches: (query: string) => boolean = () => false) {
   })));
 }
 
+/** How many times the app has listed the plugins, and run plugin `name`'s status action. */
+function pluginReads(api: AppApi, name: string) {
+  return {
+    lists: vi.mocked(api.listPlugins).mock.calls.length,
+    statuses: vi.mocked(api.pluginRequest).mock.calls.filter(([sent]) => sent.plugin === name && sent.action === "status").length,
+  };
+}
+
+/**
+ * Waits until the app read plugin `name`'s status once more than `before` without listing the
+ * plugins again: an action changes only its own plugin's status.
+ */
+async function readOnlyStatusOf(api: AppApi, name: string, before: ReturnType<typeof pluginReads>) {
+  await waitFor(() => expect(pluginReads(api, name)).toEqual({ lists: before.lists, statuses: before.statuses + 1 }));
+}
+
 /** Renders the app over a store built from `api`; the store is disposed after the test. */
 function renderApp(api: AppApi) {
   const store = createAppStore(api);
@@ -738,8 +754,10 @@ describe("agent controls", () => {
     };
 
     expect((await menu()).map((item) => item.textContent)).toEqual(["Poll now", "Pause", "Stop", "Settings", "Logs"]);
+    const beforePause = pluginReads(api, "wooper");
     click(screen.getByRole("menuitem", { name: "Pause" }));
     await waitFor(() => expect(pluginRequest).toHaveBeenCalledWith({ instance: "local", plugin: "wooper", action: "pause", args: [], confirmedFingerprint: null }));
+    await readOnlyStatusOf(api, "wooper", beforePause);
     await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
     await menu();
     await waitFor(() => expect(screen.getByRole("menuitem", { name: "Poll now" })).not.toHaveAttribute("aria-disabled", "true"));
@@ -763,12 +781,18 @@ describe("agent controls", () => {
     const { api, plugin } = controlsApi();
     const stopped = { ...plugin, process: { kind: "notRunning" as const, exit: null } };
     api.startPlugin = vi.fn(async () => stopped);
+    let emit: (event: AppEvent) => void = () => {};
+    api.listenToAppEvents = vi.fn(async (listener: (event: AppEvent) => void) => {
+      emit = listener;
+      return () => {};
+    });
     renderApp(api);
     const plugins = await screen.findByRole("region", { name: "Plugins" });
     await within(plugins).findByText("Can't review · Docker isn't running");
 
+    // Prompting Time says the plugin changed with no files, as when its start command ends.
     api.listPlugins = vi.fn(async () => [stopped]);
-    await stores[0]!.refreshPlugins();
+    emit({ kind: "pluginChanged", sequence: "1", instance: "local", plugin: "wooper", files: [] });
     await settle();
     expect(within(plugins).getByText("Stopped")).toBeVisible();
     click(within(plugins).getByRole("button", { name: "Wooper actions" }));
@@ -1243,9 +1267,11 @@ describe("status format 2", () => {
     const { api, pluginRequest } = v2Api();
     renderApp(api);
     fireEvent.click(await screen.findByRole("button", { name: `Actions for ${failedTitle}` }));
+    const beforeRerun = pluginReads(api, "fixture-runs");
     fireEvent.click(await screen.findByRole("menuitem", { name: "Rerun" }));
     await waitFor(() => expect(pluginRequest).toHaveBeenCalledWith({ instance: "local", plugin: "fixture-runs", action: "rerun", args: ["--item", "run-74c91b1d"], confirmedFingerprint: null }));
     await waitFor(() => expect(document.querySelector(".app-notice")).toHaveTextContent(`Rerun · ${failedTitle}`));
+    await readOnlyStatusOf(api, "fixture-runs", beforeRerun);
 
     fireEvent.click(screen.getByRole("button", { name: `Actions for ${failedTitle}` }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Delete run" }));
@@ -1256,9 +1282,11 @@ describe("status format 2", () => {
 
     const confirm = within(dialog).getByRole("button", { name: "Delete run" });
     await waitFor(() => expect(confirm).toBeEnabled());
+    const beforeDelete = pluginReads(api, "fixture-runs");
     fireEvent.click(confirm);
     await waitFor(() => expect(pluginRequest).toHaveBeenCalledWith({ instance: "local", plugin: "fixture-runs", action: "delete", args: ["--item", "run-74c91b1d"], confirmedFingerprint: fingerprint }, expect.any(Function)));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    await readOnlyStatusOf(api, "fixture-runs", beforeDelete);
   });
 
   it("closes a row action's confirmation as the user confirms, shows its steps in a notice, refuses it again while it runs, and names a failure in a notice", async () => {
@@ -1390,8 +1418,10 @@ describe("status format 2", () => {
       await screen.findByRole("treeitem", { name: /^Score last week's sessions/ });
       check(failedTitle);
       check("Score last week's sessions");
+      const before = pluginReads(api, "fixture-runs");
       click(within(bar()).getByRole("button", { name: "Rerun" }));
       await waitFor(() => expect(notice()).toHaveTextContent("Rerun ran on 1, failed on 1: fixture-runs: Codex is signed out"));
+      await readOnlyStatusOf(api, "fixture-runs", before);
       expect(notice()).toHaveAttribute("role", "alert");
       expect(rerun.mock.calls.map(([sent]) => sent.args)).toEqual([["--item", "run-74c91b1d"], ["--item", "run-second"]]);
       expect(screen.queryByRole("group", { name: "Checked in Needs you" })).not.toBeInTheDocument();
