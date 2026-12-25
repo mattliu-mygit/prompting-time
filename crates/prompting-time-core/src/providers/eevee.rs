@@ -638,7 +638,8 @@ impl EeveeAdapter {
     }
 
     /// The spec of a Codex thread in `workspace` with the context budget `budget`, running
-    /// `model`, which the app-server's own spec matches but for its folder and model.
+    /// `model`, which the app-server's own spec matches but for its folder: a thread on the
+    /// shared app-server runs the server's model.
     fn codex_spec(
         &self,
         workspace: PathBuf,

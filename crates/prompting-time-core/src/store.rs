@@ -1415,13 +1415,12 @@ impl Store {
                 detail: "not a model name a CLI takes".into(),
             });
         }
-        let path = format!(
-            "$.{}",
-            serde_json::to_value(provider)
-                .ok()
-                .and_then(|name| name.as_str().map(str::to_owned))
-                .expect("a provider encodes as its name")
-        );
+        // The provider's key, its name as `ModelChoices` encodes it.
+        let path = match provider {
+            ProviderId::Claude => "$.claude",
+            ProviderId::Codex => "$.codex",
+            ProviderId::Devin => "$.devin",
+        };
         let query = match model {
             Some(_) => {
                 "UPDATE conversations SET model_choices_json = json_set(model_choices_json, ?, ?), \

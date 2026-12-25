@@ -189,11 +189,11 @@ Phase B starts once 0.19.0 is on npm.
 **Interfaces:**
 - Produces, in Rust:
   - Migration: `ALTER TABLE conversations ADD COLUMN model_choices_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(model_choices_json) AND length(CAST(model_choices_json AS BLOB)) <= 1024);`
-  - `pub type ModelChoices = BTreeMap<ProviderId, String>;` in `domain.rs`. `ConversationSummary.model_choices: ModelChoices` (TS `modelChoices: Partial<Record<ProviderId, string>>`).
+  - `pub type ModelChoices = BTreeMap<ProviderId, String>;` in `domain.rs`. `ConversationSummary.model_choices: ModelChoices` (TS `modelChoices?: Partial<Record<ProviderId, string>>`, optional since a peer that predates it omits it).
   - `App::set_model_choice(conversation_id, provider: ProviderId, model: Option<String>) -> Result<…>`. None removes the provider's entry. The same "active, not observed" guard as `set_thinking_preference` applies.
   - `App::set_routing_profile(conversation_id, profile: RoutingProfile)` updates `conversation_settings.routing_profile`, with the same guard.
-  - `App::model_choices(provider: ProviderId, refresh: bool) -> Result<eevee_chat::choices::Choices>` calls `eevee_chat::actions::choices(&<app cache dir>/model-choices, ai, refresh)`. The `ai` is ProviderId's string, which matches `Ai`.
-  - `StartSession.model: Option<String>` (`#[serde(default)]`). The runtime fills it from the conversation's `model_choices[provider]`, and the eevee adapter uses `request.model.or(self.model.clone())` when it opens a session.
+  - `App::model_choices(provider: ProviderId, refresh: bool) -> Result<eevee_chat::choices::Choices>` calls `eevee_chat::actions::choices(&<app data dir>/model-choices, ai, refresh)` (Prompting Time has no cache folder; its data folder holds eevee's transcripts too). The `ai` is ProviderId's string, which matches `Ai`.
+  - `StartSession.model: Option<String>` (`#[serde(default)]`). The runtime fills it from the conversation's `model_choices[provider]`, and the eevee adapter uses `request.model.or(self.model.clone())` when it opens a session. `ResumeSession.model` too, so a session resumed after a restart keeps the chat's model. A session keeps the model it was bound with; Codex's shared app-server runs one model, so a Codex choice applies only in a sandbox.
 - Produces, as wire commands: `set_model_choice { conversationId, provider, model: string | null }`, `set_routing_profile { conversationId, routingProfile }`, and `list_model_choices { provider, refresh }`, which returns Ditto's `AgentChoices` shape.
 - Produces, as store methods in `src/app/store.ts`: `setModelChoice(conversationId, provider, model | null)`, `setRoutingProfile(conversationId, profile)`, and `loadModelChoices(provider, refresh)`, which caches the result per provider in the snapshot as `modelChoicesByProvider`.
 
