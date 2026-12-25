@@ -2,6 +2,7 @@ import { createSignal, For, onSettled, Show, untrack } from "solid-js";
 import { Button, ChatIcon, ChevronDownIcon, ChevronRightIcon, FolderIcon, FolderOpenIcon, Select, TextField } from "solid-ditto";
 import type { CloudStatus, CreateConversationRequest, Instance } from "../bridge/types";
 import type { Routed } from "../bridge/api";
+import { readComposerChoice } from "./preferences";
 
 type Props = {
   /** Whether a cloud instance is set up ("off" when not); only then can a chat run there. */
@@ -26,7 +27,8 @@ const folderName = (path: string) => path.replace(/\/+$/, "").split("/").pop() |
  * New chat asks where the agent should work: one of the recent chats' folders, another folder from
  * the native picker, or no folder, for questions that need no code. A chosen folder is checked,
  * and the chat is created with the folder's name as its title. Advanced, folded, picks the current
- * Git checkout instead of an isolated worktree, or the routing. One pick, check, or create runs at
+ * Git checkout instead of an isolated worktree, or the routing profile, which starts on the last Auto
+ * profile chosen in a composer. One pick, check, or create runs at
  * a time, and closing the dialog drops results that arrive later. While a cloud instance is set up,
  * "Where it runs" picks this Mac or the cloud, starting from the left bar's "Run tasks in the cloud"; a
  * cloud chat works on a repo, `owner/name` at a branch or its default branch, or without one.
@@ -34,7 +36,9 @@ const folderName = (path: string) => path.replace(/\/+$/, "").split("/").pop() |
 export function NewConversationDialog(props: Props) {
   const [error, setError] = createSignal<string | null>(null);
   const [executionMode, setExecutionMode] = createSignal<"isolated" | "direct">("isolated");
-  const [routingProfile, setRoutingProfile] = createSignal<CreateConversationRequest["routingProfile"]>("bestFit");
+  // The last Auto profile chosen in a composer, or Best fit.
+  const last = readComposerChoice();
+  const [routingProfile, setRoutingProfile] = createSignal<CreateConversationRequest["routingProfile"]>(last?.kind === "auto" ? last.profile : "bestFit");
   const [advanced, setAdvanced] = createSignal(false);
   const [instance, setInstance] = createSignal<Instance>(untrack(() => props.cloud) !== "off" ? untrack(() => props.instance) : "local");
   const [busy, setBusy] = createSignal(false);
