@@ -2811,6 +2811,7 @@ function createApi(overrides: Partial<AppApi> = {}): AppApi {
   return {
     ...noPlugins(),
     setContextBudget: vi.fn(), setThinkingPreference: vi.fn(),
+    setModelChoice: vi.fn(), setRoutingProfile: vi.fn(), listModelChoices: vi.fn(),
     getBootstrap: vi.fn().mockResolvedValue({
       providers: [
         {

@@ -12,14 +12,15 @@ use std::time::Duration;
 use eevee_os::spawn::Spawn;
 use prompting_time_api::transfer::{self, FileManifest};
 use prompting_time_api::{
-    ApprovalListKind, ApprovalPage, ApprovalResponse, BACKUP_FORMAT_VERSION, BackupChunk,
-    BackupContents, BackupManifest, BackupSummary, BackupTask, CommandError, ConversationPage,
-    ConversationSummary, ConversationWorkspaceRequest, CopyState, CreateConversationRequest,
-    ExportBackupRequest, Host, HostOptions, ListConversationsRequest, LoadApprovalsRequest,
-    LoadBackupRequest, LoadConversationRequest, LoadTimelineRequest, OnChanged, ProviderId,
-    ReadBackupChunkRequest, Request, RespondToApprovalRequest, Response, RestoreBackupRequest,
-    RestoreOutcome, RestoreResult, RollupStatus, RoutingProfile, SubmitMessageRequest,
-    TimelinePage, keep_out_of_backups, sync_with_cloud,
+    AgentChoices, ApprovalListKind, ApprovalPage, ApprovalResponse, BACKUP_FORMAT_VERSION,
+    BackupChunk, BackupContents, BackupManifest, BackupSummary, BackupTask, CommandError,
+    ConversationPage, ConversationSummary, ConversationWorkspaceRequest, CopyState,
+    CreateConversationRequest, ExportBackupRequest, Host, HostOptions, ListConversationsRequest,
+    ListModelChoicesRequest, LoadApprovalsRequest, LoadBackupRequest, LoadConversationRequest,
+    LoadTimelineRequest, OnChanged, ProviderId, ReadBackupChunkRequest, Request,
+    RespondToApprovalRequest, Response, RestoreBackupRequest, RestoreOutcome, RestoreResult,
+    RollupStatus, RoutingProfile, SetModelChoiceRequest, SetRoutingProfileRequest,
+    SubmitMessageRequest, TimelinePage, keep_out_of_backups, sync_with_cloud,
 };
 use prompting_time_core::providers::ProviderHealth;
 use tempfile::TempDir;
@@ -370,6 +371,51 @@ async fn sync_then_restore_gives_a_copy_with_the_timeline_and_leaves_the_cloud_t
     assert!(
         prompt.contains("INVENTED-FOLLOW-UP") && prompt.contains("INVENTED-ANSWER"),
         "{prompt}"
+    );
+    pair.shutdown().await;
+}
+
+/// The picker's settings go through the handler, and a restored copy keeps the models and the
+/// routing profile the task chose.
+#[tokio::test]
+async fn a_restored_copy_keeps_the_models_and_routing_profile_the_task_chose() {
+    let pair = Pair::start().await;
+    let task = finished_task(&pair.cloud, "Invented models").await;
+    let choose = Request::SetModelChoice(SetModelChoiceRequest {
+        conversation_id: task.id.clone(),
+        provider: ProviderId::Claude,
+        model: Some("opus".to_owned()),
+    });
+    call::<()>(&pair.cloud, choose).await;
+    let route = Request::SetRoutingProfile(SetRoutingProfileRequest {
+        conversation_id: task.id.clone(),
+        routing_profile: RoutingProfile::UsageBalance,
+    });
+    call::<()>(&pair.cloud, route).await;
+    let task = load(&pair.cloud, &task.id).await;
+    let chosen = std::collections::BTreeMap::from([(ProviderId::Claude, "opus".to_owned())]);
+    assert_eq!(task.model_choices, chosen);
+    assert_eq!(task.routing_profile, RoutingProfile::UsageBalance);
+
+    let backup = pair.sync().await;
+    let restored = restore(&pair.mac, &backup.id, &task.id, OnChanged::KeepBoth)
+        .await
+        .unwrap();
+    let copy = load(&pair.mac, restored.tasks[0].local_id.as_ref().unwrap()).await;
+    assert_eq!(copy.model_choices, chosen);
+    assert_eq!(copy.routing_profile, RoutingProfile::UsageBalance);
+
+    // Claude's list is eevee-chat's own, which no CLI is asked for.
+    let list = Request::ListModelChoices(ListModelChoicesRequest {
+        provider: ProviderId::Claude,
+        refresh: false,
+    });
+    let choices: AgentChoices = call(&pair.mac, list).await;
+    assert_eq!(choices.ai, ProviderId::Claude);
+    assert!(
+        (choices.families.iter())
+            .any(|family| family.options.iter().any(|option| option.model == "opus")),
+        "{choices:?}"
     );
     pair.shutdown().await;
 }

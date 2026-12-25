@@ -15,7 +15,8 @@ use specta::{Format, FormatError, Types};
 use specta_typescript::Typescript;
 use specta_typescript::semantic::Configuration;
 
-/// A chat as the first build of version 1 sends it, before `remote`, `restoredFrom` and `handoff`.
+/// A chat as the first build of version 1 sends it, before `remote`, `restoredFrom`, `handoff`,
+/// and `modelChoices`.
 fn first_summary() -> Value {
     json!({
         "instance": "local", "updatedAt": "1", "contextBudget": {"kind": "providerDefault"},
@@ -37,6 +38,7 @@ fn an_earlier_builds_answers_read_without_the_fields_added_since() {
     assert_eq!(summary.remote, None);
     assert_eq!(summary.restored_from, None);
     assert_eq!(summary.handoff, None);
+    assert!(summary.model_choices.is_empty());
 
     let reply = json!({"frame": "reply", "id": 1, "result": {"Ok": {
         "response": "conversation_page",

@@ -34,6 +34,8 @@ import type {
   InspectorSnapshot,
   Instance,
   ProviderId,
+  RoutingProfile,
+  AgentChoices,
   RunAuditDetailSnapshot,
   RunAuditPage,
   ProjectPathSnapshot,
@@ -103,6 +105,9 @@ export type AppApi = {
   submitMessage(request: Routed<{ conversationId: string; text: string; providerOverride: ProviderId | null; commandId: string; thinking: ThinkingPreference; contextBudget: ContextBudget }>): Promise<SubmissionSnapshot>;
   setThinkingPreference(request: Routed<{ conversationId: string; preference: ThinkingPreference }>): Promise<void>;
   setContextBudget(request: Routed<{ conversationId: string; preference: ContextBudget }>): Promise<void>;
+  setModelChoice(request: Routed<{ conversationId: string; provider: ProviderId; model: string | null }>): Promise<void>;
+  setRoutingProfile(request: Routed<{ conversationId: string; routingProfile: RoutingProfile }>): Promise<void>;
+  listModelChoices(request: Routed<{ provider: ProviderId; refresh: boolean }>): Promise<AgentChoices>;
   steerRun(request: Routed<{ conversationId: string; runId: string; text: string }>): Promise<void>;
   respondToApproval(request: Routed<RespondToApprovalRequest>): Promise<void>;
   interruptRun(request: Routed<{ conversationId: string; runId: string }>): Promise<void>;
@@ -267,6 +272,8 @@ export type AppSnapshot = Readonly<{
   submissionsById: Readonly<Record<string, DraftSubmission>>;
   thinkingSavesById: Readonly<Record<string, Readonly<{ pending: boolean; preference: ThinkingPreference | null; error: string | null }>>>;
   contextBudgetSavesById: Readonly<Record<string, Readonly<{ pending: boolean; preference: ContextBudget | null; error: string | null }>>>;
+  /** Each provider's models and efforts as `loadModelChoices` last read them from the app's instance. */
+  modelChoicesByProvider: Readonly<Partial<Record<ProviderId, AgentChoices>>>;
   plugins: PluginsSnapshot;
 }>;
 
@@ -305,6 +312,12 @@ export type AppStore = {
   resetDraftCommand(conversationId: string): void;
   setThinkingPreference(conversationId: string, preference: ThinkingPreference): Promise<void>;
   setContextBudget(conversationId: string, preference: ContextBudget): Promise<void>;
+  /** Saves the model the conversation runs on `provider` from its next new session; null takes the provider back to its configured model. A refusal is thrown. */
+  setModelChoice(conversationId: string, provider: ProviderId, model: string | null): Promise<void>;
+  /** Saves how Auto picks the provider for the conversation's next turns. A refusal is thrown. */
+  setRoutingProfile(conversationId: string, profile: RoutingProfile): Promise<void>;
+  /** Reads `provider`'s models and efforts from the app's instance, with `refresh` from its CLI now, and keeps them in `modelChoicesByProvider`; a list that can't be read is thrown and the kept one stays. */
+  loadModelChoices(provider: ProviderId, refresh: boolean): Promise<AgentChoices>;
   submitDraft(conversationId: string, providerOverride: ProviderId | null, runId: string | null): Promise<boolean>;
   /**
    * Installs a plugin and adds it to the list, with `access`, the needs the user allowed; null, before
@@ -366,6 +379,7 @@ const emptySnapshot: AppSnapshot = freezeSnapshot({
   submissionsById: {},
   thinkingSavesById: {},
   contextBudgetSavesById: {},
+  modelChoicesByProvider: {},
   plugins: { loaded: false, error: null, items: [], statuses: {} },
 });
 
@@ -514,6 +528,44 @@ export function createAppStore(api: AppApi): AppStore {
     } catch (reason) {
       setSave(false, reason instanceof Error ? reason.message : "Context budget could not be saved.");
     }
+  }
+
+  /** Saves a setting the conversation takes only while it can send, then patches the acknowledged value into its current summary. */
+  async function saveSetting(conversationId: string, save: (instance: Instance) => Promise<void>, patch: (current: ConversationSummary) => ConversationSummary) {
+    const conversation = snapshot.conversationsById[conversationId];
+    if (disposed || !conversation?.capabilities.canSend || conversation.archived || conversation.parentId !== null) {
+      throw new Error("This conversation is read-only.");
+    }
+    await save(conversation.instance);
+    const current = snapshot.conversationsById[conversationId];
+    if (disposed || !current) return;
+    eventRevision += 1;
+    requestConversationRefresh(conversationId);
+    update({ conversationsById: { ...snapshot.conversationsById, [conversationId]: Object.freeze(patch(current)) } });
+  }
+
+  function setModelChoice(conversationId: string, provider: ProviderId, model: string | null) {
+    return saveSetting(conversationId, instance => api.setModelChoice({ instance, conversationId, provider, model }), current => {
+      const modelChoices = { ...current.modelChoices };
+      if (model === null) delete modelChoices[provider];
+      else modelChoices[provider] = model;
+      return { ...current, modelChoices: Object.freeze(modelChoices) };
+    });
+  }
+
+  function setRoutingProfile(conversationId: string, routingProfile: RoutingProfile) {
+    return saveSetting(conversationId, instance => api.setRoutingProfile({ instance, conversationId, routingProfile }),
+      current => ({ ...current, routingProfile }));
+  }
+
+  async function loadModelChoices(provider: ProviderId, refresh: boolean) {
+    const instance = snapshot.instance;
+    const choices = await api.listModelChoices({ instance, provider, refresh });
+    // A list read for the instance the app has since left is the other instance's.
+    if (!disposed && instance === snapshot.instance) {
+      update({ modelChoicesByProvider: { ...snapshot.modelChoicesByProvider, [provider]: choices } });
+    }
+    return choices;
   }
 
   async function submitDraft(conversationId: string, providerOverride: ProviderId | null, runId: string | null) {
@@ -1282,7 +1334,7 @@ export function createAppStore(api: AppApi): AppStore {
     // A list or plugin read under way is the other instance's.
     eventRevision += 1;
     pluginStatusesWanted = new Set();
-    update({ instance, plugins: emptySnapshot.plugins, execution: null });
+    update({ instance, plugins: emptySnapshot.plugins, execution: null, modelChoicesByProvider: {} });
     void requestRefresh();
   }
 
@@ -1317,6 +1369,9 @@ export function createAppStore(api: AppApi): AppStore {
     resetDraftCommand,
     setThinkingPreference,
     setContextBudget,
+    setModelChoice,
+    setRoutingProfile,
+    loadModelChoices,
     submitDraft,
     loadChildPage,
     toggleConversation,
@@ -1524,6 +1579,7 @@ function freezeSnapshot(snapshot: AppSnapshot): AppSnapshot {
     submissionsById: Object.freeze(snapshot.submissionsById),
     thinkingSavesById: Object.freeze(snapshot.thinkingSavesById),
     contextBudgetSavesById: Object.freeze(snapshot.contextBudgetSavesById),
+    modelChoicesByProvider: Object.freeze(snapshot.modelChoicesByProvider),
     plugins: Object.freeze({ ...snapshot.plugins, items: Object.freeze([...snapshot.plugins.items]), statuses: Object.freeze(snapshot.plugins.statuses) }),
   });
 }

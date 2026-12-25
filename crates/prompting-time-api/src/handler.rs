@@ -351,6 +351,31 @@ impl Handler {
                     .await?;
                 Response::Unit(())
             }
+            Request::SetModelChoice(request) => {
+                self.core()?
+                    .set_model_choice(
+                        parse_conversation_id(&request.conversation_id)?,
+                        request.provider.into(),
+                        request.model,
+                    )
+                    .await?;
+                Response::Unit(())
+            }
+            Request::SetRoutingProfile(request) => {
+                self.core()?
+                    .set_routing_profile(
+                        parse_conversation_id(&request.conversation_id)?,
+                        request.routing_profile.into(),
+                    )
+                    .await?;
+                Response::Unit(())
+            }
+            Request::ListModelChoices(request) => Response::ModelChoices(
+                self.core()?
+                    .model_choices(request.provider.into(), request.refresh)
+                    .await?
+                    .into(),
+            ),
             Request::SteerRun(request) => {
                 self.core()?
                     .steer_conversation(

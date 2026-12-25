@@ -31,6 +31,7 @@ beforeEach(async () => {
     getBootstrap: vi.fn().mockResolvedValue({ providers, startupDiagnostic: null }),
     setThinkingPreference: request => saveThinking(request),
     setContextBudget: request => saveContextBudget(request),
+    setModelChoice: vi.fn(), setRoutingProfile: vi.fn(), listModelChoices: vi.fn(),
     listConversations: vi.fn(async () => ({ items: savedConversations, nextCursor: null, cloud: "off" as const })),
     loadConversation: vi.fn(async ({ conversationId }) => savedConversations.find(item => item.id === conversationId)!), listChildConversations: vi.fn(), loadConversationPath: vi.fn(),
     listenToAppEvents: vi.fn().mockResolvedValue(() => {}), listRunAudits: vi.fn(),

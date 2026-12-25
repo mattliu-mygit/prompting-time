@@ -214,6 +214,46 @@ pub async fn set_context_budget(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn set_model_choice(
+    state: State<'_, Arc<AppState>>,
+    instance: Instance,
+    request: SetModelChoiceRequest,
+) -> Result<(), CommandError> {
+    state
+        .route(instance, Request::SetModelChoice(request), &|_| {})
+        .await?
+        .try_into()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_routing_profile(
+    state: State<'_, Arc<AppState>>,
+    instance: Instance,
+    request: SetRoutingProfileRequest,
+) -> Result<(), CommandError> {
+    state
+        .route(instance, Request::SetRoutingProfile(request), &|_| {})
+        .await?
+        .try_into()
+}
+
+/// The models and efforts a provider offers on `instance`, whose CLIs its chats run.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_model_choices(
+    state: State<'_, Arc<AppState>>,
+    instance: Instance,
+    request: ListModelChoicesRequest,
+) -> Result<AgentChoices, CommandError> {
+    state
+        .route(instance, Request::ListModelChoices(request), &|_| {})
+        .await?
+        .try_into()
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn steer_run(
     state: State<'_, Arc<AppState>>,
     instance: Instance,
@@ -966,6 +1006,9 @@ pub fn binding_builder() -> tauri_specta::Builder<tauri::Wry> {
             submit_message,
             set_thinking_preference,
             set_context_budget,
+            set_model_choice,
+            set_routing_profile,
+            list_model_choices,
             steer_run,
             respond_to_approval,
             interrupt_run,

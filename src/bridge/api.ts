@@ -42,6 +42,10 @@ import type {
   SubmitMessageRequest,
   SetThinkingPreferenceRequest,
   SetContextBudgetRequest,
+  SetModelChoiceRequest,
+  SetRoutingProfileRequest,
+  ListModelChoicesRequest,
+  AgentChoices,
   TimelinePage,
   DiagnosticsPage,
   RunAuditPage,
@@ -244,6 +248,19 @@ export function setThinkingPreference(request: Routed<SetThinkingPreferenceReque
 
 export function setContextBudget(request: Routed<SetContextBudgetRequest>): Promise<void> {
   return routedCall("set_context_budget", request);
+}
+
+export function setModelChoice(request: Routed<SetModelChoiceRequest>): Promise<void> {
+  return routedCall("set_model_choice", request);
+}
+
+export function setRoutingProfile(request: Routed<SetRoutingProfileRequest>): Promise<void> {
+  return routedCall("set_routing_profile", request);
+}
+
+/** The models and efforts `provider` offers on the instance named, whose CLIs its chats run. */
+export function listModelChoices(request: Routed<ListModelChoicesRequest>): Promise<AgentChoices> {
+  return routedCall("list_model_choices", request);
 }
 
 export function steerRun(request: Routed<SteerRunRequest>): Promise<void> {

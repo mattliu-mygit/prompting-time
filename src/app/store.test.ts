@@ -345,6 +345,9 @@ function conversationActions(): Pick<
   | "loadApprovalQuestions"
   | "submitMessage"
   | "setContextBudget"
+  | "setModelChoice"
+  | "setRoutingProfile"
+  | "listModelChoices"
   | "steerRun"
   | "respondToApproval"
   | "interruptRun"
@@ -364,6 +367,7 @@ function conversationActions(): Pick<
   return {
     ...noPlugins(),
     setContextBudget: vi.fn(), setThinkingPreference: vi.fn(),
+    setModelChoice: vi.fn(), setRoutingProfile: vi.fn(), listModelChoices: vi.fn(),
     loadDiagnostics: vi.fn().mockResolvedValue({ items: [], nextCursor: null }),
     loadTimeline: vi.fn().mockResolvedValue({ items: [], nextCursor: null, approvals: [], approvalsTruncated: false, activeCompaction: null, approvalsNextCursor: null }),
     loadEventDetail: vi.fn(),
@@ -386,6 +390,70 @@ function conversationActions(): Pick<
   };
 }
 
+describe("models and routing", () => {
+  it("saves a provider's model and the routing profile into the conversation", async () => {
+    const { api } = createFakeApi();
+    const store = createAppStore(api);
+    await store.initialize();
+    await store.setModelChoice("c1", "claude", "opus");
+    expect(api.setModelChoice).toHaveBeenLastCalledWith({ instance: "local", conversationId: "c1", provider: "claude", model: "opus" });
+    expect(store.getSnapshot().conversationsById.c1?.modelChoices).toEqual({ claude: "opus" });
+    await store.setModelChoice("c1", "devin", "invented-devin-model");
+    await store.setModelChoice("c1", "claude", null);
+    expect(api.setModelChoice).toHaveBeenLastCalledWith({ instance: "local", conversationId: "c1", provider: "claude", model: null });
+    expect(store.getSnapshot().conversationsById.c1?.modelChoices).toEqual({ devin: "invented-devin-model" });
+    await store.setRoutingProfile("c1", "usageBalance");
+    expect(api.setRoutingProfile).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "c1", routingProfile: "usageBalance" });
+    expect(store.getSnapshot().conversationsById.c1?.routingProfile).toBe("usageBalance");
+  });
+
+  it("throws a refused save and leaves the conversation as it was", async () => {
+    const { api } = createFakeApi();
+    api.setModelChoice = vi.fn().mockRejectedValue(new Error("The conversation is archived."));
+    api.setRoutingProfile = vi.fn().mockRejectedValue(new Error("The conversation is archived."));
+    const store = createAppStore(api);
+    await store.initialize();
+    await expect(store.setModelChoice("c1", "claude", "opus")).rejects.toThrow("The conversation is archived.");
+    await expect(store.setRoutingProfile("c1", "usageBalance")).rejects.toThrow("The conversation is archived.");
+    expect(store.getSnapshot().conversationsById.c1?.modelChoices).toBeUndefined();
+    expect(store.getSnapshot().conversationsById.c1?.routingProfile).toBe("balanced");
+  });
+
+  it("refuses an observed child's settings without asking the instance", async () => {
+    const { api } = createFakeApi();
+    api.listConversations = vi.fn(async () => ({ items: [child("reviewer", "c1")], nextCursor: null, cloud: "off" as const }));
+    const store = createAppStore(api);
+    await store.initialize();
+    await expect(store.setModelChoice("reviewer", "claude", "opus")).rejects.toThrow("This conversation is read-only.");
+    await expect(store.setRoutingProfile("reviewer", "bestFit")).rejects.toThrow("This conversation is read-only.");
+    expect(api.setModelChoice).not.toHaveBeenCalled();
+    expect(api.setRoutingProfile).not.toHaveBeenCalled();
+  });
+
+  it("keeps each provider's model list, read from the app's instance", async () => {
+    const { api } = createFakeApi();
+    const list = (ai: "claude" | "devin", stale: boolean) => ({ ai, fetchedAt: "2026-12-25T00:00:00Z", stale, families: [
+      { id: `${ai}-family`, label: "Invented", options: [{ model: `${ai}-model`, effort: "high", fast: false, label: "Invented High", window: null }] },
+    ] });
+    api.listModelChoices = vi.fn(async ({ provider, refresh }) => list(provider === "devin" ? "devin" : "claude", !refresh));
+    const store = createAppStore(api);
+    await store.initialize();
+    expect(store.getSnapshot().modelChoicesByProvider).toEqual({});
+    await expect(store.loadModelChoices("devin", false)).resolves.toEqual(list("devin", true));
+    expect(api.listModelChoices).toHaveBeenLastCalledWith({ instance: "local", provider: "devin", refresh: false });
+    await store.loadModelChoices("claude", false);
+    await store.loadModelChoices("devin", true);
+    expect(store.getSnapshot().modelChoicesByProvider).toEqual({ devin: list("devin", false), claude: list("claude", true) });
+    // A list that can't be read is thrown, and the one kept stays.
+    api.listModelChoices = vi.fn().mockRejectedValue(new Error("devin isn't installed"));
+    await expect(store.loadModelChoices("devin", true)).rejects.toThrow("devin isn't installed");
+    expect(store.getSnapshot().modelChoicesByProvider.devin).toEqual(list("devin", false));
+    // Another instance runs other CLIs, so its lists are read again.
+    store.setInstance("cloud");
+    expect(store.getSnapshot().modelChoicesByProvider).toEqual({});
+  });
+});
+
 function createFakeApi() {
   let eventHandler: ((event: AppEvent) => void) | null = null;
   let firstTitle = "Project work";
@@ -398,6 +466,7 @@ function createFakeApi() {
   const api: AppApi = {
     ...noPlugins(),
     setContextBudget: vi.fn(), setThinkingPreference: vi.fn(),
+    setModelChoice: vi.fn(), setRoutingProfile: vi.fn(), listModelChoices: vi.fn(),
     getBootstrap: vi.fn().mockResolvedValue({
       providers: [
         {

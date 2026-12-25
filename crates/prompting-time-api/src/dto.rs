@@ -31,7 +31,7 @@ pub enum CloudStatus {
     Off,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum ProviderId {
     Codex,
@@ -124,6 +124,68 @@ pub struct SetContextBudgetRequest {
     pub preference: ContextBudget,
 }
 
+/// Sets the model the conversation runs on `provider` from its next new session; null takes the
+/// provider back to the model its CLI is configured with.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetModelChoiceRequest {
+    pub conversation_id: String,
+    pub provider: ProviderId,
+    pub model: Option<String>,
+}
+
+/// Sets how Auto picks the provider for the conversation's next turns.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetRoutingProfileRequest {
+    pub conversation_id: String,
+    pub routing_profile: RoutingProfile,
+}
+
+/// Asks for the models and efforts `provider` offers: the kept list, or with `refresh` one read
+/// from its CLI now, as the picker asks once a list it got is stale.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ListModelChoicesRequest {
+    pub provider: ProviderId,
+    pub refresh: bool,
+}
+
+/// The models and efforts an AI offers, as eevee-chat lists them: Ditto's `AgentChoices`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentChoices {
+    pub ai: ProviderId,
+    /// When the list was read from the CLI, in RFC 3339, UTC.
+    pub fetched_at: String,
+    /// Whether it is over an hour old, so a newer list is being read; the picker asks again with
+    /// a refresh to wait for it.
+    pub stale: bool,
+    pub families: Vec<AgentModelFamily>,
+}
+
+/// A family of models, such as Devin's `Claude Opus 5.5`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentModelFamily {
+    pub id: String,
+    pub label: String,
+    pub options: Vec<AgentChoiceOption>,
+}
+
+/// A model the user may choose, as the CLI's `--model` takes it, at one effort, fast or not.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentChoiceOption {
+    pub model: String,
+    pub effort: Option<String>,
+    pub fast: bool,
+    pub label: String,
+    /// Its context window in tokens, when the CLI lists it.
+    #[specta(type = Option<f64>)]
+    pub window: Option<u64>,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ConversationSummary {
@@ -136,6 +198,10 @@ pub struct ConversationSummary {
     pub thinking_preference: ThinkingPreference,
     pub thinking_decision: Option<ThinkingDecision>,
     pub thinking_configuration: Option<ThinkingConfiguration>,
+    /// The model the conversation chose for each provider; a provider with none runs its
+    /// configured model.
+    #[serde(default)]
+    pub model_choices: BTreeMap<ProviderId, String>,
     pub id: String,
     pub parent_id: Option<String>,
     pub title: String,

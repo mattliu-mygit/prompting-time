@@ -24,6 +24,10 @@ export const commands = {
 	submitMessage: (instance: Instance, request: SubmitMessageRequest) => typedError<SubmissionSnapshot, CommandError>(__TAURI_INVOKE("submit_message", { instance, request })),
 	setThinkingPreference: (instance: Instance, request: SetThinkingPreferenceRequest) => typedError<null, CommandError>(__TAURI_INVOKE("set_thinking_preference", { instance, request })),
 	setContextBudget: (instance: Instance, request: SetContextBudgetRequest) => typedError<null, CommandError>(__TAURI_INVOKE("set_context_budget", { instance, request })),
+	setModelChoice: (instance: Instance, request: SetModelChoiceRequest) => typedError<null, CommandError>(__TAURI_INVOKE("set_model_choice", { instance, request })),
+	setRoutingProfile: (instance: Instance, request: SetRoutingProfileRequest) => typedError<null, CommandError>(__TAURI_INVOKE("set_routing_profile", { instance, request })),
+	/**  The models and efforts a provider offers on `instance`, whose CLIs its chats run. */
+	listModelChoices: (instance: Instance, request: ListModelChoicesRequest) => typedError<AgentChoices, CommandError>(__TAURI_INVOKE("list_model_choices", { instance, request })),
 	steerRun: (instance: Instance, request: SteerRunRequest) => typedError<null, CommandError>(__TAURI_INVOKE("steer_run", { instance, request })),
 	respondToApproval: (instance: Instance, request: RespondToApprovalRequest) => typedError<null, CommandError>(__TAURI_INVOKE("respond_to_approval", { instance, request })),
 	interruptRun: (instance: Instance, request: InterruptRunRequest) => typedError<null, CommandError>(__TAURI_INVOKE("interrupt_run", { instance, request })),
@@ -190,6 +194,36 @@ export const commands = {
 export const PLUGIN_ACTION_OUTPUT_LIMIT = 8388608 as const;
 
 /* Types */
+/**  A model the user may choose, as the CLI's `--model` takes it, at one effort, fast or not. */
+export type AgentChoiceOption = {
+	model: string,
+	effort: string | null,
+	fast: boolean,
+	label: string,
+	/**  Its context window in tokens, when the CLI lists it. */
+	window: number | null,
+};
+
+/**  The models and efforts an AI offers, as eevee-chat lists them: Ditto's `AgentChoices`. */
+export type AgentChoices = {
+	ai: ProviderId,
+	/**  When the list was read from the CLI, in RFC 3339, UTC. */
+	fetchedAt: string,
+	/**
+	 *  Whether it is over an hour old, so a newer list is being read; the picker asks again with
+	 *  a refresh to wait for it.
+	 */
+	stale: boolean,
+	families: AgentModelFamily[],
+};
+
+/**  A family of models, such as Devin's `Claude Opus 5.5`. */
+export type AgentModelFamily = {
+	id: string,
+	label: string,
+	options: AgentChoiceOption[],
+};
+
 /**
  *  Matt's answer to an environment file proposed for `repository`: `approve` writes the file,
  *  whose text hashes to `sha256`, where eevee reads it, and starts the tasks waiting on it;
@@ -395,6 +429,11 @@ export type ConversationSummary = {
 	thinkingPreference: ThinkingPreference,
 	thinkingDecision: ThinkingDecision | null,
 	thinkingConfiguration: ThinkingConfiguration | null,
+	/**
+	 *  The model the conversation chose for each provider; a provider with none runs its
+	 *  configured model.
+	 */
+	modelChoices?: Partial<{ [key in ProviderId]: string }>,
 	id: string,
 	parentId: string | null,
 	title: string,
@@ -714,6 +753,15 @@ export type ListChildConversationsRequest = {
 export type ListConversationsRequest = {
 	cursor: string | null,
 	limit: number,
+};
+
+/**
+ *  Asks for the models and efforts `provider` offers: the kept list, or with `refresh` one read
+ *  from its CLI now, as the picker asks once a list it got is stale.
+ */
+export type ListModelChoicesRequest = {
+	provider: ProviderId,
+	refresh: boolean,
 };
 
 export type ListRunAuditsRequest = {
@@ -1308,6 +1356,22 @@ export type SetContextBudgetRequest = {
 export type SetExecutionProviderKeyRequest = {
 	provider: string,
 	key: string,
+};
+
+/**
+ *  Sets the model the conversation runs on `provider` from its next new session; null takes the
+ *  provider back to the model its CLI is configured with.
+ */
+export type SetModelChoiceRequest = {
+	conversationId: string,
+	provider: ProviderId,
+	model: string | null,
+};
+
+/**  Sets how Auto picks the provider for the conversation's next turns. */
+export type SetRoutingProfileRequest = {
+	conversationId: string,
+	routingProfile: RoutingProfile,
 };
 
 /**  A value Matt pasted, saved to Forge and never kept. */

@@ -29,6 +29,7 @@ it("navigates a known descendant from the palette to its parent and root without
   const api: AppApi = {
     ...noPlugins(),
     setContextBudget: vi.fn(), setThinkingPreference: vi.fn(),
+    setModelChoice: vi.fn(), setRoutingProfile: vi.fn(), listModelChoices: vi.fn(),
     getBootstrap: vi.fn().mockResolvedValue({ providers: [], startupDiagnostic: null }),
     listConversations: vi.fn().mockResolvedValue({ items: [root], nextCursor: null, cloud: "off" as const }),
     loadConversation: vi.fn(({ conversationId }) => Promise.resolve(nodes[conversationId]!)),

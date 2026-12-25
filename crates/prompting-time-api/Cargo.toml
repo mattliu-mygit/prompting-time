@@ -8,6 +8,9 @@ async-trait.workspace = true
 base64 = "0.22"
 # eevee's agent layer, which packs and unpacks a CLI's session for a move. Same rev as the core's.
 eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "bef9d0f5e6b265285725300b9cf3a87b71c9ea7d" }
+# eevee-chat's model lists, which `list_model_choices` answers with (conversions.rs). Same rev as
+# the core's.
+eevee-chat = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "bef9d0f5e6b265285725300b9cf3a87b71c9ea7d" }
 # The spawn lock every child starts under, and the time-limited runner (moving/repo.rs). Same rev
 # as the core's.
 eevee-os = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "bef9d0f5e6b265285725300b9cf3a87b71c9ea7d" }

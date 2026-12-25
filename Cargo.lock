@@ -3525,6 +3525,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "eevee",
+ "eevee-chat",
  "eevee-env",
  "eevee-os",
  "flate2",

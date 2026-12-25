@@ -116,6 +116,9 @@ impl From<ConversationOverview> for ConversationSummary {
             thinking_preference: value.thinking_preference.into(),
             thinking_decision: value.thinking_decision.map(Into::into),
             thinking_configuration: value.thinking_configuration.map(Into::into),
+            model_choices: (value.model_choices.into_iter())
+                .map(|(provider, model)| (provider.into(), model))
+                .collect(),
             id: value.conversation.id.to_string(),
             parent_id: value.conversation.parent_id.map(|id| id.to_string()),
             title: value.conversation.title,
@@ -162,6 +165,35 @@ impl From<ConversationOverview> for ConversationSummary {
                     sha256: proposal.sha256,
                     image: Some(proposal.image),
                 }),
+        }
+    }
+}
+
+impl From<eevee_chat::choices::Choices> for AgentChoices {
+    fn from(value: eevee_chat::choices::Choices) -> Self {
+        Self {
+            ai: match value.ai {
+                eevee_chat::choices::Ai::Claude => ProviderId::Claude,
+                eevee_chat::choices::Ai::Codex => ProviderId::Codex,
+                eevee_chat::choices::Ai::Devin => ProviderId::Devin,
+            },
+            fetched_at: value.fetched_at,
+            stale: value.stale,
+            families: (value.families.into_iter())
+                .map(|family| AgentModelFamily {
+                    id: family.id,
+                    label: family.label,
+                    options: (family.options.into_iter())
+                        .map(|option| AgentChoiceOption {
+                            model: option.model,
+                            effort: option.effort,
+                            fast: option.fast,
+                            label: option.label,
+                            window: option.window,
+                        })
+                        .collect(),
+                })
+                .collect(),
         }
     }
 }

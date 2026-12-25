@@ -131,6 +131,9 @@ pub enum Request {
     SubmitMessage(SubmitMessageRequest),
     SetThinkingPreference(SetThinkingPreferenceRequest),
     SetContextBudget(SetContextBudgetRequest),
+    SetModelChoice(SetModelChoiceRequest),
+    SetRoutingProfile(SetRoutingProfileRequest),
+    ListModelChoices(ListModelChoicesRequest),
     SteerRun(SteerRunRequest),
     RespondToApproval(RespondToApprovalRequest),
     InterruptRun(InterruptRunRequest),
@@ -259,6 +262,8 @@ impl Request {
                 | Request::SubmitMessage(_)
                 | Request::SetThinkingPreference(_)
                 | Request::SetContextBudget(_)
+                | Request::SetModelChoice(_)
+                | Request::SetRoutingProfile(_)
                 | Request::SteerRun(_)
                 | Request::RespondToApproval(_)
                 | Request::InterruptRun(_)
@@ -349,6 +354,7 @@ responses! {
     PluginUploadParts(PluginUploadParts),
     Secrets(SecretsView),
     SecretClaim(SecretClaim),
+    ModelChoices(AgentChoices),
 }
 
 /// An install's response: the plugin, or the question it asks first.

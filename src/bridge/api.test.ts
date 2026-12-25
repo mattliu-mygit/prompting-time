@@ -48,6 +48,9 @@ import {
   steerRun,
   submitMessage,
   setThinkingPreference,
+  setModelChoice,
+  setRoutingProfile,
+  listModelChoices,
   setContextBudget,
   updateMenuBar,
 } from "./api";
@@ -114,6 +117,31 @@ describe("desktop bridge", () => {
     };
     await submitMessage({ instance: "local", ...request });
     expect(invokeMock).toHaveBeenCalledExactlyOnceWith("submit_message", { instance: "local", request });
+  });
+
+  it("saves a conversation's model for a provider and its routing profile on its instance", async () => {
+    invokeMock.mockResolvedValue(undefined);
+    await setModelChoice({ instance: "cloud", conversationId: "fixture", provider: "claude", model: "opus" });
+    expect(invokeMock).toHaveBeenLastCalledWith("set_model_choice", { instance: "cloud", request: {
+      conversationId: "fixture", provider: "claude", model: "opus",
+    } });
+    await setModelChoice({ instance: "local", conversationId: "fixture", provider: "devin", model: null });
+    expect(invokeMock).toHaveBeenLastCalledWith("set_model_choice", { instance: "local", request: {
+      conversationId: "fixture", provider: "devin", model: null,
+    } });
+    await setRoutingProfile({ instance: "local", conversationId: "fixture", routingProfile: "usageBalance" });
+    expect(invokeMock).toHaveBeenLastCalledWith("set_routing_profile", { instance: "local", request: {
+      conversationId: "fixture", routingProfile: "usageBalance",
+    } });
+  });
+
+  it("lists a provider's model choices from the instance named", async () => {
+    const choices = { ai: "devin", fetchedAt: "2026-12-25T00:00:00Z", stale: false, families: [] };
+    invokeMock.mockResolvedValueOnce(choices);
+    await expect(listModelChoices({ instance: "local", provider: "devin", refresh: true })).resolves.toEqual(choices);
+    expect(invokeMock).toHaveBeenCalledExactlyOnceWith("list_model_choices", { instance: "local", request: {
+      provider: "devin", refresh: true,
+    } });
   });
 
   it("saves an explicit thinking preference without sending a message", async () => {
