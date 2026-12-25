@@ -28,7 +28,8 @@
 # - anything else: a streamed message, a command, a file change, then done.
 # `model/list` offers stand-in-model (efforts low, medium, high, xhigh, ultra; default medium);
 # `config/read` names the effort in the file `effort` beside it, else none. A thread
-# `missing-thread` can't be resumed. `initialize` answers with the user agent in `user-agent`
+# `missing-thread` can't be resumed, nor any thread once while `resume.refuse` is beside it, which
+# the refusal removes. `initialize` answers with the user agent in `user-agent`
 # beside it, else codex-cli/0.162.1, and `--version` the version in `version`. Every message it reads goes to `log.jsonl` beside it, and
 # each start's argv to `argvs`; `--version` prints `version` beside it, else 0.162.1.
 import json, os, pathlib, sys, time
@@ -264,6 +265,10 @@ while True:
         thread = params['threadId']
         if thread == 'missing-thread':
             emit({'id': message['id'], 'error': {'code': -32600, 'message': 'no rollout found for thread id missing-thread'}})
+            continue
+        if (root / 'resume.refuse').exists():
+            (root / 'resume.refuse').unlink()
+            emit({'id': message['id'], 'error': {'code': -32600, 'message': 'invented refusal'}})
             continue
         emit({'id': message['id'], 'result': opened(message, thread)})
     elif method == 'model/list':

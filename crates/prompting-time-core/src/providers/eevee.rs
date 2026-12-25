@@ -1000,7 +1000,7 @@ impl EeveeAdapter {
             )
             .await?;
         if session.id() != binding.native_id || Some(codex_group(&session)?) != binding.group {
-            return Err(unsupported_context_budget());
+            return Err(Bridged::Codex.error("thread-reopened-as-another"));
         }
         *binding.session.lock().unwrap() = Some(Arc::new(session));
         *binding.budget.lock().unwrap() = budget;
@@ -1502,10 +1502,10 @@ impl EeveeAdapter {
     }
 
     /// Before a Codex turn: its thread reopened with the turn's context budget when that is
-    /// another (on the one version that takes one), then the turn's model and effort, picked
-    /// within 30 s; in a sandbox from the session's own app-server's list, with no configured
-    /// effort, within a session's setup and a request, since the list may resume a paused
-    /// session. All refused before anything is sent.
+    /// another (on the one version that takes one), or when an earlier reopen failed and left it
+    /// closed; then the turn's model and effort, picked within 30 s; in a sandbox from the
+    /// session's own app-server's list, with no configured effort, within a session's setup and a
+    /// request, since the list may resume a paused session. All refused before anything is sent.
     async fn codex_prepare(
         &self,
         binding: &Arc<Binding>,
@@ -1520,6 +1520,15 @@ impl EeveeAdapter {
                 .await
                 .map_err(|_| unsupported_context_budget())?
                 .map_err(|_| unsupported_context_budget())?;
+        } else if binding.session.lock().unwrap().is_none() {
+            // A reopen for a model or budget failed after letting the thread go: open it again,
+            // unless the chat's session was released since.
+            let bound = (self.inner.sessions.lock().unwrap().get(&binding.native_id))
+                .is_some_and(|bound| Arc::ptr_eq(bound, binding));
+            if !bound || self.inner.stopped.load(Ordering::Acquire) {
+                return Err(rejected());
+            }
+            self.reload_codex(binding, budget).await?;
         }
         let (server, limit) = match self.inner.sandboxes {
             Some(_) => (None, DEFAULT_SETUP_TIMEOUT + CODEX_REQUEST_TIMEOUT),

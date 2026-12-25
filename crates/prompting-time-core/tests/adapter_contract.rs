@@ -3875,6 +3875,39 @@ mod codex {
         assert!(codex.sent("turn/start").is_empty());
     }
 
+    /// A thread that fails to open again, for a new context budget, leaves its chat able to go on:
+    /// the next turn, on Codex's default budget, opens it again rather than being refused.
+    #[tokio::test]
+    async fn a_thread_that_failed_to_reopen_opens_on_the_next_turn() {
+        let codex = Codex::with(|folder| {
+            fs::write(folder.join("user-agent"), "codex-cli/0.153.4").unwrap();
+        })
+        .await;
+        let session = codex.session().await;
+        fs::write(codex.path("resume.refuse"), "").unwrap();
+        let budget = ContextBudget::Tokens { tokens: 200_000 };
+        let error = codex
+            .adapter
+            .start_turn(&session, auto("Hello").with_context_budget(budget))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error,
+            ProviderError::NotDispatched {
+                category: ProviderErrorCategory::UnsupportedContextBudget
+            }
+        );
+        assert!(codex.sent("turn/start").is_empty());
+
+        let mut turn = codex.turn(&session, "Again").await;
+        let events = collect(&mut turn).await;
+        assert_eq!(events.last(), Some(&Ok(ProviderEvent::TurnCompleted)));
+        let resumes = codex.sent("thread/resume");
+        assert_eq!(resumes.len(), 2, "{resumes:?}");
+        assert_eq!(resumes[1]["threadId"], session.native_id);
+        assert_eq!(codex.sent("turn/start").len(), 1);
+    }
+
     /// Review Focus 4: two chats on the one app-server; interrupting one leaves the other's turn
     /// running, and the other then ends as it would have.
     #[tokio::test]

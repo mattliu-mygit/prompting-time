@@ -19,8 +19,8 @@ use prompting_time_api::{
     EnvironmentFileCopy, EnvironmentImages, EnvironmentKeyChange, EnvironmentMacSecret,
     EnvironmentProposal, EnvironmentSyncOutcome, EnvironmentSyncReport, Host, InterruptRunRequest,
     LoadConversationRequest, LoadTimelineRequest, MoveDirection, ProviderId, Request, Response,
-    RollupStatus, RoutingProfile, SubmitMessageRequest, SyncEnvironmentsRequest,
-    ThinkingPreference, TimelinePage,
+    RollupStatus, RoutingProfile, SetModelChoiceRequest, SubmitMessageRequest,
+    SyncEnvironmentsRequest, ThinkingPreference, TimelinePage,
 };
 use prompting_time_core::providers::eevee::{NotBuilt, Repos};
 use prompting_time_server::stores::{self, StoreSync};
@@ -467,6 +467,37 @@ async fn an_idle_codex_task_gives_up_its_sandbox_and_its_next_turn_resumes_in_a_
     assert_eq!(codex_resumes(&sandboxes), ["thread-1"]);
     let said = timeline(&host, &task.id).await;
     assert_eq!(said.iter().filter(|text| *text == "Hello.").count(), 2);
+    host.shutdown().await;
+}
+
+/// A Codex task whose thread fails to open again on a newly chosen model goes on: that turn
+/// fails, and the next opens the thread on the model, rather than every later turn being refused.
+#[tokio::test]
+async fn a_codex_task_whose_thread_failed_to_reopen_on_a_new_model_opens_it_on_the_next_turn() {
+    let (_folder, sandboxes, host) = cloud(ANSWERS, None).await;
+    let task = create(&host, ConversationWorkspaceRequest::Projectless)
+        .await
+        .unwrap();
+    let ended = turn_on(&host, &task.id, ProviderId::Codex, "Invented question?").await;
+    assert_eq!(ended, RollupStatus::Completed);
+    let choose = Request::SetModelChoice(SetModelChoiceRequest {
+        conversation_id: task.id.clone(),
+        provider: ProviderId::Codex,
+        model: Some("invented-codex-model".to_owned()),
+    });
+    call::<()>(&host, choose).await.unwrap();
+    std::fs::write(sandboxes.folder.join("sandbox-bin/resume.refuse"), "").unwrap();
+    let ended = turn_on(&host, &task.id, ProviderId::Codex, "Invented follow-up?").await;
+    assert_eq!(ended, RollupStatus::Failed);
+
+    let ended = turn_on(&host, &task.id, ProviderId::Codex, "Invented return?").await;
+    assert_eq!(ended, RollupStatus::Completed);
+    assert_eq!(codex_resumes(&sandboxes), ["thread-1", "thread-1"]);
+    let argvs = lines(&sandboxes, "argvs");
+    assert!(
+        argvs.last().unwrap().contains("invented-codex-model"),
+        "{argvs:?}"
+    );
     host.shutdown().await;
 }
 
