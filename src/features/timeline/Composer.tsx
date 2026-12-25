@@ -117,6 +117,15 @@ export function Composer(props: ComposerProps) {
   const descendantOnlyActive = () => props.conversation.currentRunId !== null && !rootTurnActive()
     && (props.conversation.rollupStatus === "active" || props.conversation.rollupStatus === "needsAttention");
   const active = () => rootTurnActive() || descendantOnlyActive();
+  /** The turn waits on the user's answer to a request in the timeline above, such as an approval. */
+  const waitingOnYou = () => props.conversation.currentRunId !== null && runStatus() === "waiting";
+  /** Moves the focus to the request's first control: the newest pending one's, else the first on screen. */
+  function goToRequest() {
+    const id = props.conversation.newestPendingApprovalId;
+    const card = (id ? document.querySelector(`[data-approval-id="${CSS.escape(id)}"]`) : null) ?? document.querySelector("[data-approval-id]");
+    const control = card?.querySelector<HTMLElement>("button, [href], input, textarea, select");
+    control?.focus();
+  }
   const interruptionPending = () => props.conversation.currentRunId !== null && props.conversation.currentRunId === interruptRequestedFor();
   const currentProvider = () => props.providers.find(({ id }) => id === props.conversation.provider);
   const canSteer = () => props.conversation.capabilities.canSend && runStatus() === "running" && !retrying() && !interruptionPending()
@@ -597,7 +606,7 @@ export function Composer(props: ComposerProps) {
         disabled={submitting()}
         busy={submitting()}
         inert={dialogOpen()}
-        placeholder={active() ? `Add direction for ${activeName()}` : "Ask Prompting Time…"}
+        placeholder={waitingOnYou() ? `Answer ${activeName()}'s request above first` : active() ? `Add direction for ${activeName()}` : "Ask Prompting Time…"}
         fieldHidden={preview()}
         top={preview() ? (
           <section class="composer-preview" aria-label="Message preview">
@@ -622,7 +631,14 @@ export function Composer(props: ComposerProps) {
             ? `Waiting for ${activeName()} to stop before another turn.`
             : descendantOnlyActive()
               ? "Active child conversations must finish before another turn or provider switch."
-              : `${activeName()} cannot be steered in this state. Interrupt it or wait for the turn to finish.`
+              : waitingOnYou()
+                ? (
+                  <>
+                    {`${activeName()} is waiting for your answer to the request above.`}{" "}
+                    <button type="button" class="composer-link" onClick={goToRequest}>Go to the request</button>
+                  </>
+                )
+                : `${activeName()} cannot be steered in this state. Interrupt it or wait for the turn to finish.`
           : undefined}
         submitLabel={submitLabel()}
         submitDisabled={!canSubmit()}

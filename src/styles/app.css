@@ -1946,3 +1946,14 @@ button.queue-count:hover {
   text-decoration: underline;
   cursor: pointer;
 }
+
+/* "Go to the request" in the line under the composer while a turn waits on the user's answer. */
+.composer-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--s-text);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}

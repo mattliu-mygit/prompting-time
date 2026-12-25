@@ -1324,6 +1324,25 @@ describe("Composer", () => {
     expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
   });
 
+  it("while a turn waits on an approval, points to the request above instead of steering, and Go to the request focuses it", async () => {
+    const card = document.createElement("article");
+    card.dataset.approvalId = "approval-1";
+    const review = document.createElement("button");
+    review.textContent = "Review Run checks";
+    card.append(review);
+    document.body.append(card);
+    try {
+      renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "waiting", rollupStatus: "needsAttention", newestPendingApprovalId: "approval-1" }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+      expect(screen.getByText("Codex is waiting for your answer to the request above.")).toBeVisible();
+      expect(screen.queryByText(/cannot be steered/)).toBeNull();
+      expect(screen.getByRole("textbox", { name: "Message" })).toHaveAttribute("placeholder", "Answer Codex's request above first");
+      fire.click(screen.getByRole("button", { name: "Go to the request" }));
+      expect(review).toHaveFocus();
+    } finally {
+      card.remove();
+    }
+  });
+
   it("does not offer interruption when the active adapter lacks that capability", async () => {
     const noInterrupt = providers.map((provider) => provider.id === "codex"
       ? { ...provider, capabilities: ["steering"] as ProviderInstallation["capabilities"] }
