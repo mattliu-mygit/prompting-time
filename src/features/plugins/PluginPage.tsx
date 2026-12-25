@@ -52,28 +52,51 @@ export function PluginPage(props: Props) {
   // never shows; it says the page loads once that takes a moment, and that it didn't start after
   // READY_AFTER_LOAD_MS from its frame's load, or READY_AT_ALL_MS in all.
   const [start, setStart] = createSignal<"loading" | "slow" | "stalled" | "ready">("loading");
-  let timers: ReturnType<typeof setTimeout>[] = [];
+  // One timer of each kind, so a frame that loads again replaces its timer rather than adding one.
+  const timers = new Map<"slow" | "atAll" | "afterLoad", ReturnType<typeof setTimeout>>();
   const clearTimers = () => {
     timers.forEach(clearTimeout);
-    timers = [];
+    timers.clear();
   };
-  const wait = (ms: number, next: "slow" | "stalled") => {
-    timers.push(setTimeout(() => {
+  const wait = (kind: "slow" | "atAll" | "afterLoad", ms: number, next: "slow" | "stalled") => {
+    clearTimeout(timers.get(kind));
+    timers.set(kind, setTimeout(() => {
       if (untrack(start) !== "ready") setStart(next);
     }, ms));
   };
-  const startTimers = () => {
-    wait(LOADING_WORDS_MS, "slow");
-    wait(READY_AT_ALL_MS, "stalled");
-  };
-  startTimers();
-  createEffect(start, (now) => {
-    if (now === "ready") clearTimers();
-  });
-  function reload() {
+  // Each document in the frame fires the frame's load and says ready once, in either order: Chrome
+  // hears ready first, WebKit the load. A load with no ready waiting for it is a document that
+  // hasn't said ready yet, which is how a page that reloads itself shows: the sandboxed frame's own
+  // unload can't be heard here, so the cover comes back from the new document's load.
+  let readyAwaitsLoad = false;
+  let loadAwaitsReady = false;
+  const loading = () => {
     clearTimers();
     setStart("loading");
-    startTimers();
+    wait("slow", LOADING_WORDS_MS, "slow");
+  };
+  wait("slow", LOADING_WORDS_MS, "slow");
+  wait("atAll", READY_AT_ALL_MS, "stalled");
+  function frameLoaded() {
+    if (readyAwaitsLoad) {
+      readyAwaitsLoad = false;
+      return;
+    }
+    loadAwaitsReady = true;
+    if (untrack(start) === "ready") loading();
+    wait("afterLoad", READY_AFTER_LOAD_MS, "stalled");
+  }
+  function pageReady() {
+    if (loadAwaitsReady) loadAwaitsReady = false;
+    else readyAwaitsLoad = true;
+    clearTimers();
+    setStart("ready");
+  }
+  function reload() {
+    readyAwaitsLoad = false;
+    loadAwaitsReady = false;
+    loading();
+    wait("atAll", READY_AT_ALL_MS, "stalled");
     // Setting the address again loads the frame's page anew.
     if (frame) frame.src = untrack(() => props.plugin.pageUrl);
   }
@@ -83,7 +106,7 @@ export function PluginPage(props: Props) {
     actions: props.actions,
     // The sandboxed page's origin is opaque, so no origin names it; the message goes to this frame's window only.
     post: (message) => frame?.contentWindow?.postMessage(message, "*"),
-    onReady: () => setStart("ready"),
+    onReady: pageReady,
     confirm: (action, args) => new Promise((resolve, reject) => {
       if (untrack(confirmation)) {
         // The confirmation holds its place until its run for real ends, though it closed as the user confirmed.
@@ -130,9 +153,7 @@ export function PluginPage(props: Props) {
           // page's CSP (form-action 'none', src-tauri/src/plugin_pages.rs) still blocks any submission.
           sandbox="allow-scripts allow-forms"
           src={props.plugin.pageUrl}
-          onLoad={() => {
-            if (untrack(start) !== "ready") wait(READY_AFTER_LOAD_MS, "stalled");
-          }}
+          onLoad={frameLoaded}
         />
         <Show when={start() !== "ready"}>
           <div class="plugin-page-status" role="status">

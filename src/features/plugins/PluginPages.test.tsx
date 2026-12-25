@@ -136,6 +136,69 @@ describe("PluginPages", () => {
     }
   });
 
+  it("covers a page again that reloads itself after it was ready, until the new page says it is ready", async () => {
+    vi.useFakeTimers();
+    try {
+      const { frame, show, ready } = setup();
+      show("a");
+      const element = frame("a")!;
+      // WebKit's order: the frame's load, then the page's ready.
+      element.dispatchEvent(new Event("load"));
+      await ready("a");
+      expect(pageStatus()).toBeNull();
+      element.dispatchEvent(new Event("load"));
+      flush();
+      expect(pageStatus()).toHaveTextContent("");
+      await vi.advanceTimersByTimeAsync(600);
+      expect(pageStatus()).toHaveTextContent("Loading the page…");
+      await ready("a");
+      expect(pageStatus()).toBeNull();
+      // A reload whose page never says it is ready reads as not started.
+      element.dispatchEvent(new Event("load"));
+      await vi.advanceTimersByTimeAsync(3500);
+      expect(pageStatus()).toHaveTextContent("The page didn't start");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a page uncovered whose ready comes before its frame's load, as in Chrome, across its own reloads", async () => {
+    vi.useFakeTimers();
+    try {
+      const { frame, show, ready } = setup();
+      show("a");
+      const element = frame("a")!;
+      for (let load = 0; load < 2; load += 1) {
+        await ready("a");
+        element.dispatchEvent(new Event("load"));
+        await vi.advanceTimersByTimeAsync(4000);
+        expect(pageStatus()).toBeNull();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives each load of a page that hasn't said it is ready its own time, not the first load's", async () => {
+    vi.useFakeTimers();
+    try {
+      const { frame, show, ready } = setup();
+      show("a");
+      const element = frame("a")!;
+      element.dispatchEvent(new Event("load"));
+      await vi.advanceTimersByTimeAsync(2500);
+      element.dispatchEvent(new Event("load"));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(pageStatus()).toHaveTextContent("Loading the page…");
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(pageStatus()).toHaveTextContent("The page didn't start");
+      await ready("a");
+      expect(pageStatus()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("hides a page the user switches away from, and shows the same frame when they come back", () => {
     const { frame, show } = setup();
     show("a");
