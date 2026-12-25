@@ -196,6 +196,7 @@ fn start_request() -> StartSession {
         conversation_id: ConversationId::new(),
         working_directory: PathBuf::from("/tmp/invented-project"),
         remote: None,
+        model: None,
     }
 }
 
@@ -368,6 +369,7 @@ mod claude {
                     conversation_id: self.conversation,
                     working_directory: self.path("work"),
                     remote: None,
+                    model: None,
                 })
                 .await
                 .unwrap()
@@ -386,6 +388,7 @@ mod claude {
                         conversation_id: self.conversation,
                         working_directory: self.path("work"),
                         remote: None,
+                        model: None,
                     },
                 )
                 .await
@@ -801,6 +804,40 @@ result()
                 .contains(&json!(format!("--resume={}", session.native_id)))
         );
         assert_eq!(claude.read("prompt")["session_id"], session.native_id);
+    }
+
+    /// A session resumed after a restart runs the model its `ResumeSession` names, the chat's
+    /// choice, rather than the configured one.
+    #[tokio::test]
+    async fn a_resumed_session_runs_the_chats_model() {
+        let claude = Claude::new(CONTINUITY);
+        let session = claude.session().await;
+        let mut turn = claude.turn(&session, TurnRequest::new("Remember")).await;
+        assert_eq!(text(&ok(&collect(&mut turn).await)), "STORED");
+
+        let restarted = adapter(claude.directory.path());
+        let resumed = restarted
+            .resume_session(
+                &session.native_id,
+                ResumeSession {
+                    context_budget: ContextBudget::provider_default(),
+                    conversation_id: claude.conversation,
+                    working_directory: claude.path("work"),
+                    remote: None,
+                    model: Some("opus".into()),
+                },
+            )
+            .await
+            .unwrap();
+        let mut turn = restarted
+            .start_turn(&resumed, TurnRequest::new("Recall"))
+            .await
+            .unwrap();
+        assert_eq!(text(&ok(&collect(&mut turn).await)), "INVENTED-CONTINUITY");
+        let args = claude.read("args");
+        let args = args.as_array().unwrap();
+        assert!(args.contains(&json!(format!("--resume={}", session.native_id))));
+        assert!(args.contains(&json!("--model=opus")), "{args:?}");
     }
 
     /// In the app: after a restart, the chat's next turn resumes its stored Claude session.
@@ -1378,6 +1415,67 @@ result()
         }
     }
 
+    /// In the app: a new session runs the model the chat chose for its provider, and a chat that
+    /// chose none for it runs the adapter's configured model; another provider's choice is
+    /// ignored.
+    #[tokio::test]
+    async fn start_session_takes_the_conversations_model_for_its_provider() {
+        let claude = Claude::new("assistant([{'type':'text','text':'Hi'}])\nresult()");
+        let configured: Arc<dyn ProviderAdapter> = Arc::new(EeveeAdapter::claude(
+            claude.path("claude"),
+            Some("invented-configured".into()),
+            claude.path("transcripts"),
+        ));
+        let app = PromptingTime::new(
+            Store::open_in_memory().await.unwrap(),
+            Router::with_default_provider(Some(ProviderId::Claude)),
+            WorkspaceManager::new(claude.path("work")),
+            vec![configured],
+            MAX_CONCURRENT_ROOT_RUNS,
+        )
+        .unwrap();
+        for (chosen, expected) in [
+            (Some("opus"), "--model=opus"),
+            (None, "--model=invented-configured"),
+        ] {
+            let conversation = app
+                .create_conversation(ConversationRequest::projectless("Model"))
+                .await
+                .unwrap();
+            app.set_model_choice(
+                conversation.id,
+                ProviderId::Codex,
+                Some("invented-codex".into()),
+            )
+            .await
+            .unwrap();
+            if let Some(model) = chosen {
+                app.set_model_choice(conversation.id, ProviderId::Claude, Some(model.into()))
+                    .await
+                    .unwrap();
+            }
+            let outcome = timeout(
+                Duration::from_secs(20),
+                app.submit(submit(conversation.id, "Go"))
+                    .await
+                    .unwrap()
+                    .handle
+                    .wait(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(outcome.status, RunStatus::Completed);
+            let args = claude.read("args");
+            let models: Vec<&str> = (args.as_array().unwrap().iter())
+                .filter_map(Value::as_str)
+                .filter(|arg| arg.starts_with("--model"))
+                .collect();
+            assert_eq!(models, [expected]);
+        }
+        app.shutdown().await.unwrap();
+    }
+
     /// Review Focus 2, in the app: a Claude turn that failed after its message is never sent
     /// again, to Claude or to a fallback provider; one refused before it falls back.
     #[tokio::test]
@@ -1569,6 +1667,7 @@ mod devin {
                     conversation_id: self.conversation,
                     working_directory: self.path("work"),
                     remote: None,
+                    model: None,
                 })
                 .await
                 .unwrap()
@@ -1587,6 +1686,7 @@ mod devin {
                         conversation_id: self.conversation,
                         working_directory: self.path("work"),
                         remote: None,
+                        model: None,
                     },
                 )
                 .await
@@ -1810,6 +1910,33 @@ stop()
         // offers no model named `invented-fast`.
         assert_eq!(devin.lines("news").len(), 1);
         assert!(!devin.path("config").exists());
+    }
+
+    /// A session started with a model runs it instead of the configured one, on the process that
+    /// creates it and on each later one that loads it.
+    #[tokio::test]
+    async fn a_session_started_with_a_model_runs_it() {
+        let devin = Devin::with_model("text('Hi')\nstop()\n", Some("invented-fast"));
+        let session = devin
+            .adapter
+            .start_session(StartSession {
+                context_budget: ContextBudget::default(),
+                conversation_id: devin.conversation,
+                working_directory: devin.path("work"),
+                remote: None,
+                model: Some("invented-chosen".into()),
+            })
+            .await
+            .unwrap();
+        for prompt in ["Say hello", "Again"] {
+            let mut turn = devin.turn(&session, prompt).await;
+            let events = collect(&mut turn).await;
+            assert!(events.iter().all(Result::is_ok), "{events:?}");
+        }
+        assert_eq!(
+            devin.lines("argvs"),
+            vec![json!(["acp", "--model=invented-chosen"]); 2]
+        );
     }
 
     /// A loaded session that offers the configured model by that exact name but runs another,
@@ -2596,6 +2723,7 @@ time.sleep(120)
                 conversation_id: ConversationId::new(),
                 working_directory: work.clone(),
                 remote: None,
+                model: None,
             })
             .await
             .unwrap();
@@ -2732,6 +2860,7 @@ mod codex {
                 conversation_id: self.conversation,
                 working_directory: self.path("work"),
                 remote: None,
+                model: None,
             }
         }
 
@@ -2755,6 +2884,7 @@ mod codex {
                         conversation_id: self.conversation,
                         working_directory: self.path("work"),
                         remote: None,
+                        model: None,
                     },
                 )
                 .await

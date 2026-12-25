@@ -14,7 +14,7 @@ pub type BackupRows = BTreeMap<String, Vec<Map<String, Value>>>;
 /// `the_tables_a_backup_carries_are_as_backup_schema_sql_holds` until it bumps this, so a
 /// Prompting Time of another format refuses the backup rather than failing to insert it, and
 /// regenerates `backup-schema.sql`.
-pub const BACKUP_FORMAT_VERSION: u32 = 2;
+pub const BACKUP_FORMAT_VERSION: u32 = 3;
 
 /// A table a copy carries: its name, the query for its rows (`?1` is the chat), and the columns
 /// left out.
@@ -454,9 +454,10 @@ pub(super) async fn insert_root(
     let now = now_millis();
     sqlx::query(
         "INSERT INTO conversations (id, title, workspace_id, status, created_at, updated_at, \
-         thinking_preference_json, context_budget_json) \
+         thinking_preference_json, context_budget_json, model_choices_json) \
          VALUES (?, ?, NULL, 'active', ?, ?, \
-                 coalesce(?, '{\"kind\":\"auto\"}'), coalesce(?, '{\"kind\":\"tokens\",\"tokens\":300000}'))",
+                 coalesce(?, '{\"kind\":\"auto\"}'), coalesce(?, '{\"kind\":\"tokens\",\"tokens\":300000}'), \
+                 coalesce(?, '{}'))",
     )
     .bind(conversation_id.to_string())
     .bind(normalize_conversation_title(text("title").unwrap_or_default())?)
@@ -464,6 +465,7 @@ pub(super) async fn insert_root(
     .bind(now)
     .bind(text("thinking_preference_json"))
     .bind(text("context_budget_json"))
+    .bind(text("model_choices_json"))
     .execute(&mut **transaction)
     .await?;
     insert_workspace(transaction, workspace, now).await?;
@@ -581,6 +583,7 @@ fn readable(column: &str, text: &str) -> bool {
         "context_budget_json" => serde_json::from_str::<ContextBudget>(text)
             .is_ok_and(|budget| budget.validate().is_ok()),
         "thinking_preference_json" => reads::<ThinkingPreference>(text),
+        "model_choices_json" => reads::<ModelChoices>(text),
         "thinking_decision_json" => reads::<ThinkingDecision>(text),
         "thinking_configuration_json" => reads::<ThinkingConfiguration>(text),
         column => !column.ends_with("_json") || reads::<serde::de::IgnoredAny>(text),

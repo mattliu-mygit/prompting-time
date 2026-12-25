@@ -2662,11 +2662,18 @@ async fn execute_attempt(
     {
         return Err(RuntimeError::DispatchLeaseLost(attempt.run_id));
     }
+    // The conversation's model for this attempt's provider, read now so a choice made since the
+    // turn was submitted applies.
+    let model = store
+        .load_model_choices(job.request.conversation_id)
+        .await?
+        .remove(&attempt.adapter.id());
     let session_request = StartSession {
         context_budget: job.request.turn.context_budget,
         conversation_id: job.request.conversation_id,
         working_directory: job.request.working_directory.clone(),
         remote: job.request.remote.clone(),
+        model,
     };
     let session_call = async {
         match &attempt.resume_native_id {
@@ -2680,6 +2687,7 @@ async fn execute_attempt(
                             conversation_id: session_request.conversation_id,
                             working_directory: session_request.working_directory,
                             remote: session_request.remote,
+                            model: session_request.model,
                         },
                     )
                     .await
@@ -4331,6 +4339,7 @@ mod tests {
                 conversation_id: request.conversation_id,
                 working_directory: request.working_directory,
                 remote: request.remote,
+                model: request.model,
             })
             .await
         }

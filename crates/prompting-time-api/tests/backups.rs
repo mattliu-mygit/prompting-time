@@ -1279,6 +1279,12 @@ async fn a_restored_value_the_mac_cant_read_or_must_not_take_is_refused_as_damag
         ("conversations", "context_budget_json", not_json.clone()),
         // JSON, but not a context budget.
         ("conversations", "context_budget_json", "{}".into()),
+        // JSON, but not a model for each provider.
+        (
+            "conversations",
+            "model_choices_json",
+            r#"{"invented": "opus"}"#.into(),
+        ),
         ("provider_runs", "context_budget_json", not_json.clone()),
         ("provider_runs", "thinking_decision_json", not_json.clone()),
         ("provider_runs", "thinking_configuration_json", "[]".into()),

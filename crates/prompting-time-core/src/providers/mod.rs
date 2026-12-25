@@ -27,7 +27,9 @@ pub mod eevee;
 pub(crate) use command::child_path;
 pub use command::{provider_command, withheld, withhold_from_providers};
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum ProviderId {
     Codex,
@@ -117,6 +119,12 @@ pub struct StartSession {
     /// A cloud task's repo, which its sandbox starts on; None on the Mac.
     #[serde(default)]
     pub remote: Option<RemoteRepo>,
+    /// The model the session runs, as the CLI's `--model` takes it: the conversation's choice
+    /// for this provider. None runs the adapter's configured model. A session keeps the model it
+    /// was bound with, since not every CLI changes a live session's model, so a new choice
+    /// applies from the next session bound.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -129,6 +137,10 @@ pub struct ResumeSession {
     /// A cloud task's repo, which its sandbox starts on; None on the Mac.
     #[serde(default)]
     pub remote: Option<RemoteRepo>,
+    /// The model the session runs once bound again, as `StartSession::model` says: after a
+    /// restart, the conversation's choice rather than the configured model.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

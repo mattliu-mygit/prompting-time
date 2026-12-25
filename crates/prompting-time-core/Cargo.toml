@@ -15,6 +15,9 @@ eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "bef9d0f5e6
 # The machine's dependency stores, which a cloud task on a repo starts from (providers/eevee/repo.rs).
 # Same rev as eevee-sandbox.
 eevee-env = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "bef9d0f5e6b265285725300b9cf3a87b71c9ea7d" }
+# eevee-chat's model lists, which a conversation's model is chosen from (`App::model_choices`). Same
+# rev as eevee-sandbox.
+eevee-chat = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "bef9d0f5e6b265285725300b9cf3a87b71c9ea7d" }
 # The spawn lock every child starts under (spawn.rs). Same rev as eevee-sandbox.
 eevee-os = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "bef9d0f5e6b265285725300b9cf3a87b71c9ea7d" }
 # File-system events for plugin state folders (FSEvents on macOS).

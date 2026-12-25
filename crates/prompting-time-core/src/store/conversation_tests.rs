@@ -1669,3 +1669,172 @@ async fn restore_refuses_a_child_conversation() {
         Err(crate::app::AppError::UnsupportedConversationControl { .. })
     ));
 }
+
+/// An app on an in-memory store with no providers, for settings that need none.
+async fn settings_app() -> (Store, crate::app::PromptingTime, tempfile::TempDir) {
+    let store = Store::open_in_memory().await.unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let app = crate::app::PromptingTime::new(
+        store.clone(),
+        crate::router::Router::default(),
+        crate::workspace::WorkspaceManager::new(data.path()),
+        vec![],
+        MAX_CONCURRENT_ROOT_RUNS,
+    )
+    .unwrap();
+    (store, app, data)
+}
+
+#[tokio::test]
+async fn set_model_choice_saves_per_provider_and_removes_on_none() {
+    let (store, app, _data) = settings_app().await;
+    let conversation = app
+        .create_conversation(crate::app::ConversationRequest::projectless("Models"))
+        .await
+        .unwrap();
+    let id = conversation.id;
+    assert!(store.load_model_choices(id).await.unwrap().is_empty());
+    app.set_model_choice(id, ProviderId::Claude, Some("opus".into()))
+        .await
+        .unwrap();
+    app.set_model_choice(
+        id,
+        ProviderId::Devin,
+        Some("claude-opus-5-5-medium-fast".into()),
+    )
+    .await
+    .unwrap();
+    app.set_model_choice(id, ProviderId::Claude, Some("sonnet".into()))
+        .await
+        .unwrap();
+    let overview = app.load_conversation_overview(id).await.unwrap();
+    assert_eq!(
+        overview.model_choices,
+        crate::domain::ModelChoices::from([
+            (ProviderId::Claude, "sonnet".to_owned()),
+            (ProviderId::Devin, "claude-opus-5-5-medium-fast".to_owned()),
+        ])
+    );
+    // None takes the provider back to the model its CLI is configured with.
+    app.set_model_choice(id, ProviderId::Claude, None)
+        .await
+        .unwrap();
+    app.set_model_choice(id, ProviderId::Codex, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.load_model_choices(id).await.unwrap(),
+        crate::domain::ModelChoices::from([(
+            ProviderId::Devin,
+            "claude-opus-5-5-medium-fast".to_owned()
+        )])
+    );
+    // A name a CLI's `--model` couldn't take as one argument is refused, and nothing changes.
+    for name in ["", " opus", "op us", "opus\n", "-opus", &"m".repeat(129)] {
+        assert!(
+            matches!(
+                app.set_model_choice(id, ProviderId::Claude, Some(name.into()))
+                    .await,
+                Err(crate::app::AppError::InvalidModelChoice)
+            ),
+            "{name:?}"
+        );
+    }
+    assert_eq!(store.load_model_choices(id).await.unwrap().len(), 1);
+    // The store refuses such a name too.
+    assert!(matches!(
+        store
+            .set_model_choice(id, ProviderId::Claude, Some("op us"))
+            .await,
+        Err(StoreError::InvalidData { .. })
+    ));
+}
+
+#[tokio::test]
+async fn set_routing_profile_updates_the_conversation() {
+    let (store, app, _data) = settings_app().await;
+    let conversation = app
+        .create_conversation(crate::app::ConversationRequest::projectless("Routes"))
+        .await
+        .unwrap();
+    let before = store.load_conversation(conversation.id).await.unwrap();
+    app.set_routing_profile(conversation.id, RoutingProfile::UsageBalance)
+        .await
+        .unwrap();
+    let overview = app
+        .load_conversation_overview(conversation.id)
+        .await
+        .unwrap();
+    assert_eq!(overview.routing_profile, RoutingProfile::UsageBalance);
+    let settings = store
+        .load_conversation_settings(conversation.id)
+        .await
+        .unwrap();
+    assert_eq!(settings.routing_profile, RoutingProfile::UsageBalance);
+    // The objective and constraints a handoff carries stay as they were.
+    assert_eq!(settings.objective, "Routes");
+    assert!(overview.conversation.updated_at >= before.updated_at);
+}
+
+#[tokio::test]
+async fn model_and_routing_settings_are_refused_on_archived_and_observed_conversations() {
+    let (store, app, _data) = settings_app().await;
+    let archived = app
+        .create_conversation(crate::app::ConversationRequest::projectless("Archived"))
+        .await
+        .unwrap();
+    app.archive(archived.id).await.unwrap();
+    assert!(matches!(
+        app.set_model_choice(archived.id, ProviderId::Claude, Some("opus".into()))
+            .await,
+        Err(crate::app::AppError::Store(StoreError::ConversationArchived(id))) if id == archived.id
+    ));
+    assert!(matches!(
+        app.set_routing_profile(archived.id, RoutingProfile::Balanced)
+            .await,
+        Err(crate::app::AppError::Store(StoreError::ConversationArchived(id))) if id == archived.id
+    ));
+    assert!(
+        store
+            .load_model_choices(archived.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .load_conversation_settings(archived.id)
+            .await
+            .unwrap()
+            .routing_profile,
+        RoutingProfile::BestFit
+    );
+
+    // An observed agent's chat records what its parent ran: the app refuses it as a control it
+    // doesn't take, and the store refuses it too.
+    let (_root, _run, owners) = logical_tree(&store).await;
+    let child = owners[1].0;
+    assert!(matches!(
+        app.set_model_choice(child, ProviderId::Claude, Some("opus".into()))
+            .await,
+        Err(crate::app::AppError::UnsupportedConversationControl { .. })
+    ));
+    assert!(matches!(
+        app.set_routing_profile(child, RoutingProfile::Balanced)
+            .await,
+        Err(crate::app::AppError::UnsupportedConversationControl { .. })
+    ));
+    assert!(matches!(
+        store
+            .set_model_choice(child, ProviderId::Claude, Some("opus"))
+            .await,
+        Err(StoreError::InvalidData { .. })
+    ));
+    assert!(matches!(
+        store
+            .set_routing_profile(child, RoutingProfile::Balanced)
+            .await,
+        Err(StoreError::InvalidData { .. })
+    ));
+    assert!(store.load_model_choices(child).await.unwrap().is_empty());
+}

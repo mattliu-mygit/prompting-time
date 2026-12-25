@@ -184,6 +184,23 @@ use crate::providers::{DispatchCertainty, ProviderId};
 
 pub use crate::error::DomainError;
 
+/// The model a conversation chose for each provider, as its CLI's `--model` takes it, which a new
+/// session on that provider starts with; a provider with no entry runs its configured model.
+pub type ModelChoices = BTreeMap<ProviderId, String>;
+
+/// The longest model name a conversation keeps: one for each provider fits `model_choices_json`'s
+/// 1 KiB bound.
+pub const MAX_MODEL_NAME_BYTES: usize = 128;
+
+/// Whether `model` is a name a CLI's `--model` takes as one value: not empty, at most
+/// [`MAX_MODEL_NAME_BYTES`], without white space or control characters, and not read as a flag.
+pub fn valid_model_name(model: &str) -> bool {
+    !model.is_empty()
+        && model.len() <= MAX_MODEL_NAME_BYTES
+        && !model.starts_with('-')
+        && !model.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 macro_rules! define_id {
     ($name:ident) => {
         #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]

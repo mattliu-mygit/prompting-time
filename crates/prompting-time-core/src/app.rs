@@ -13,7 +13,8 @@ use crate::ai_config::AiConfig;
 use crate::context_budget::{ContextBudget, ContextBudgetError};
 use crate::domain::{
     AgentStatus, Approval, ApprovalId, ApprovalStatus, Conversation, ConversationId, MessageRole,
-    ProviderRun, RemoteRepo, RollupStatus, RunId, Workspace, WorkspaceId,
+    ModelChoices, ProviderRun, RemoteRepo, RollupStatus, RunId, Workspace, WorkspaceId,
+    valid_model_name,
 };
 use crate::handoff::{
     ChildAgentOutcome, ChildAgentStatus, DurableDecision, HandoffBuilder, HandoffCapsule,
@@ -138,6 +139,7 @@ pub struct ConversationOverview {
     pub context_budget: ContextBudget,
     pub run_context_budget: Option<ContextBudget>,
     pub thinking_preference: ThinkingPreference,
+    pub model_choices: ModelChoices,
     pub thinking_decision: Option<ThinkingDecision>,
     pub thinking_configuration: Option<ThinkingConfiguration>,
     pub conversation: Conversation,
@@ -263,6 +265,10 @@ pub struct InspectorSnapshot {
     pub handoff: Option<String>,
     pub active_descendant_count: usize,
 }
+
+/// The folder in the app's data folder where eevee-chat keeps each provider's model list, which
+/// it reads again from the CLI once stale.
+const MODEL_CHOICES_DIR: &str = "model-choices";
 
 pub struct PromptingTime {
     store: Store,
@@ -424,6 +430,7 @@ impl PromptingTime {
         let (conversation, workspace) = self.create_conversation_with_workspace(request).await?;
         Ok(ConversationOverview {
             thinking_preference: ThinkingPreference::Auto,
+            model_choices: ModelChoices::new(),
             context_budget: ContextBudget::default(),
             run_context_budget: None,
             thinking_decision: None,
@@ -994,6 +1001,71 @@ impl PromptingTime {
             .set_context_budget(conversation_id, &preference)
             .await?;
         Ok(())
+    }
+
+    /// Sets the model the conversation runs on `provider`, as its CLI's `--model` takes it, from
+    /// the provider's next new session; None takes the provider back to its configured model.
+    pub async fn set_model_choice(
+        &self,
+        conversation_id: ConversationId,
+        provider: ProviderId,
+        model: Option<String>,
+    ) -> Result<(), AppError> {
+        self.require_managed_conversation(conversation_id).await?;
+        let _submission = self.submissions.lock().await;
+        self.require_staying(conversation_id).await?;
+        if model
+            .as_deref()
+            .is_some_and(|model| !valid_model_name(model))
+        {
+            return Err(AppError::InvalidModelChoice);
+        }
+        self.store
+            .set_model_choice(conversation_id, provider, model.as_deref())
+            .await?;
+        Ok(())
+    }
+
+    /// Sets how Auto picks the provider for the conversation's next turns.
+    pub async fn set_routing_profile(
+        &self,
+        conversation_id: ConversationId,
+        profile: RoutingProfile,
+    ) -> Result<(), AppError> {
+        self.require_managed_conversation(conversation_id).await?;
+        let _submission = self.submissions.lock().await;
+        self.require_staying(conversation_id).await?;
+        self.store
+            .set_routing_profile(conversation_id, profile)
+            .await?;
+        Ok(())
+    }
+
+    /// The models and efforts `provider` offers, from eevee-chat's list kept in the data
+    /// folder's `model-choices`: the kept list, or with `refresh` one read from the CLI now.
+    /// Reading one runs the CLI, so it runs on a blocking thread.
+    pub async fn model_choices(
+        &self,
+        provider: ProviderId,
+        refresh: bool,
+    ) -> Result<eevee_chat::choices::Choices, AppError> {
+        let lists = self
+            .workspace_manager
+            .app_data_dir()
+            .join(MODEL_CHOICES_DIR);
+        let ai = match provider {
+            ProviderId::Claude => eevee_chat::choices::Ai::Claude,
+            ProviderId::Codex => eevee_chat::choices::Ai::Codex,
+            ProviderId::Devin => eevee_chat::choices::Ai::Devin,
+        };
+        tokio::task::spawn_blocking(move || {
+            std::fs::create_dir_all(&lists)
+                .map_err(|error| format!("can't create {}: {error}", lists.display()))?;
+            eevee_chat::actions::choices(&lists, ai, refresh).map_err(|error| error.message)
+        })
+        .await
+        .map_err(|_| AppError::ModelChoices("the model list's read stopped".into()))?
+        .map_err(AppError::ModelChoices)
     }
 
     pub async fn archive(&self, conversation_id: ConversationId) -> Result<(), AppError> {
@@ -1838,6 +1910,7 @@ fn overview(conversation: Conversation, details: SidebarDetails) -> Conversation
     debug_assert_eq!(conversation.id, details.conversation_id);
     ConversationOverview {
         thinking_preference: details.thinking_preference,
+        model_choices: details.model_choices,
         context_budget: details.context_budget,
         run_context_budget: details.run_context_budget,
         thinking_decision: details.thinking_decision,
@@ -1957,6 +2030,13 @@ pub enum AppError {
     EnvironmentProposal(String),
     #[error("{0}")]
     EnvironmentSync(String),
+    #[error(
+        "A model is a name of at most 128 bytes, without spaces, as the CLI's --model takes it."
+    )]
+    InvalidModelChoice,
+    /// Why a provider's model list couldn't be read, such as its CLI not being installed.
+    #[error("{0}")]
+    ModelChoices(String),
 }
 
 /// Refuses `remote` unless its repo is `owner/name`, as `stores` name environment files, and its

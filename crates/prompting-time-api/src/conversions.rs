@@ -1332,6 +1332,12 @@ impl From<AppError> for CommandError {
                 message: error.to_string(),
                 action: None,
             },
+            AppError::InvalidModelChoice => invalid_request(&error.to_string()),
+            AppError::ModelChoices(_) => Self {
+                code: "model-choices".into(),
+                message: error.to_string(),
+                action: Some("Check that the CLI is installed and signed in, then refresh.".to_owned()),
+            },
             AppError::ConversationPersistence { .. } => Self {
                 code: "storage-error".into(),
                 message: "The conversation could not be saved; its prepared workspace was retained or safely rolled back.".to_owned(),

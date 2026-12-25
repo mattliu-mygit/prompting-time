@@ -6,6 +6,9 @@
 //!   environment (`provider_command`'s), less the variables each CLI's chats remove.
 //!   `resume_session` resumes a session id, including one Prompting Time's own adapters started
 //!   before eevee ran the chats.
+//! - A session runs the model its `StartSession` or `ResumeSession` names, the chat's choice,
+//!   else the configured one, and keeps it while bound: a new choice applies from the next
+//!   session bound, such as after a restart.
 //! - eevee's errors: a refusal before the message, a missing CLI, or a CLI too old is
 //!   `NotDispatched`; every other error is `MayHaveDispatched`, so the runtime never retries it.
 //! - eevee's blocking `Turn` runs on a blocking thread of its own, which forwards its events
@@ -50,7 +53,7 @@
 //!   (`keep_session`); the first turn runs on that `devin acp`.
 //! - One `devin acp` per turn: each turn ends by stopping the session, and the next opens it
 //!   again by loading it (`Session::resume`). `--model` sets only a new session's model: eevee
-//!   switches a loaded session to the configured model only when Devin offers that exact name
+//!   switches a loaded session to the session's model only when Devin offers that exact name
 //!   and the session runs another, else the session keeps its own. A turn's start (opening the session and sending
 //!   the message) waits 60 s; past it the start fails `devin-setup-timeout`. The model and
 //!   thought level a turn reports are Devin's session's, read from the session's transcript.
@@ -61,7 +64,8 @@
 //! - One `codex app-server` for all of Codex's chats: eevee's [`CodexServer`], started with the
 //!   adapter, each chat's session a thread on it, at level `auto` (`approvalPolicy:
 //!   on-request`, `sandbox: workspace-write`), with the user's own Codex config (`settings:
-//!   user`) and Prompting Time's environment, and the configured model as `-c model=`. eevee
+//!   user`) and Prompting Time's environment, and the configured model as `-c model=`, which
+//!   every thread on it runs: a chat's chosen model applies only in a sandbox. eevee
 //!   says the workspace sandbox's network access on the command line; the bridge says Codex's
 //!   default, off.
 //! - A turn's model and effort: the thread's model, its efforts and default from `model/list`,
@@ -350,6 +354,9 @@ struct Binding {
     group: Option<String>,
     /// The context budget Codex's thread was opened with.
     budget: Mutex<Option<u32>>,
+    /// The model the session runs, which it keeps each time it is opened again: the chat's
+    /// choice when it was bound, else the adapter's configured model.
+    model: Option<String>,
     /// Held while a Codex turn starts on its blocking thread, so a start whose future was
     /// dropped finishes, its turn interrupted, before the next starts.
     start_lock: Arc<Mutex<()>>,
@@ -536,7 +543,8 @@ impl EeveeAdapter {
             .parent()
             .filter(|folder| folder.is_absolute())
             .map_or_else(home_folder, Path::to_path_buf);
-        let spec = adapter.codex_spec(folder, None);
+        let model = adapter.inner.model.clone();
+        let spec = adapter.codex_spec(folder, None, model);
         let started = tokio::task::spawn_blocking(move || CodexServer::start(&spec));
         let server = match timeout(initialization_timeout, started).await {
             Err(_) => {
@@ -629,12 +637,17 @@ impl EeveeAdapter {
         }
     }
 
-    /// The spec of a Codex thread in `workspace` with the context budget `budget`, which the
-    /// app-server's own spec matches but for its folder.
-    fn codex_spec(&self, workspace: PathBuf, budget: Option<u32>) -> RunSpec {
-        let mut spec = self.spec(workspace);
+    /// The spec of a Codex thread in `workspace` with the context budget `budget`, running
+    /// `model`, which the app-server's own spec matches but for its folder and model.
+    fn codex_spec(
+        &self,
+        workspace: PathBuf,
+        budget: Option<u32>,
+        model: Option<String>,
+    ) -> RunSpec {
+        let mut spec = self.spec(workspace, None);
         spec.agent = Agent::Codex {
-            model: self.inner.model.clone(),
+            model,
             options: CodexOptions {
                 context_budget: budget,
                 // Codex's own default: eevee says the sandbox's network on the command line, where
@@ -659,12 +672,12 @@ impl EeveeAdapter {
         self
     }
 
-    /// The spec of a session in `workspace`.
-    fn spec(&self, workspace: PathBuf) -> RunSpec {
+    /// The spec of a session in `workspace` running `model`, None keeping the CLI's default.
+    fn spec(&self, workspace: PathBuf, model: Option<String>) -> RunSpec {
         let (agent, settings, mut env) = match self.cli() {
             Bridged::Claude => (
                 Agent::Claude {
-                    model: self.inner.model.clone(),
+                    model,
                     options: ClaudeOptions {
                         partial_messages: true,
                         report_settings: true,
@@ -676,7 +689,7 @@ impl EeveeAdapter {
             ),
             Bridged::Devin => (
                 Agent::Devin {
-                    model: self.inner.model.clone(),
+                    model,
                     options: DevinOptions::default(),
                 },
                 Settings::User,
@@ -744,6 +757,7 @@ impl EeveeAdapter {
         working_directory: PathBuf,
         remote: Option<RemoteRepo>,
         budget: Option<u32>,
+        model: Option<String>,
     ) -> Result<ProviderSession, ProviderError> {
         let valid = |id: &str| match self.cli() {
             Bridged::Claude => Uuid::parse_str(id).is_ok(),
@@ -769,6 +783,14 @@ impl EeveeAdapter {
         } else {
             workspace
         };
+        // Codex's shared app-server runs every thread on its own model (`-c model=`), which
+        // eevee refuses a thread to change; a chosen model applies in a sandbox, whose session
+        // runs an app-server of its own.
+        let model = if self.cli() == Bridged::Codex && self.inner.sandboxes.is_none() {
+            self.inner.model.clone()
+        } else {
+            model
+        };
         if let Some(id) = &resume
             && let Some(binding) = self.inner.sessions.lock().unwrap().get(id)
         {
@@ -792,7 +814,7 @@ impl EeveeAdapter {
             // A resumed Devin session is loaded by its turn.
             (Bridged::Devin, Some(id)) => (id, None, true),
             (Bridged::Devin, None) => {
-                let session = self.create_devin(workspace.clone()).await?;
+                let session = self.create_devin(workspace.clone(), model.clone()).await?;
                 (session.id().to_owned(), Some(session), true)
             }
             (Bridged::Claude, resume) => {
@@ -804,6 +826,7 @@ impl EeveeAdapter {
                         conversation,
                         resume,
                         dispatched,
+                        model.clone(),
                     )
                     .await?;
                 (session.id().to_owned(), Some(session), dispatched)
@@ -816,6 +839,7 @@ impl EeveeAdapter {
                         conversation,
                         resume,
                         budget,
+                        model.clone(),
                     )
                     .await?;
                 group = Some(codex_group(&session)?);
@@ -852,6 +876,7 @@ impl EeveeAdapter {
                         group: group.clone(),
                         budget: Mutex::new(budget),
                         start_lock: Arc::default(),
+                        model,
                     }),
                 );
             }
@@ -878,8 +903,9 @@ impl EeveeAdapter {
         conversation: ConversationId,
         resume: Option<String>,
         budget: Option<u32>,
+        model: Option<String>,
     ) -> Result<Session, ProviderError> {
-        let mut spec = self.codex_spec(workspace, budget);
+        let mut spec = self.codex_spec(workspace, budget, model);
         if let Some(sandboxes) = self.inner.sandboxes.clone() {
             let adapter = self.clone();
             let giving_up = GivenUp::default();
@@ -939,6 +965,7 @@ impl EeveeAdapter {
                 binding.conversation,
                 Some(binding.native_id.clone()),
                 budget,
+                binding.model.clone(),
             )
             .await?;
         if session.id() != binding.native_id || Some(codex_group(&session)?) != binding.group {
@@ -951,8 +978,12 @@ impl EeveeAdapter {
 
     /// Creates a Devin session in `workspace`, which Devin keeps, waiting as long as the native
     /// adapter's `session/new` (60 s). A session eevee opens after that is stopped.
-    async fn create_devin(&self, workspace: PathBuf) -> Result<Session, ProviderError> {
-        let spec = self.spec(workspace);
+    async fn create_devin(
+        &self,
+        workspace: PathBuf,
+        model: Option<String>,
+    ) -> Result<Session, ProviderError> {
+        let spec = self.spec(workspace, model);
         let opened = tokio::task::spawn_blocking(move || Session::start(&spec));
         timeout(self.start_timeout, opened)
             .await
@@ -975,8 +1006,9 @@ impl EeveeAdapter {
         conversation: ConversationId,
         id: Option<String>,
         dispatched: bool,
+        model: Option<String>,
     ) -> Result<Session, ProviderError> {
-        let mut spec = self.spec(workspace);
+        let mut spec = self.spec(workspace, model);
         // A sandboxed session's archive is named after its id, so a new one's is chosen here.
         let id = id.or_else(|| {
             self.inner
@@ -1119,6 +1151,7 @@ impl EeveeAdapter {
                 binding.conversation,
                 Some(binding.native_id.clone()),
                 binding.dispatched.load(Ordering::Acquire),
+                binding.model.clone(),
             )
             .await?,
         );
@@ -1333,10 +1366,10 @@ impl EeveeAdapter {
             }
             Bridged::Devin => {
                 let existing = binding.session.lock().unwrap().clone();
-                let spec = self.spec(binding.workspace.clone());
+                let model = binding.model.clone();
+                let spec = self.spec(binding.workspace.clone(), model.clone());
                 let opening = Arc::clone(&binding);
                 let cancelled = Arc::clone(&starting.cancelled);
-                let model = self.inner.model.clone();
                 tokio::task::spawn_blocking(move || {
                     let session = match existing {
                         Some(session) => session,
@@ -1603,6 +1636,7 @@ impl ProviderAdapter for EeveeAdapter {
             request.working_directory,
             request.remote,
             budget,
+            request.model.or_else(|| self.inner.model.clone()),
         )
         .await
     }
@@ -1618,6 +1652,7 @@ impl ProviderAdapter for EeveeAdapter {
             request.working_directory,
             request.remote,
             None,
+            request.model.or_else(|| self.inner.model.clone()),
         )
         .await
     }

@@ -40,9 +40,9 @@ use crate::context_budget::{ContextBudget, ContextBudgetError};
 use crate::domain::{
     AgentId, AgentNode, AgentStatus, Approval, ApprovalId, ApprovalRequestDetails,
     ApprovalResolution, ApprovalResponseIntent, ApprovalResponseIntentStatus, ApprovalStatus,
-    Conversation, ConversationId, DomainError, Message, MessageId, MessageRole, MutationState,
-    ProviderRun, RemoteRepo, RunId, RunStatus, TimelineEvent, TimelineEventId, TimelineEventKind,
-    Workspace, WorkspaceId,
+    Conversation, ConversationId, DomainError, Message, MessageId, MessageRole, ModelChoices,
+    MutationState, ProviderRun, RemoteRepo, RunId, RunStatus, TimelineEvent, TimelineEventId,
+    TimelineEventKind, Workspace, WorkspaceId, valid_model_name,
 };
 use crate::providers::{
     DispatchCertainty, NativeAgentStatus, NativeChildStatus, NativeChildTurn,
@@ -743,6 +743,7 @@ pub struct SidebarDetails {
     pub context_budget: ContextBudget,
     pub run_context_budget: Option<ContextBudget>,
     pub thinking_preference: ThinkingPreference,
+    pub model_choices: ModelChoices,
     pub thinking_decision: Option<ThinkingDecision>,
     pub thinking_configuration: Option<ThinkingConfiguration>,
     pub conversation_id: ConversationId,
@@ -1313,14 +1314,9 @@ impl Store {
             .bind(serde_json::to_string(preference).map_err(invalid_data("context budget"))?)
             .bind(now_millis()).bind(conversation_id.to_string()).execute(&self.pool).await?;
         if result.rows_affected() != 1 {
-            let conversation = self.load_conversation(conversation_id).await?;
-            if conversation.archived {
-                return Err(StoreError::ConversationArchived(conversation_id));
-            }
-            return Err(StoreError::InvalidData {
-                entity: "context budget",
-                detail: "observed conversations cannot change settings".into(),
-            });
+            return Err(self
+                .refused_setting(conversation_id, "context budget")
+                .await);
         }
         self.notify_conversation_change(conversation_id);
         Ok(())
@@ -1366,15 +1362,121 @@ impl Store {
             .bind(serde_json::to_string(preference).map_err(invalid_data("thinking preference"))?)
             .bind(now_millis()).bind(conversation_id.to_string()).execute(&self.pool).await?;
         if result.rows_affected() != 1 {
-            let conversation = self.load_conversation(conversation_id).await?;
-            if conversation.archived {
-                return Err(StoreError::ConversationArchived(conversation_id));
+            return Err(self
+                .refused_setting(conversation_id, "thinking preference")
+                .await);
+        }
+        self.notify_conversation_change(conversation_id);
+        Ok(())
+    }
+
+    /// Why a setting of `conversation_id`, which only an active conversation that isn't an
+    /// observed agent's takes, wasn't written.
+    async fn refused_setting(
+        &self,
+        conversation_id: ConversationId,
+        entity: &'static str,
+    ) -> StoreError {
+        match self.load_conversation(conversation_id).await {
+            Err(error) => error,
+            Ok(conversation) if conversation.archived => {
+                StoreError::ConversationArchived(conversation_id)
             }
-            return Err(StoreError::InvalidData {
-                entity: "thinking preference",
+            Ok(_) => StoreError::InvalidData {
+                entity,
                 detail: "observed conversations cannot change settings".into(),
+            },
+        }
+    }
+
+    pub async fn load_model_choices(
+        &self,
+        conversation_id: ConversationId,
+    ) -> Result<ModelChoices, StoreError> {
+        let json: String =
+            sqlx::query_scalar("SELECT model_choices_json FROM conversations WHERE id = ?")
+                .bind(conversation_id.to_string())
+                .fetch_one(&self.pool)
+                .await?;
+        serde_json::from_str(&json).map_err(invalid_data("model choices"))
+    }
+
+    /// Sets the model `conversation_id` runs on `provider` from its next new session, or with
+    /// None removes it, so the provider runs its configured model.
+    pub(crate) async fn set_model_choice(
+        &self,
+        conversation_id: ConversationId,
+        provider: ProviderId,
+        model: Option<&str>,
+    ) -> Result<(), StoreError> {
+        if model.is_some_and(|model| !valid_model_name(model)) {
+            return Err(StoreError::InvalidData {
+                entity: "model choice",
+                detail: "not a model name a CLI takes".into(),
             });
         }
+        let path = format!(
+            "$.{}",
+            serde_json::to_value(provider)
+                .ok()
+                .and_then(|name| name.as_str().map(str::to_owned))
+                .expect("a provider encodes as its name")
+        );
+        let query = match model {
+            Some(_) => {
+                "UPDATE conversations SET model_choices_json = json_set(model_choices_json, ?, ?), \
+                 updated_at = ? WHERE id = ? AND status = 'active' AND observed_agent_id IS NULL"
+            }
+            None => {
+                "UPDATE conversations SET model_choices_json = json_remove(model_choices_json, ?), \
+                 updated_at = ? WHERE id = ? AND status = 'active' AND observed_agent_id IS NULL"
+            }
+        };
+        let mut query = sqlx::query(query).bind(path);
+        if let Some(model) = model {
+            query = query.bind(model);
+        }
+        let result = query
+            .bind(now_millis())
+            .bind(conversation_id.to_string())
+            .execute(&self.pool)
+            .await?;
+        if result.rows_affected() != 1 {
+            return Err(self.refused_setting(conversation_id, "model choice").await);
+        }
+        self.notify_conversation_change(conversation_id);
+        Ok(())
+    }
+
+    /// Sets how Auto routes `conversation_id`'s next turns.
+    pub(crate) async fn set_routing_profile(
+        &self,
+        conversation_id: ConversationId,
+        profile: RoutingProfile,
+    ) -> Result<(), StoreError> {
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let result = sqlx::query("UPDATE conversations SET updated_at = ? WHERE id = ? AND status = 'active' AND observed_agent_id IS NULL")
+            .bind(now_millis()).bind(conversation_id.to_string()).execute(&mut *transaction).await?;
+        if result.rows_affected() != 1 {
+            drop(transaction);
+            return Err(self
+                .refused_setting(conversation_id, "routing profile")
+                .await);
+        }
+        let result = sqlx::query(
+            "UPDATE conversation_settings SET routing_profile = ? WHERE conversation_id = ?",
+        )
+        .bind(routing_profile_label(profile))
+        .bind(conversation_id.to_string())
+        .execute(&mut *transaction)
+        .await?;
+        if result.rows_affected() != 1 {
+            return Err(StoreError::NotFound {
+                entity: "conversation settings",
+                id: conversation_id.to_string(),
+            });
+        }
+        transaction.commit().await?;
         self.notify_conversation_change(conversation_id);
         Ok(())
     }
@@ -4542,6 +4644,7 @@ impl Store {
                     EXISTS (SELECT 1 FROM conversations AS child WHERE child.parent_id = selected.id AND child.status = 'active') AS has_children, \
                     COALESCE(conversation_settings.routing_profile, 'balanced') AS routing_profile, \
                     conversations.thinking_preference_json, \
+                    conversations.model_choices_json, \
                     conversations.context_budget_json, \
                     CASE WHEN conversations.observed_agent_id IS NULL THEN latest_runs.context_budget_json END AS run_context_budget_json, \
                     CASE WHEN conversations.observed_agent_id IS NULL THEN latest_runs.thinking_decision_json END AS thinking_decision_json, \
@@ -4620,6 +4723,7 @@ impl Store {
                     context_budget: ContextBudget::default(),
                     run_context_budget: None,
                     thinking_preference: ThinkingPreference::Auto,
+                    model_choices: ModelChoices::new(),
                     thinking_decision: None,
                     thinking_configuration: None,
                     conversation_id: *id,
@@ -4673,6 +4777,8 @@ impl Store {
             }
             details.thinking_preference = serde_json::from_str(&row.thinking_preference_json)
                 .map_err(invalid_data("thinking preference"))?;
+            details.model_choices = serde_json::from_str(&row.model_choices_json)
+                .map_err(invalid_data("model choices"))?;
             details.thinking_decision = row
                 .thinking_decision_json
                 .as_deref()
@@ -8164,6 +8270,7 @@ struct SidebarDetailRow {
     context_budget_json: String,
     run_context_budget_json: Option<String>,
     thinking_preference_json: String,
+    model_choices_json: String,
     thinking_decision_json: Option<String>,
     thinking_configuration_json: Option<String>,
     conversation_id: String,
