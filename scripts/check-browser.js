@@ -24,6 +24,42 @@ const openPicker = async (page) => {
   await page.locator(".sc-agent-menu:not([hidden])").waitFor();
 };
 
+/** Focuses `trigger`, opens its menu with Enter, moves down to `item`, and chooses it with Enter. */
+async function chooseFromMenu(page, trigger, item) {
+  // Menus move the focus in animation frames, which a page behind the others doesn't get.
+  await page.bringToFront();
+  await trigger.focus();
+  await page.keyboard.press("Enter");
+  const wanted = page.getByRole("menuitem", { name: item });
+  await wanted.waitFor();
+  // The menu moves its highlight in a frame of its own, so a key can come before the last one shows: try again until it closes.
+  for (let attempt = 0; attempt < 3 && (await wanted.isVisible()); attempt += 1) {
+    for (let step = 0; step < 12 && (await wanted.getAttribute("data-highlighted")) === null; step += 1) await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await wanted.waitFor({ state: "hidden", timeout: 1000 }).catch(() => {});
+  }
+}
+const pluginActions = (page) => page.getByRole("button", { name: "Fixture runs actions" });
+/** Opening a plugin's page, Logs, or Settings from the keyboard, each a setup for checkPluginFocus. */
+const keyboardOpens = {
+  needsYouRow: async (page) => {
+    await page.getByRole("treeitem", { name: /^Codex is signed out/ }).focus();
+    await page.keyboard.press("Enter");
+  },
+  pluginName: async (page) => {
+    await page.getByRole("button", { name: "Fixture runs", exact: true }).focus();
+    await page.keyboard.press("Enter");
+  },
+  settings: (page) => chooseFromMenu(page, pluginActions(page), "Settings"),
+  logs: (page) => chooseFromMenu(page, pluginActions(page), "Logs"),
+  palette: async (page) => {
+    await page.keyboard.press("Meta+k");
+    await page.keyboard.type("Tighten upload");
+    await page.getByRole("option", { name: /Tighten upload retries/ }).first().waitFor();
+    await page.keyboard.press("Enter");
+  },
+};
+
 /** [scenario query, viewport, module, call, setup, engine ("webkit"; else Chrome)] */
 const checks = [
   ["?chat=reading", [1440, 900], "check-compact-layout.ts", "checkCompactLayout()"],
@@ -51,6 +87,13 @@ const checks = [
   ["?agents=v2&work=1&plugins=4", [960, 600], "check-sidebar-width.ts", "checkSidebarWidth()"],
   ["?agents=v2&work=1&plugins=4", [960, 600], "check-sidebar-width.ts", "checkSidebarWidth()", undefined, "webkit"],
   ["?agents=v2&work=1&plugins=4", [960, 600], "check-sidebar-panes.ts", "checkNeedsYouRoom()", undefined, "webkit"],
+  // Opening a plugin's page, Logs, or Settings from the keyboard leaves the focus in what opened.
+  ["?agents=v2&work=1", [1440, 900], "check-plugin-focus.ts", "checkPluginFocus('iframe.plugin-frame')", keyboardOpens.needsYouRow],
+  ["?agents=v2&work=1", [1440, 900], "check-plugin-focus.ts", "checkPluginFocus('iframe.plugin-frame')", keyboardOpens.pluginName],
+  ["?agents=v2&work=1", [1440, 900], "check-plugin-focus.ts", "checkPluginFocus('iframe.plugin-frame')", keyboardOpens.palette],
+  ["?agents=v2&work=1", [1440, 900], "check-plugin-focus.ts", "checkPluginFocus('[role=tab][aria-selected=true]')", keyboardOpens.settings],
+  ["?agents=v2&work=1", [1440, 900], "check-plugin-focus.ts", "checkPluginFocus('[role=tab][aria-selected=true]')", keyboardOpens.logs],
+  ["?agents=v2&work=1", [1440, 900], "check-plugin-focus.ts", "checkPluginFocus('iframe.plugin-frame')", keyboardOpens.pluginName, "webkit"],
   ["?composer=send&thinking=controls&context=controls", [1440, 900], "check-context-budget-layout.ts", "checkContextBudgetLayout()", openRing],
   ["?composer=send&thinking=controls&context=controls", [768, 480], "check-context-budget-layout.ts", "checkContextBudgetLayout()", openRing],
   ["?thinking=controls", [1440, 900], "check-thinking-layout.ts", "checkThinkingLayout()", openPicker],
@@ -91,7 +134,7 @@ const webkitBrowser = checks.some((check) => check[5] === "webkit") ? await webk
 let failed = false;
 
 async function run([query, [width, height], module, call, setup, engine]) {
-  const label = `${module} ${call} ${query} ${width}x${height}${engine ? ` ${engine}` : ""}`;
+  const label = `${module} ${call} ${query} ${width}x${height}${setup?.name ? ` after ${setup.name}` : ""}${engine ? ` ${engine}` : ""}`;
   const engineBrowser = engine === "webkit" ? webkitBrowser : browser;
   if (!engineBrowser) return `skip ${label}: Playwright's WebKit isn't installed`;
   const page = await engineBrowser.newPage({ viewport: { width, height } });

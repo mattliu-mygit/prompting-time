@@ -640,6 +640,19 @@ describe("the Plugins section", () => {
     expect(api.pluginRequest).not.toHaveBeenCalled();
   });
 
+  it("goes back to the plugin's page from its Logs or Settings with a button above the tabs", async () => {
+    renderApp(agentsApi().api);
+    const plugins = await screen.findByRole("region", { name: "Plugins" });
+    click(within(plugins).getByRole("button", { name: "Wooper actions" }));
+    click(await screen.findByRole("menuitem", { name: "Settings" }));
+    expect(await screen.findByRole("tab", { name: "Settings" })).toHaveAttribute("aria-selected", "true");
+    click(screen.getByRole("button", { name: "Back to the page" }));
+    const frame = screen.getByLabelText("Wooper's page");
+    await waitFor(() => expect(frame).toBeVisible());
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+    await waitFor(() => expect(frame).toHaveFocus());
+  });
+
   it("opens a plugin's page from its row with the sidebar folded to a rail, its Logs and Settings from the header's menu, and a chat from the unfolded sidebar", async () => {
     renderApp(agentsApi().api);
     const plugins = await screen.findByRole("region", { name: "Plugins" });
@@ -650,6 +663,8 @@ describe("the Plugins section", () => {
     const frame = screen.getByLabelText("Wooper's page") as HTMLIFrameElement;
     // Named for screen readers without a title, which would show as a tooltip over the page on hover.
     expect(frame).not.toHaveAttribute("title");
+    // The name folded away with the sidebar, so the focus moves into the page.
+    await waitFor(() => expect(document.activeElement).toBe(frame));
     const posted = vi.spyOn(frame.contentWindow!, "postMessage");
     window.dispatchEvent(new MessageEvent("message", { data: { version: 2, type: "ready" }, source: frame.contentWindow }));
     await settle();
@@ -666,6 +681,7 @@ describe("the Plugins section", () => {
     expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual(["Stop", "Settings", "Logs"]);
     click(screen.getByRole("menuitem", { name: "Logs" }));
     expect(await screen.findByRole("tab", { name: "Logs" })).toHaveAttribute("aria-selected", "true");
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Logs" })));
     // The page hides but stays loaded, so it shows again as it was.
     expect(screen.getByLabelText("Wooper's page")).toBe(frame);
     expect(frame).not.toBeVisible();
@@ -677,6 +693,7 @@ describe("the Plugins section", () => {
     click(await screen.findByRole("menuitem", { name: "Open page" }));
     await waitFor(() => expect(frame).toBeVisible());
     expect(screen.getByLabelText("Wooper's page")).toBe(frame);
+    await waitFor(() => expect(frame).toHaveFocus());
 
     // The rail unfolds the sidebar; the plugin stays until a chat is chosen. « at the sidebar's top
     // folds it again, and focus follows to whichever control is on screen.

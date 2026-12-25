@@ -116,6 +116,12 @@ Resume, and Stop asks first. `?agents=missing` shows Wooper stopped for a missin
 and Wooper's own words with no way to send. The fixture answers in browser memory and runs no
 plugin.
 
+Opening a plugin's page, Logs, or Settings from the keyboard moves the focus into what opened: the
+page's frame, or the chosen tab. `checkPluginFocus(selector)` in `check-plugin-focus.ts` checks it
+after `scripts/check-browser.js` opens Fixture runs with Enter on its Needs you row and on its name,
+from the palette, and with ⋯ → Settings or Logs, in Chrome, and from its name in WebKit. Logs and
+Settings have "Back to the page" above their tabs.
+
 ## Status format 2
 
 Use `?agents=v2` (with `?work=1` for chats too) for an invented "Fixture runs" plugin beside

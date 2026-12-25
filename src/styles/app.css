@@ -1458,6 +1458,32 @@ button.queue-count:hover {
   padding: var(--s-space-24) var(--s-space-16) 0;
 }
 
+/* "Back to the page" above Logs and Settings: a quiet line of text with its chevrons, a control's full height. */
+.agent-back {
+  display: inline-flex;
+  align-self: start;
+  align-items: center;
+  gap: var(--s-space-4);
+  min-block-size: var(--s-control-height-sm);
+  margin-block-end: calc(var(--s-space-8) * -1);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--s-text-muted);
+  font: inherit;
+  font-size: var(--s-size-sm);
+  cursor: pointer;
+}
+
+.agent-back:hover {
+  color: var(--s-text);
+}
+
+.agent-back svg {
+  inline-size: var(--s-space-16);
+  block-size: var(--s-space-16);
+}
+
 .agent-tabs {
   display: flex;
   flex: 1;

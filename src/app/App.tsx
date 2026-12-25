@@ -263,12 +263,33 @@ export function App(props: { store: AppStore }) {
     if (window.matchMedia?.("(max-width: 46rem)").matches) setSidebarOpen(false);
   }
 
-  /** Shows a plugin in the workspace and folds the sidebar to its rail. */
+  /**
+   * Shows a plugin in the workspace and folds the sidebar to its rail. The control that opened it,
+   * a Needs you row, a plugin's name, or a menu's item, folds away with the sidebar or closes, so
+   * the focus moves into what opened: the page's frame, or Logs' or Settings' tab.
+   */
   function showPlugin(view: PluginView) {
     setSettingsOpen(false);
     setPluginView(view);
     setRailed(true);
     if (window.matchMedia?.("(max-width: 46rem)").matches) setSidebarOpen(false);
+    focusPluginView();
+  }
+
+  /**
+   * Once the view shows, and after a closing menu put the focus back on its button, moves the focus
+   * into the plugin view unless it is already there, as when the page opened its next item itself.
+   */
+  function focusPluginView() {
+    setTimeout(() => {
+      const view = untrack(pluginView);
+      if (!view) return;
+      const shown = view.kind === "page"
+        ? document.querySelector<HTMLElement>(".plugin-page:not([hidden]) .plugin-frame")
+        : document.querySelector<HTMLElement>(".agent-screen [role=tab][aria-selected=true]");
+      const holder = shown?.closest<HTMLElement>(".plugin-page, .agent-screen");
+      if (shown && !holder?.contains(document.activeElement)) shown.focus();
+    });
   }
 
   /** The app menu's Settings… (⌘,), the palette's Settings, and the sidebar's: where agent work runs, in the workspace. */
@@ -954,6 +975,7 @@ export function App(props: { store: AppStore }) {
                             actions={store.pluginActions}
                             controls={store}
                             onPluginFilesChange={(listener) => store.onPluginFilesChange(listener)}
+                            onOpenPage={() => openHome(name)}
                           />
                         )}
                       </Match>
