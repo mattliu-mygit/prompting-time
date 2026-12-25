@@ -214,7 +214,7 @@ export function ConfirmActionDialog(props: Props) {
             <>
               <p role="alert">{refused().message}</p>
               <Show when={refused().detail}>
-                <pre class="plugin-preview plugin-preview-text" tabindex="0" aria-label={`What ${plugin.title} said`}>{refused().detail}</pre>
+                <pre class="plugin-preview" tabindex="0" aria-label={`What ${plugin.title} said`}>{refused().detail}</pre>
               </Show>
             </>
           )}

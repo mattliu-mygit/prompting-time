@@ -1351,9 +1351,12 @@ button.queue-count:hover {
   contain: inline-size;
 }
 
+/* A preview wraps, a long comment body or path included, so what the user approves reads without
+   scrolling sideways; the JSON keeps its indentation. */
 .plugin-log,
-.plugin-preview-text {
+.plugin-preview {
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .plugin-programs {

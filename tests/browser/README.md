@@ -171,6 +171,9 @@ failed run moves it to Running, so it leaves Needs you, and Prompting Time opens
 there in the same page. Opening a row, or Command-J landing on one, folds the sidebar to its rail.
 Clicking "Fixture runs" in the Plugins section opens the page at `/`.
 
+`?agents=confirm` at 960 × 600 and 1440 × 900: `checkPreviewWrap()` in `check-preview-wrap.ts`
+throws unless the "exactly this" preview wraps its long lines rather than scrolling sideways.
+
 ## Wooper's reviews
 
 Use `?agents=reviews` for invented Wooper reviews, which its status lists as format 2 items in

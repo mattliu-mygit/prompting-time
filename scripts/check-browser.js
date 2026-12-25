@@ -94,6 +94,9 @@ const checks = [
   ["?agents=v2&work=1", [1440, 900], "check-plugin-focus.ts", "checkPluginFocus('[role=tab][aria-selected=true]')", keyboardOpens.settings],
   ["?agents=v2&work=1", [1440, 900], "check-plugin-focus.ts", "checkPluginFocus('[role=tab][aria-selected=true]')", keyboardOpens.logs],
   ["?agents=v2&work=1", [1440, 900], "check-plugin-focus.ts", "checkPluginFocus('iframe.plugin-frame')", keyboardOpens.pluginName, "webkit"],
+  // The submit confirmation's preview wraps, in the narrowest window and wide.
+  ["?agents=confirm", [960, 600], "check-preview-wrap.ts", "checkPreviewWrap()", showPreview],
+  ["?agents=confirm", [1440, 900], "check-preview-wrap.ts", "checkPreviewWrap()", showPreview],
   ["?composer=send&thinking=controls&context=controls", [1440, 900], "check-context-budget-layout.ts", "checkContextBudgetLayout()", openRing],
   ["?composer=send&thinking=controls&context=controls", [768, 480], "check-context-budget-layout.ts", "checkContextBudgetLayout()", openRing],
   ["?thinking=controls", [1440, 900], "check-thinking-layout.ts", "checkThinkingLayout()", openPicker],
@@ -110,6 +113,11 @@ const checks = [
   ["?composer=send&labels=long&profile=usageBalance&ring=empty", [960, 600], "check-composer-layout.ts", "checkComposerLayout({ emptyRing: true })"],
   ["?composer=send&labels=long&profile=usageBalance&ring=empty", [768, 480], "check-composer-layout.ts", "checkComposerLayout({ emptyRing: true })"],
 ];
+
+/** Waits for the submit confirmation's preview. */
+async function showPreview(page) {
+  await page.locator(".plugin-preview").first().waitFor();
+}
 
 /** Opens Chats · no folder and expands the selected root's child, so three generations show. */
 async function expandTree(page) {
