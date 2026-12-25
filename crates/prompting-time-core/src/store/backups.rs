@@ -583,7 +583,9 @@ fn readable(column: &str, text: &str) -> bool {
         "context_budget_json" => serde_json::from_str::<ContextBudget>(text)
             .is_ok_and(|budget| budget.validate().is_ok()),
         "thinking_preference_json" => reads::<ThinkingPreference>(text),
-        "model_choices_json" => reads::<ModelChoices>(text),
+        // Each model is a name `set_model_choice` takes, so a restored one can't reach a CLI as a flag.
+        "model_choices_json" => serde_json::from_str::<ModelChoices>(text)
+            .is_ok_and(|choices| choices.values().all(|model| valid_model_name(model))),
         "thinking_decision_json" => reads::<ThinkingDecision>(text),
         "thinking_configuration_json" => reads::<ThinkingConfiguration>(text),
         column => !column.ends_with("_json") || reads::<serde::de::IgnoredAny>(text),
@@ -690,6 +692,23 @@ fn new_ids(text: &str, ids: &HashMap<String, String>) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_restored_model_choice_must_be_a_name_set_model_choice_takes() {
+        assert!(readable(
+            "model_choices_json",
+            r#"{"claude":"invented-model"}"#
+        ));
+        assert!(readable("model_choices_json", "{}"));
+        for refused in [
+            r#"{"claude":"--invented-flag"}"#,
+            r#"{"codex":""}"#,
+            r#"{"codex":"two words"}"#,
+            r#"{"claude":"invented-model","devin":"-x"}"#,
+        ] {
+            assert!(!readable("model_choices_json", refused), "{refused}");
+        }
+    }
 
     fn row(value: Value) -> Map<String, Value> {
         value.as_object().unwrap().clone()
