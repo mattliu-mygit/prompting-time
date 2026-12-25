@@ -124,8 +124,8 @@ pub struct SetContextBudgetRequest {
     pub preference: ContextBudget,
 }
 
-/// Sets the model the conversation runs on `provider` from its next new session; null takes the
-/// provider back to the model its CLI is configured with.
+/// Sets the model the conversation runs on `provider` from its next turn there, a running turn
+/// keeping its own; null takes the provider back to the model its CLI is configured with.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SetModelChoiceRequest {

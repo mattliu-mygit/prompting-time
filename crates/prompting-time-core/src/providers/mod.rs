@@ -120,9 +120,8 @@ pub struct StartSession {
     #[serde(default)]
     pub remote: Option<RemoteRepo>,
     /// The model the session runs, as the CLI's `--model` takes it: the conversation's choice
-    /// for this provider. None runs the adapter's configured model. A session keeps the model it
-    /// was bound with, since not every CLI changes a live session's model, so a new choice
-    /// applies from the next session bound.
+    /// for this provider. None runs the adapter's configured model. A running turn keeps the
+    /// model it started with, since not every CLI changes a live session's model.
     #[serde(default)]
     pub model: Option<String>,
 }
@@ -137,8 +136,9 @@ pub struct ResumeSession {
     /// A cloud task's repo, which its sandbox starts on; None on the Mac.
     #[serde(default)]
     pub remote: Option<RemoteRepo>,
-    /// The model the session runs once bound again, as `StartSession::model` says: after a
-    /// restart, the conversation's choice rather than the configured model.
+    /// The model the session runs, as `StartSession::model` says. The runtime resumes the chat's
+    /// session before each turn, so a new choice reaches the next turn: an adapter holding the
+    /// session idle on another model opens it again with this one.
     #[serde(default)]
     pub model: Option<String>,
 }

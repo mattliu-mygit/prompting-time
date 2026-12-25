@@ -312,7 +312,7 @@ export type AppStore = {
   resetDraftCommand(conversationId: string): void;
   setThinkingPreference(conversationId: string, preference: ThinkingPreference): Promise<void>;
   setContextBudget(conversationId: string, preference: ContextBudget): Promise<void>;
-  /** Saves the model the conversation runs on `provider` from its next new session; null takes the provider back to its configured model. A refusal is thrown. */
+  /** Saves the model the conversation runs on `provider` from its next turn there, a running turn keeping its own; null takes the provider back to its configured model. A refusal is thrown. */
   setModelChoice(conversationId: string, provider: ProviderId, model: string | null): Promise<void>;
   /** Saves how Auto picks the provider for the conversation's next turns. A refusal is thrown. */
   setRoutingProfile(conversationId: string, profile: RoutingProfile): Promise<void>;

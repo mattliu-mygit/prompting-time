@@ -7,8 +7,9 @@
 //!   `resume_session` resumes a session id, including one Prompting Time's own adapters started
 //!   before eevee ran the chats.
 //! - A session runs the model its `StartSession` or `ResumeSession` names, the chat's choice,
-//!   else the configured one, and keeps it while bound: a new choice applies from the next
-//!   session bound, such as after a restart.
+//!   else the configured one. A later `resume_session` naming another model, as the runtime's
+//!   does before the turn after a new choice, opens the idle session again with it, as a
+//!   restart would; a running turn keeps its model, and the turn after it takes the new one.
 //! - eevee's errors: a refusal before the message, a missing CLI, or a CLI too old is
 //!   `NotDispatched`; every other error is `MayHaveDispatched`, so the runtime never retries it.
 //! - eevee's blocking `Turn` runs on a blocking thread of its own, which forwards its events
@@ -355,8 +356,9 @@ struct Binding {
     /// The context budget Codex's thread was opened with.
     budget: Mutex<Option<u32>>,
     /// The model the session runs, which it keeps each time it is opened again: the chat's
-    /// choice when it was bound, else the adapter's configured model.
-    model: Option<String>,
+    /// choice, else the adapter's configured model. A later bind naming another moves it
+    /// (`EeveeAdapter::switch_model`).
+    model: Mutex<Option<String>>,
     /// Held while a Codex turn starts on its blocking thread, so a start whose future was
     /// dropped finishes, its turn interrupted, before the next starts.
     start_lock: Arc<Mutex<()>>,
@@ -792,17 +794,20 @@ impl EeveeAdapter {
         } else {
             model
         };
-        if let Some(id) = &resume
-            && let Some(binding) = self.inner.sessions.lock().unwrap().get(id)
-        {
-            return if binding.conversation == conversation
-                && binding.workspace == workspace
-                && binding.remote == remote
+        let bound =
+            (resume.as_ref()).and_then(|id| self.inner.sessions.lock().unwrap().get(id).cloned());
+        if let Some(binding) = bound {
+            if binding.conversation != conversation
+                || binding.workspace != workspace
+                || binding.remote != remote
             {
-                Ok(self.session(id.clone(), binding.group.clone()))
-            } else {
-                Err(rejected())
-            };
+                return Err(rejected());
+            }
+            // The chat chose another model since the session was bound.
+            if *binding.model.lock().unwrap() != model {
+                self.switch_model(&binding, model).await?;
+            }
+            return Ok(self.session(binding.native_id.clone(), binding.group.clone()));
         }
         if self.inner.sessions.lock().unwrap().len() >= MAX_SESSION_BINDINGS {
             return Err(self
@@ -877,12 +882,36 @@ impl EeveeAdapter {
                         group: group.clone(),
                         budget: Mutex::new(budget),
                         start_lock: Arc::default(),
-                        model,
+                        model: Mutex::new(model),
                     }),
                 );
             }
         }
         Ok(self.session(id, group))
+    }
+
+    /// Moves an idle `binding` to `model`, as binding it again after a restart would: Claude's
+    /// or Devin's session stops, so the next turn opens it again with the model, and a Codex
+    /// thread in a sandbox opens again with it. A binding whose turn runs or starts keeps its
+    /// model; the bind before a later turn moves it. Only the chat's own turn binds it, so no
+    /// turn starts between the check and the stop.
+    async fn switch_model(
+        &self,
+        binding: &Arc<Binding>,
+        model: Option<String>,
+    ) -> Result<(), ProviderError> {
+        let busy = binding.starting.load(Ordering::Acquire)
+            || (binding.active.lock().unwrap().as_ref()).is_some_and(|active| active.running());
+        if busy {
+            return Ok(());
+        }
+        *binding.model.lock().unwrap() = model;
+        if self.cli() == Bridged::Codex {
+            let budget = *binding.budget.lock().unwrap();
+            return self.reload_codex(binding, budget).await;
+        }
+        binding.halt().await;
+        Ok(())
     }
 
     fn session(&self, native_id: String, native_group_id: Option<String>) -> ProviderSession {
@@ -959,6 +988,7 @@ impl EeveeAdapter {
         if let Some(old) = old {
             let _ = tokio::task::spawn_blocking(move || old.stop()).await;
         }
+        let model = binding.model.lock().unwrap().clone();
         let session = self
             .open_codex(
                 binding.workspace.clone(),
@@ -966,7 +996,7 @@ impl EeveeAdapter {
                 binding.conversation,
                 Some(binding.native_id.clone()),
                 budget,
-                binding.model.clone(),
+                model,
             )
             .await?;
         if session.id() != binding.native_id || Some(codex_group(&session)?) != binding.group {
@@ -1145,6 +1175,7 @@ impl EeveeAdapter {
         if let Some(session) = binding.session.lock().unwrap().clone() {
             return Ok(session);
         }
+        let model = binding.model.lock().unwrap().clone();
         let session = Arc::new(
             self.open(
                 binding.workspace.clone(),
@@ -1152,7 +1183,7 @@ impl EeveeAdapter {
                 binding.conversation,
                 Some(binding.native_id.clone()),
                 binding.dispatched.load(Ordering::Acquire),
-                binding.model.clone(),
+                model,
             )
             .await?,
         );
@@ -1367,7 +1398,7 @@ impl EeveeAdapter {
             }
             Bridged::Devin => {
                 let existing = binding.session.lock().unwrap().clone();
-                let model = binding.model.clone();
+                let model = binding.model.lock().unwrap().clone();
                 let spec = self.spec(binding.workspace.clone(), model.clone());
                 let opening = Arc::clone(&binding);
                 let cancelled = Arc::clone(&starting.cancelled);

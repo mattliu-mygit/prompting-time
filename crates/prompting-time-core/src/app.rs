@@ -1004,7 +1004,8 @@ impl PromptingTime {
     }
 
     /// Sets the model the conversation runs on `provider`, as its CLI's `--model` takes it, from
-    /// the provider's next new session; None takes the provider back to its configured model.
+    /// its next turn there (a running turn keeps its model); None takes the provider back to its
+    /// configured model. Codex on this Mac runs its shared app-server's model whatever is chosen.
     pub async fn set_model_choice(
         &self,
         conversation_id: ConversationId,

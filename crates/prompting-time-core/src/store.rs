@@ -1401,7 +1401,7 @@ impl Store {
         serde_json::from_str(&json).map_err(invalid_data("model choices"))
     }
 
-    /// Sets the model `conversation_id` runs on `provider` from its next new session, or with
+    /// Sets the model `conversation_id` runs on `provider` from its next turn there, or with
     /// None removes it, so the provider runs its configured model.
     pub(crate) async fn set_model_choice(
         &self,

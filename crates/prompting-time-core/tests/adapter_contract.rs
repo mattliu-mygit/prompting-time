@@ -1415,25 +1415,58 @@ result()
         }
     }
 
-    /// In the app: a new session runs the model the chat chose for its provider, and a chat that
-    /// chose none for it runs the adapter's configured model; another provider's choice is
-    /// ignored.
-    #[tokio::test]
-    async fn start_session_takes_the_conversations_model_for_its_provider() {
-        let claude = Claude::new("assistant([{'type':'text','text':'Hi'}])\nresult()");
+    /// A Claude whose configured model is `invented-configured`, in an app that routes to it.
+    async fn model_app(claude: &Claude) -> PromptingTime {
         let configured: Arc<dyn ProviderAdapter> = Arc::new(EeveeAdapter::claude(
             claude.path("claude"),
             Some("invented-configured".into()),
             claude.path("transcripts"),
         ));
-        let app = PromptingTime::new(
+        PromptingTime::new(
             Store::open_in_memory().await.unwrap(),
             Router::with_default_provider(Some(ProviderId::Claude)),
             WorkspaceManager::new(claude.path("work")),
             vec![configured],
             MAX_CONCURRENT_ROOT_RUNS,
         )
+        .unwrap()
+    }
+
+    /// Sends `text` to the chat and waits for its turn to complete.
+    async fn complete(app: &PromptingTime, conversation: ConversationId, text: &str) {
+        let outcome = timeout(
+            Duration::from_secs(20),
+            app.submit(submit(conversation, text))
+                .await
+                .unwrap()
+                .handle
+                .wait(),
+        )
+        .await
+        .unwrap()
         .unwrap();
+        assert_eq!(outcome.status, RunStatus::Completed);
+    }
+
+    /// The `--model` and `--resume` flags the last `claude` started with.
+    fn model_flags(claude: &Claude) -> Vec<String> {
+        let args = claude.read("args");
+        (args.as_array().unwrap().iter())
+            .filter_map(Value::as_str)
+            .filter(|arg| arg.starts_with("--model") || arg.starts_with("--resume"))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// In the app: a new session runs the model the chat chose for its provider, and a chat that
+    /// chose none for it runs the adapter's configured model; another provider's choice is
+    /// ignored. A new choice reaches the chat's next turn: its idle session opens again with it,
+    /// resumed, as after a restart.
+    #[tokio::test]
+    async fn start_session_takes_the_conversations_model_for_its_provider() {
+        let claude = Claude::new("assistant([{'type':'text','text':'Hi'}])\nresult()");
+        let app = model_app(&claude).await;
+        let mut chats = Vec::new();
         for (chosen, expected) in [
             (Some("opus"), "--model=opus"),
             (None, "--model=invented-configured"),
@@ -1454,25 +1487,78 @@ result()
                     .await
                     .unwrap();
             }
-            let outcome = timeout(
-                Duration::from_secs(20),
-                app.submit(submit(conversation.id, "Go"))
-                    .await
-                    .unwrap()
-                    .handle
-                    .wait(),
-            )
+            complete(&app, conversation.id, "Go").await;
+            assert_eq!(model_flags(&claude), [expected]);
+            chats.push(conversation.id);
+        }
+
+        let chat = chats[0];
+        app.set_model_choice(chat, ProviderId::Claude, Some("sonnet".into()))
+            .await
+            .unwrap();
+        complete(&app, chat, "Again").await;
+        let native = app
+            .store()
+            .load_provider_session(chat, ProviderId::Claude)
             .await
             .unwrap()
             .unwrap();
-            assert_eq!(outcome.status, RunStatus::Completed);
-            let args = claude.read("args");
-            let models: Vec<&str> = (args.as_array().unwrap().iter())
-                .filter_map(Value::as_str)
-                .filter(|arg| arg.starts_with("--model"))
-                .collect();
-            assert_eq!(models, [expected]);
-        }
+        assert_eq!(
+            model_flags(&claude),
+            [
+                format!("--resume={}", native.native_id),
+                "--model=sonnet".to_owned()
+            ]
+        );
+        // Back to the configured model.
+        app.set_model_choice(chat, ProviderId::Claude, None)
+            .await
+            .unwrap();
+        complete(&app, chat, "Once more").await;
+        assert_eq!(
+            model_flags(&claude),
+            [
+                format!("--resume={}", native.native_id),
+                "--model=invented-configured".to_owned()
+            ]
+        );
+        app.shutdown().await.unwrap();
+    }
+
+    /// A new choice made while a turn runs leaves the turn running on its model; the turn after
+    /// it runs the new one.
+    #[tokio::test]
+    async fn a_model_chosen_during_a_turn_applies_from_the_turn_after() {
+        let claude =
+            Claude::new("barrier('turn')\nassistant([{'type':'text','text':'Hi'}])\nresult()");
+        let app = model_app(&claude).await;
+        let chat = app
+            .create_conversation(ConversationRequest::projectless("Model"))
+            .await
+            .unwrap()
+            .id;
+        app.set_model_choice(chat, ProviderId::Claude, Some("opus".into()))
+            .await
+            .unwrap();
+        let running = app.submit(submit(chat, "Go")).await.unwrap().handle;
+        wait_for(claude.path("turn.ready")).await;
+        app.set_model_choice(chat, ProviderId::Claude, Some("sonnet".into()))
+            .await
+            .unwrap();
+        // The turn still runs, on the model it started with.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(claude.lines("argvs").len(), 1);
+        assert_eq!(model_flags(&claude), ["--model=opus"]);
+        claude.write("turn.release", "");
+        let outcome = timeout(Duration::from_secs(20), running.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(outcome.status, RunStatus::Completed);
+
+        complete(&app, chat, "Again").await;
+        let flags = model_flags(&claude);
+        assert!(flags.contains(&"--model=sonnet".to_owned()), "{flags:?}");
         app.shutdown().await.unwrap();
     }
 
