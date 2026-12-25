@@ -80,6 +80,15 @@ scrolls.
 Tab reaches every heading, and Enter or Space on one opens or folds its section with the
 focus staying on it.
 
+Add `&plugins=4` to `?agents=v2&work=1` for four plugins, as on a Mac with Wooper, Golem, Rotom,
+and Trubbish. At 960 × 600 and 768 × 480, `checkNeedsYouRoom()` in the same module throws unless
+Needs you keeps room for three rows, and the Plugins section keeps its heading and Add plugin on
+screen with its rows scrolling between them; the folded stack scrolls in a window that short.
+`checkSidebarWidth()` in `check-sidebar-width.ts` narrows the sidebar to the resize edge's 220 px
+minimum and throws unless it gets that narrow with nothing reaching past its right edge;
+`scripts/check-browser.js` runs both in Chrome and in Playwright's WebKit, where the search
+field's wider built-in width once held the sidebar at 383 px.
+
 ## Plugins
 
 The sidebar ends with a small Plugins section: one row per installed plugin, with its name, its

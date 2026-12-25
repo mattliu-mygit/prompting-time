@@ -1,8 +1,11 @@
 // Serves the browser fixture (tests/browser/layout.html) with Vite, opens each scenario in the
-// installed Google Chrome, does the clicks its check needs, and runs the check from
-// tests/browser/check-*.ts. Prints one line per check and exits 1 when any fails.
+// installed Google Chrome, or in Playwright's WebKit (the engine of Tauri's WKWebView) for the
+// checks marked "webkit", does the clicks its check needs, and runs the check from
+// tests/browser/check-*.ts. Prints one line per check and exits 1 when any fails. Without
+// Playwright's WebKit (`npx playwright-core install webkit`), the WebKit checks print "skip".
 // Usage: node scripts/check-browser.js
-import { chromium } from "playwright-core";
+import { chromium, webkit } from "playwright-core";
+import net from "node:net";
 import { createServer } from "vite";
 
 /** Checks that fail on main today: the one failure each reports, and why. Any other failure still
@@ -21,7 +24,7 @@ const openPicker = async (page) => {
   await page.locator(".sc-agent-menu:not([hidden])").waitFor();
 };
 
-/** [scenario query, viewport, module, call, setup] */
+/** [scenario query, viewport, module, call, setup, engine ("webkit"; else Chrome)] */
 const checks = [
   ["?chat=reading", [1440, 900], "check-compact-layout.ts", "checkCompactLayout()"],
   ["?chat=reading", [960, 600], "check-compact-layout.ts", "checkCompactLayout()"],
@@ -39,6 +42,15 @@ const checks = [
   ["?chat=density", [960, 600], "check-message-density.ts", "checkMessageDensity()"],
   ["?agents=reviews&work=1", [1440, 900], "check-sidebar-panes.ts", "checkSidebarPanes()"],
   ["?agents=reviews&work=1", [1440, 640], "check-sidebar-panes.ts", "checkSidebarPanes()"],
+  // Four plugins in the narrowest window, and that window at 125% zoom: Needs you keeps room for
+  // three rows, and Plugins keeps its heading and Add plugin.
+  ["?agents=v2&work=1&plugins=4", [960, 600], "check-sidebar-panes.ts", "checkNeedsYouRoom()"],
+  ["?agents=v2&work=1&plugins=4", [768, 480], "check-sidebar-panes.ts", "checkNeedsYouRoom()"],
+  // The sidebar narrows to the resize edge's minimum, with a long section heading, in both engines:
+  // WebKit's wider built-in field width once held it at 383 px.
+  ["?agents=v2&work=1&plugins=4", [960, 600], "check-sidebar-width.ts", "checkSidebarWidth()"],
+  ["?agents=v2&work=1&plugins=4", [960, 600], "check-sidebar-width.ts", "checkSidebarWidth()", undefined, "webkit"],
+  ["?agents=v2&work=1&plugins=4", [960, 600], "check-sidebar-panes.ts", "checkNeedsYouRoom()", undefined, "webkit"],
   ["?composer=send&thinking=controls&context=controls", [1440, 900], "check-context-budget-layout.ts", "checkContextBudgetLayout()", openRing],
   ["?composer=send&thinking=controls&context=controls", [768, 480], "check-context-budget-layout.ts", "checkContextBudgetLayout()", openRing],
   ["?thinking=controls", [1440, 900], "check-thinking-layout.ts", "checkThinkingLayout()", openPicker],
@@ -64,18 +76,28 @@ async function expandTree(page) {
 }
 
 const started = Date.now();
-const server = await createServer({ logLevel: "error", server: { port: 0, strictPort: false } });
+// A free port, named up front: Vite's client would open its WebSocket on port 0, which WebKit refuses.
+const port = await new Promise((resolve) => {
+  const probe = net.createServer().listen(0, "localhost", () => {
+    const { port: free } = probe.address();
+    probe.close(() => resolve(free));
+  });
+});
+const server = await createServer({ logLevel: "error", server: { port, strictPort: false } });
 await server.listen();
 const base = new URL("tests/browser/layout.html", server.resolvedUrls.local[0]).href;
 const browser = await chromium.launch({ channel: "chrome" });
+const webkitBrowser = checks.some((check) => check[5] === "webkit") ? await webkit.launch().catch(() => null) : null;
 let failed = false;
 
-async function run([query, [width, height], module, call, setup]) {
-  const page = await browser.newPage({ viewport: { width, height } });
+async function run([query, [width, height], module, call, setup, engine]) {
+  const label = `${module} ${call} ${query} ${width}x${height}${engine ? ` ${engine}` : ""}`;
+  const engineBrowser = engine === "webkit" ? webkitBrowser : browser;
+  if (!engineBrowser) return `skip ${label}: Playwright's WebKit isn't installed`;
+  const page = await engineBrowser.newPage({ viewport: { width, height } });
   page.setDefaultTimeout(15_000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  const label = `${module} ${call} ${query} ${width}x${height}`;
   let outcome;
   let reported;
   try {
@@ -112,6 +134,7 @@ await Promise.all(Array.from({ length: 4 }, async () => {
 }));
 for (const line of lines) console.log(line);
 await browser.close();
+await webkitBrowser?.close();
 await server.close();
 console.log(`${checks.length} checks in ${((Date.now() - started) / 1000).toFixed(1)} s`);
 process.exit(failed ? 1 : 0);

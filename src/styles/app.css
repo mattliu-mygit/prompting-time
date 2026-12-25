@@ -72,18 +72,34 @@ body {
   display: flex;
   flex: 0 0 var(--sidebar-width, var(--s-sidebar-width));
   flex-direction: column;
+  /* The width the resize edge sets, however long a heading or wide a field inside. */
+  min-inline-size: 0;
   min-block-size: 0;
   border-inline-end: var(--s-border-thin) var(--s-border-style) var(--s-border);
 }
 
 /* The sections work like VS Code's sidebar panes: the open ones share the space above the stack
-   of folded ones, which sits at the bottom, and each open one scrolls on its own. */
+   of folded ones, which sits at the bottom, and each open one scrolls on its own.
+   Needs you is why the sidebar exists, so while a section is open the list keeps room for its
+   heading and about three two-line rows (44px each), plus two folded headings; Archived and Plugins
+   give up their space first, down to their headings, rather than squeeze it, as at 960 × 600 with
+   four plugins. A Needs you of one row leaves the rest of that room empty in a short window. */
 .all-work {
   --work-heading-size: var(--s-control-height-sm);
+  --work-open-room: calc(var(--work-heading-size) + var(--s-border-thin) + 3 * 2.75rem + 2 * var(--s-space-4) + var(--s-space-8));
+  --work-folded-room: calc(2 * var(--work-heading-size) + var(--s-border-thin) + var(--s-space-4));
   display: flex;
   flex: 1;
   flex-direction: column;
   min-block-size: 0;
+}
+
+.all-work:has(> .work-open > .work-section) {
+  min-block-size: calc(var(--work-open-room) + var(--work-folded-room));
+}
+
+.work-open:has(> .work-section) {
+  min-block-size: var(--work-open-room);
 }
 
 /* Each open section gets an equal share of the space, and one whose rows need less gives the rest
@@ -116,10 +132,11 @@ body {
 }
 
 /* The folded sections' headings. A stack taller than half the list, from many projects' chats in
-   a short window, scrolls instead of squeezing the open sections out; raise the limit if people
-   keep more sections than that folded. */
+   a short window, scrolls instead of squeezing the open sections out, down to one heading when the
+   list has only the room above; raise the limit if people keep more sections than that folded. */
 .work-folded {
-  flex: none;
+  flex: 0 1 auto;
+  min-block-size: calc(var(--work-heading-size) + var(--s-border-thin) + var(--s-space-4));
   max-block-size: 50%;
   padding-block-end: var(--s-space-4);
   overflow-y: auto;
@@ -225,7 +242,7 @@ button.queue-count:hover {
 
 .work-rows {
   display: grid;
-  gap: var(--s-space-4);
+    gap: var(--s-space-4);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -233,6 +250,8 @@ button.queue-count:hover {
 
 /* Children indent under their parent with a guide line, as asks sit under a review in the mock. */
 .work-row[aria-level]:not([aria-level="1"]) {
+  /* ListRow is the list's full width; the indent comes out of it rather than reaching past the list. */
+  inline-size: calc(100% - var(--work-depth) * var(--s-space-12));
   margin-inline-start: calc(var(--work-depth) * var(--s-space-12));
   border-inline-start: var(--s-border-thin) var(--s-border-style) var(--s-border-strong);
 }
@@ -282,22 +301,38 @@ button.queue-count:hover {
   margin: 0;
 }
 
-/* The Plugins section, at the bottom of the sidebar below the list: one quiet row per plugin and Add plugin. */
+/* The Plugins section, at the bottom of the sidebar below the list: one quiet row per plugin and
+   Add plugin. Its heading and Add plugin stay on screen, and the rows between them scroll when the
+   list above needs the room. */
 .sidebar-plugins {
-  display: grid;
-  flex: none;
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
   gap: var(--s-space-4);
+  min-block-size: calc(var(--s-control-height-sm) + 2 * var(--s-space-8) + var(--s-space-4) + var(--s-size-xs) * 1.5);
   max-block-size: 40%;
   padding: var(--s-space-8) var(--s-space-8) var(--s-space-8);
-  overflow-y: auto;
+  overflow: hidden;
   border-block-start: var(--s-border-thin) var(--s-border-style) var(--s-border);
 }
 
-/* "Archived · N", between All work and Plugins; open, it scrolls on its own. */
+.sidebar-plugins > * {
+  flex: none;
+}
+
+.sidebar-plugins > .plugin-rows {
+  flex: 0 1 auto;
+  min-block-size: 0;
+  overflow-y: auto;
+}
+
+/* "Archived · N", between All work and Plugins; open, it scrolls on its own, and gives up its room
+   down to its toggle when the list above needs it. */
 .sidebar-archived {
   display: grid;
-  flex: none;
+  flex: 0 1 auto;
   gap: var(--s-space-4);
+  min-block-size: calc(var(--s-control-height-sm) + 2 * var(--s-space-4));
   max-block-size: 30%;
   padding: var(--s-space-4) var(--s-space-8);
   overflow-y: auto;

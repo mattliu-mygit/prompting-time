@@ -20,10 +20,19 @@ import { answerV2Action, V2_PLUGIN, v2Plugin } from "./status-v2-fixture";
  * checkout) answer its status and every action its page calls, with the reviews of Wooper's
  * fixtures, takes its actions and groups from that checkout's manifest, and adds the format-2 plugin
  * of `?agents=v2` titled Golem.
+ * `&plugins=4` adds two plugins with no status action, so the Plugins section holds four, as on a
+ * Mac with Wooper, Golem, Rotom, and Trubbish.
  */
 export const agentsScenario = new URLSearchParams(location.search).get("agents");
 /** Whether the format-2 plugin is installed beside Wooper. */
 const withV2 = agentsScenario === "v2" || agentsScenario === "readme";
+/** `&plugins=4`: two more plugins, with no status action, whose rows say only "Running". */
+const quietPlugins: PluginSnapshot[] = new URLSearchParams(location.search).get("plugins") === "4"
+  ? [["fixture-storage", "Fixture storage"], ["fixture-slack", "Fixture slack"]].map(([name, title]) => ({
+    ...v2Plugin, name: name!, title: title!, description: "An invented plugin with no status action.", source: { kind: "folder" as const, path: `/synthetic/${name}` },
+    folder: `/synthetic/${name}`, stateFolder: `/synthetic/state/${name}`, actions: [], status: null, process: { kind: "started" as const, pid: 6161 },
+  }))
+  : [];
 
 const schema = {
   title: "Wooper settings",
@@ -260,6 +269,7 @@ export function withAgentsFixture(base: AppApi): AppApi {
     listPlugins: async () => (agentsScenario === "none" ? [] : [
       { ...plugin, ...(readme ? { actions: readme.actions, status: readme.status } : {}), process: running ? plugin.process : { kind: "notRunning" as const, exit: null } },
       ...(withV2 ? [shownV2Plugin] : []),
+      ...quietPlugins,
     ]),
     stopPlugin: async () => {
       running = false;

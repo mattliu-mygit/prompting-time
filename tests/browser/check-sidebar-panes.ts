@@ -60,3 +60,40 @@ export function checkSidebarPanes() {
   if (failures.length) throw new Error(JSON.stringify({ failures, measurements }));
   return measurements;
 }
+
+// Checks that Needs you keeps room for three rows, however many plugins and folded sections share
+// the sidebar, and that the Plugins section keeps its heading and Add plugin on screen, its rows
+// scrolling between them, as at 960 × 600 with four plugins.
+export function checkNeedsYouRoom() {
+  const section = [...document.querySelectorAll<HTMLElement>(".work-open > .work-section")]
+    .find((each) => each.querySelector(".work-group-label")?.textContent === "Needs you");
+  if (!section) throw new Error("Missing the open Needs you section");
+  const body = section.querySelector<HTMLElement>(".work-section-body")!;
+  const row = body.querySelector<HTMLElement>(".work-row")!.getBoundingClientRect().height;
+  const plugins = document.querySelector<HTMLElement>(".sidebar-plugins");
+  if (!plugins) throw new Error("Missing .sidebar-plugins");
+  const box = plugins.getBoundingClientRect();
+  const heading = plugins.querySelector<HTMLElement>(".sidebar-plugins-heading")!.getBoundingClientRect();
+  const add = plugins.querySelector<HTMLElement>(".plugin-add button")!.getBoundingClientRect();
+  const list = plugins.querySelector<HTMLElement>(".plugin-rows");
+  const stack = document.querySelector<HTMLElement>(".work-folded");
+  const measurements = {
+    needsYou: body.clientHeight, row,
+    plugins: { top: box.top, bottom: box.bottom, heading: heading.top, add: add.bottom },
+    pluginRows: list && { client: list.clientHeight, scroll: list.scrollHeight },
+    stack: stack && { client: stack.clientHeight, scroll: stack.scrollHeight },
+  };
+  const failures: string[] = [];
+  if (body.clientHeight < 3 * row - 1) failures.push(`Needs you must keep room for three rows (${3 * row}px), not ${body.clientHeight}px`);
+  if (heading.top < box.top - 1) failures.push("the Plugins heading must stay on screen");
+  if (add.bottom > box.bottom + 1 || add.bottom > innerHeight) failures.push("Add plugin must stay on screen");
+  if (list && list.scrollHeight > list.clientHeight + 1) {
+    const previous = list.scrollTop;
+    list.scrollTop = 50;
+    if (list.scrollTop <= 0) failures.push("the plugin rows must scroll on their own");
+    list.scrollTop = previous;
+  }
+  if (stack && stack.scrollHeight > stack.clientHeight + 1 && stack.clientHeight < 2 * 30) failures.push("the folded stack must show at least two headings");
+  if (failures.length) throw new Error(JSON.stringify({ failures, measurements }));
+  return measurements;
+}
