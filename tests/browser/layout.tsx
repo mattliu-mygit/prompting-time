@@ -21,6 +21,16 @@ const syntheticProfile = (new URLSearchParams(location.search).get("profile") ??
 // With ?labels=long, an unavailable provider's diagnostic as long as a real one, which an option label carries.
 const syntheticLongDiagnostic = "Synthetic unavailable provider: its CLI is not installed or not signed in; install it, sign in from a terminal, and check again";
 const syntheticProvider = toolScenario ? toolProvider : "codex";
+/** An invented turn Auto ran on Codex, with the context it left. */
+const syntheticLastTurn: Partial<ConversationSummary> = {
+  thinkingDecision: { preference: { kind: "auto" }, requestedEffort: "high", reason: "Synthetic routing decision." },
+  thinkingConfiguration: { model: "synthetic-codex-large", supportedEfforts: ["low", "medium", "high"], configuredEffort: "medium" },
+  context: {
+    used: 245000, window: 1000000, compacts_at: 300000,
+    last_turn: { input: 4000, cache_read: 230000, cache_write: 9000, output: 2000 },
+    turns_total: { input: 21000, cache_read: 910000, cache_write: 40000, output: 9000 },
+  },
+};
 const syntheticStatus = composerScenario === "send" || composerScenario === "failure" || composerScenario === "pending" ? "completed"
   : chatMode === "failure" ? "failed"
   : chatMode === "approval" ? "waiting"
@@ -34,6 +44,8 @@ const conversations: ConversationSummary[] = Array.from({ length: 60 }, (_, inde
   routingProfile: syntheticProfile,
   thinkingPreference: { kind: "auto" }, thinkingDecision: null, thinkingConfiguration: null,
   contextBudget: { kind: "tokens", tokens: 300000 }, runContextBudget: null,
+  // With ?labels=long, the longest Auto face, what Auto ran last turn, and the context ring by Send.
+  ...(longLabels ? syntheticLastTurn : {}),
   workspaceId: null,
   archived: false,
   projectRoot: null,

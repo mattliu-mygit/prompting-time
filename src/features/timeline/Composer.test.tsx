@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/dom";
 import { createSignal, flush, Show, type ComponentProps } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentChoices, ConversationSummary, ProviderInstallation, TimelineItem } from "../../bridge/types";
+import type { AgentChoices, ContextTokens, ConversationSummary, ProviderInstallation, TimelineItem } from "../../bridge/types";
 import { BridgeError } from "../../bridge/api";
 import { createAppStore, createSnapshot, type AppApi, type AppStore, type ConversationActions } from "../../app/store";
 import { render, settle } from "../../test/render";
@@ -16,10 +16,11 @@ let saveContextBudget: AppApi["setContextBudget"];
 let saveModel: AppApi["setModelChoice"];
 let saveProfile: AppApi["setRoutingProfile"];
 let listChoices: AppApi["listModelChoices"];
+let savedConversations: ConversationSummary[];
 
 beforeEach(async () => {
   currentActions = actions();
-  let savedConversations = [conversation(), conversation({ id: "conversation-2" })];
+  savedConversations = [conversation(), conversation({ id: "conversation-2" })];
   saveThinking = vi.fn(async ({ conversationId, preference }) => {
     savedConversations = savedConversations.map(item => item.id === conversationId ? { ...item, thinkingPreference: preference } : item);
   });
@@ -87,13 +88,20 @@ function renderComposer(initial: ComposerMount) {
   };
 }
 
-/** The Composer for conversation-1 as the store has it, as App passes it. */
-function renderConnectedComposer() {
+/** The Composer for conversation-1 as the store has it, as App passes it; with `saved`, the store first reloads it with those fields. */
+function renderConnectedComposer(saved?: Partial<ConversationSummary>): Promise<void> {
   function Connected() {
     const snapshot = createSnapshot(testStore);
     return <Composer conversation={snapshot().conversationsById["conversation-1"]!} providers={providers} routingProfile="balanced" actions={currentActions} store={testStore} onMutation={vi.fn()} />;
   }
-  render(() => <Connected />);
+  if (!saved) {
+    render(() => <Connected />);
+    return Promise.resolve();
+  }
+  savedConversations = savedConversations.map(item => item.id === "conversation-1" ? { ...item, ...saved } : item);
+  return act(() => testStore.retry()).then(() => {
+    render(() => <Connected />);
+  });
 }
 
 /** fireEvent, then Solid's queued updates, as React's fireEvent wraps act. */
@@ -117,8 +125,12 @@ function act(run: () => unknown): Promise<void> {
 
 /** The compact picker's button by Send, named "Agent: " and what it shows. */
 const picker = () => screen.getByRole("button", { name: /^Agent: / });
-/** The AI the picker shows chosen, from its text ("Codex · GPT-6 Sol · Auto"), or "Auto" while Auto routes ("Auto · Balanced"). */
+/** The AI the picker shows chosen, from its text on the AI's default model ("Codex · Default model · Auto"), or "Auto" while Auto routes ("Auto · Balanced"). A chosen model's face names no AI ("GPT-6 Sol · Auto"). */
 const shownAi = () => picker().textContent!.split(" · ")[0];
+/** The read-only chip on the left saying how the agent runs. */
+const modeChip = () => document.querySelector<HTMLElement>(".composer-mode")!;
+const asksFirst = (ai: string) => `${ai} asks you here before each command or edit its own settings don't already allow.`;
+const WORKSPACE_SANDBOX = "Codex writes only in the chat's folder, in its sandbox, and asks you here before going past it.";
 /** A group in the picker's menu by its label, such as "AI · applies from the next turn" or "Route". */
 const menuGroup = (name: string) => within(screen.getByRole("group", { name: new RegExp(`^${name}($|\\s*·)`) }));
 
@@ -145,6 +157,30 @@ async function aisDisabled() {
   await waitFor(() => expect(picker()).toHaveAttribute("aria-expanded", "false"));
   return off;
 }
+
+/** The context ring's button by Send, named "Context: " and how full the context is. */
+const ring = () => screen.getByRole("button", { name: /^Context: / });
+/** The "Compacts at" sizes in the ring's popover. */
+const sizes = () => within(screen.getByRole("group", { name: "Compacts at" }));
+
+async function openRing() {
+  if (ring().getAttribute("aria-expanded") !== "true") fire.click(ring());
+  await waitFor(() => expect(ring()).toHaveAttribute("aria-expanded", "true"));
+}
+
+/** Opens the ring's popover and chooses a size under "Compacts at". */
+async function chooseSize(name: string) {
+  await openRing();
+  fire.click(sizes().getByRole("radio", { name }));
+  await settle();
+}
+
+/** How full a conversation's context is, as the runtime reports it after a turn. */
+const CONTEXT: ContextTokens = {
+  used: 150000, window: 1000000, compacts_at: 300000,
+  last_turn: { input: 1200, cache_read: 140000, cache_write: 8000, output: 900 },
+  turns_total: { input: 5000, cache_read: 400000, cache_write: 30000, output: 4000 },
+};
 
 const CODEX_CHOICES: AgentChoices = {
   ai: "codex", fetchedAt: "2026-12-24T09:30:00Z", stale: false,
@@ -188,38 +224,63 @@ describe("Composer", () => {
   it("blocks send during context save, preserves the draft and visibly rolls back a failed save", async () => {
     let reject!: (reason: Error) => void;
     saveContextBudget = vi.fn(() => new Promise<void>((_, fail) => { reject = fail; }));
-    renderConnectedComposer();
+    await renderConnectedComposer({ context: CONTEXT });
     fire.input(screen.getByLabelText("Message"), { target: { value: "keep draft" } });
-    await pick("Compacts at", "500k");
+    await chooseSize("500k");
     expect(saveContextBudget).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", preference: { kind: "tokens", tokens: 500000 } });
+    expect(ring()).toBeDisabled();
     expect(picker()).toBeDisabled();
     expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
     fire.keyDown(screen.getByLabelText("Message"), { key: "Enter" });
     expect(currentActions.submitMessage).not.toHaveBeenCalled();
     await act(async () => reject(new Error("Context save failed")));
     expect(screen.getByRole("alert")).toHaveTextContent("Context save failed");
+    expect(ring()).toBeEnabled();
     expect(picker()).toBeEnabled();
-    expect(menuGroup("Compacts at").getByRole("menuitemradio", { name: "300k" })).toHaveAttribute("aria-checked", "true");
+    expect(sizes().getByRole("radio", { name: "300k" })).toBeChecked();
     expect(screen.getByLabelText("Message")).toHaveValue("keep draft");
   });
 
   it("saves next-turn context while busy and sends unchanged steering", async () => {
-    renderComposer({ conversation: conversation({ currentRunId: "run", runStatus: "running", provider: "codex" }), providers: providers, routingProfile: "balanced", actions: currentActions, onMutation: vi.fn() });
+    renderComposer({ conversation: conversation({ currentRunId: "run", runStatus: "running", provider: "codex", context: CONTEXT }), providers: providers, routingProfile: "balanced", actions: currentActions, onMutation: vi.fn() });
     expect(picker()).toHaveAttribute("title", "Applies from the next turn.");
-    await pick("Compacts at", "Default");
-    await waitFor(() => expect(picker()).toBeEnabled());
+    await chooseSize("Default");
+    await waitFor(() => expect(ring()).toBeEnabled());
     fire.input(screen.getByLabelText("Message"), { target: { value: "direction" } });
     fire.click(screen.getByRole("button", { name: "Steer Codex" }));
     await waitFor(() => expect(currentActions.steerRun).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", runId: "run", text: "direction" }));
     expect(saveContextBudget).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", preference: { kind: "providerDefault" } });
     expect(currentActions.submitMessage).not.toHaveBeenCalled();
   });
-  it("offers Provider default and the four context budgets, the saved 300k checked", async () => {
-    renderComposer({ conversation: conversation(), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+
+  it("the ring by Send shows the conversation's context, its popover offering Default and the four sizes, the conversation's 300k checked", async () => {
+    // The ring reports the budget of the turn that last ran (200k); the choice is the conversation's (300k).
+    renderComposer({ conversation: conversation({ context: { ...CONTEXT, compacts_at: 200000 } }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    expect(ring()).toHaveAccessibleName("Context: 150k of 200k tokens before it compacts");
+    // On the right, before the picker and Send.
+    expect(ring().closest(".sc-composer-toolbar-end")).not.toBeNull();
+    expect(ring().compareDocumentPosition(picker()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await openRing();
+    expect(sizes().getAllByRole("radio").map(radio => radio.closest("label")!.textContent)).toEqual(["Default", "200k", "300k", "400k", "500k"]);
+    expect(sizes().getByRole("radio", { name: "300k" })).toBeChecked();
+    // "Compacts at" is the ring's, not the picker's.
     await openPicker();
-    expect(menuGroup("Compacts at").getAllByRole("menuitemradio").map(item => item.textContent)).toEqual(["Default", "200k", "300k", "400k", "500k"]);
-    expect(menuGroup("Compacts at").getByRole("menuitemradio", { name: "300k" })).toHaveAttribute("aria-checked", "true");
+    expect(within(screen.getByRole("menu")).queryByRole("group", { name: /^Compacts at/ })).toBeNull();
+    expect(menuGroup("Effort").getAllByRole("menuitemradio").length).toBeGreaterThan(0);
   });
+
+  it("with no context reported, there is no ring and the picker keeps Compacts at, so a size can still be chosen", async () => {
+    const view = renderComposer({ conversation: conversation({ context: null }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    expect(screen.queryByRole("button", { name: /^Context: / })).toBeNull();
+    expect(document.querySelector(".sc-context-ring")).toBeNull();
+    await pick("Compacts at", "400k");
+    await waitFor(() => expect(saveContextBudget).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", preference: { kind: "tokens", tokens: 400000 } }));
+    // A summary from an older cloud build leaves it out, as conversation() does.
+    expect("context" in conversation()).toBe(false);
+    view.rerender({ key: "older", conversation: conversation(), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    expect(screen.queryByRole("button", { name: /^Context: / })).toBeNull();
+  });
+
   it("saves immediately, disables send and choice while pending, and restores choice on failure", async () => {
     let reject!: (reason: Error) => void;
     saveThinking = vi.fn(() => new Promise<void>((_, fail) => { reject = fail; }));
@@ -425,6 +486,82 @@ describe("Composer", () => {
     expect(screen.queryByRole("group", { name: /^Routes by/ })).not.toBeInTheDocument();
   });
 
+  it("says how the agent runs in a read-only chip on the left: Asks first for Claude and Devin, Workspace sandbox for Codex", async () => {
+    const withDevin = [...providers, { id: "devin", installed: true, available: true, version: "3", diagnostic: null, capabilities: [] } satisfies ProviderInstallation];
+    const view = renderComposer({ conversation: conversation(), providers: withDevin, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    // Auto before any turn: Claude's, though the picker shows Codex, the first available AI.
+    expect(modeChip()).toHaveTextContent(/^Asks first$/);
+    expect(modeChip()).toHaveAttribute("title", asksFirst("Claude"));
+    expect(modeChip().closest(".sc-composer-toolbar")).not.toBeNull();
+    expect(modeChip().compareDocumentPosition(screen.getByRole("button", { name: "Preview Markdown" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // It only reports: it opens nothing and changes nothing.
+    expect(modeChip()).not.toHaveAttribute("aria-haspopup");
+    fire.click(modeChip());
+    expect(modeChip()).toHaveTextContent(/^Asks first$/);
+    await chooseAi("Codex");
+    expect(modeChip()).toHaveTextContent(/^Workspace sandbox$/);
+    expect(modeChip()).toHaveAttribute("title", WORKSPACE_SANDBOX);
+    await chooseAi("Devin");
+    expect(modeChip()).toHaveTextContent(/^Asks first$/);
+    expect(modeChip()).toHaveAttribute("title", asksFirst("Devin"));
+    await chooseAi("Claude");
+    expect(modeChip()).toHaveTextContent(/^Asks first$/);
+    // Auto after a turn: the AI that ran it.
+    view.rerender({ key: "ran", conversation: conversation({ id: "conversation-2", provider: "codex" }), providers: withDevin, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    expect(shownAi()).toBe("Auto");
+    expect(modeChip()).toHaveTextContent(/^Workspace sandbox$/);
+    view.rerender({ key: "ran on Claude", conversation: conversation({ id: "conversation-2", provider: "claude" }), providers: withDevin, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
+    expect(modeChip()).toHaveTextContent(/^Asks first$/);
+  });
+
+  it("names a chosen model and effort on the picker as Ditto does, and the AI only for its default model", async () => {
+    renderConnectedComposer();
+    await chooseAi("Claude");
+    expect(picker()).toHaveTextContent(/^Claude · Default model · Auto$/);
+    await pick("Model", "Opus 5.5");
+    await waitFor(() => expect(picker()).toHaveTextContent(/^Opus 5.5 · Auto$/));
+    await pick("Effort", "High");
+    await waitFor(() => expect(picker()).toHaveTextContent(/^Opus 5.5 high$/));
+  });
+
+  it("while Auto is chosen, the picker names what Auto ran last turn: the AI, its model and effort; before any turn, how it routes", async () => {
+    const ran = conversation({ provider: "claude", thinkingDecision: { preference: { kind: "auto" }, requestedEffort: "high", reason: "Engineering task." },
+      thinkingConfiguration: { model: "opus", supportedEfforts: ["low", "high"], configuredEffort: "medium" } });
+    const view = renderComposer({ conversation: ran, providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
+    // The model by the name Claude's list gives it, once the list loads.
+    await waitFor(() => expect(picker()).toHaveTextContent(/^Auto · Claude Opus 5\.5 High$/));
+    expect(picker()).toHaveAccessibleName("Agent: Auto · Claude Opus 5.5 High");
+    // At the CLI's own effort, the effort it is set to; a model no list names, in words, without a maker word the AI repeats.
+    view.rerender({ conversation: { ...ran, thinkingDecision: { preference: { kind: "providerDefault" }, requestedEffort: null, reason: "Native default." },
+      thinkingConfiguration: { model: "claude-sonnet-5-1", supportedEfforts: [], configuredEffort: "medium" } }, providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
+    expect(picker()).toHaveTextContent(/^Auto · Claude Sonnet 5\.1 Medium$/);
+    // A turn that said neither: the AI alone.
+    view.rerender({ conversation: { ...ran, thinkingDecision: null, thinkingConfiguration: null }, providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
+    expect(picker()).toHaveTextContent(/^Auto · Claude$/);
+    view.rerender({ key: "new", conversation: conversation(), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
+    expect(picker()).toHaveTextContent(/^Auto · Best fit$/);
+  });
+
+  it("while another AI has to wait, Auto can't be chosen either and says why; Routes by stays open while Auto is chosen", async () => {
+    const api = actions();
+    const view = renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "completed", rollupStatus: "completed" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    await chooseAi("Codex");
+    view.rerender({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "completed", rollupStatus: "active" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    await openPicker();
+    const auto = menuGroup("Route").getByRole("menuitemradio", { name: "Auto" });
+    expect(auto).toHaveAttribute("aria-disabled", "true");
+    expect(auto).toHaveAccessibleDescription("Active child conversations must finish before another turn or provider switch.");
+    fire.click(auto);
+    await settle();
+    expect(picker()).not.toHaveTextContent(/^Auto/);
+    fire.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    // On Auto, nothing switches by choosing it, so its routing profiles can still change.
+    view.rerender({ key: "auto", conversation: conversation({ id: "conversation-2", currentRunId: "run-1", provider: "codex", runStatus: "completed", rollupStatus: "active" }), providers: providers, routingProfile: "balanced", actions: api, onMutation: vi.fn() });
+    await openPicker();
+    expect(menuGroup("Route").getByRole("menuitemradio", { name: "Auto" })).not.toHaveAttribute("aria-disabled", "true");
+    expect(menuGroup("Routes by").getByRole("menuitemradio", { name: "Usage balance" })).not.toHaveAttribute("aria-disabled", "true");
+  });
+
   it("has no help button and no decision line", () => {
     renderComposer({ conversation: conversation({ provider: "codex", thinkingDecision: { preference: { kind: "auto" }, requestedEffort: "high", reason: "Engineering task." },
       thinkingConfiguration: { model: "fixture", supportedEfforts: ["high"], configuredEffort: "high" } }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
@@ -546,7 +683,9 @@ describe("Composer", () => {
     expect(saveModel).not.toHaveBeenCalled();
     // An available one starts a new conversation on it, with its model.
     view.rerender({ key: "available", conversation: conversation(), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
-    expect(shownAi()).toBe("Claude");
+    // The face names the remembered model, not the AI; the mode chip names Claude.
+    expect(shownAi()).not.toBe("Auto");
+    expect(modeChip()).toHaveAttribute("title", asksFirst("Claude"));
     await waitFor(() => expect(saveModel).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", provider: "claude", model: "opus" }));
     // One that has run keeps today's Auto.
     view.rerender({ key: "ran", conversation: conversation({ id: "conversation-2", provider: "codex" }), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
@@ -560,7 +699,8 @@ describe("Composer", () => {
     await settle();
     expect(saveModel).not.toHaveBeenCalled();
     view.rerender({ conversation: conversation(), providers: providers, routingProfile: "balanced", actions: actions(), onMutation: vi.fn() });
-    expect(shownAi()).toBe("Claude");
+    expect(shownAi()).not.toBe("Auto");
+    expect(modeChip()).toHaveAttribute("title", asksFirst("Claude"));
     await waitFor(() => expect(saveModel).toHaveBeenCalledExactlyOnceWith({ instance: "local", conversationId: "conversation-1", provider: "claude", model: "opus" }));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });

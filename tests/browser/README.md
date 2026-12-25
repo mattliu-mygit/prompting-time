@@ -228,9 +228,10 @@ Use `?composer=send&thinking=controls&context=controls` for invented per-convers
 context budgets. The fixture records preferences and submissions in browser memory;
 it does not apply a native setting, count tokens, or invoke compaction.
 
-Open the composer's picker by Send: its Compacts at line must offer Default and
-200k–500k, with 300k checked first, and keep the draft after
-changing conversations. Submit at 500k and inspect the frozen request with
+The fixture gives each root an invented context, so the ring shows by Send. Open the
+ring: its popover's Compacts at line must offer Default and 200k–500k, with 300k
+checked first, and the draft stays after changing conversations; the picker no longer
+offers Compacts at while the ring shows. Submit at 500k and inspect the frozen request with
 `contextBudgetFixtureStats()` from `/tests/browser/context-budget-fixture.ts`.
 Use `failNextContextBudgetSave()` to reject the next save, and
 `holdNextContextBudgetSave()` / `completeContextBudgetSaves()` to check that pending
@@ -238,7 +239,7 @@ saves block new sends. A failed save must retain the previous preference and dra
 Repeat with `?composer=steer&thinking=controls&context=controls`: a setting change
 must not add context configuration to steering. Recorded children remain read-only.
 
-With the picker open, run `checkContextBudgetLayout()` from `/tests/browser/check-context-budget-layout.ts`
+With the ring's popover open, run `checkContextBudgetLayout()` from `/tests/browser/check-context-budget-layout.ts`
 at 1440 × 900, 960 × 600, and 768 × 480. The last size approximates the minimum
 window's available content at 125% zoom; it is not a native-WebView zoom test.
 
@@ -395,10 +396,12 @@ playwright-cli -s=layout-check eval 'async () => (await import("/tests/browser/c
 Verify Preview/Edit preserves the raw draft and restores input focus. Errors and
 blocked-send explanations show under the box.
 
-Use `?composer=send&labels=long&profile=usageBalance` for Auto with the longest routing profile
-label and an unavailable provider whose diagnostic is as long as a real one. At 1024 × 768,
-960 × 600 (the narrowest window) and 768 × 480, Send must lie inside the window with nothing over
-it, and nothing in the composer may reach past its box's right edge:
+Use `?composer=send&labels=long&profile=usageBalance` for Auto naming an invented last turn on
+Codex ("Auto · Codex Synthetic codex Large High"), the longest mode chip (Workspace sandbox), the
+context ring, and an unavailable provider whose diagnostic is as long as a real one. At 1024 × 768,
+960 × 600 (the narrowest window) and 768 × 480, Send, the ring, and the picker must each lie
+inside the window with nothing over them, and nothing in the composer may reach past its box's
+right edge:
 
 ```sh
 playwright-cli -s=layout-check eval 'async () => (await import("/tests/browser/check-composer-layout.ts")).checkComposerLayout()'

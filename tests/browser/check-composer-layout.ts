@@ -1,26 +1,38 @@
-// Run on the invented composer fixture with Auto on its longest profile label and an unavailable
-// provider's long diagnostic (`?composer=send&labels=long&profile=usageBalance`): Send stays in the
-// window with nothing over it, and nothing in the composer reaches past its box's right edge.
+// Run on the invented composer fixture with Auto naming the longest last turn, the longest mode chip,
+// an unavailable provider's long diagnostic, and the context ring
+// (`?composer=send&labels=long&profile=usageBalance`): Send, the ring, and the picker each stay in
+// the window with nothing over them, and nothing in the composer reaches past its box's right edge.
 // This measures real layout only.
 export function checkComposerLayout() {
   const composer = document.querySelector<HTMLElement>(".composer");
   if (!composer) throw new Error("Missing composer");
-  if (!composer.textContent?.includes("Usage balance")) throw new Error("Choose Auto with the Usage balance profile before checking the composer layout");
-  const send = [...composer.querySelectorAll<HTMLElement>("button")]
-    .find(button => (button.getAttribute("aria-label") ?? button.textContent?.trim()) === "Send");
-  if (!send) throw new Error("Missing Send");
+  const buttons = [...composer.querySelectorAll<HTMLElement>("button")];
+  const named = (pattern: RegExp) => buttons.find(button => pattern.test(button.getAttribute("aria-label") ?? button.textContent?.trim() ?? ""));
+  const picker = named(/^Agent: /);
+  if (!picker?.textContent?.startsWith("Auto · Codex Synthetic")) throw new Error("Open a conversation Auto ran on Codex before checking the composer layout");
+  if (!composer.textContent?.includes("Workspace sandbox")) throw new Error("Missing the mode chip");
   const failures: string[] = [];
-  const sendBox = send.getBoundingClientRect();
-  if (sendBox.width === 0 || sendBox.left < 0 || sendBox.top < 0 || sendBox.right > innerWidth || sendBox.bottom > innerHeight) {
-    failures.push(`Send outside the window: ${describe(sendBox)}`);
-  }
-  // Its centre and four points inside its round edge: another control can cover part of it only.
-  const points = [[0.5, 0.5], [0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]] as const;
-  for (const [x, y] of points) {
-    const top = document.elementFromPoint(sendBox.left + sendBox.width * x, sendBox.top + sendBox.height * y);
-    if (!top || !send.contains(top)) {
-      failures.push(`Send covered at ${x},${y} by ${top ? name(top) : "nothing"}`);
-      break;
+  const shown = { Send: named(/^Send$/), ring: named(/^Context: /), picker };
+  const boxes: Record<string, string> = {};
+  for (const [label, control] of Object.entries(shown)) {
+    if (!control) {
+      failures.push(`Missing ${label}`);
+      continue;
+    }
+    const box = control.getBoundingClientRect();
+    boxes[label] = describe(box);
+    if (box.width === 0 || box.left < 0 || box.top < 0 || box.right > innerWidth || box.bottom > innerHeight) {
+      failures.push(`${label} outside the window: ${describe(box)}`);
+      continue;
+    }
+    // Its centre and four points inside its edge: another control can cover part of it only.
+    const points = [[0.5, 0.5], [0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]] as const;
+    for (const [x, y] of points) {
+      const top = document.elementFromPoint(box.left + box.width * x, box.top + box.height * y);
+      if (!top || !control.contains(top)) {
+        failures.push(`${label} covered at ${x},${y} by ${top ? name(top) : "nothing"}`);
+        break;
+      }
     }
   }
   const bounds = composer.getBoundingClientRect();
@@ -33,7 +45,7 @@ export function checkComposerLayout() {
   });
   for (const element of past.slice(0, 5)) failures.push(`${name(element)} right ${Math.round(element.getBoundingClientRect().right)} > box ${Math.round(bounds.right)}`);
   if (failures.length) throw new Error(JSON.stringify({ viewport: `${innerWidth}×${innerHeight}`, failures }));
-  return { viewport: `${innerWidth}×${innerHeight}`, send: describe(sendBox), box: describe(bounds) };
+  return { viewport: `${innerWidth}×${innerHeight}`, ...boxes, box: describe(bounds) };
 }
 
 function describe(rect: DOMRect) {

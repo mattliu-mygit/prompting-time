@@ -49,6 +49,9 @@ export function completeSyntheticCompaction(boundary = "synthetic-boundary", con
   changed(conversationId);
 }
 
+/** The size a budget compacts at; null for the provider's default. */
+const tokensOf = (budget: ContextBudget) => (budget.kind === "tokens" ? budget.tokens : null);
+
 export function withContextBudgetFixture(base: AppApi): AppApi {
   function decorate(conversation: ConversationSummary): ConversationSummary {
     if (conversation.parentId !== null) return conversation;
@@ -56,6 +59,12 @@ export function withContextBudgetFixture(base: AppApi): AppApi {
       ...conversation,
       contextBudget: preferences.get(conversation.id) ?? { kind: "tokens", tokens: 300000 },
       runContextBudget: accepted.get(conversation.id) ?? null,
+      // An invented context the last turn left, so the ring by Send, which holds Compacts at, shows.
+      context: {
+        used: 186000, window: 1000000, compacts_at: tokensOf(accepted.get(conversation.id) ?? { kind: "tokens", tokens: 300000 }),
+        last_turn: { input: 2000, cache_read: 176000, cache_write: 6000, output: 2000 },
+        turns_total: { input: 9000, cache_read: 520000, cache_write: 21000, output: 7000 },
+      },
       ...(compacting.has(conversation.id) ? { runStatus: "running", rollupStatus: "active" } as const : {}),
     };
   }

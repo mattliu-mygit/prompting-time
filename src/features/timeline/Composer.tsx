@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, Show, untrack } from "solid-js";
-import { Button, ConfirmDialog, Markdown } from "solid-ditto";
-import { AgentPicker, Composer as ChatComposer, ComposerChip, type AgentChoice } from "solid-ditto/chat";
+import { Button, ConfirmDialog, Markdown, ShieldIcon } from "solid-ditto";
+import { AgentPicker, Composer as ChatComposer, ComposerChip, ContextRing, type AgentChoice } from "solid-ditto/chat";
 import type { ContextBudget, ConversationSummary, ProviderId, ProviderInstallation, RoutingProfile, ThinkingPreference } from "../../bridge/types";
 import { createSnapshot, type AppStore, type ConversationActions } from "../../app/store";
 import { readComposerChoice, saveComposerChoice } from "../../app/preferences";
@@ -40,6 +40,16 @@ const THINKING_EFFORTS = [
   { value: "auto", label: "Auto", description: "Picks the effort for each turn" },
   { value: "providerDefault", label: "Provider default", description: "Your CLI's own setting" },
 ];
+/**
+ * How each AI runs, as the eevee adapter starts it (`providers/eevee.rs`): Claude and Devin at
+ * eevee's `ask`, each call their settings don't allow waiting for an approval in the timeline;
+ * Codex at `auto`, on-request in its workspace-write sandbox. The chip only reports it.
+ */
+const MODES: Record<ProviderId, { label: string; title: string }> = {
+  claude: { label: "Asks first", title: "Claude asks you here before each command or edit its own settings don't already allow." },
+  devin: { label: "Asks first", title: "Devin asks you here before each command or edit its own settings don't already allow." },
+  codex: { label: "Workspace sandbox", title: "Codex writes only in the chat's folder, in its sandbox, and asks you here before going past it." },
+};
 /** eevee's limit: Codex's shared app-server on this Mac keeps the model it started with. */
 const CODEX_ON_MAC = "On this Mac, Codex runs the model it started with: a chosen model applies only on the cloud instance.";
 
@@ -50,9 +60,12 @@ const CODEX_ON_MAC = "On this Mac, Codex runs the model it started with: a chose
  * confirmation; Esc in the message stops it at once. Switching provider during a run asks to
  * interrupt it first.
  *
- * Ditto's compact AgentPicker, by Send, chooses Auto and its routing profile, or an AI and its model,
- * and the thinking effort and context budget, each saved for the next turn. A new conversation
- * starts from the last choice made in any composer.
+ * The bottom row is Trubbish's: on the left, a read-only chip saying how the AI runs, then Preview;
+ * by Send, Ditto's ContextRing, how full the context is, whose popover sets the size it compacts
+ * at, then the compact AgentPicker, which chooses Auto and its routing profile, or an AI and its
+ * model, and the thinking effort. Each is saved for the next turn. Until a turn reports the context
+ * there is no ring, and the picker offers "Compacts at" instead. A new conversation starts from
+ * the last choice made in any composer.
  */
 export function Composer(props: ComposerProps) {
   const conversationId = untrack(() => props.conversation.id);
@@ -146,11 +159,17 @@ export function Composer(props: ComposerProps) {
     const saving = modelSave();
     return saving?.ai === ai ? (saving.model ?? undefined) : props.conversation.modelChoices?.[ai];
   };
+  const chosenBudget = () => {
+    const budget = contextBudget();
+    return budget.kind === "tokens" ? budget.tokens : undefined;
+  };
+  // The size it compacts at is the ring's while it shows, else the picker's.
+  const context = () => props.conversation.context ?? null;
   const pickerChoice = createMemo((): AgentChoice => {
     const ai = pickerAi();
     const model = pickerModel(ai);
-    const budget = contextBudget();
-    return { ai, ...(model ? { model } : {}), effort: effortOf(thinkingPreference()), ...(budget.kind === "tokens" ? { context_budget: budget.tokens } : {}) };
+    const budget = context() ? undefined : chosenBudget();
+    return { ai, ...(model ? { model } : {}), effort: effortOf(thinkingPreference()), ...(budget === undefined ? {} : { context_budget: budget }) };
   });
   const pickerChoices = () => snapshot().modelChoicesByProvider[pickerAi()];
   // Whether the chosen model is in the AI's list, so the picker offers its own efforts.
@@ -164,6 +183,28 @@ export function Composer(props: ComposerProps) {
     ? THINKING_EFFORTS
     : [...THINKING_EFFORTS, ...levels().map((level) => ({ value: level, label: effortName(level) }))]);
   const pickerBusy = () => submitting() || settingSaving();
+  // Why another AI, or Auto, can't be chosen now.
+  const switchReason = () => (interruptionPending()
+    ? `Available once ${activeName()} has stopped.`
+    : descendantOnlyActive()
+      ? "Active child conversations must finish before another turn or provider switch."
+      : submitting() ? "Waiting for the message to send." : undefined);
+  // How the AI runs: the one chosen, or while Auto routes, the one it ran last, else Claude.
+  const mode = () => MODES[choice() !== "auto" ? (choice() as ProviderId) : (props.conversation.provider ?? "claude")];
+
+  /** What Auto ran last turn, for its face: "Claude Opus 5.5 High", what of it the turn said; before any turn, nothing. */
+  const autoRan = () => {
+    const provider = props.conversation.provider;
+    if (!provider) return undefined;
+    const configured = props.conversation.thinkingConfiguration;
+    const effort = props.conversation.thinkingDecision?.requestedEffort ?? configured?.configuredEffort;
+    return [providerNames[provider], configured ? modelName(provider, configured.model) : null, effort ? effortName(effort) : null].filter(Boolean).join(" ");
+  };
+  /** A model by the name its AI's list gives its family, else its id in words, without a leading maker word, as Ditto's face reads. */
+  const modelName = (ai: ProviderId, model: string) => {
+    const family = snapshot().modelChoicesByProvider[ai]?.families.find((candidate) => candidate.options.some((option) => option.model === model));
+    return withoutMaker(family?.label ?? readableModel(model));
+  };
   const showsNotice = () => (!!error() && !pendingInterruption()) || unreportedChoice() || retrying();
 
   /**
@@ -315,10 +356,15 @@ export function Composer(props: ComposerProps) {
     const now = pickerChoice();
     if (next.effort !== undefined && next.effort !== now.effort) void store.setThinkingPreference(conversationId, preferenceOf(next.effort));
     if (next.ai === now.ai && next.model !== now.model) void saveModel(next.ai, next.model ?? null);
-    if (next.context_budget !== now.context_budget) {
-      const budget: ContextBudget = next.context_budget === undefined ? { kind: "providerDefault" } : { kind: "tokens", tokens: next.context_budget };
-      void store.setContextBudget(conversationId, budget);
-    }
+    if (next.context_budget !== now.context_budget) chooseBudget(next.context_budget);
+  }
+
+  /** The user chose the size the context compacts at, in the ring's popover or the picker; undefined is the AI's default. */
+  function chooseBudget(size: number | undefined) {
+    if (pickerBusy() || !props.conversation.capabilities.canSend || size === chosenBudget()) return;
+    setError(null);
+    const budget: ContextBudget = size === undefined ? { kind: "providerDefault" } : { kind: "tokens", tokens: size };
+    void store.setContextBudget(conversationId, budget);
   }
 
   async function saveModel(ai: ProviderId, model: string | null) {
@@ -576,25 +622,36 @@ export function Composer(props: ComposerProps) {
         stopLabel={`Interrupt ${activeName()}`}
         stopDisabled={!canInterrupt()}
         toolbar={
-          // A disabled fieldset turns off the chip's button; its box takes no room.
-          <fieldset role="none" class="composer-controls" disabled={submitting()}>
-            <ComposerChip
-              icon={preview() ? <EditIcon /> : <PreviewIcon />}
-              label={preview() ? "Edit Markdown" : "Preview Markdown"}
-              onClick={() => {
-                if (submitting()) return;
-                if (preview()) restoreDraftFocus = true;
-                setPreview(!preview());
-              }}
-            />
-          </fieldset>
+          <>
+            {/* Says how the AI runs; it only reports, so it takes no clicks. */}
+            <ComposerChip class="composer-mode" icon={<ShieldIcon />} label={`Permissions: ${mode().label}`} title={mode().title}>
+              {mode().label}
+            </ComposerChip>
+            {/* A disabled fieldset turns off the chip's button; its box takes no room. */}
+            <fieldset role="none" class="composer-controls" disabled={submitting()}>
+              <ComposerChip
+                icon={preview() ? <EditIcon /> : <PreviewIcon />}
+                label={preview() ? "Edit Markdown" : "Preview Markdown"}
+                onClick={() => {
+                  if (submitting()) return;
+                  if (preview()) restoreDraftFocus = true;
+                  setPreview(!preview());
+                }}
+              />
+            </fieldset>
+          </>
         }
         toolbarEnd={
           // Opening the picker, by pointer or keyboard, asks again for a model list that failed to load.
           <fieldset ref={pickerBox} role="none" class="composer-controls" disabled={pickerBusy()} onClick={askShownModels} onFocusIn={askShownModels}>
+            {/* Mounted only with a context to show, so a composer without one starts no popover. */}
+            <Show when={context()}>
+              {(shown) => <ContextRing context={shown()} budgets={COMPOSER_CONTEXT_BUDGETS} budget={chosenBudget()} onBudget={chooseBudget} />}
+            </Show>
             <AgentPicker
               variant="compact"
-              showAi
+              // Ditto's face names the model and effort; the default model names the AI too.
+              showAi={!pickerChoice().model}
               ais={props.providers.map((provider) => ({
                 id: provider.id,
                 label: providerNames[provider.id],
@@ -610,9 +667,9 @@ export function Composer(props: ComposerProps) {
               // The picker's own label is Auto's tooltip; with no Auto offered, the AI it shows has its own.
               title={props.conversation.capabilities.canRoute && choice() === "auto" ? undefined : detail(pickerAi())}
               extraEfforts={extraEfforts()}
-              budgets={COMPOSER_CONTEXT_BUDGETS}
+              budgets={context() ? undefined : COMPOSER_CONTEXT_BUDGETS}
               auto={props.conversation.capabilities.canRoute ? {
-                label: `Auto · ${profileNames[profileSave() ?? props.routingProfile]}`,
+                label: `Auto · ${autoRan() ?? profileNames[profileSave() ?? props.routingProfile]}`,
                 description: "Picks the AI for each turn",
                 chosen: choice() === "auto",
                 onChoose: () => selectProvider("auto"),
@@ -621,6 +678,9 @@ export function Composer(props: ComposerProps) {
                 profiles: ROUTING_PROFILES,
                 profile: profileSave() ?? props.routingProfile,
                 onProfile: (profile) => void saveProfile(profile as RoutingProfile),
+                // Choosing Auto switches the AI, so it waits as the AIs do; once chosen, its profiles don't.
+                disabled: choice() !== "auto" && switchBlocked(),
+                disabledReason: switchReason(),
               } : undefined}
             />
           </fieldset>
@@ -662,3 +722,27 @@ function preferenceOf(effort: string): ThinkingPreference {
 function effortName(level: string) {
   return level.charAt(0).toUpperCase() + level.slice(1);
 }
+
+/** Words that only name a model's maker before its family, as Ditto's compact face drops them: "Claude Opus 5.5" reads "Opus 5.5". */
+const MAKER_WORDS = new Set(["Claude"]);
+
+function withoutMaker(label: string) {
+  const [first = "", ...rest] = label.split(" ");
+  return MAKER_WORDS.has(first) && /^\p{L}/u.test(rest[0] ?? "") ? rest.join(" ") : label;
+}
+
+/** A model id no list names, in words, as Ditto reads one: claude-sonnet-5-1 is "Claude Sonnet 5.1", gpt-6-sol "GPT-6 Sol". */
+function readableModel(id: string) {
+  const words: string[] = [];
+  let last = "";
+  for (const token of id.split("-").filter(Boolean)) {
+    if (/^\d{1,2}$/.test(token) && /^\d{1,2}$/.test(last)) words[words.length - 1] += `.${token}`;
+    else if (/^\d/.test(token) && ACRONYMS.has(last)) words[words.length - 1] += `-${token}`;
+    else words.push(ACRONYMS.has(token) ? token.toUpperCase() : token.charAt(0).toUpperCase() + token.slice(1));
+    last = token;
+  }
+  return words.join(" ");
+}
+
+/** Words in model ids that read as capitals. */
+const ACRONYMS = new Set(["gpt", "swe"]);

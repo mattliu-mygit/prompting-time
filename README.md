@@ -281,13 +281,21 @@ The composer edits Markdown source with an optional preview. **Enter** submits;
 **Shift+Enter** inserts a newline. The input grows with the draft, then scrolls within
 its height limit. Successful submission clears the draft and restores input focus;
 failure keeps the draft available. Submitted text preserves Markdown whitespace.
-The row under the input holds a Preview chip and, by Send, a picker as in the
-plugins' chats. It chooses **Auto** with how it routes (**Routes by**: Best fit,
+The row under the input is laid out as in the plugins' chats. On the left, a chip says how
+the AI runs, which it only reports: **Asks first** for Claude and Devin, whose calls their
+own settings don't allow wait for your approval in the timeline, and **Workspace sandbox**
+for Codex, which writes only in the chat's folder and asks before going past it; while
+Auto routes, it is the AI that ran last turn, else Claude's. Then a Preview chip. By Send,
+a ring fills as the context nears the size it compacts at, once a turn has reported it;
+its popover breaks the count down and sets **Compacts at**, 200k–500k (300k by default)
+or **Default**. Then a picker, whose face names the model and effort, or while Auto is
+chosen what Auto ran last turn ("Auto · Claude Opus 5.5 High"; "Auto · Best fit" before
+any turn). It chooses **Auto** with how it routes (**Routes by**: Best fit,
 Balanced, or Usage balance), or an AI and its model, from the lists the CLIs give
-(**Default** leaves the model your CLI is set to);
+(**Default** leaves the model your CLI is set to), and
 the **Effort**, where **Auto** picks one per turn and **Provider default** leaves
-your CLI's setting; and **Compacts at**, 200k–500k (300k by default) or
-**Default**. Each choice applies from the next turn; on this Mac, Codex keeps the
+your CLI's setting; until a turn reports the context, it offers **Compacts at** too.
+Each choice applies from the next turn; on this Mac, Codex keeps the
 model its app-server started with, so a Codex model applies on the cloud instance.
 Native model limits and response headroom may cause earlier compaction. Your
 visible history stays intact. See the [native compaction contract](docs/superpowers/specs/2026-09-17-context-compaction-design.md)

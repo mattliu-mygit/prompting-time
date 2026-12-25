@@ -12,6 +12,10 @@ const knownFailures = {};
 
 const openChats = (page) => page.getByRole("button", { name: /^Chats · no folder/ }).click();
 const showInspector = (page) => page.getByRole("button", { name: "Show inspector" }).click();
+const openRing = async (page) => {
+  await page.getByRole("button", { name: /^Context: / }).click();
+  await page.locator(".sc-context-popover:visible").waitFor();
+};
 const openPicker = async (page) => {
   await page.getByRole("button", { name: /^Agent: / }).click();
   await page.locator(".sc-agent-menu:not([hidden])").waitFor();
@@ -35,13 +39,14 @@ const checks = [
   ["?chat=density", [960, 600], "check-message-density.ts", "checkMessageDensity()"],
   ["?agents=reviews&work=1", [1440, 900], "check-sidebar-panes.ts", "checkSidebarPanes()"],
   ["?agents=reviews&work=1", [1440, 640], "check-sidebar-panes.ts", "checkSidebarPanes()"],
-  ["?composer=send&thinking=controls&context=controls", [1440, 900], "check-context-budget-layout.ts", "checkContextBudgetLayout()", openPicker],
-  ["?composer=send&thinking=controls&context=controls", [768, 480], "check-context-budget-layout.ts", "checkContextBudgetLayout()", openPicker],
+  ["?composer=send&thinking=controls&context=controls", [1440, 900], "check-context-budget-layout.ts", "checkContextBudgetLayout()", openRing],
+  ["?composer=send&thinking=controls&context=controls", [768, 480], "check-context-budget-layout.ts", "checkContextBudgetLayout()", openRing],
   ["?thinking=controls", [1440, 900], "check-thinking-layout.ts", "checkThinkingLayout()", openPicker],
   ["?thinking=controls", [768, 480], "check-thinking-layout.ts", "checkThinkingLayout()", openPicker],
-  // Auto with the longest profile label and an unavailable provider's long diagnostic, at 1024 × 768
-  // and the narrowest window (960 × 600, and 768 × 480, its content at 125% zoom), where the
-  // provider select once grew to its longest option and covered Send.
+  // Auto naming the longest last turn, the longest mode chip, an unavailable provider's long
+  // diagnostic, and the context ring, at 1024 × 768 and the narrowest window (960 × 600, and
+  // 768 × 480, its content at 125% zoom), where the provider select once grew to its longest option
+  // and covered Send: Send, the ring, and the picker each stay visible.
   ["?composer=send&labels=long&profile=usageBalance", [1024, 768], "check-composer-layout.ts", "checkComposerLayout()"],
   ["?composer=send&labels=long&profile=usageBalance", [960, 600], "check-composer-layout.ts", "checkComposerLayout()"],
   ["?composer=send&labels=long&profile=usageBalance", [768, 480], "check-composer-layout.ts", "checkComposerLayout()"],
