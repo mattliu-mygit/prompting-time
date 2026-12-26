@@ -219,6 +219,70 @@ describe("PluginPages", () => {
     }
   });
 
+  it("covers a later reload that never says it is ready after a page said ready again after its load, as in Chrome", async () => {
+    vi.useFakeTimers();
+    try {
+      const { frame, show, ready } = setup();
+      show("a");
+      const element = frame("a")!;
+      // Chrome's order, then the same document says ready again after its load: that ready is no
+      // document's early one, so it stops counting for a load once the early-ready window passes.
+      await ready("a");
+      element.dispatchEvent(new Event("load"));
+      await ready("a");
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(pageStatus()).toBeNull();
+      element.dispatchEvent(new Event("load"));
+      flush();
+      expect(pageStatus()).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(3500);
+      expect(pageStatus()).toHaveTextContent("The page didn't start");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a page uncovered whose frame's load comes a while after its ready, within the early-ready window", async () => {
+    vi.useFakeTimers();
+    try {
+      const { frame, show, ready } = setup();
+      show("a");
+      const element = frame("a")!;
+      await ready("a");
+      await vi.advanceTimersByTimeAsync(4900);
+      element.dispatchEvent(new Event("load"));
+      flush();
+      expect(pageStatus()).toBeNull();
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(pageStatus()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("covers each reload in WebKit's order however long a page was ready before it", async () => {
+    vi.useFakeTimers();
+    try {
+      const { frame, show, ready } = setup();
+      show("a");
+      const element = frame("a")!;
+      for (let load = 0; load < 2; load += 1) {
+        element.dispatchEvent(new Event("load"));
+        flush();
+        expect(pageStatus()).not.toBeNull();
+        await ready("a");
+        expect(pageStatus()).toBeNull();
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(pageStatus()).toBeNull();
+      }
+      element.dispatchEvent(new Event("load"));
+      await vi.advanceTimersByTimeAsync(3500);
+      expect(pageStatus()).toHaveTextContent("The page didn't start");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("gives each load of a page that hasn't said it is ready its own time, not the first load's", async () => {
     vi.useFakeTimers();
     try {

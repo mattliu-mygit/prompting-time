@@ -32,6 +32,14 @@ const READY_AFTER_LOAD_MS = 3000;
 const READY_AT_ALL_MS = 15_000;
 /** How long a page may load before the cover over it says so, so a quick one doesn't flash the words. */
 const LOADING_WORDS_MS = 500;
+/**
+ * How long a ready that came before any load counts for the next load. Chrome can hear a new
+ * document's ready just before its frame's load, so that load must not cover the page again; but a
+ * page that says ready twice leaves a ready no document's load is coming for, which events alone
+ * can't tell from an early one. An early ready precedes its own load closely, its page's files
+ * coming from this Mac, so a load later than this is another document's, and the ready is stale.
+ */
+const EARLY_READY_MS = 5000;
 
 type Confirmation = { action: string; args: readonly string[]; resolve(outcome: ConfirmOutcome): void };
 
@@ -69,8 +77,14 @@ export function PluginPage(props: Props) {
   // hasn't said ready yet, which is how a page that reloads itself shows: the sandboxed frame's own
   // unload can't be heard here, so the cover comes back from the new document's load. Only the
   // first ready between two loads counts: a document that says ready again would otherwise leave
-  // a ready waiting for the next document's load, which then would never be covered.
-  let readyAwaitsLoad = false;
+  // a ready waiting for the next document's load, which then would never be covered. A second ready
+  // after its document's load can't be told from the next document's early one, so a ready waits
+  // for a load only EARLY_READY_MS, the timer here, and a later load covers the page as any other.
+  let readyAwaitsLoad: ReturnType<typeof setTimeout> | undefined;
+  const forgetReady = () => {
+    clearTimeout(readyAwaitsLoad);
+    readyAwaitsLoad = undefined;
+  };
   let loadAwaitsReady = false;
   let readySinceLoad = false;
   const loading = () => {
@@ -82,8 +96,8 @@ export function PluginPage(props: Props) {
   wait("atAll", READY_AT_ALL_MS, "stalled");
   function frameLoaded() {
     readySinceLoad = false;
-    if (readyAwaitsLoad) {
-      readyAwaitsLoad = false;
+    if (readyAwaitsLoad !== undefined) {
+      forgetReady();
       return;
     }
     loadAwaitsReady = true;
@@ -94,12 +108,12 @@ export function PluginPage(props: Props) {
     if (readySinceLoad) return;
     readySinceLoad = true;
     if (loadAwaitsReady) loadAwaitsReady = false;
-    else readyAwaitsLoad = true;
+    else readyAwaitsLoad = setTimeout(() => (readyAwaitsLoad = undefined), EARLY_READY_MS);
     clearTimers();
     setStart("ready");
   }
   function reload() {
-    readyAwaitsLoad = false;
+    forgetReady();
     loadAwaitsReady = false;
     readySinceLoad = false;
     loading();
@@ -134,6 +148,7 @@ export function PluginPage(props: Props) {
     });
     return () => {
       clearTimers();
+      forgetReady();
       window.removeEventListener("message", onMessage);
       stopListening();
       host.dispose();
