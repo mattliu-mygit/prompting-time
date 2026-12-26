@@ -8,18 +8,18 @@ async-trait.workspace = true
 base64 = "0.22"
 # Where jobs run and which providers are installed. A git dependency pinned by rev; bump the rev to
 # take a new eevee.
-eevee-sandbox = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "bef9d0f5e6b265285725300b9cf3a87b71c9ea7d" }
+eevee-sandbox = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "5a8b273d79050635ac98b4613d03d1d510f91292" }
 # eevee's agent layer, which runs Claude's, Devin's, and Codex's chats (providers/eevee.rs). Same rev
 # as eevee-sandbox.
-eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "bef9d0f5e6b265285725300b9cf3a87b71c9ea7d" }
+eevee = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "5a8b273d79050635ac98b4613d03d1d510f91292" }
 # The machine's dependency stores, which a cloud task on a repo starts from (providers/eevee/repo.rs).
 # Same rev as eevee-sandbox.
-eevee-env = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "bef9d0f5e6b265285725300b9cf3a87b71c9ea7d" }
+eevee-env = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "5a8b273d79050635ac98b4613d03d1d510f91292" }
 # eevee-chat's model lists, which a conversation's model is chosen from (`App::model_choices`). Same
 # rev as eevee-sandbox.
-eevee-chat = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "bef9d0f5e6b265285725300b9cf3a87b71c9ea7d" }
+eevee-chat = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "5a8b273d79050635ac98b4613d03d1d510f91292" }
 # The spawn lock every child starts under (spawn.rs). Same rev as eevee-sandbox.
-eevee-os = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "bef9d0f5e6b265285725300b9cf3a87b71c9ea7d" }
+eevee-os = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "5a8b273d79050635ac98b4613d03d1d510f91292" }
 # File-system events for plugin state folders (FSEvents on macOS).
 notify = "=8.2.2"
 # The plugin side of the contract; PT applies its run lock rule from here, so both sides share it.

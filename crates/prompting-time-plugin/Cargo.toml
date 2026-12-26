@@ -8,7 +8,7 @@ edition.workspace = true
 # The run lock, the state folder, whole-file writes, and the settings file, which eevee's crates
 # and the plugins share.
 # Same rev as prompting-time-core's eevee crates.
-eevee-os = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "bef9d0f5e6b265285725300b9cf3a87b71c9ea7d" }
+eevee-os = { git = "https://github.com/mattliu-mygit/rust-eevee", rev = "5a8b273d79050635ac98b4613d03d1d510f91292" }
 # The settings checked against the plugin's settings schema (`settings`). The version eevee's
 # crates use, so a plugin builds one.
 jsonschema = { version = "0.65", default-features = false }
