@@ -75,6 +75,8 @@ describe("a plugin's Logs and Settings", () => {
     await waitFor(() => expect(readPluginLog).toHaveBeenCalledTimes(2));
     await settle();
     expect(status()).toHaveTextContent("1 line");
+    // With no read after it, the status still empties once the 3 s are up.
+    await waitFor(() => expect(status()).toHaveTextContent(/^$/), { timeout: 3_000 });
     now.mockReturnValue(searched + 3_000);
     readPluginLog.mockResolvedValueOnce({ path: "/synthetic/plugins/wooper.log", text: "gh: could not reach GitHub\ngh: could not reach GitHub again", truncated: false });
     filesChanged();

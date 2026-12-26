@@ -37,16 +37,29 @@ export function AgentLog(props: Props) {
   const shown = createMemo(() => matching(lines(), query()));
   // What screen readers hear: the count as the user changes the search, while it holds words, and
   // not as each read changes it, which a working plugin's log does as often as every two seconds;
-  // a read empties it, so it doesn't keep a count the screen no longer shows, but only once it has
+  // a read empties it, so it doesn't keep a count the screen no longer shows, but not before it has
   // stood ANNOUNCE_MS: a screen reader speaks a status when it is free, and one emptied sooner can go
-  // unsaid.
+  // unsaid. A read inside that time empties it when the time is up.
   const [announced, setAnnounced] = createSignal("");
   let announcedAt = 0;
+  let quieting: ReturnType<typeof setTimeout> | undefined;
 
   function search(text: string) {
+    clearTimeout(quieting);
+    quieting = undefined;
     setQuery(text);
     setAnnounced(text.trim() ? lineCount(matching(lines(), text).length) : "");
     announcedAt = Date.now();
+  }
+
+  /** Empties the status for a read, now or once it has stood ANNOUNCE_MS. */
+  function quiet() {
+    const left = ANNOUNCE_MS - (Date.now() - announcedAt);
+    if (left <= 0) setAnnounced("");
+    else quieting ??= setTimeout(() => {
+      quieting = undefined;
+      setAnnounced("");
+    }, left);
   }
 
   async function read() {
@@ -63,7 +76,7 @@ export function AgentLog(props: Props) {
         const atEnd = !box || box.scrollTop + box.clientHeight >= box.scrollHeight - 4;
         setLog(next);
         // The count the status said is out of date; an empty status says nothing.
-        if (Date.now() - announcedAt >= ANNOUNCE_MS) setAnnounced("");
+        quiet();
         setError(null);
         // Follow new lines while the reader is at the end, as a terminal does.
         if (atEnd) queueMicrotask(() => box && (box.scrollTop = box.scrollHeight));
@@ -82,6 +95,7 @@ export function AgentLog(props: Props) {
     });
     return () => {
       disposed = true;
+      clearTimeout(quieting);
       stop();
     };
   });
