@@ -53,7 +53,7 @@ it("navigates a known descendant from the palette to its parent and root without
   await store.loadChildPage("root", true);
   await store.loadChildPage("child", true);
   async function openPalette() {
-    fireEvent.click(screen.getByRole("button", { name: "Search (⌘K)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
     flush();
     return screen.findByRole("combobox", { name: "Search conversations, work, and commands" });
   }

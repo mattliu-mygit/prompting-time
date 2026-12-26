@@ -558,11 +558,11 @@ describe("Timeline", () => {
     await settle();
     const copies = () => screen.getAllByRole("button", { name: "Copy message" });
     // The newest message's is the one Tab reaches.
-    await waitFor(() => expect(copies().map((copy) => copy.getAttribute("tabindex"))).toEqual(["-1", "-1", "0"]));
+    await waitFor(() => expect(copies().map((copy) => copy.tabIndex)).toEqual([-1, -1, 0]));
     copies()[2]!.focus();
     fireEvent.keyDown(copies()[2]!, { key: "ArrowUp" });
     expect(copies()[1]).toHaveFocus();
-    await waitFor(() => expect(copies().map((copy) => copy.getAttribute("tabindex"))).toEqual(["-1", "0", "-1"]));
+    await waitFor(() => expect(copies().map((copy) => copy.tabIndex)).toEqual([-1, 0, -1]));
     fireEvent.keyDown(copies()[1]!, { key: "Home" });
     expect(copies()[0]).toHaveFocus();
     fireEvent.keyDown(copies()[0]!, { key: "End" });

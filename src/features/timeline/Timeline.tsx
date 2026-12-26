@@ -4,7 +4,6 @@ import type { ApprovalDetailSnapshot, ApprovalSnapshot, CompactionActivity, Conv
 import type { ConversationActions } from "../../app/store";
 import { ApprovalCard } from "../inspector/ApprovalCard";
 import { TimelineEntry } from "./TimelineEntry";
-import { roveMessageCopies } from "./messageCopies";
 import { providerNames } from "../../bridge/providerNames";
 
 const PAGE_SIZE = 80;
@@ -253,10 +252,6 @@ export function Timeline(props: TimelineProps) {
     }
   });
 
-  // The messages' Copy buttons take one Tab stop together, as the list's rows come and go.
-  let timelineList: HTMLOListElement | undefined;
-  onSettled(() => (timelineList ? roveMessageCopies(timelineList) : undefined));
-
   onSettled(() => () => {
     disposed = true;
     if (!props.viewStates || !loaded) return;
@@ -415,6 +410,7 @@ export function Timeline(props: TimelineProps) {
         label="Conversation activity"
         autoFollow={false}
         initialFollowing={saved?.following ?? true}
+        roveHeaderActions
       >
           <Show when={historyEvicted()}>
             <div class="history-window-note" role="note">
@@ -430,12 +426,7 @@ export function Timeline(props: TimelineProps) {
           <Show when={!loading() && items().length === 0}>
             <EmptyState>{props.conversation.capabilities.canSend ? "No activity yet." : "No recorded activity is available."}</EmptyState>
           </Show>
-          <ol
-            class="timeline-list"
-            ref={(element: HTMLOListElement) => {
-              timelineList = element;
-            }}
-          >
+          <ol class="timeline-list">
             <For each={groups()} keyed={(group) => (isGroupActivity(group[0]!) ? `group:${group.find(({ id }) => expandedGroups().has(id) || expandedOperations().has(id))?.id ?? group[0]!.id}` : group[0]!.id)}>
               {(group) => (
                 <Show

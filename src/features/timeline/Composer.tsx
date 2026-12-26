@@ -46,8 +46,10 @@ const MODES: Record<ProviderId, { label: string; title: string }> = {
 };
 /** eevee's limit: Codex's shared app-server on this Mac keeps the model it started with. */
 const CODEX_ON_MAC = "On this Mac, Codex runs the model it started with: a chosen model applies only on the cloud instance.";
-/** The Model group's Default row for Codex on this Mac, the one row it offers there. */
+/** The Model group's Default row for Codex on this Mac, the one row it can choose there. */
 const CODEX_DEFAULT_ON_MAC = { description: "On this Mac, Codex runs the model it started with; a model chosen here applies only on the cloud instance" };
+/** Why each of Codex's models is greyed out on this Mac. */
+const CODEX_MODEL_ON_MAC = "On this Mac, Codex's shared app server runs the model it started with";
 
 /**
  * The message editor under a conversation's timeline. The draft, provider choice, and preview live
@@ -178,14 +180,11 @@ export function Composer(props: ComposerProps) {
   });
   /**
    * Whether the picker shows Codex for a chat on this Mac, whose shared app-server runs the model it
-   * started with whatever is chosen (the core's set_model_choice): its Model group offers Default
-   * alone, which says so, rather than models that would do nothing.
+   * started with whatever is chosen (the core's set_model_choice): its Model group lists the models
+   * greyed out, each saying why, and Default alone can be chosen.
    */
   const codexOnMac = () => pickerAi() === "codex" && props.conversation.instance === "local";
-  const pickerChoices = () => {
-    const listed = snapshot().modelChoicesByProvider[pickerAi()];
-    return listed && codexOnMac() ? { ...listed, families: [] } : listed;
-  };
+  const pickerChoices = () => snapshot().modelChoicesByProvider[pickerAi()];
   // Whether the chosen model is in the AI's list, so the picker offers its own efforts.
   const modelListed = () => {
     const { model } = pickerChoice();
@@ -691,6 +690,7 @@ export function Composer(props: ComposerProps) {
                 choice={pickerChoice()}
                 choices={pickerChoices()}
                 defaultModel={codexOnMac() ? CODEX_DEFAULT_ON_MAC : undefined}
+                modelUnavailable={codexOnMac() ? () => CODEX_MODEL_ON_MAC : undefined}
                 loading={refreshing()}
                 onChoose={chooseInPicker}
                 onSwitchAi={(ai) => selectProvider(ai)}

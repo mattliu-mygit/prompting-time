@@ -759,7 +759,7 @@ export function App(props: { store: AppStore }) {
           </Show>
           </Show>
           <div class="toolbar-actions">
-            <IconButton label="Search (⌘K)" disabled={!paletteAvailable()} onClick={() => setPaletteOpen(true)}>
+            <IconButton label="Search" shortcut="Meta+K" disabled={!paletteAvailable()} onClick={() => setPaletteOpen(true)}>
               <SearchIcon />
             </IconButton>
             <Show when={folded()}>{newConversationButton()}</Show>

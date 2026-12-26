@@ -2056,10 +2056,11 @@ describe("appearance", () => {
     expect(window.localStorage.getItem("prompting-time.theme")).toBe("light");
     press("L", { shiftKey: true });
     expect(theme()).toBe("dark");
+    // The palette runs its choice once it has closed and given the focus back.
     await runCommand("Switch to light mode");
-    expect(theme()).toBe("light");
+    await waitFor(() => expect(theme()).toBe("light"));
     await runCommand("Appearance: System");
-    expect(theme()).toBe("dark");
+    await waitFor(() => expect(theme()).toBe("dark"));
     expect(window.localStorage.getItem("prompting-time.theme")).toBe("system");
   });
 });
@@ -2119,7 +2120,7 @@ describe("command palette", () => {
 
   it("runs layout commands after closing and names disabled ones", async () => {
     await openWorkspace();
-    click(screen.getByRole("button", { name: "Search (⌘K)" }));
+    click(screen.getByRole("button", { name: "Search" }));
     const input = await combobox();
     expect(screen.getByRole("option", { name: /Go to parent conversation/ })).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByRole("option", { name: /Next item waiting on you/ })).toHaveAttribute("aria-disabled", "true");
@@ -2806,9 +2807,11 @@ describe("creating and archiving", () => {
     await screen.findByRole("heading", { level: 1, name: "Auth refactor" });
     expect(screen.getAllByRole("button", { name: "New chat" })).toHaveLength(1);
     expect(screen.getByRole("complementary", { name: "All work" })).toContainElement(screen.getByRole("button", { name: "New chat" }));
-    expect(screen.getByRole("banner")).toContainElement(screen.getByRole("button", { name: "Search (⌘K)" }));
+    expect(screen.getByRole("banner")).toContainElement(screen.getByRole("button", { name: "Search" }));
+    // Its tooltip and aria-keyshortcuts give the palette's key.
+    expect(screen.getByRole("button", { name: "Search" })).toHaveAttribute("aria-keyshortcuts", "Meta+K");
     click(screen.getByRole("button", { name: "Fold All work" }));
-    expect(screen.getAllByRole("button", { name: "Search (⌘K)" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Search" })).toHaveLength(1);
     const create = screen.getByRole("button", { name: "New chat" });
     expect(screen.getByRole("banner")).toContainElement(create);
     click(create);
@@ -2827,7 +2830,7 @@ describe("palette and the composer", () => {
     return view;
   }
   async function openPalette() {
-    click(screen.getByRole("button", { name: "Search (⌘K)" }));
+    click(screen.getByRole("button", { name: "Search" }));
     return screen.findByRole("combobox", { name: "Search conversations, work, and commands" });
   }
   const choose = (search: HTMLElement, text: string) => {

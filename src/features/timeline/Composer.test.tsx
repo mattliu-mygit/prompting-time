@@ -661,14 +661,24 @@ describe("Composer", () => {
     expect(picker()).toHaveAttribute("title", onMac);
   });
 
-  it("on this Mac, Codex's models can't be chosen: its Model group has Default alone, which says why; on the cloud instance, every model", async () => {
+  it("on this Mac, Codex's models are listed greyed out, each saying why, and Default alone can be chosen; on the cloud instance, every model", async () => {
     const view = renderComposer({ conversation: conversation(), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     await chooseAi("Codex");
     await openPicker();
     await waitFor(() => expect(listChoices).toHaveBeenCalledWith({ instance: "local", provider: "codex", refresh: false }));
     await settle();
-    expect(menuGroup("Model").getAllByRole("menuitemradio").map(item => item.getAttribute("aria-label") ?? item.textContent)).toEqual(["Default"]);
+    expect(menuGroup("Model").getAllByRole("menuitemradio").map(item => item.getAttribute("aria-label") ?? item.textContent)).toEqual(["Default", "GPT-6 Sol", "GPT-6 Mini"]);
     expect(menuGroup("Model").getByRole("menuitemradio", { name: "Default" })).toHaveAccessibleDescription("On this Mac, Codex runs the model it started with; a model chosen here applies only on the cloud instance");
+    expect(menuGroup("Model").getByRole("menuitemradio", { name: "Default" })).not.toHaveAttribute("aria-disabled", "true");
+    for (const name of ["GPT-6 Sol", "GPT-6 Mini"]) {
+      const model = menuGroup("Model").getByRole("menuitemradio", { name });
+      expect(model).toHaveAttribute("aria-disabled", "true");
+      expect(model).toHaveAccessibleDescription("On this Mac, Codex's shared app server runs the model it started with");
+    }
+    // Choosing a greyed-out model saves nothing.
+    fire.click(menuGroup("Model").getByRole("menuitemradio", { name: "GPT-6 Mini" }));
+    await settle();
+    expect(saveModel).not.toHaveBeenCalled();
     fire.keyDown(screen.getByRole("menu"), { key: "Escape" });
     await waitFor(() => expect(picker()).toHaveAttribute("aria-expanded", "false"));
     // Claude's models stay choosable on this Mac.

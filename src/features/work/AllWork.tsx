@@ -444,15 +444,11 @@ export function AllWork(props: Props) {
   }
 
   /**
-   * A row's ⋯ menu: a click on it neither opens nor selects the row, and its button takes no Tab
-   * stop (Ditto's Menu sets none itself), since the row opens it with Shift+F10.
+   * A row's ⋯ menu: a click on it neither opens nor selects the row. Its Menu passes
+   * `tabIndex={-1}`, so its button takes no Tab stop, since the row opens it with Shift+F10.
    */
   const rowMenu = (menu: JSX.Element) => (
-    <span
-      class="work-entry-menu"
-      onClick={(event) => event.stopPropagation()}
-      ref={(element: HTMLSpanElement) => queueMicrotask(() => element.querySelector("button")?.setAttribute("tabindex", "-1"))}
-    >
+    <span class="work-entry-menu" onClick={(event) => event.stopPropagation()}>
       {menu}
     </span>
   );
@@ -520,6 +516,7 @@ export function AllWork(props: Props) {
               <Menu
                 label={`Actions for ${title()}`}
                 icon={<EllipsisIcon />}
+                tabIndex={-1}
                 items={menuItems()}
                 onSelect={(value) => {
                   if (value === HIDE_ITEM.value) return props.onHide({ key: first.key, plugin: current().plugin, version: version() }, title());
@@ -562,7 +559,7 @@ export function AllWork(props: Props) {
         trailing={
           <>
           <Show when={hideable}>
-            {rowMenu(<Menu label={`Actions for ${conversation().title}`} icon={<EllipsisIcon />} items={[HIDE_ITEM]} onSelect={() => props.onHide({ key: id, plugin: null, version: chatVersion(conversation()) }, conversation().title)} />)}
+            {rowMenu(<Menu label={`Actions for ${conversation().title}`} icon={<EllipsisIcon />} tabIndex={-1} items={[HIDE_ITEM]} onSelect={() => props.onHide({ key: id, plugin: null, version: chatVersion(conversation()) }, conversation().title)} />)}
           </Show>
           <Show when={expandable()}>
             <button
