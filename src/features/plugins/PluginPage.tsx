@@ -108,7 +108,14 @@ export function PluginPage(props: Props) {
     if (readySinceLoad) return;
     readySinceLoad = true;
     if (loadAwaitsReady) loadAwaitsReady = false;
-    else readyAwaitsLoad = setTimeout(() => (readyAwaitsLoad = undefined), EARLY_READY_MS);
+    else {
+      // Once stale, the ready no longer stands for this load's document either, so the next
+      // document's early ready counts.
+      readyAwaitsLoad = setTimeout(() => {
+        readyAwaitsLoad = undefined;
+        readySinceLoad = false;
+      }, EARLY_READY_MS);
+    }
     clearTimers();
     setStart("ready");
   }

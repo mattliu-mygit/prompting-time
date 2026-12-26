@@ -242,6 +242,28 @@ describe("PluginPages", () => {
     }
   });
 
+  it("keeps a page uncovered that reloads itself in Chrome's order after it said ready again after its load", async () => {
+    vi.useFakeTimers();
+    try {
+      const { frame, show, ready } = setup();
+      show("a");
+      const element = frame("a")!;
+      await ready("a");
+      element.dispatchEvent(new Event("load"));
+      await ready("a");
+      await vi.advanceTimersByTimeAsync(6000);
+      // The next document's ready, then its load: the stale ready must not swallow the new one.
+      await ready("a");
+      element.dispatchEvent(new Event("load"));
+      flush();
+      expect(pageStatus()).toBeNull();
+      await vi.advanceTimersByTimeAsync(3500);
+      expect(pageStatus()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps a page uncovered whose frame's load comes a while after its ready, within the early-ready window", async () => {
     vi.useFakeTimers();
     try {
