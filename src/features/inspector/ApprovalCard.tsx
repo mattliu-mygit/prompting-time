@@ -127,7 +127,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
         }
       } catch {
         setOwned(true);
-        setStatus("The response result could not be reconciled. Reload the conversation before trying again.");
+        setStatus("The response result could not be reconciled. Reload the chat before trying again.");
       } finally {
         queueMicrotask(() => statusElement?.focus());
       }
@@ -175,7 +175,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
     && displayQuestions().every((question) => validQuestionAnswer(question, answers()[question.id] ?? "", choicesComplete(question)));
   const summaryAgentPath = () => (props.approval.agentPath?.length
     ? `${props.approval.agentPathTruncated ? "…/" : ""}${props.approval.agentPath.join("/")}`
-    : props.agentPath ?? "Conversation");
+    : props.agentPath ?? "Chat");
   const requestingAgentPath = () => {
     const current = detail();
     return current?.agentPath?.length ? `${current.agentPathTruncated ? "…/" : ""}${current.agentPath.join("/")}` : summaryAgentPath();
@@ -189,7 +189,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
       scope={props.approval.scope}
       details={[
         // The scope shows in the card's header, beside the operation, so it isn't repeated here.
-        { term: "Requesting conversation", value: requestingAgentPath() },
+        { term: "Requesting chat", value: requestingAgentPath() },
       ]}
       actions={detail() ? (
         <Show
@@ -341,7 +341,7 @@ function QuestionField(props: {
           />
         </label>
       </Show>
-      <Show when={!answerable()}><small class="truncation-note">Exact choices are unavailable. Reload the conversation before answering.</small></Show>
+      <Show when={!answerable()}><small class="truncation-note">Exact choices are unavailable. Reload the chat before answering.</small></Show>
       <Show when={props.question.truncated}><small class="truncation-note">This question preview is truncated.</small></Show>
     </fieldset>
   );

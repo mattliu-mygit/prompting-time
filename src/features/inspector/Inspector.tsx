@@ -206,7 +206,7 @@ export function Inspector(props: InspectorProps) {
           <>
             <div class="inspector-refresh">
               <button type="button" class="pt-button" disabled={loading()} onClick={() => refreshInspector(true)}>Refresh inspector</button>
-              <Show when={refreshAvailable()}><small>New conversation activity is available. Refresh to update workspace details.</small></Show>
+              <Show when={refreshAvailable()}><small>New chat activity is available. Refresh to update workspace details.</small></Show>
               <Show when={error()}><p role="alert" class="inline-error">{error()}</p></Show>
             </div>
             <Show when={props.conversation.capabilities.canSend}>
@@ -294,7 +294,7 @@ export function Inspector(props: InspectorProps) {
               </>
             ))}
             <Show when={props.conversation.capabilities.canSend}>
-              {section("children", "Active child conversations", () => <p>{current().activeDescendantCount === 1 ? "1 active descendant" : `${current().activeDescendantCount} active descendants`}</p>)}
+              {section("children", "Active child chats", () => <p>{current().activeDescendantCount === 1 ? "1 active descendant" : `${current().activeDescendantCount} active descendants`}</p>)}
             </Show>
             <Show when={props.conversation.capabilities.canRoute}>
               {section("handoff", "Context handoff", () => (
@@ -391,7 +391,7 @@ function mergeRunAudits(newest: readonly RunAuditSummarySnapshot[], disclosed: r
 }
 
 function messageFor(reason: unknown) {
-  return reason instanceof Error ? reason.message : "Prompting Time could not inspect this conversation.";
+  return reason instanceof Error ? reason.message : "Prompting Time could not inspect this chat.";
 }
 
 /** Where a chat is moving, or moved: "Moving to the cloud", "Moved to the Mac". */

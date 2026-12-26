@@ -446,7 +446,7 @@ impl AppState {
             None => MergedCursor::default(),
             Some(text) => serde_json::from_str(text).map_err(|_| CommandError {
                 code: "invalid-request".into(),
-                message: "The conversation list cursor is invalid.".to_owned(),
+                message: "The chat list cursor is invalid.".to_owned(),
                 action: None,
             })?,
         };

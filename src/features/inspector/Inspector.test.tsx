@@ -174,7 +174,7 @@ describe("ApprovalCard", () => {
     const api = actions({ loadDiagnostics: vi.fn().mockResolvedValue({ items: [], nextCursor: null }) });
     renderInspector({ conversation: { ...conversation, id: "reviewer", parentId: "conversation-1", capabilities: { canSend: false, canInterrupt: false, canArchive: false, canRoute: false, canRebuildWorktree: false, unavailableReason: "Recorded activity only." } }, refreshVersion: 0, actions: api });
     expect(await screen.findByText("/app-support/worktrees/conversation-1")).toBeVisible();
-    expect(screen.queryByRole("heading", { name: /Provider run history|Routing|Context handoff|Active child conversations/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /Provider run history|Routing|Context handoff|Active child chats/ })).not.toBeInTheDocument();
     expect(screen.queryByText(/active descendants/)).not.toBeInTheDocument();
     expect(api.listRunAudits).not.toHaveBeenCalled();
   });
@@ -242,7 +242,7 @@ describe("ApprovalCard", () => {
     render(() => <ApprovalCard approval={approval} agentPath="Root/Reviewer" actions={api} onReconcile={vi.fn()} />);
     click(screen.getByRole("button", { name: "Review Run command" }));
     expect(await screen.findByText("cargo test")).toBeVisible();
-    expect(screen.getByText("Requesting conversation")).toBeVisible();
+    expect(screen.getByText("Requesting chat")).toBeVisible();
     expect(screen.getByText("Root/Reviewer")).toBeVisible();
     // The scope shows once, in the card's header.
     expect(screen.getAllByText("This command")).toHaveLength(1);
@@ -652,7 +652,7 @@ describe("Inspector", () => {
     expect(inspectWorkspace).toHaveBeenCalledTimes(1);
     await act(async () => resolve((await actions().inspectWorkspace({ conversationId: conversation.id }))));
     const refresh = await screen.findByRole("button", { name: "Refresh inspector" });
-    expect(screen.getByText(/New conversation activity is available/)).toBeVisible();
+    expect(screen.getByText(/New chat activity is available/)).toBeVisible();
     click(refresh);
     click(refresh);
     expect(inspectWorkspace).toHaveBeenCalledTimes(2);
@@ -687,10 +687,10 @@ describe("Inspector", () => {
     renderInspector({ conversation, refreshVersion: 0, actions: api });
     expect(await screen.findByText("1 active descendant")).toBeVisible();
     expect(screen.getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent)).toEqual([
-      "Provider run history", "Routing", "Workspace", "Active child conversations", "Context handoff", "Provider versions", "Diagnostics",
+      "Provider run history", "Routing", "Workspace", "Active child chats", "Context handoff", "Provider versions", "Diagnostics",
     ]);
-    click(screen.getByRole("button", { name: "Collapse Active child conversations" }));
+    click(screen.getByRole("button", { name: "Collapse Active child chats" }));
     expect(screen.queryByText("1 active descendant")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Expand Active child conversations" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("button", { name: "Expand Active child chats" })).toHaveAttribute("aria-expanded", "false");
   });
 });

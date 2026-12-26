@@ -582,18 +582,18 @@ export function AllWork(props: Props) {
         <Show when={expanded() && page()}>
           {(current) => (
             <div class="child-page-controls" onClick={(event) => event.stopPropagation()}>
-              <Show when={current().loading}><span role="status">Loading conversations…</span></Show>
+              <Show when={current().loading}><span role="status">Loading chats…</span></Show>
               <Show when={current().error}>
                 <p role="alert">{current().error}</p>
-                <button type="button" class="pt-button" onClick={() => props.onLoadChildPage(id, true)}>Retry conversations</button>
+                <button type="button" class="pt-button" onClick={() => props.onLoadChildPage(id, true)}>Retry chats</button>
               </Show>
               <Show when={current().nextCursor}>
-                <button type="button" class="pt-button" disabled={current().loading} onClick={() => props.onLoadChildPage(id, false)}>Load more conversations</button>
+                <button type="button" class="pt-button" disabled={current().loading} onClick={() => props.onLoadChildPage(id, false)}>Load more chats</button>
               </Show>
               <Show when={current().evicted}>
                 <div role="note">
-                  <span>Not all conversations fit in this view.</span>
-                  <button type="button" class="pt-button" disabled={current().loading} onClick={() => props.onLoadChildPage(id, true)}>Reload conversations</button>
+                  <span>Not all chats fit in this view.</span>
+                  <button type="button" class="pt-button" disabled={current().loading} onClick={() => props.onLoadChildPage(id, true)}>Reload chats</button>
                 </div>
               </Show>
             </div>

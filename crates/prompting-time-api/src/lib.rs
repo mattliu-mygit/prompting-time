@@ -405,7 +405,7 @@ mod tests {
         let error = parse_conversation_id("not-a-uuid").unwrap_err();
 
         assert_eq!(error.code, "invalid-request");
-        assert_eq!(error.message, "The conversation identifier is invalid.");
+        assert_eq!(error.message, "The chat identifier is invalid.");
         assert_eq!(error.action, None);
     }
 
@@ -610,7 +610,7 @@ mod tests {
         assert_eq!(mismatch.code, "invalid-request");
         assert_eq!(
             mismatch.message,
-            "The run does not belong to the selected conversation."
+            "The run does not belong to the selected chat."
         );
         for error in [unsupported, mismatch] {
             let json = serde_json::to_string(&error).unwrap();

@@ -681,7 +681,7 @@ fn cloud_restarting() -> CommandError {
 }
 
 pub fn parse_conversation_id(value: &str) -> Result<ConversationId, CommandError> {
-    parse_uuid(value, "conversation").map(Into::into)
+    parse_uuid(value, "chat").map(Into::into)
 }
 
 fn parse_run_id(value: &str) -> Result<RunId, CommandError> {

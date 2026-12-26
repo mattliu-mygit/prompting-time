@@ -11,7 +11,7 @@ export function ConversationNavigation(props: {
 }) {
   return (
     <Show when={props.conversation.parentId !== null}>
-      <nav class="conversation-navigation" aria-label="Conversation ancestry">
+      <nav class="conversation-navigation" aria-label="Chat ancestry">
         <ol>
           <Show when={props.path?.truncated}>
             <li><span>Earlier ancestry is outside this view</span></li>

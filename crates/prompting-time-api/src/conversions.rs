@@ -1338,7 +1338,7 @@ impl From<AppError> for CommandError {
             AppError::Thinking(error) => invalid_request(&error.to_string()),
             AppError::ContextBudget(error) => invalid_request(&error.to_string()),
             AppError::RunConversationMismatch { .. } => invalid_request(
-                "The run does not belong to the selected conversation.",
+                "The run does not belong to the selected chat.",
             ),
             AppError::EmptySubmission => invalid_request("The message and command identifier are required."),
             AppError::MessageTooLarge { .. } => invalid_request("The message is too large."),
@@ -1348,7 +1348,7 @@ impl From<AppError> for CommandError {
             AppError::StaleApproval { .. } => Self {
                 code: "stale-approval".into(),
                 message: "This approval request is no longer pending.".to_owned(),
-                action: Some("Refresh the conversation before responding again.".to_owned()),
+                action: Some("Refresh the chat before responding again.".to_owned()),
             },
             AppError::Store(error) => store_error(error),
             AppError::Routing(error) => routing_error(error),
@@ -1393,7 +1393,7 @@ impl From<AppError> for CommandError {
             },
             AppError::ConversationPersistence { .. } => Self {
                 code: "storage-error".into(),
-                message: "The conversation could not be saved; its prepared workspace was retained or safely rolled back.".to_owned(),
+                message: "The chat could not be saved; its prepared workspace was retained or safely rolled back.".to_owned(),
                 action: Some("Inspect the workspace before retrying.".to_owned()),
             },
         }
@@ -1416,16 +1416,16 @@ fn store_error(error: StoreError) -> CommandError {
         StoreError::NotFound { entity, .. } => CommandError {
             code: "not-found".into(),
             message: format!("The requested {entity} was not found."),
-            action: Some("Refresh the conversation and retry.".to_owned()),
+            action: Some("Refresh the chat and retry.".to_owned()),
         },
         StoreError::ConversationArchived(_) => CommandError {
             code: "conversation-archived".into(),
-            message: "The conversation is archived.".to_owned(),
+            message: "The chat is archived.".to_owned(),
             action: None,
         },
         StoreError::ConversationBusy(_) => CommandError {
             code: "conversation-busy".into(),
-            message: "The conversation already has an active turn.".to_owned(),
+            message: "The chat already has an active turn.".to_owned(),
             action: Some("Wait for or interrupt the active turn before submitting.".to_owned()),
         },
         StoreError::CommandConflict { .. } => CommandError {
@@ -1436,7 +1436,7 @@ fn store_error(error: StoreError) -> CommandError {
         StoreError::MoveRefused(refusal) => move_refused(refusal),
         _ => CommandError {
             code: "storage-error".into(),
-            message: "Prompting Time could not update its local conversation data.".to_owned(),
+            message: "Prompting Time could not update its local chat data.".to_owned(),
             action: Some("Retry once; if the problem persists, restart Prompting Time.".to_owned()),
         },
     }
@@ -1547,7 +1547,7 @@ fn runtime_error(error: RuntimeError) -> CommandError {
         RuntimeError::UnknownRun(_) | RuntimeError::UnknownApproval { .. } => CommandError {
             code: "not-found".into(),
             message: "The requested active operation was not found.".to_owned(),
-            action: Some("Refresh the conversation and retry.".to_owned()),
+            action: Some("Refresh the chat and retry.".to_owned()),
         },
         RuntimeError::MissingAdapter(_) => routing_error(RoutingError::NoEligibleProviders {
             evaluations: Vec::new(),
@@ -1555,7 +1555,7 @@ fn runtime_error(error: RuntimeError) -> CommandError {
         _ => CommandError {
             code: "runtime-error".into(),
             message: "The provider operation could not be completed.".to_owned(),
-            action: Some("Inspect provider diagnostics and the conversation timeline.".to_owned()),
+            action: Some("Inspect provider diagnostics and the chat timeline.".to_owned()),
         },
     }
 }
@@ -1574,7 +1574,7 @@ fn handoff_error(_: HandoffError) -> CommandError {
     CommandError {
         code: "handoff-error".into(),
         message: "A bounded provider handoff could not be prepared.".to_owned(),
-        action: Some("Shorten the request or conversation objective, then retry.".to_owned()),
+        action: Some("Shorten the request or chat objective, then retry.".to_owned()),
     }
 }
 

@@ -407,7 +407,7 @@ export function Timeline(props: TimelineProps) {
       <Show when={error()}><p role="alert" class="inline-error">{error()}</p></Show>
       <Thread
         ref={(handle) => (thread = handle)}
-        label="Conversation activity"
+        label="Chat activity"
         autoFollow={false}
         initialFollowing={saved?.following ?? true}
         roveHeaderActions

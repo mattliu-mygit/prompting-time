@@ -2,7 +2,7 @@
 
 <p align="center">
   <b>One Mac app for every coding agent you run.</b><br>
-  Codex, Claude Code, and Devin conversations side by side, with routing, approvals, worktrees,<br>
+  Codex, Claude Code, and Devin chats side by side, with routing, approvals, worktrees,<br>
   and an inbox of what needs you, plus plugins for the agents that work in the background.
 </p>
 
@@ -19,21 +19,21 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/prompting-time-chat-tools-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="docs/images/prompting-time-chat-tools-light.png">
-    <img src="docs/images/prompting-time-chat-tools-light.png" alt="Prompting Time's window: the All work sidebar with Needs you items from chats, Wooper, and Golem; a Codex conversation with its tool steps, one running and one failed; and the composer with routing, thinking, and context budget.">
+    <img src="docs/images/prompting-time-chat-tools-light.png" alt="Prompting Time's window: the All work sidebar with Needs you items from chats, Wooper, and Golem; a Codex chat with its tool steps, one running and one failed; and the composer with routing, thinking, and context budget.">
   </picture>
 </p>
 
 Prompting Time runs the agent CLIs you already have signed in and keeps one shared record of
-every conversation: who it went to and why, what each tool did, what waits for your approval, and
+every chat: who it went to and why, what each tool did, what waits for your approval, and
 which checkout it works in. Each provider keeps its own login and sessions; Prompting Time never
 copies credentials. It is a work in progress, built with Tauri, Rust, and Solid 2.
 
 ## What it does
 
 - 🔀 **Routes each turn.** Auto picks a provider with a visible reason, or you pick one per turn.
-  A conversation can switch providers between turns with a bounded context handoff, and
+  A chat can switch providers between turns with a bounded context handoff, and
   `config.json` can send every turn to one AI.
-- 🌳 **Nests conversations.** Any conversation can start children, and any child can orchestrate
+- 🌳 **Nests chats.** Any chat can start children, and any child can orchestrate
   its own. The sidebar indents each generation, and a child opens with only its own activity.
 - 🌿 **Keeps checkouts apart.** A chat in a Git project gets its own worktree by default, so
   concurrent agents never share files. An archived chat keeps its worktree for 30 days.
@@ -48,7 +48,7 @@ copies credentials. It is a work in progress, built with Tauri, Rust, and Solid 
   and [Golem](https://github.com/mattliu-mygit/Golem) install from a checked release archive and
   get a status row, a menu-bar clock, Needs you entries, a settings form, logs, and a sandboxed
   page. Paid or destructive plugin actions run only after you confirm the exact request.
-- 💾 **Survives restarts.** Conversations live in SQLite with startup recovery; a turn that was
+- 💾 **Survives restarts.** Chats live in SQLite with startup recovery; a turn that was
   running is interrupted rather than replayed.
 
 <table>
@@ -69,7 +69,7 @@ copies credentials. It is a work in progress, built with Tauri, Rust, and Solid 
     </td>
   </tr>
   <tr>
-    <td><b>Reading.</b> Markdown, tables, and code blocks in the conversation.</td>
+    <td><b>Reading.</b> Markdown, tables, and code blocks in the chat.</td>
     <td><b>Plugin pages.</b> Wooper's review page, opened from Needs you.</td>
   </tr>
   <tr>
@@ -107,18 +107,18 @@ The app keeps its state in `~/Library/Application Support/com.promptingtime.desk
 
 ## Status
 
-Prompting Time is a work-in-progress local macOS desktop app for managing coding-agent conversations across installed CLI harnesses. It owns the shared conversation, routing, execution tree, approvals, and workspace state while each provider keeps ownership of its native authentication and sessions.
+Prompting Time is a work-in-progress local macOS desktop app for managing coding-agent chats across installed CLI harnesses. It owns the shared chat, routing, execution tree, approvals, and workspace state while each provider keeps ownership of its native authentication and sessions.
 
 The current release candidate integrates Codex App Server, Claude Code, and Devin. Supported, authenticated CLIs are available for automatic routing or explicit provider selection. Claude's actual adapter has passed focused authenticated streaming/resume and approval smoke tests; application orchestration and native UI evidence are reported separately.
 
 ### What is implemented
 
-- Multiple concurrent projectless and project-backed conversations.
-- Nested conversations: any child may act as an orchestrator and create descendants.
+- Multiple concurrent projectless and project-backed chats.
+- Nested chats: any child may act as an orchestrator and create descendants.
 - Deterministic automatic routing with a visible reason and per-turn provider override.
 - Provider switching and bounded context handoff at turn boundaries, with hermetic coverage and a passed live Claude → Codex/Astra → Claude application smoke. See [version-specific evidence](docs/provider-protocols.md).
 - Streamed timeline activity, approval and question handling, steering where supported, interruption, and safe archival.
-- SQLite-backed conversation state with bounded queries, stable pagination, and startup recovery.
+- SQLite-backed chat state with bounded queries, stable pagination, and startup recovery.
 - A narrow Tauri macOS notification integration for background completion, failure, and needs-attention transitions, with hermetic policy and deduplication tests. Native delivery has not been exercised by an automated Tauri E2E or visual smoke test.
 
 The interface is Solid 2.0 and TypeScript, built from the components in [Ditto](https://github.com/mattliu-mygit/solid-ditto) (`solid-ditto` on npm), and talks to a typed Tauri command boundary. Rust owns provider processes, routing, lifecycle supervision, SQLite persistence, and Git worktree safety. Each CLI's chats run on [eevee](https://github.com/mattliu-mygit/rust-eevee)'s sessions, which speak the CLI's protocol; Prompting Time's one bridge (`providers/eevee.rs`) normalizes what they report before it reaches the shared application model.
@@ -159,9 +159,9 @@ Claude runs with default permissions through stdio, empty filesystem settings so
 
 ### Devin
 
-Install Devin and run `devin auth login`; verify `devin models` before starting Prompting Time. Desktop registration runs eevee's login check, which checks Devin's version and that `devin models`, which asks Devin's servers, succeeds. Prompting Time runs `devin acp`, Devin's [Agent Client Protocol](https://agentclientprotocol.com) server: a short process creates each conversation's Devin session, which Devin keeps before its first prompt, and one owned process per turn loads that session and sends the prompt. It supports streaming, tool activity, in-app approval of Devin's permission requests (allow or reject once), interruption, and resume; it does not support steering, questions, or child conversations.
+Install Devin and run `devin auth login`; verify `devin models` before starting Prompting Time. Desktop registration runs eevee's login check, which checks Devin's version and that `devin models`, which asks Devin's servers, succeeds. Prompting Time runs `devin acp`, Devin's [Agent Client Protocol](https://agentclientprotocol.com) server: a short process creates each chat's Devin session, which Devin keeps before its first prompt, and one owned process per turn loads that session and sends the prompt. It supports streaming, tool activity, in-app approval of Devin's permission requests (allow or reject once), interruption, and resume; it does not support steering, questions, or child chats.
 
-Devin loads your own Devin config, rules, and MCP servers, unlike Claude Code above. Its model name carries its effort, so only Auto and Provider default thinking are accepted, and neither changes the model. Devin compacts its own context: the conversation's context budget is not sent to it. Devin's thoughts, plans, usage, and its own protocol extensions don't reach the timeline.
+Devin loads your own Devin config, rules, and MCP servers, unlike Claude Code above. Its model name carries its effort, so only Auto and Provider default thinking are accepted, and neither changes the model. Devin compacts its own context: the chat's context budget is not sent to it. Devin's thoughts, plans, usage, and its own protocol extensions don't reach the timeline.
 
 ### Choosing the AI
 
@@ -179,11 +179,11 @@ Devin loads your own Devin config, rules, and MCP servers, unlike Claude Code ab
 }
 ```
 
-`ai` is `"codex"`, `"claude"`, `"devin"`, or `"auto"`. Set to a provider, automatic routing sends every turn to it while it is available, including turns in a conversation another provider started, which switch with the usual context handoff; the composer's picker still picks another for one turn. Left out or `"auto"`, routing keeps the current provider and balances usage as before. Each agent's `model` is passed to its CLI: `devin acp --model`, `claude --model`, and `codex app-server -c model=`; left out, the CLI's own default applies (`devin models` lists Devin's). A Devin model applies to conversations Devin starts after the change. `archivedWorktreeDays` is how many days an archived chat keeps its worktree (see [Workspaces](#workspaces)); left out, it is 30. Prompting Time reads the file when it starts, so quit and reopen it after an edit; a file it can't read stops conversations from starting and says what is wrong.
+`ai` is `"codex"`, `"claude"`, `"devin"`, or `"auto"`. Set to a provider, automatic routing sends every turn to it while it is available, including turns in a chat another provider started, which switch with the usual context handoff; the composer's picker still picks another for one turn. Left out or `"auto"`, routing keeps the current provider and balances usage as before. Each agent's `model` is passed to its CLI: `devin acp --model`, `claude --model`, and `codex app-server -c model=`; left out, the CLI's own default applies (`devin models` lists Devin's). A Devin model applies to chats Devin starts after the change. `archivedWorktreeDays` is how many days an archived chat keeps its worktree (see [Workspaces](#workspaces)); left out, it is 30. Prompting Time reads the file when it starts, so quit and reopen it after an edit; a file it can't read stops chats from starting and says what is wrong.
 
 ## Workspaces
 
-A conversation can run without a project. For a Git project, Prompting Time defaults to a dedicated worktree so concurrent conversations do not share a checkout. You can explicitly choose the current checkout instead. A non-Git directory runs directly because Git worktree isolation is unavailable.
+A chat can run without a project. For a Git project, Prompting Time defaults to a dedicated worktree so concurrent chats do not share a checkout. You can explicitly choose the current checkout instead. A non-Git directory runs directly because Git worktree isolation is unavailable.
 
 **New chat** asks where the agent should work: the folders of your recent chats (up to
 five, most recent first), **Another folder…**, which opens the native macOS folder
@@ -196,9 +196,9 @@ New chats start from the last choice made in a composer: Auto with its routing
 profile (**Auto · Best fit** until you choose another), or an AI and its model. The
 collapsed **Advanced** options let you change routing or choose the current Git checkout before choosing a folder. Isolated
 worktrees do not copy uncommitted checkout edits, and failed isolation never silently
-falls back to the current checkout. Existing conversations keep their saved settings.
+falls back to the current checkout. Existing chats keep their saved settings.
 
-Archiving removes a conversation from active navigation but keeps its durable history. An
+Archiving removes a chat from active navigation but keeps its durable history. An
 app-owned worktree stays for 30 days after archiving (`archivedWorktreeDays` in `config.json`), so
 its files are still there if the chat is restored in that time. **Archived · N**, at the bottom
 of All work, opens the archived chats with a click; **Restore** puts one back at the top of the
@@ -221,9 +221,9 @@ not archived works in it. It never removes a worktree with changes; it keeps it 
 in its database. It checks as it opens and every 6 hours, and checks a kept worktree again each
 time. The inspector's Cleanup line says whether a worktree is app-owned, clean, nondivergent, unused, and still bound to its recorded Git metadata, or names the blocker.
 
-## Conversation continuity
+## Chat continuity
 
-The default layout gives the conversation room to breathe: the inspector starts
+The default layout gives the chat room to breathe: the inspector starts
 closed and opens on demand. Sizes follow Sigil's default preset at standard display
 scaling: chat and draft text use its 16px large size, controls and sidebar labels
 14px, code 13px, and secondary text 12px, its smallest; controls are at least 30px
@@ -231,8 +231,8 @@ high. Text is Katagami Text and code Katagami Mono. The new-window default is
 1440 × 900; smaller windows remain
 supported, with the inspector opening as an overlay when it would crowd the chat.
 
-A single compact header holds the conversation title, provider, current status,
-and the inspector's toggle. **More → Archive conversation** keeps archival out of the main
+A single compact header holds the chat title, provider, current status,
+and the inspector's toggle. **More → Archive chat** keeps archival out of the main
 reading area. While Settings (⌘,) shows, the header's **Close**, or Escape, goes back to the chat or
 plugin it opened over. The sidebar, **All work**, starts with **«** (**Fold All work**), **Search** (it searches work and chats), **New chat**, and the
 status filter; then, while a chat's message waits for its turn, "1 message queued", which opens that chat; then **Needs you**, shown only while something needs you, or a quiet "Nothing needs you" in its place; then the chats;
@@ -255,7 +255,7 @@ top of Settings (⌘,) or in the menu bar's **View › Appearance**: System, Lig
 remembered on this device. Plugin pages switch with it. **⇧⌘L**, also in the ⌘K palette, switches between light and
 dark, and the palette can go back to System.
 
-The center pane prioritizes the conversation: assistant replies and your messages
+The center pane prioritizes the chat: assistant replies and your messages
 render Markdown, tables, and copyable code blocks. Newly captured tools show an
 actual action and target in one compact row that updates as the operation finishes.
 Consecutive successful work collapses into a summary of the loaded operations;
@@ -306,25 +306,25 @@ ran last turn ("Last turn: Auto ran Claude at High effort; your CLI is set
 to High."), with Auto or an AI chosen, and for Codex chosen on this Mac that a model
 applies only on the cloud instance; errors and reasons that sending is blocked show under the input.
 
-Unsent drafts, provider choices, and Markdown preview stay with each conversation
+Unsent drafts, provider choices, and Markdown preview stay with each chat
 when you switch away and back. They are kept in memory only and are discarded when
 the app closes; no draft autosave files are created. Only the last choice made in a
 picker is kept, in the window's storage on this device, for new chats. A completed send clears only
-the submitted draft, not newer edits or another conversation's text.
+the submitted draft, not newer edits or another chat's text.
 
-Returning to a recently visited conversation restores your reading position and
+Returning to a recently visited chat restores your reading position and
 expanded activity, including loaded older history. A view following latest keeps
 following new output. Reading context stays in memory for up to ten recent views;
 it is not saved across app restarts.
 
-Press **⌘K** or use **Search** to find active conversations by title
-or project and run common commands. The same palette can create a conversation,
+Press **⌘K** or use **Search** to find active chats by title
+or project and run common commands. The same palette can create a chat,
 fold or unfold All work, toggle the inspector, or focus the message input. Arrow keys select, Enter opens
 or runs the selection, and Escape returns to where you were. Search covers
-conversation names/projects and loaded child conversations, not message contents.
+chat names/projects and loaded child chats, not message contents.
 Composition input and held Enter keys do not accidentally submit messages.
 
-Roots and children use one conversation model and the same chat view. The sidebar
+Roots and children use one chat model and the same chat view. The sidebar
 indents each generation; expand a child to see its own children. Completed children
 remain available after the parent starts another turn. Search includes loaded
 children, and an ancestor path lets you return to a parent.
@@ -337,8 +337,8 @@ survive visiting children. Children inherit workspace context without creating
 another worktree or gaining cleanup ownership.
 
 Child identity is currently scoped to the recorded parent run: repeated observations
-reuse one child conversation, but the same native child seen in a later parent run
-is a separate conversation. The app does not guess cross-run continuity or import
+reuse one child chat, but the same native child seen in a later parent run
+is a separate chat. The app does not guess cross-run continuity or import
 missing historical transcripts.
 
 **Send**, **Steer**, and **Interrupt** stay tied to the provider's supported state.
@@ -429,7 +429,7 @@ checks, starts, and stops them, and the window shows them.
   Prompting Time started, and Start honors the run lock; the plugin runs again the next time
   Prompting Time opens. The start command's output goes to `<Application Support>/plugins/<name>.log`,
   which each start empties; the Logs tab shows its last 256 KiB. Plugins start even when
-  conversations cannot, such as when the conversation database does not open.
+  chats cannot, such as when the chat database does not open.
 - **Actions.** Prompting Time runs a plugin's actions and returns their output and exit code. It
   keeps the first 8 MiB of what an action prints on stdout and the last MiB of its stderr, and
   says when stdout was longer; a status larger than that fails to read with an error saying so.
@@ -620,9 +620,9 @@ No live provider result is implied by a normal test or build. Claude's and Codex
 
 ## Privacy boundary
 
-Runtime state lives under the user's macOS Application Support directory. Conversations, prompts, model output, tool output, machine paths, credentials, provider sessions, imported resources, and local configuration do not belong in this repository.
+Runtime state lives under the user's macOS Application Support directory. Chats, prompts, model output, tool output, machine paths, credentials, provider sessions, imported resources, and local configuration do not belong in this repository.
 
-Background notifications use only the fixed app name and a fixed status label. Conversation titles and content never appear in notification payloads.
+Background notifications use only the fixed app name and a fixed status label. Chat titles and content never appear in notification payloads.
 
 `scripts/privacy-scan.sh` examines tracked files only. In addition to its generic path, credential, provider-state, and runtime-artifact checks, a maintainer can supply a newline-delimited literal denylist stored outside the repository:
 
@@ -653,13 +653,13 @@ errors to its former caller.
 - Claude multi-select questions are safely declined; the current UI supports single-select responses.
 - Codex child lifecycle and controls are supported, but child transcripts are not imported into root history. A root ending with active descendants fails conservatively and cleans up; it does not leave an unbounded background run.
 - Claude task identities drive recursive hierarchy and status, but do not imply direct child-session resume. Grandchild text forwarding was not observed in the depth-two live protocol probe.
-- If Claude is cancelled before its first prompt and the app then restarts, initialization alone may have left no resumable native transcript. The next attempt fails closed and may require a new conversation. Completed and interrupted prompt sessions have resumed successfully in focused live probes.
+- If Claude is cancelled before its first prompt and the app then restarts, initialization alone may have left no resumable native transcript. The next attempt fails closed and may require a new chat. Completed and interrupted prompt sessions have resumed successfully in focused live probes.
 - The app is not Developer ID-signed or notarized.
 - There is no updater or packaged installer yet.
 - Active or approval-waiting provider turns are conservatively interrupted on app restart.
 - Native notification delivery and full Tauri visual/E2E flows have not been smoke-tested; current evidence is hermetic Rust/UI coverage and bundle inspection.
-- Notification deduplication keeps one small process-local entry per active conversation and prunes entries during complete paged resynchronization.
-- Archived conversations do not yet have a dedicated history browser.
+- Notification deduplication keeps one small process-local entry per active chat and prunes entries during complete paged resynchronization.
+- Archived chats do not yet have a dedicated history browser.
 - Worktree cleanup blockers are reported but there is no force-delete path.
 
 ## Milestone 2

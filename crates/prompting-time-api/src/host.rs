@@ -469,7 +469,7 @@ async fn try_initialize(
         .await
         .map_err(|_| StartupDiagnostic {
             code: "storage-error",
-            message: "Prompting Time could not open its local conversation database.".to_owned(),
+            message: "Prompting Time could not open its local chat database.".to_owned(),
             action: Some(
                 "Check that Application Support is writable, then restart Prompting Time."
                     .to_owned(),

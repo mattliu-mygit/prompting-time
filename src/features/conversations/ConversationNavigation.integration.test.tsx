@@ -55,10 +55,10 @@ it("navigates a known descendant from the palette to its parent and root without
   async function openPalette() {
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
     flush();
-    return screen.findByRole("combobox", { name: "Search conversations, work, and commands" });
+    return screen.findByRole("combobox", { name: "Search chats, work, and commands" });
   }
   const search = await openPalette();
-  expect(screen.getByRole("option", { name: /Go to parent conversation/ })).toHaveAttribute("aria-disabled", "true");
+  expect(screen.getByRole("option", { name: /Go to parent chat/ })).toHaveAttribute("aria-disabled", "true");
   fireEvent.input(search, { target: { value: "Researcher" } });
   flush();
   fireEvent.click(screen.getByRole("option", { name: /Researcher.*Reviewer/ }));
@@ -66,10 +66,10 @@ it("navigates a known descendant from the palette to its parent and root without
   await waitFor(() => expect(store.getSnapshot().selectedConversationId).toBe("grandchild"));
   expect(screen.queryByRole("textbox", { name: "Message" })).not.toBeInTheDocument();
   await openPalette();
-  fireEvent.click(screen.getByRole("option", { name: /Go to parent conversation/ }));
+  fireEvent.click(screen.getByRole("option", { name: /Go to parent chat/ }));
   flush();
   await waitFor(() => expect(store.getSnapshot().selectedConversationId).toBe("child"));
-  fireEvent.click(within(await screen.findByRole("navigation", { name: "Conversation ancestry" })).getByRole("button", { name: "Compiler" }));
+  fireEvent.click(within(await screen.findByRole("navigation", { name: "Chat ancestry" })).getByRole("button", { name: "Compiler" }));
   flush();
   await waitFor(() => expect(store.getSnapshot().selectedConversationId).toBe("root"));
   expect(await screen.findByRole("textbox", { name: "Message" })).toHaveValue("Keep **draft**");

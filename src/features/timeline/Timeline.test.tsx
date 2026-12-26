@@ -379,7 +379,7 @@ describe("Timeline", () => {
     click(screen.getByRole("button", { name: "Load older activity" }));
     await screen.findByText("older reading");
     click(screen.getByRole("button", { name: /Show tool activity/ }));
-    const box = screen.getByLabelText("Conversation activity");
+    const box = screen.getByLabelText("Chat activity");
     box.scrollTop = 225;
     scroll(box);
     view.rerender(mount("b"));
@@ -387,7 +387,7 @@ describe("Timeline", () => {
     await screen.findByText("new reading");
     view.rerender(mount("a"));
     await screen.findByText("output while away");
-    await waitFor(() => expect(screen.getByLabelText("Conversation activity").scrollTop).toBe(225));
+    await waitFor(() => expect(screen.getByLabelText("Chat activity").scrollTop).toBe(225));
     expect(screen.getByText("older reading")).toBeVisible();
     expect(screen.getByText("expanded output")).toBeVisible();
     expect(screen.getByRole("button", { name: "Jump to latest" })).toBeVisible();
@@ -430,7 +430,7 @@ describe("Timeline", () => {
     expect(screen.getByText("first output")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Review Old approval" })).not.toBeInTheDocument();
     await act(async () => resolveReturn(timelinePage([event({ id: "fresh", sequence: "2", content: "fresh output" })], null)));
-    expect(screen.getByLabelText("Conversation activity").scrollTop).toBe(2000);
+    expect(screen.getByLabelText("Chat activity").scrollTop).toBe(2000);
     expect(screen.queryByRole("button", { name: "Jump to latest" })).not.toBeInTheDocument();
     height.mockRestore();
   });
@@ -468,7 +468,7 @@ describe("Timeline", () => {
     const mount = (id: string) => ({ conversation: conversation({ id }), refreshVersion: 0, actions: api, viewStates });
     const view = renderTimeline(mount("a"));
     await screen.findByText("original reading");
-    const box = screen.getByLabelText("Conversation activity");
+    const box = screen.getByLabelText("Chat activity");
     box.scrollTop = 20;
     scroll(box);
     view.rerender(mount("b"));
@@ -478,7 +478,7 @@ describe("Timeline", () => {
     expect(screen.getByText("Not all history fits in this view.")).toBeVisible();
     expect(screen.getByRole("button", { name: "Jump to latest" })).toBeVisible();
     click(screen.getByRole("button", { name: "Jump to latest" }));
-    expect(screen.getByLabelText("Conversation activity").scrollTop).toBe(1000);
+    expect(screen.getByLabelText("Chat activity").scrollTop).toBe(1000);
     expect(api.loadTimeline).toHaveBeenCalledTimes(3);
     height.mockRestore();
   });
@@ -634,7 +634,7 @@ describe("Timeline", () => {
       .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; })) });
     const view = renderTimeline({ conversation: conversation({ id: "conversation-1" }), refreshVersion: 0, actions: api });
     await screen.findByText("Done");
-    const box = screen.getByLabelText("Conversation activity");
+    const box = screen.getByLabelText("Chat activity");
     Object.defineProperty(box, "scrollHeight", { configurable: true, value: 200 });
     Object.defineProperty(box, "clientHeight", { configurable: true, value: 50 });
     box.scrollTop = 150;
@@ -656,7 +656,7 @@ describe("Timeline", () => {
   it("hides Jump to latest when viewport resizing clamps the reader to the bottom", async () => {
     renderTimeline({ conversation: conversation({ id: "conversation-1" }), refreshVersion: 0, actions: actions({ loadTimeline: vi.fn().mockResolvedValue(timelinePage([event({ id: "one", sequence: "1" })], null)) }) });
     await screen.findByText("Done");
-    const box = screen.getByLabelText("Conversation activity");
+    const box = screen.getByLabelText("Chat activity");
     Object.defineProperty(box, "scrollHeight", { configurable: true, value: 500 });
     Object.defineProperty(box, "clientHeight", { configurable: true, value: 100 });
     box.scrollTop = 400;
@@ -844,7 +844,7 @@ describe("Timeline", () => {
     const api = actions({ loadTimeline });
     const view = renderTimeline({ conversation: conversation({ id: "conversation-1" }), refreshVersion: 0, actions: api });
     await screen.findByText("Done");
-    const activity = screen.getByLabelText("Conversation activity");
+    const activity = screen.getByLabelText("Chat activity");
     Object.defineProperty(activity, "scrollHeight", { configurable: true, value: 200 });
     Object.defineProperty(activity, "clientHeight", { configurable: true, value: 50 });
     activity.scrollTop = 150;
@@ -929,7 +929,7 @@ describe("Timeline", () => {
     const api = actions({ loadTimeline });
     const view = renderTimeline({ conversation: conversation({ id: "conversation-1" }), refreshVersion: 0, actions: api });
     await screen.findByText("second");
-    const activity = screen.getByLabelText("Conversation activity");
+    const activity = screen.getByLabelText("Chat activity");
     const anchor = viewRow(activity, "e2");
     Object.defineProperty(anchor, "offsetTop", {
       configurable: true,
@@ -992,7 +992,7 @@ describe("Timeline", () => {
       });
     renderTimeline({ conversation: conversation({ id: "conversation-1" }), refreshVersion: 0, actions: actions({ loadTimeline }) });
     await screen.findByText("newer");
-    const activity = screen.getByLabelText("Conversation activity");
+    const activity = screen.getByLabelText("Chat activity");
     const anchor = viewRow(activity, "new");
     Object.defineProperty(anchor, "offsetTop", {
       configurable: true,

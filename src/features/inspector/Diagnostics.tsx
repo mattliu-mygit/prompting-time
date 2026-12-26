@@ -84,7 +84,7 @@ export function Diagnostics(props: {
           <Show when={error()}>
             <div><p role="alert" class="inline-error">{error()}</p><button type="button" class="disclosure-link" disabled={loading()} onClick={() => void load(failedCursor)}>Retry diagnostics</button></div>
           </Show>
-          <Show when={!loading() && !error() && items().length === 0}><p class="empty-note">No diagnostics in this conversation.</p></Show>
+          <Show when={!loading() && !error() && items().length === 0}><p class="empty-note">No diagnostics in this chat.</p></Show>
           <Show when={evicted()}>
             <div class="history-window-note"><span>Newer diagnostics don't fit in this view.</span><button type="button" class="disclosure-link" disabled={loading()} onClick={() => void load(null)}>Reload newest diagnostics</button></div>
           </Show>

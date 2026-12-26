@@ -151,7 +151,7 @@ describe("conversation hierarchy", () => {
     await screen.findByText("Captured compiler activity");
     await store.selectConversation("researcher");
     await settle();
-    const ancestry = await screen.findByRole("navigation", { name: "Conversation ancestry" });
+    const ancestry = await screen.findByRole("navigation", { name: "Chat ancestry" });
     click(within(ancestry).getByRole("button", { name: "Parser reviewer" }));
     await screen.findByText("Captured reviewer activity");
     await waitFor(() => expect(screen.getByRole("heading", { name: "Timeline" })).toHaveFocus());
@@ -212,7 +212,7 @@ describe("All work and ⌘J", () => {
     const { store } = renderApp(waitingApi());
     await screen.findByRole("tree", { name: "Needs you" });
     click(await screen.findByRole("button", { name: "More" }));
-    click(await screen.findByRole("menuitem", { name: "Archive conversation" }));
+    click(await screen.findByRole("menuitem", { name: "Archive chat" }));
     await screen.findByRole("alertdialog", { name: "Archive Parser cleanup" });
     press("j");
     await settle();
@@ -311,7 +311,7 @@ describe("All work and ⌘J", () => {
     const running = createdConversation({ id: "running", title: "Parser cleanup", provider: "claude", runStatus: "running", rollupStatus: "active", currentRunId: "run-running" });
     const { store } = renderApp(createApi({ listConversations: vi.fn().mockResolvedValue({ items: [waiting, done, running], nextCursor: null, cloud: "off" as const }) }));
     await screen.findByRole("treeitem", { name: /^Parser cleanup/ });
-    const filterTrigger = () => screen.getByRole("button", { name: /^Filter conversations/ });
+    const filterTrigger = () => screen.getByRole("button", { name: /^Filter chats/ });
     expect(filterTrigger().closest(".sidebar-filter")).not.toHaveAttribute("data-active");
     expect(screen.queryByRole("button", { name: "Show all chats" })).toBeNull();
 
@@ -392,7 +392,7 @@ describe("Wooper's reviews as status format 2 items", () => {
     renderApp(wooperApi().api);
     await screen.findByRole("treeitem", { name: /^separate cache configuration/ });
     press("k");
-    const input = await screen.findByRole("combobox", { name: "Search conversations, work, and commands" });
+    const input = await screen.findByRole("combobox", { name: "Search chats, work, and commands" });
     fireEvent.input(input, { target: { value: "tags package" } });
     flush();
     expect(screen.getByRole("option", { name: /add the tags package/ })).toHaveTextContent("Needs a look · gadgets#77");
@@ -488,7 +488,7 @@ describe("archived chats", () => {
 
     listArchivedConversations.mockResolvedValue({ items: [{ id: "c1", title: "Auth refactor", projectRoot: null, remote: null, worktreeRemoved: false, worktreeKeptReason: null }], nextCursor: null });
     click(await screen.findByRole("button", { name: "More" }));
-    click(await screen.findByRole("menuitem", { name: "Archive conversation" }));
+    click(await screen.findByRole("menuitem", { name: "Archive chat" }));
     click(within(await screen.findByRole("alertdialog", { name: "Archive Auth refactor" })).getByRole("button", { name: "Confirm archive" }));
     click(await screen.findByRole("button", { name: "Archived · 1" }));
     expect(within(screen.getByRole("list", { name: "Archived" })).getByText("no folder")).toBeVisible();
@@ -761,7 +761,7 @@ describe("the Plugins section", () => {
     const plugins = await screen.findByRole("region", { name: "Plugins" });
     expect(within(plugins).getByRole("button", { name: "Add plugin…" })).toBeVisible();
     press("k");
-    const search = await screen.findByRole("combobox", { name: "Search conversations, work, and commands" });
+    const search = await screen.findByRole("combobox", { name: "Search chats, work, and commands" });
     fireEvent.input(search, { target: { value: "Run a plugin folder in place" } });
     flush();
     fireEvent.keyDown(search, { key: "Enter" });
@@ -1112,7 +1112,7 @@ describe("menu bar", () => {
     await waitFor(() => expect(dialog).not.toBeInTheDocument());
 
     expect(screen.queryByRole("main", { name: "Settings" })).toBeNull();
-    expect(screen.getByRole("main", { name: "Conversation workspace" })).toBeInTheDocument();
+    expect(screen.getByRole("main", { name: "Chat workspace" })).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus());
   });
 
@@ -1122,7 +1122,7 @@ describe("menu bar", () => {
     await waitFor(() => expect(lastRequest()?.visible).toBe(true));
     const runCommand = async (label: string) => {
       press("k");
-      const input = await screen.findByRole("combobox", { name: "Search conversations, work, and commands" });
+      const input = await screen.findByRole("combobox", { name: "Search chats, work, and commands" });
       fireEvent.input(input, { target: { value: label } });
       flush();
       fireEvent.keyDown(input, { key: "Enter" });
@@ -1670,7 +1670,7 @@ describe("status format 2", () => {
       // Running lives in the plugin's page, so the palette's Work group opens it.
       await screen.findByRole("treeitem", { name: /^Tighten upload retries/ });
       press("k");
-      const input = await screen.findByRole("combobox", { name: "Search conversations, work, and commands" });
+      const input = await screen.findByRole("combobox", { name: "Search chats, work, and commands" });
       fireEvent.input(input, { target: { value: "Score yesterday's sessions" } });
       flush();
       fireEvent.keyDown(input, { key: "Enter" });
@@ -1973,7 +1973,7 @@ describe("appearance", () => {
   const theme = () => document.documentElement.getAttribute("data-theme");
   const runCommand = async (label: string) => {
     press("k");
-    const input = await screen.findByRole("combobox", { name: "Search conversations, work, and commands" });
+    const input = await screen.findByRole("combobox", { name: "Search chats, work, and commands" });
     fireEvent.input(input, { target: { value: label } });
     flush();
     fireEvent.keyDown(input, { key: "Enter" });
@@ -2075,7 +2075,7 @@ describe("command palette", () => {
     await screen.findByRole("treeitem", { name: /Alpha/ });
     return view;
   }
-  const combobox = () => screen.findByRole("combobox", { name: "Search conversations, work, and commands" });
+  const combobox = () => screen.findByRole("combobox", { name: "Search chats, work, and commands" });
 
   it("opens with ⌘K, searches conversations by project path, and opens the chosen one", async () => {
     const { store } = await openWorkspace();
@@ -2088,7 +2088,7 @@ describe("command palette", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     flush();
     await waitFor(() => expect(store.getSnapshot().selectedConversationId).toBe("b"));
-    expect(screen.queryByRole("combobox", { name: "Search conversations, work, and commands" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Search chats, work, and commands" })).not.toBeInTheDocument();
   });
 
   it("toggles closed with ⌘K and ignores composition and held keys", async () => {
@@ -2096,11 +2096,11 @@ describe("command palette", () => {
     press("k", { isComposing: true });
     press("k", { repeat: true });
     await settle();
-    expect(screen.queryByRole("combobox", { name: "Search conversations, work, and commands" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Search chats, work, and commands" })).not.toBeInTheDocument();
     press("k");
     await combobox();
     press("k");
-    await waitFor(() => expect(screen.queryByRole("combobox", { name: "Search conversations, work, and commands" })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("combobox", { name: "Search chats, work, and commands" })).not.toBeInTheDocument());
   });
 
   it("leaves Ctrl+K and Shift+Ctrl+L to the text field, where macOS's Ctrl+K deletes to the end of the line", async () => {
@@ -2114,7 +2114,7 @@ describe("command palette", () => {
     }
     flush();
     await settle();
-    expect(screen.queryByRole("combobox", { name: "Search conversations, work, and commands" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Search chats, work, and commands" })).not.toBeInTheDocument();
     expect(theme()).toBe(before);
   });
 
@@ -2122,7 +2122,7 @@ describe("command palette", () => {
     await openWorkspace();
     click(screen.getByRole("button", { name: "Search" }));
     const input = await combobox();
-    expect(screen.getByRole("option", { name: /Go to parent conversation/ })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("option", { name: /Go to parent chat/ })).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByRole("option", { name: /Next item waiting on you/ })).toHaveAttribute("aria-disabled", "true");
     fireEvent.input(input, { target: { value: "show inspector" } });
     flush();
@@ -2158,7 +2158,7 @@ describe("command palette", () => {
     renderApp(createApi({ listConversations: vi.fn(() => new Promise<ConversationPage>((resolve) => { finish = resolve; })) }));
     press("k");
     await settle();
-    expect(screen.queryByRole("combobox", { name: "Search conversations, work, and commands" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Search chats, work, and commands" })).not.toBeInTheDocument();
     finish({ items: [createdConversation({ id: "a", title: "Alpha" })], nextCursor: null, cloud: "off" as const });
     await screen.findByRole("treeitem", { name: /Alpha/ });
     press("k");
@@ -2174,7 +2174,7 @@ describe("App", () => {
     expect(within(screen.getByRole("banner")).getByText(/Codex · queued/)).toBeVisible();
     click(screen.getByRole("button", { name: "Show inspector" }));
     expect(screen.getByRole("complementary", { name: "All work" })).toBeVisible();
-    expect(screen.getByRole("main", { name: "Conversation workspace" })).toBeVisible();
+    expect(screen.getByRole("main", { name: "Chat workspace" })).toBeVisible();
     expect(screen.getByRole("complementary", { name: "Inspector" })).toBeVisible();
     expect(screen.getByRole("button", { name: "1 message queued" })).toBeVisible();
     expect(await screen.findByText("Codex 0.144.1")).toBeVisible();
@@ -2210,21 +2210,21 @@ describe("App", () => {
   it("filters by status and folds All work to its rail and back", async () => {
     renderApp(createApi());
     await screen.findByRole("treeitem", { name: /Auth refactor/ });
-    const filter = screen.getByRole("button", { name: "Filter conversations: All statuses" });
+    const filter = screen.getByRole("button", { name: "Filter chats: All statuses" });
     filter.focus();
     click(filter);
-    const menu = await screen.findByRole("menu", { name: "Filter conversations: All statuses" });
+    const menu = await screen.findByRole("menu", { name: "Filter chats: All statuses" });
     expect(screen.getByRole("menuitemradio", { name: "All statuses" })).toHaveAttribute("aria-checked", "true");
     for (let step = 0; step < 6; step += 1) fireEvent.keyDown(menu, { key: "ArrowDown" });
     await waitFor(() => expect(screen.getByRole("menuitemradio", { name: "Completed" })).toHaveAttribute("data-highlighted"));
     fireEvent.keyDown(menu, { key: "Enter" });
     await waitFor(() => expect(screen.queryByRole("treeitem", { name: /Auth refactor/ })).not.toBeInTheDocument());
-    expect(screen.getByRole("button", { name: "Filter conversations: Completed" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Filter chats: Completed" })).toBeVisible();
     click(screen.getByRole("button", { name: "Fold All work" }));
     expect(screen.getByRole("button", { name: "All work" })).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("complementary", { name: "All work" })).not.toBeInTheDocument();
     click(screen.getByRole("button", { name: "All work" }));
-    click(screen.getByRole("button", { name: "Filter conversations: Completed" }));
+    click(screen.getByRole("button", { name: "Filter chats: Completed" }));
     expect(await screen.findByRole("menuitemradio", { name: "Completed" })).toHaveAttribute("aria-checked", "true");
     expect(screen.getByRole("menuitemradio", { name: "All statuses" })).toHaveAttribute("aria-checked", "false");
   });
@@ -2255,7 +2255,7 @@ describe("App", () => {
     renderApp(createApi({ listConversations: vi.fn().mockRejectedValueOnce(new Error("Bridge disconnected")).mockResolvedValue({ items: [], nextCursor: null, cloud: "off" as const }) }));
     expect(await screen.findByText("Bridge disconnected")).toBeVisible();
     click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText("No conversation selected")).toBeVisible();
+    expect(await screen.findByText("No chat selected")).toBeVisible();
   });
 
   it("keeps the startup diagnostic and recovery action when services are unavailable", async () => {
@@ -2272,7 +2272,7 @@ describe("App", () => {
     expect(screen.getByText("Cannot open database")).toBeVisible();
     expect(screen.getByText("Check Application Support permissions and restart")).toBeVisible();
     click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText("No conversation selected")).toBeVisible();
+    expect(await screen.findByText("No chat selected")).toBeVisible();
     expect(screen.queryByText("Cannot open database")).not.toBeInTheDocument();
   });
 
@@ -2300,16 +2300,16 @@ describe("App", () => {
     click(trigger);
     const close = await screen.findByRole("button", { name: "Close inspector" });
     await waitFor(() => expect(close).toHaveFocus());
-    expect(screen.getByRole("main", { name: "Conversation workspace" })).toHaveAttribute("inert");
+    expect(screen.getByRole("main", { name: "Chat workspace" })).toHaveAttribute("inert");
     press("k");
     await settle();
-    expect(screen.queryByRole("combobox", { name: "Search conversations, work, and commands" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Search chats, work, and commands" })).not.toBeInTheDocument();
     fireEvent.keyDown(screen.getByRole("complementary", { name: "Inspector" }), { key: "Tab", shiftKey: true });
     expect(document.activeElement).not.toBe(trigger);
     fireEvent.keyDown(screen.getByRole("complementary", { name: "Inspector" }), { key: "Escape" });
     flush();
     await waitFor(() => expect(screen.getByRole("button", { name: "Show inspector" })).toHaveFocus());
-    expect(screen.getByRole("main", { name: "Conversation workspace" })).not.toHaveAttribute("inert");
+    expect(screen.getByRole("main", { name: "Chat workspace" })).not.toHaveAttribute("inert");
   });
 });
 
@@ -2397,7 +2397,7 @@ describe("composer and drafts", () => {
     expect(screen.queryByRole("textbox", { name: "Message" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Send" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Interrupt/ })).not.toBeInTheDocument();
-    fireEvent.keyDown(screen.getByRole("main", { name: "Conversation workspace" }), { key: "Enter" });
+    fireEvent.keyDown(screen.getByRole("main", { name: "Chat workspace" }), { key: "Enter" });
     store.setDraft("child-1", "Unsupported child draft");
     expect(await store.submitDraft("child-1", null, null)).toBe(false);
     expect(api.submitMessage).not.toHaveBeenCalled();
@@ -2416,7 +2416,7 @@ describe("composer and drafts", () => {
     click(screen.getByRole("button", { name: "Preview Markdown" }));
     await store.selectConversation("child-1");
     await settle();
-    click(within(screen.getByRole("navigation", { name: "Conversation ancestry" })).getByRole("button", { name: "Auth refactor" }));
+    click(within(screen.getByRole("navigation", { name: "Chat ancestry" })).getByRole("button", { name: "Auth refactor" }));
     await screen.findByRole("region", { name: "Message preview" });
     expect(agentPicker()).toHaveAttribute("title", expect.stringMatching(/^Claude · /));
     expect(screen.getByRole("region", { name: "Message preview" })).toHaveTextContent("parent draft");
@@ -2434,7 +2434,7 @@ describe("composer and drafts", () => {
     const message = await screen.findByRole("textbox", { name: "Message" });
     message.focus();
     press("k");
-    const search = await screen.findByRole("combobox", { name: "Search conversations, work, and commands" });
+    const search = await screen.findByRole("combobox", { name: "Search chats, work, and commands" });
     await waitFor(() => expect(search).toHaveFocus());
     fireEvent.keyDown(search, { key: "Escape" });
     await waitFor(() => expect(message).toHaveFocus());
@@ -2463,7 +2463,7 @@ describe("composer and drafts", () => {
     expect(document.querySelector(".app-shell")).not.toContainElement(dialog);
     press("k");
     await settle();
-    expect(screen.queryByRole("combobox", { name: "Search conversations, work, and commands" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Search chats, work, and commands" })).not.toBeInTheDocument();
     click(within(dialog).getByRole("button", { name: "Keep Codex running" }));
     await waitFor(() => expect(document.querySelector(".app-shell")).not.toHaveAttribute("inert"));
     await waitFor(() => expect(provider).toHaveFocus());
@@ -2749,26 +2749,26 @@ describe("creating and archiving", () => {
     renderApp(createApi({ archiveConversation }));
     const more = await screen.findByRole("button", { name: "More" });
     click(more);
-    click(await screen.findByRole("menuitem", { name: "Archive conversation" }));
+    click(await screen.findByRole("menuitem", { name: "Archive chat" }));
     const dialog = await screen.findByRole("alertdialog", { name: "Archive Auth refactor" });
     expect(document.querySelector(".command-center")).toHaveAttribute("inert");
     expect(archiveConversation).not.toHaveBeenCalled();
     click(within(dialog).getByRole("button", { name: "Confirm archive" }));
     await waitFor(() => expect(archiveConversation).toHaveBeenCalledWith({ instance: "local", conversationId: "c1" }));
-    expect(await screen.findByText("No conversation selected")).toBeVisible();
+    expect(await screen.findByText("No chat selected")).toBeVisible();
   });
 
-  it("closes the archive confirmation on Escape or Keep conversation without archiving", async () => {
+  it("closes the archive confirmation on Escape or Keep chat without archiving", async () => {
     const archiveConversation = vi.fn();
     renderApp(createApi({ archiveConversation }));
     const more = await screen.findByRole("button", { name: "More" });
     click(more);
-    click(await screen.findByRole("menuitem", { name: "Archive conversation" }));
+    click(await screen.findByRole("menuitem", { name: "Archive chat" }));
     fireEvent.keyDown(await screen.findByRole("alertdialog", { name: "Archive Auth refactor" }), { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
     click(more);
-    click(await screen.findByRole("menuitem", { name: "Archive conversation" }));
-    click(within(await screen.findByRole("alertdialog", { name: "Archive Auth refactor" })).getByRole("button", { name: "Keep conversation" }));
+    click(await screen.findByRole("menuitem", { name: "Archive chat" }));
+    click(within(await screen.findByRole("alertdialog", { name: "Archive Auth refactor" })).getByRole("button", { name: "Keep chat" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
     expect(document.querySelector(".command-center")).not.toHaveAttribute("inert");
     expect(archiveConversation).not.toHaveBeenCalled();
@@ -2831,7 +2831,7 @@ describe("palette and the composer", () => {
   }
   async function openPalette() {
     click(screen.getByRole("button", { name: "Search" }));
-    return screen.findByRole("combobox", { name: "Search conversations, work, and commands" });
+    return screen.findByRole("combobox", { name: "Search chats, work, and commands" });
   }
   const choose = (search: HTMLElement, text: string) => {
     fireEvent.input(search, { target: { value: text } });
@@ -2848,7 +2848,7 @@ describe("palette and the composer", () => {
     message.focus();
     message.setSelectionRange(4, 9);
     press("k");
-    const search = await screen.findByRole("combobox", { name: "Search conversations, work, and commands" });
+    const search = await screen.findByRole("combobox", { name: "Search chats, work, and commands" });
     await waitFor(() => expect(search).toHaveFocus());
     fireEvent.keyDown(search, { key: "Escape" });
     await waitFor(() => expect(message).toHaveFocus());
@@ -2883,10 +2883,10 @@ describe("palette and the composer", () => {
     choose(await openPalette(), "New chat");
     const dialog = await screen.findByRole("dialog", { name: "New chat" });
     await waitFor(() => expect(within(dialog).getByRole("button", { name: /^compiler/ })).toHaveFocus());
-    expect(screen.queryByRole("combobox", { name: "Search conversations, work, and commands" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Search chats, work, and commands" })).not.toBeInTheDocument();
     press("k");
     await settle();
-    expect(screen.queryByRole("combobox", { name: "Search conversations, work, and commands" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Search chats, work, and commands" })).not.toBeInTheDocument();
     click(within(dialog).getByRole("button", { name: /^No folder/ }));
     await waitFor(() => expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus());
   });

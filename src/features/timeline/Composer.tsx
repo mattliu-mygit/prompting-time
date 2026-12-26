@@ -200,7 +200,7 @@ export function Composer(props: ComposerProps) {
   const switchReason = () => (interruptionPending()
     ? `Available once ${activeName()} has stopped.`
     : descendantOnlyActive()
-      ? "Active child conversations must finish before another turn or provider switch."
+      ? "Active child chats must finish before another turn or provider switch."
       : submitting() ? "Waiting for the message to send." : undefined);
   // How the AI runs: the one the picker shows, so while Auto routes, the one it ran last, else the one it would run.
   const mode = () => MODES[pickerAi()];
@@ -547,7 +547,7 @@ export function Composer(props: ComposerProps) {
       fallback={
         <section class="composer composer-read-only" aria-label="Message composer">
           <p class="composer-explanation">
-            {props.conversation.capabilities.unavailableReason ?? "This conversation is read-only."}
+            {props.conversation.capabilities.unavailableReason ?? "This chat is read-only."}
             <Show when={props.conversation.parentId !== null}><span> Captured activity may be incomplete.</span></Show>
           </p>
           <Show when={props.conversation.capabilities.canRebuildWorktree}>
@@ -623,7 +623,7 @@ export function Composer(props: ComposerProps) {
           ? interruptionPending()
             ? `Waiting for ${activeName()} to stop before another turn.`
             : descendantOnlyActive()
-              ? "Active child conversations must finish before another turn or provider switch."
+              ? "Active child chats must finish before another turn or provider switch."
               : waitingOnYou()
                 ? (
                   <>

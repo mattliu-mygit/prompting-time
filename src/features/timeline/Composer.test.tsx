@@ -486,7 +486,7 @@ describe("Composer", () => {
     // Routes by shows only while Auto is chosen, the conversation's profile checked.
     expect(menuGroup("Routes by").getAllByRole("menuitemradio").map(item => item.getAttribute("aria-label"))).toEqual(["Best fit", "Usage balance"]);
     expect(menuGroup("Routes by").getByRole("menuitemradio", { name: "Best fit" })).toHaveAttribute("aria-checked", "true");
-    expect(menuGroup("Routes by").getByRole("menuitemradio", { name: "Best fit" })).toHaveAccessibleDescription("Keeps the conversation's AI, else the least used");
+    expect(menuGroup("Routes by").getByRole("menuitemradio", { name: "Best fit" })).toHaveAccessibleDescription("Keeps the chat's AI, else the least used");
     expect(menuGroup("Routes by").getByRole("menuitemradio", { name: "Usage balance" })).toHaveAccessibleDescription("The least used AI each turn");
     expect(menuGroup("AI").getAllByRole("menuitemradio").map(item => item.getAttribute("aria-label") ?? item.textContent)).toEqual(["Codex", "Claude"]);
     await pick("Routes by", "Usage balance");
@@ -571,7 +571,7 @@ describe("Composer", () => {
     await openPicker();
     const auto = menuGroup("Route").getByRole("menuitemradio", { name: "Auto" });
     expect(auto).toHaveAttribute("aria-disabled", "true");
-    expect(auto).toHaveAccessibleDescription("Active child conversations must finish before another turn or provider switch.");
+    expect(auto).toHaveAccessibleDescription("Active child chats must finish before another turn or provider switch.");
     fire.click(auto);
     await settle();
     expect(picker()).not.toHaveTextContent(/^Auto/);
@@ -1369,6 +1369,6 @@ describe("Composer", () => {
   it("treats active descendants as an active turn boundary", async () => {
     renderComposer({ conversation: conversation({ currentRunId: "run-1", provider: "codex", runStatus: "completed", rollupStatus: "active" }), providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     expect(await aisDisabled()).toBe(true);
-    expect(screen.getByText(/Active child conversations must finish/i)).toBeVisible();
+    expect(screen.getByText(/Active child chats must finish/i)).toBeVisible();
   });
 });

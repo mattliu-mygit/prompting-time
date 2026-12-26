@@ -424,8 +424,8 @@ describe("models and routing", () => {
     api.listConversations = vi.fn(async () => ({ items: [child("reviewer", "c1")], nextCursor: null, cloud: "off" as const }));
     const store = createAppStore(api);
     await store.initialize();
-    await expect(store.setModelChoice("reviewer", "claude", "opus")).rejects.toThrow("This conversation is read-only.");
-    await expect(store.setRoutingProfile("reviewer", "bestFit")).rejects.toThrow("This conversation is read-only.");
+    await expect(store.setModelChoice("reviewer", "claude", "opus")).rejects.toThrow("This chat is read-only.");
+    await expect(store.setRoutingProfile("reviewer", "bestFit")).rejects.toThrow("This chat is read-only.");
     expect(api.setModelChoice).not.toHaveBeenCalled();
     expect(api.setRoutingProfile).not.toHaveBeenCalled();
   });

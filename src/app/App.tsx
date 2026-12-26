@@ -212,7 +212,7 @@ export function App(props: { store: AppStore }) {
   const overlay = () => narrow() && inspectorOpen();
   const lifecycleModalOpen = () => creating() || archiveTarget() !== null || installTarget() !== null || (entryConfirmation() !== null && !entrySending()) || bulkConfirmation() !== null;
   const paletteAvailable = () => snapshot().phase === "ready" && !overlay() && !lifecycleModalOpen() && !composerModalOpen();
-  const workspaceLabel = () => (settingsOpen() ? "Settings" : pluginView() && selectedPlugin() ? "Plugin" : "Conversation workspace");
+  const workspaceLabel = () => (settingsOpen() ? "Settings" : pluginView() && selectedPlugin() ? "Plugin" : "Chat workspace");
   /** What Needs you lists, in list order: format-2 blockers and items, then the conversations waiting on you; none hidden, only what the filter lists. Command-J steps through it. */
   const waiting = () => unhidden().filter(({ plugin }) => inFilter(filter(), plugin));
   /** Every format-2 blocker and item, in list order, as the palette's Work group finds and opens them. */
@@ -232,7 +232,7 @@ export function App(props: { store: AppStore }) {
     return count > 0 ? `All work · ${count} waiting on you` : "All work";
   };
   const statusLabel = () => statusOptions.find((option) => option.value === snapshot().statusFilter)?.label ?? "";
-  const filterLabel = () => `Filter conversations: ${statusLabel()}`;
+  const filterLabel = () => `Filter chats: ${statusLabel()}`;
   /** The status the Chats sections show, with its words; null while they show every status. */
   const statusFilter = () => {
     const status = snapshot().statusFilter;
@@ -555,7 +555,7 @@ export function App(props: { store: AppStore }) {
       setArchivedVersion((version) => version + 1);
       queueMicrotask(() => newConversationTrigger?.focus());
     } catch (reason) {
-      setLifecycleError(reason instanceof Error ? reason.message : "Prompting Time could not archive the conversation.");
+      setLifecycleError(reason instanceof Error ? reason.message : "Prompting Time could not archive the chat.");
     } finally {
       setArchiving(false);
     }
@@ -665,8 +665,8 @@ export function App(props: { store: AppStore }) {
       keyed
       fallback={
         <section class="empty-workspace">
-          <h2>No conversation selected</h2>
-          <p>Choose a conversation from All work.</p>
+          <h2>No chat selected</h2>
+          <p>Choose a chat from All work.</p>
         </section>
       }
     >
@@ -792,7 +792,7 @@ export function App(props: { store: AppStore }) {
               <Menu
                 label="More"
                 icon={<EllipsisIcon />}
-                items={[{ value: "archive", label: "Archive conversation" }]}
+                items={[{ value: "archive", label: "Archive chat" }]}
                 onSelect={() => {
                   setLifecycleError(null);
                   setArchiveTarget(selectedId());
@@ -1135,23 +1135,23 @@ export function App(props: { store: AppStore }) {
         <ConfirmDialog
           open={archiveTarget() !== null}
           busy={archiving()}
-          title={`Archive ${snapshot().conversationsById[archiveTarget() ?? ""]?.title ?? "conversation"}`}
-          cancelLabel="Keep conversation"
+          title={`Archive ${snapshot().conversationsById[archiveTarget() ?? ""]?.title ?? "chat"}`}
+          cancelLabel="Keep chat"
           confirmLabel="Confirm archive"
           onConfirm={() => void confirmArchive()}
           onCancel={() => setArchiveTarget(null)}
         >
-          <p>This moves the conversation to Archived, at the bottom of All work, where Restore brings it back. Its history is kept.</p>
+          <p>This moves the chat to Archived, at the bottom of All work, where Restore brings it back. Its history is kept.</p>
           <Show when={lifecycleError()}><p role="alert" class="inline-error">{lifecycleError()}</p></Show>
         </ConfirmDialog>
         <CommandPalette
           open={paletteOpen()}
-          label="Search conversations, work, and commands"
-          placeholder="Search conversations, work, and commands…"
-          emptyText="No conversations, work, or commands found."
+          label="Search chats, work, and commands"
+          placeholder="Search chats, work, and commands…"
+          emptyText="No chats, work, or commands found."
           groups={[
             {
-              heading: "Conversations",
+              heading: "Chats",
               items: Object.values(snapshot().conversationsById).filter(({ archived }) => !archived).map((conversation) => {
                 const parentTitle = conversation.parentId ? snapshot().conversationsById[conversation.parentId]?.title : undefined;
                 return {
@@ -1172,7 +1172,7 @@ export function App(props: { store: AppStore }) {
               items: [
                 { id: "command:new", label: "New chat" },
                 { id: "command:next-waiting", label: "Next item waiting on you (⌘J)", disabled: waiting().length === 0 },
-                { id: "command:parent", label: "Go to parent conversation", disabled: !parent() },
+                { id: "command:parent", label: "Go to parent chat", disabled: !parent() },
                 { id: "command:sidebar", label: folded() ? "Unfold All work" : "Fold All work" },
                 ...installItems(snapshot().instance).map((item) => ({ id: `command:install-${item.value}`, label: `Add plugin: ${item.label}`, disabled: item.disabled === true })),
                 { id: "command:menu-bar", label: menuBarEnabled() ? "Hide Prompting Time from the menu bar" : "Show Prompting Time in the menu bar" },

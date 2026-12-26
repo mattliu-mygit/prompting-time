@@ -35,6 +35,6 @@ describe("NewConversationDialog", () => {
     const { profile } = renderDialog();
     expect([...profile().options].map((option) => option.textContent)).toEqual(["Best fit", "Usage balance"]);
     expect(profile()).toHaveValue("bestFit");
-    expect(profile()).toHaveAccessibleDescription("Keeps the conversation's AI, else the least used");
+    expect(profile()).toHaveAccessibleDescription("Keeps the chat's AI, else the least used");
   });
 });

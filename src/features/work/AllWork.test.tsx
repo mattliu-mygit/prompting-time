@@ -629,27 +629,27 @@ describe("AllWork", () => {
 
   it("leaves closed branches unread and sends paging, retry and reload to their parent", () => {
     const view = renderWork({ expandedById: { root: false }, childPagesById: { root: page([], { nextCursor: "next", error: "Page unavailable", evicted: true }) } });
-    expect(screen.queryByRole("button", { name: "Retry conversations" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry chats" })).not.toBeInTheDocument();
     expect(view.onLoadChildPage).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Expand Auth refactor" }));
     flush();
     expect(view.onToggle).toHaveBeenCalledExactlyOnceWith("root");
     expect(screen.getByRole("alert")).toHaveTextContent("Page unavailable");
-    fireEvent.click(screen.getByRole("button", { name: "Retry conversations" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry chats" }));
     expect(view.onLoadChildPage).toHaveBeenLastCalledWith("root", true);
-    fireEvent.click(screen.getByRole("button", { name: "Load more conversations" }));
+    fireEvent.click(screen.getByRole("button", { name: "Load more chats" }));
     expect(view.onLoadChildPage).toHaveBeenLastCalledWith("root", false);
-    fireEvent.click(screen.getByRole("button", { name: "Reload conversations" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reload chats" }));
     expect(view.onLoadChildPage).toHaveBeenLastCalledWith("root", true);
     expect(view.onSelect).not.toHaveBeenCalled();
   });
 
   it("disables paging while loading and keeps the eviction note visible", () => {
     renderWork({ childPagesById: { root: page([], { nextCursor: "next", loading: true, evicted: true }) } });
-    expect(screen.getByRole("status")).toHaveTextContent("Loading conversations");
-    expect(screen.getByRole("button", { name: "Load more conversations" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Reload conversations" })).toBeDisabled();
-    expect(screen.getByRole("note")).toHaveTextContent("Not all conversations fit in this view.");
+    expect(screen.getByRole("status")).toHaveTextContent("Loading chats");
+    expect(screen.getByRole("button", { name: "Load more chats" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Reload chats" })).toBeDisabled();
+    expect(screen.getByRole("note")).toHaveTextContent("Not all chats fit in this view.");
   });
 
   it("draws only retained child pages while keeping the selected path reachable", () => {

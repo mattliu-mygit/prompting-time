@@ -1625,7 +1625,7 @@ impl PromptingTime {
                     interrupted_runs += self
                         .interrupt_stale_recovery(
                             recovery.run.id,
-                            "This queued turn lacked enough durable state to restart safely. Review the conversation and retry the message.",
+                            "This queued turn lacked enough durable state to restart safely. Review the chat and retry the message.",
                             reap_stale_claims,
                         )
                         .await?;
@@ -1671,7 +1671,7 @@ impl PromptingTime {
                             .interrupt_owned_recovery(
                                 recovery.run.id,
                                 &claim,
-                                "Startup recovery capacity was exhausted. Review the conversation and retry the message.",
+                                "Startup recovery capacity was exhausted. Review the chat and retry the message.",
                             )
                             .await?;
                     }

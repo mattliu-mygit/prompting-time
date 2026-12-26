@@ -493,7 +493,7 @@ export function createAppStore(api: AppApi): AppStore {
     };
     const conversation = snapshot.conversationsById[conversationId];
     if (!conversation?.capabilities.canSend || conversation.archived || conversation.parentId !== null) {
-      setSave(false, "This conversation is read-only.");
+      setSave(false, "This chat is read-only.");
       return;
     }
     setSave(true, null);
@@ -522,7 +522,7 @@ export function createAppStore(api: AppApi): AppStore {
     };
     const conversation = snapshot.conversationsById[conversationId];
     if (!conversation?.capabilities.canSend || conversation.archived || conversation.parentId !== null) {
-      setSave(false, "This conversation is read-only.");
+      setSave(false, "This chat is read-only.");
       return;
     }
     setSave(true, null);
@@ -546,7 +546,7 @@ export function createAppStore(api: AppApi): AppStore {
   async function saveSetting(conversationId: string, save: (instance: Instance) => Promise<void>, patch: (current: ConversationSummary) => ConversationSummary) {
     const conversation = snapshot.conversationsById[conversationId];
     if (disposed || !conversation?.capabilities.canSend || conversation.archived || conversation.parentId !== null) {
-      throw new Error("This conversation is read-only.");
+      throw new Error("This chat is read-only.");
     }
     await save(conversation.instance);
     const current = snapshot.conversationsById[conversationId];
@@ -996,7 +996,7 @@ export function createAppStore(api: AppApi): AppStore {
   async function createConversation(request: Routed<CreateConversationRequest>) {
     const conversation = await api.createConversation(request);
     if (disposed) return;
-    if (conversation.archived || conversation.parentId !== null) throw new Error("Prompting Time created an unavailable conversation.");
+    if (conversation.archived || conversation.parentId !== null) throw new Error("Prompting Time created an unavailable chat.");
     mergeConversation(conversation);
     await selectConversation(conversation.id);
   }
@@ -1175,7 +1175,7 @@ export function createAppStore(api: AppApi): AppStore {
         path = { ids: result.items.map(item => item.id), truncated: result.truncated };
       } catch (reason) {
         if (generation === selectionGeneration && epoch === fullRefreshEpoch && !disposed) {
-          update({ error: reason instanceof Error ? reason.message : "Conversation unavailable." });
+          update({ error: reason instanceof Error ? reason.message : "Chat unavailable." });
         }
         return;
       }
@@ -1239,16 +1239,16 @@ export function createAppStore(api: AppApi): AppStore {
         const page = await api.listChildConversations({ instance: parent.instance, parentId, cursor, limit: CHILD_PAGE_SIZE });
         if (disposed || epoch !== fullRefreshEpoch || generation !== childGenerations.get(parentId)
           || !snapshot.conversationsById[parentId]) return;
-        if (page.items.some(item => item.parentId !== parentId || item.archived)) throw new Error("Child conversation ownership changed while loading.");
+        if (page.items.some(item => item.parentId !== parentId || item.archived)) throw new Error("Child chat ownership changed while loading.");
         if (page.nextCursor !== null && (page.nextCursor === cursor || seenCursors.has(page.nextCursor))) {
-          throw new Error("Conversation pagination did not advance.");
+          throw new Error("Chat pagination did not advance.");
         }
         if (page.nextCursor !== null) seenCursors.add(page.nextCursor);
         items.push(...page.items);
         refreshedPages.push({ cursor, ids: page.items.map(item => item.id), order: ++pageOrder });
         cursor = page.nextCursor;
         if (refreshedPages.length >= MAX_RETAINED_CHILDREN && cursor !== null && items.length < targetCount) {
-          throw new Error("Conversation pagination exceeded its safety bound.");
+          throw new Error("Chat pagination exceeded its safety bound.");
         }
       } while (cursor !== null && items.length < targetCount);
       const latest = snapshot.childPagesById[parentId]!;
@@ -1272,7 +1272,7 @@ export function createAppStore(api: AppApi): AppStore {
         || !snapshot.childPagesById[parentId]) return;
       update({ childPagesById: { ...snapshot.childPagesById, [parentId]: {
         ...snapshot.childPagesById[parentId]!, loading: false,
-        error: reason instanceof Error ? reason.message : "Prompting Time could not load conversations.",
+        error: reason instanceof Error ? reason.message : "Prompting Time could not load chats.",
       } } });
     }
   }
@@ -1543,11 +1543,11 @@ async function loadAllConversations(api: AppApi, instance: Instance): Promise<{ 
     conversations.push(...page.items);
     if (pageCount === 0 || page.cloud === "unreachable") cloud = page.cloud;
     if (page.nextCursor === null) return { conversations, cloud };
-    if (seenCursors.has(page.nextCursor)) throw new Error("Conversation pagination did not advance.");
+    if (seenCursors.has(page.nextCursor)) throw new Error("Chat pagination did not advance.");
     seenCursors.add(page.nextCursor);
     cursor = page.nextCursor;
   }
-  throw new Error("Conversation pagination exceeded its safety bound.");
+  throw new Error("Chat pagination exceeded its safety bound.");
 }
 
 function normalizeConversations(conversations: readonly ConversationSummary[]): Record<string, ConversationSummary> {
