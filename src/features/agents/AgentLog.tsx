@@ -37,12 +37,16 @@ export function AgentLog(props: Props) {
   const shown = createMemo(() => matching(lines(), query()));
   // What screen readers hear: the count as the user changes the search, while it holds words, and
   // not as each read changes it, which a working plugin's log does as often as every two seconds;
-  // a read empties it, so it never says a count the screen no longer shows.
+  // a read empties it, so it doesn't keep a count the screen no longer shows, but only once it has
+  // stood ANNOUNCE_MS: a screen reader speaks a status when it is free, and one emptied sooner can go
+  // unsaid.
   const [announced, setAnnounced] = createSignal("");
+  let announcedAt = 0;
 
   function search(text: string) {
     setQuery(text);
     setAnnounced(text.trim() ? lineCount(matching(lines(), text).length) : "");
+    announcedAt = Date.now();
   }
 
   async function read() {
@@ -59,7 +63,7 @@ export function AgentLog(props: Props) {
         const atEnd = !box || box.scrollTop + box.clientHeight >= box.scrollHeight - 4;
         setLog(next);
         // The count the status said is out of date; an empty status says nothing.
-        setAnnounced("");
+        if (Date.now() - announcedAt >= ANNOUNCE_MS) setAnnounced("");
         setError(null);
         // Follow new lines while the reader is at the end, as a terminal does.
         if (atEnd) queueMicrotask(() => box && (box.scrollTop = box.scrollHeight));
@@ -107,6 +111,9 @@ export function AgentLog(props: Props) {
     </div>
   );
 }
+
+/** How long the status keeps a count before a read may empty it. */
+const ANNOUNCE_MS = 3_000;
 
 /** The lines of `lines` that hold the search's words, ignoring case; all of them for no words. */
 function matching(lines: string[], query: string): string[] {
