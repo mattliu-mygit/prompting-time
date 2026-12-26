@@ -752,7 +752,7 @@ export function App(props: { store: AppStore }) {
           >
             {(plugin) => (
               <div class="shell-title">
-                <h1>{plugin().title}</h1>
+                <h1 title={plugin().title}>{plugin().title}</h1>
                 <span class="shell-meta"><Show when={selectedAgentState()}>{(state) => <StatusWords words={state().meta} status={state().status} />}</Show></span>
               </div>
             )}

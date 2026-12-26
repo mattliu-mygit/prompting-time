@@ -559,6 +559,9 @@ describe("AllWork", () => {
       "Chats · example-org/widgets on release: Cut the release, Codex, working",
       "Chats · no folder: Release notes, Claude, queued",
     ]);
+    // A narrow sidebar cuts a long repo heading; pointing at it shows the whole of it, as a folder's shows its path.
+    expect(screen.getByRole("button", { name: /^Chats · example-org\/widgets on release/ })).toHaveAttribute("title", "Chats · example-org/widgets on release");
+    expect(screen.getByRole("button", { name: /^Chats · alpha/ })).toHaveAttribute("title", "/work/alpha");
     view.search("widgets release");
     expect(names(screen.getByRole("tree"))).toEqual(["Cut the release, example-org/widgets on release, Codex, working"]);
   });

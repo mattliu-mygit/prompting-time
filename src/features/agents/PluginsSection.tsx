@@ -112,7 +112,7 @@ function PluginRow(props: RowProps) {
         onClick={() => props.onSelect()}
       >
         <BotIcon />
-        <span>{props.plugin.title}</span>
+        <span title={props.plugin.title}>{props.plugin.title}</span>
         <Show when={props.cloud}>
           <span class="plugin-row-cloud" role="img" aria-label="Jobs run in the cloud"><CloudIcon /></span>
         </Show>

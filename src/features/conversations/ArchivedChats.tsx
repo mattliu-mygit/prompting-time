@@ -86,7 +86,7 @@ export function ArchivedChats(props: Props) {
                 <li class="work-fold-row">
                   <span class="work-fold-text">
                     <span class="work-fold-title" title={chat().title}>{chat().title}</span>
-                    <span class="work-fold-meta">{meta(chat())}</span>
+                    <span class="work-fold-meta" title={meta(chat())}>{meta(chat())}</span>
                   </span>
                   <button type="button" class="pt-button" aria-label={`Restore ${chat().title}`} disabled={busy() !== null} onClick={() => void restore(chat())}>
                     {busy() === chat().id ? "Restoring…" : "Restore"}

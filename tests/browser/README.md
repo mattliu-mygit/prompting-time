@@ -207,6 +207,14 @@ gives Wooper's actions and groups, and the `?agents=v2` plugin sits beside it ti
 server must serve that checkout (`server.fs.allow`) and its built page
 (`PROMPTING_TIME_FIXTURE_PAGE`); the script sets both.
 
+## Cut text
+
+`checkTruncation()` in `check-truncation.ts` throws when text that an ellipsis cuts has no title
+on it or around it, nor an aria-label, to show the whole of it when pointed at.
+`scripts/check-browser.js` runs it at 960 × 600 on
+`?labels=long&work=1&agents=v2&plugins=4&archived=1` with Archived open, where the
+"Chats · example-org/widgets on release" heading and long chat titles are cut.
+
 ## Headings
 
 `checkHeadings()` in `check-headings.ts` throws unless the window has one h1 and no heading sits

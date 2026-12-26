@@ -120,6 +120,9 @@ const checks = [
   ["?composer=send&labels=long&profile=usageBalance&ring=empty", [1024, 768], "check-composer-layout.ts", "checkComposerLayout({ emptyRing: true })"],
   ["?composer=send&labels=long&profile=usageBalance&ring=empty", [960, 600], "check-composer-layout.ts", "checkComposerLayout({ emptyRing: true })"],
   ["?composer=send&labels=long&profile=usageBalance&ring=empty", [768, 480], "check-composer-layout.ts", "checkComposerLayout({ emptyRing: true })"],
+  // With long titles, a long repo heading, and Archived open in the narrowest window, each text
+  // an ellipsis cuts shows the whole of it when pointed at.
+  ["?labels=long&work=1&agents=v2&plugins=4&archived=1", [960, 600], "check-truncation.ts", "checkTruncation()", openArchived],
   // One h1, and no heading more than one level below the one before it: in a chat with the
   // inspector open, in Settings, and in a plugin's Settings.
   ["?chat=approval", [1440, 900], "check-headings.ts", "checkHeadings()", showInspector],
@@ -132,6 +135,12 @@ const checks = [
     ["?keys=missing&cloud=connected", [960, 600], "check-settings-layout.ts", "checkSettingsLayout({ marks: true })", openSettings(scheme)],
   ]),
 ];
+
+/** Opens "Archived · N" at the bottom of All work. */
+async function openArchived(page) {
+  await page.getByRole("button", { name: /^Archived · / }).click();
+  await page.getByRole("list", { name: "Archived" }).waitFor();
+}
 
 /** Waits for the submit confirmation's preview. */
 async function showPreview(page) {

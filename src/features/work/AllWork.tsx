@@ -295,7 +295,9 @@ export function AllWork(props: Props) {
       }] : []),
       ...groups.filter((group) => group.key !== "needs-you").map((group) => ({ ...group, conversations: group.conversations.filter(statusShown) }))
         .filter((group) => group.conversations.length > 0).map((group): Section => {
-          return { key: group.key, label: `Chats · ${group.label}`, title: group.path ?? undefined, count: group.conversations.length, parts: single(group.key, chatEntries(group.conversations)) };
+          // Pointing at the heading shows the folder's path, or the whole label, which a narrow sidebar cuts.
+          const label = `Chats · ${group.label}`;
+          return { key: group.key, label, title: group.path ?? label, count: group.conversations.length, parts: single(group.key, chatEntries(group.conversations)) };
         }),
     ];
   });
@@ -663,8 +665,8 @@ export function AllWork(props: Props) {
               {(row) => (
                 <li class="work-fold-row">
                   <span class="work-fold-text">
-                    <span class="work-fold-title">{row().title}</span>
-                    <span class="work-fold-meta">{row().meta}</span>
+                    <span class="work-fold-title" title={row().title}>{row().title}</span>
+                    <span class="work-fold-meta" title={row().meta}>{row().meta}</span>
                   </span>
                   <button type="button" class="pt-button" aria-label={`Show ${row().title} again`} onClick={() => props.onShowAgain(row().key)}>Show again</button>
                 </li>
