@@ -418,7 +418,7 @@ export function Timeline(props: TimelineProps) {
       >
           <Show when={historyEvicted()}>
             <div class="history-window-note" role="note">
-              <span>Some history is outside this bounded view.</span>
+              <span>Not all history fits in this view.</span>
               <button type="button" class="pt-button" onClick={reloadNewestHistory}>Reload newest history</button>
             </div>
           </Show>
@@ -473,7 +473,7 @@ export function Timeline(props: TimelineProps) {
               </Show>
               <Show when={approvalHistoryEvicted()}>
                 <div class="history-window-note" role="note">
-                  <span>Newer approvals are outside this bounded view.</span>
+                  <span>Newer approvals don't fit in this view.</span>
                   <button type="button" class="pt-button" disabled={loadingApprovals()} onClick={() => void reloadNewestApprovals()}>
                     Reload newest approvals
                   </button>

@@ -360,7 +360,7 @@ describe("Composer", () => {
     await chooseAi("Claude");
     await openPicker();
     expect(menuGroup("Effort").getByRole("menuitemradio", { name: "Xhigh" })).toHaveAttribute("aria-checked", "true");
-    expect(screen.getByText(/Xhigh is not reported/)).toBeVisible();
+    expect(screen.getByText(/Xhigh isn't among the efforts this model reports/)).toBeVisible();
     view.rerender({ conversation: { ...saved, thinkingPreference: { kind: "auto" } }, providers: providers, routingProfile: "bestFit", actions: actions(), onMutation: vi.fn() });
     expect(menuGroup("Effort").queryByRole("menuitemradio", { name: "Xhigh" })).not.toBeInTheDocument();
   });

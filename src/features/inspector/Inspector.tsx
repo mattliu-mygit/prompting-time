@@ -227,7 +227,7 @@ export function Inspector(props: InspectorProps) {
                   <Show when={runCursor()}><button type="button" class="pt-button" disabled={loadingRuns()} onClick={() => void loadMoreRuns()}>Load older provider runs</button></Show>
                   <Show when={runHistoryEvicted()}>
                     <div class="history-window-note" role="note">
-                      <span>Some provider runs are outside this bounded view.</span>
+                      <span>Not all provider runs fit in this view.</span>
                       <button type="button" class="pt-button" disabled={loadingRuns()} onClick={() => { setRunHistoryEvicted(false); runPagingStarted = false; refreshRunAudits(true); }}>Reload newest provider runs</button>
                     </div>
                   </Show>
@@ -338,7 +338,7 @@ function RunDetail(props: { run: RunAuditDetailSnapshot }) {
       <p><strong>Reason:</strong> {props.run.reason ? humanize(props.run.reason) : "Unavailable"}</p>
       <Show when={props.run.routingTruncated}><p>Detailed routing evaluation exceeded the audit display limit.</p></Show>
       <Show when={props.run.handoff} fallback={<p>No handoff was sent for this run.</p>}><pre class="handoff-content">{props.run.handoff}</pre></Show>
-      <Show when={props.run.handoffTruncated}><p class="truncation-note">The stored handoff exceeds the bounded audit view.</p></Show>
+      <Show when={props.run.handoffTruncated}><p class="truncation-note">The stored handoff is longer than this view shows.</p></Show>
     </div>
   );
 }

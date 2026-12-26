@@ -85,7 +85,7 @@ export function ToolOperation(props: {
       note={notes()}
     >
       <Show when={!result()?.error} fallback={<><p role="alert">{result()?.error}</p><button type="button" class="disclosure-link" onClick={() => setRetry((value) => value + 1)}>Retry detail</button></>}>
-            <Show when={result()?.detail} fallback={<p>Loading bounded detail…</p>}>
+            <Show when={result()?.detail} fallback={<p>Loading detail…</p>}>
               {(detail) => (
                 <Show
                   when={detail().operation}
@@ -101,7 +101,7 @@ export function ToolOperation(props: {
                               when={value() !== null && !(field === "output" && value() === "")}
                               fallback={
                                 <Show when={field === "output"}>
-                                  <p>{value() === null ? "Output wasn't captured" : captured().truncated ? "No output retained; captured detail was truncated" : "Output was empty"}</p>
+                                  <p>{value() === null ? "Output wasn't captured" : captured().truncated ? "No output was kept: the captured detail was cut short" : "Output was empty"}</p>
                                 </Show>
                               }
                             >

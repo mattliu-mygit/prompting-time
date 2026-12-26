@@ -475,7 +475,7 @@ describe("Timeline", () => {
     await screen.findByText("No activity yet.");
     view.rerender(mount("a"));
     await screen.findByText("latest reading");
-    expect(screen.getByText("Some history is outside this bounded view.")).toBeVisible();
+    expect(screen.getByText("Not all history fits in this view.")).toBeVisible();
     expect(screen.getByRole("button", { name: "Jump to latest" })).toBeVisible();
     click(screen.getByRole("button", { name: "Jump to latest" }));
     expect(screen.getByLabelText("Conversation activity").scrollTop).toBe(1000);

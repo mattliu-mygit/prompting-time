@@ -595,7 +595,7 @@ export function AllWork(props: Props) {
               </Show>
               <Show when={current().evicted}>
                 <div role="note">
-                  <span>Some conversations are outside this bounded view.</span>
+                  <span>Not all conversations fit in this view.</span>
                   <button type="button" class="pt-button" disabled={current().loading} onClick={() => props.onLoadChildPage(id, true)}>Reload conversations</button>
                 </div>
               </Show>

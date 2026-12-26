@@ -39,7 +39,7 @@ describe("Tool operation", () => {
 
   it.each([
     { output: null, truncated: true, explanation: "Output wasn't captured" },
-    { output: "", truncated: true, explanation: "No output retained; captured detail was truncated" },
+    { output: "", truncated: true, explanation: "No output was kept: the captured detail was cut short" },
     { output: "", truncated: false, explanation: "Output was empty" },
   ])("distinguishes output $output truncated=$truncated and copies only captured fields", async ({ output, truncated, explanation }) => {
     const writeText = vi.fn().mockResolvedValue(undefined);

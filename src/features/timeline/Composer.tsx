@@ -613,7 +613,7 @@ export function Composer(props: ComposerProps) {
           <>
             <Show when={error() && !pendingInterruption()}><p role="alert" class="inline-error">{error()}</p></Show>
             <Show when={unreportedChoice()}>
-              <p class="composer-explanation">{effortName(savedLevel()!)} is not reported as supported for this provider/model. The saved choice is retained and dispatch will validate it.</p>
+              <p class="composer-explanation">{effortName(savedLevel()!)} isn't among the efforts this model reports. Prompting Time keeps the choice and checks it when it sends the next turn.</p>
             </Show>
             <Show when={retrying()}>
               <p class="composer-explanation">Retry sends the original request with the thinking and context budget it had. Edit the message or choose another AI to start a new one.</p>

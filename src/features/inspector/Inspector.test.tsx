@@ -244,6 +244,8 @@ describe("ApprovalCard", () => {
     expect(await screen.findByText("cargo test")).toBeVisible();
     expect(screen.getByText("Requesting conversation")).toBeVisible();
     expect(screen.getByText("Root/Reviewer")).toBeVisible();
+    // The scope shows once, in the card's header.
+    expect(screen.getAllByText("This command")).toHaveLength(1);
     const allow = screen.getByRole("button", { name: "Allow Run command" });
     click(allow);
     click(allow);

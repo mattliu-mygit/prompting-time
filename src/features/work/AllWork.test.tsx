@@ -649,7 +649,7 @@ describe("AllWork", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Loading conversations");
     expect(screen.getByRole("button", { name: "Load more conversations" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Reload conversations" })).toBeDisabled();
-    expect(screen.getByRole("note")).toHaveTextContent("outside this bounded view");
+    expect(screen.getByRole("note")).toHaveTextContent("Not all conversations fit in this view.");
   });
 
   it("draws only retained child pages while keeping the selected path reachable", () => {

@@ -1141,7 +1141,7 @@ export function App(props: { store: AppStore }) {
           onConfirm={() => void confirmArchive()}
           onCancel={() => setArchiveTarget(null)}
         >
-          <p>This removes the conversation from All work. Its durable history is retained.</p>
+          <p>This moves the conversation to Archived, at the bottom of All work, where Restore brings it back. Its history is kept.</p>
           <Show when={lifecycleError()}><p role="alert" class="inline-error">{lifecycleError()}</p></Show>
         </ConfirmDialog>
         <CommandPalette

@@ -188,8 +188,8 @@ export function ApprovalCard(props: ApprovalCardProps) {
       source={providerNames[props.approval.provider]}
       scope={props.approval.scope}
       details={[
+        // The scope shows in the card's header, beside the operation, so it isn't repeated here.
         { term: "Requesting conversation", value: requestingAgentPath() },
-        { term: "Scope", value: props.approval.scope },
       ]}
       actions={detail() ? (
         <Show

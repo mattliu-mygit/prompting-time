@@ -98,7 +98,7 @@ function TextEntry(props: EntryProps) {
           </div>
         </Show>
         <Show when={open() && props.item.truncated && !open()!.detail && !open()!.error}>
-          <span class="truncation-note">Loading bounded detail…</span>
+          <span class="truncation-note">Loading detail…</span>
         </Show>
         <Show when={open()?.error}>
           <div>
