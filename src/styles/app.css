@@ -1542,6 +1542,16 @@ button.queue-count:hover {
   color: var(--s-text-muted);
 }
 
+/* Text only screen readers get, such as a status that announces what the screen already shows. */
+.visually-hidden {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .agent-log {
   grid-template-rows: auto auto minmax(0, 1fr);
 }

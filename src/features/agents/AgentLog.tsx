@@ -34,10 +34,15 @@ export function AgentLog(props: Props) {
   // Memos: the count, Copy log, and the box each read the shown lines, and a working plugin's log is
   // read again as often as every two seconds, so it is split and searched once per read or keystroke.
   const lines = createMemo(() => (log()?.text ? log()!.text.split("\n") : []));
-  const shown = createMemo(() => {
-    const words = query().trim().toLowerCase();
-    return words ? lines().filter((line) => line.toLowerCase().includes(words)) : lines();
-  });
+  const shown = createMemo(() => matching(lines(), query()));
+  // What screen readers hear: the count as the user changes the search, while it holds words, and
+  // not as each read changes it, which a working plugin's log does as often as every two seconds.
+  const [announced, setAnnounced] = createSignal("");
+
+  function search(text: string) {
+    setQuery(text);
+    setAnnounced(text.trim() ? lineCount(matching(lines(), text).length) : "");
+  }
 
   async function read() {
     if (reading) {
@@ -77,8 +82,9 @@ export function AgentLog(props: Props) {
   return (
     <div class="agent-panel agent-log">
       <div class="agent-log-bar">
-        <TextField label="Search the log" value={query()} onInput={(event) => setQuery(event.currentTarget.value)} />
-        <span class="agent-muted" role="status">{shown().length === 1 ? "1 line" : `${shown().length} lines`}</span>
+        <TextField label="Search the log" value={query()} onInput={(event) => search(event.currentTarget.value)} />
+        <span class="agent-muted">{lineCount(shown().length)}</span>
+        <span class="visually-hidden" role="status">{announced()}</span>
         <CopyButton content={shown().join("\n")} label="Copy log" />
       </div>
       <Show when={error()}>{(text) => <p role="alert" class="inline-error plugin-refusal">{text()}</p>}</Show>
@@ -97,4 +103,14 @@ export function AgentLog(props: Props) {
       </Show>
     </div>
   );
+}
+
+/** The lines of `lines` that hold the search's words, ignoring case; all of them for no words. */
+function matching(lines: string[], query: string): string[] {
+  const words = query.trim().toLowerCase();
+  return words ? lines.filter((line) => line.toLowerCase().includes(words)) : lines;
+}
+
+function lineCount(count: number): string {
+  return count === 1 ? "1 line" : `${count} lines`;
 }
