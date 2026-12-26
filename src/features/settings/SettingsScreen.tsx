@@ -341,12 +341,12 @@ function FieldView(props: FieldProps & { field: SettingField }) {
         return provider && message !== null ? { provider, message } : null;
       };
       let jobElement!: HTMLDivElement;
-      // Check again: once the provider is ready, the mark and its button go, so the focus, left on
-      // the page, moves to the job's choice; a focus the user moved elsewhere meanwhile stays.
+      // Check again: unless the provider still needs sign-in, the mark and its button go, so the
+      // focus, left on the page, moves to the job's choice; a focus the user moved elsewhere stays.
       async function checkAgain(provider: ExecutionProvider) {
-        const result = await props.checks.run(provider);
+        await props.checks.run(provider);
         const focus = document.activeElement;
-        if (result.kind === "ready" && (focus === null || focus === document.body)) jobElement.querySelector("select")?.focus();
+        if (focus === null || focus === document.body) jobElement.querySelector("select")?.focus();
       }
       return (
         <div class="settings-job" ref={jobElement}>

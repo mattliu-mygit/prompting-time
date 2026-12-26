@@ -66,11 +66,11 @@ describe("a plugin's Logs and Settings", () => {
     expect(log.textContent).toBe("gh: could not reach GitHub");
     expect(screen.getByText("1 line", { selector: ".agent-muted" })).toBeInTheDocument();
     expect(status()).toHaveTextContent("1 line");
-    // A read that finds more lines updates the count without announcing it.
+    // A read that finds more lines updates the count without announcing it, and empties the status.
     readPluginLog.mockResolvedValueOnce({ path: "/synthetic/plugins/wooper.log", text: "gh: could not reach GitHub\ngh: could not reach GitHub again", truncated: false });
     filesChanged();
     await waitFor(() => expect(screen.getByText("2 lines", { selector: ".agent-muted" })).toBeInTheDocument());
-    expect(status()).toHaveTextContent(/^1 line$/);
+    expect(status()).toHaveTextContent(/^$/);
     expect(screen.getByText("2 lines", { selector: ".agent-muted" }).closest('[role="status"], [aria-live]')).toBeNull();
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });

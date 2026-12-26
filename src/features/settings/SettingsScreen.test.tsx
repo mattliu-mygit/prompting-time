@@ -280,12 +280,19 @@ describe("the Settings screen", () => {
     expect(screen.getByRole("combobox", { name: "Reviews" })).toHaveFocus();
     expect(within(providers).getByRole("status")).toHaveTextContent("Ready.");
 
-    // A Check that fails for another reason marks no job.
-    actions.checkExecutionProvider.mockRejectedValueOnce(new BridgeError("execution-provider-failed", "Fake Sandboxes's check failed: the region is full.", null));
+    // A Check that fails for another reason marks no job; from Check again, the focus moves to the job's choice too.
+    actions.checkExecutionProvider.mockRejectedValueOnce(signedOut());
     fireEvent.click(within(providers).getByRole("button", { name: "Check Fake Sandboxes" }));
     flush();
-    expect(await within(providers).findByText("Fake Sandboxes's check failed: the region is full.")).toBeInTheDocument();
-    expect(badges()).toEqual([]);
+    await waitFor(() => expect(badges()).toHaveLength(3));
+    actions.checkExecutionProvider.mockRejectedValueOnce(new BridgeError("execution-no-answer", "Fake Sandboxes didn't answer check within 60 seconds.", null));
+    again = within(reviews()).getByRole("button", { name: "Check again" });
+    again.focus();
+    fireEvent.click(again);
+    flush();
+    await waitFor(() => expect(badges()).toEqual([]));
+    expect(screen.getByRole("combobox", { name: "Reviews" })).toHaveFocus();
+    expect(within(providers).getByRole("status")).toHaveTextContent("Fake Sandboxes didn't answer check within 60 seconds.");
     expect(await axeViolations()).toEqual([]);
   });
 
