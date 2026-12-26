@@ -1556,6 +1556,20 @@ button.queue-count:hover {
   flex: 1;
 }
 
+/* "40 lines" sits on the field's and Copy log's middle, not on their bottom edge. */
+.agent-log-bar .agent-muted {
+  display: flex;
+  align-items: center;
+  min-block-size: var(--s-control-height-sm);
+}
+
+/* A note under a preview, or under a bulk confirmation's list of them, keeps the gap the dialog's
+   paragraphs keep. */
+.plugin-preview + p,
+.bulk-confirm-list + p {
+  margin-block-start: var(--s-space-8);
+}
+
 .agent-log-text.plugin-log {
   max-block-size: none;
   min-block-size: 12rem;

@@ -174,7 +174,8 @@ there in the same page. Opening a row, or Command-J landing on one, folds the si
 Clicking "Fixture runs" in the Plugins section opens the page at `/`.
 
 `?agents=confirm` at 960 × 600 and 1440 × 900: `checkPreviewWrap()` in `check-preview-wrap.ts`
-throws unless the "exactly this" preview wraps its long lines rather than scrolling sideways.
+throws unless the "exactly this" preview wraps its long lines rather than scrolling sideways, and
+the note under it keeps a gap from its bottom edge.
 
 ## Wooper's reviews
 
