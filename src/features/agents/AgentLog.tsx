@@ -1,4 +1,4 @@
-import { createSignal, onSettled, Show, untrack } from "solid-js";
+import { createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
 import { CopyButton, TextField } from "solid-ditto";
 import type { PluginFilesChange } from "../../app/store";
 import type { PluginLog, PluginSnapshot } from "../../bridge/types";
@@ -31,8 +31,13 @@ export function AgentLog(props: Props) {
   let disposed = false;
   let box: HTMLPreElement | undefined;
 
-  const lines = () => (log()?.text ? log()!.text.split("\n") : []);
-  const shown = () => lines().filter((line) => line.toLowerCase().includes(query().trim().toLowerCase()));
+  // Memos: the count, Copy log, and the box each read the shown lines, and a working plugin's log is
+  // read again as often as every two seconds, so it is split and searched once per read or keystroke.
+  const lines = createMemo(() => (log()?.text ? log()!.text.split("\n") : []));
+  const shown = createMemo(() => {
+    const words = query().trim().toLowerCase();
+    return words ? lines().filter((line) => line.toLowerCase().includes(words)) : lines();
+  });
 
   async function read() {
     if (reading) {
