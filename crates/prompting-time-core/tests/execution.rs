@@ -521,10 +521,10 @@ async fn check_says_which_request_the_provider_didnt_answer() {
 #[tokio::test]
 async fn check_reports_the_providers_reason() {
     let fixture = Fixture::new();
-    // It answers `check` with the contract's error.
+    // It answers `check` with the contract's error of another kind than `auth`.
     fixture.installed(&contract_provider(
         None,
-        r#"printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"the key was refused: run set-key again","data":{"kind":"auth","retry_after_seconds":null}}}\n' "$id""#,
+        r#"printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"the region is full","data":{"kind":"quota","retry_after_seconds":null}}}\n' "$id""#,
     ));
     let execution = fixture.execution();
 
@@ -539,11 +539,35 @@ async fn check_reports_the_providers_reason() {
         ),
         "{error:?}"
     );
+    assert!(error.to_string().contains("the region is full"), "{error}");
+
+    // An `auth` error says the provider needs its user to sign in, with its message.
+    fixture.installed(&contract_provider(
+        None,
+        r#"printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"the key was refused: run set-key again","data":{"kind":"auth","retry_after_seconds":null}}}\n' "$id""#,
+    ));
+    let error = execution.check_provider("fake").await.unwrap_err();
     assert!(
-        error
-            .to_string()
-            .contains("the key was refused: run set-key again"),
-        "{error}"
+        matches!(
+            error,
+            ExecutionError::NeedsSignIn { ref provider, ref reason }
+                if provider == "Fake Cloud" && reason == "the key was refused: run set-key again"
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "Fake Cloud needs sign-in: the key was refused: run set-key again"
+    );
+    // So does one from `initialize`.
+    fixture.installed(&slow_provider(
+        r#"printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"sign in with fake login","data":{"kind":"auth","retry_after_seconds":null}}}\n' "$id"; continue"#,
+        READY,
+    ));
+    let error = execution.check_provider("fake").await.unwrap_err();
+    assert!(
+        matches!(error, ExecutionError::NeedsSignIn { ref reason, .. } if reason == "sign in with fake login"),
+        "{error:?}"
     );
 
     // A program that doesn't serve the contract, such as one with only a one-shot `check`, fails

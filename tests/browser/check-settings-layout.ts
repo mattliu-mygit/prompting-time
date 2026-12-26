@@ -1,8 +1,8 @@
 // Run in a real browser through Playwright: jsdom doesn't lay out or compute colours. Settings, in
 // light and dark, with the app's theme following the emulated scheme: General's Appearance comes
 // first, the cloud instance is one row whose one button stays inside the column, the column doesn't
-// scroll sideways, and, with `?keys=missing`, the marks of jobs whose provider has no key show
-// their icon and words with enough contrast.
+// scroll sideways, and, with `?keys=missing` or `?signin=needed` once Check has run, the marks of
+// jobs whose provider has no key or needs sign-in show their icon and words with enough contrast.
 export function checkSettingsLayout({ marks = false } = {}) {
   const required = (selector: string) => {
     const element = document.querySelector<HTMLElement>(selector);
@@ -19,10 +19,13 @@ export function checkSettingsLayout({ marks = false } = {}) {
   const markMeasurements = needs.map((mark) => {
     const icon = mark.querySelector("svg")?.getBoundingClientRect();
     const words = mark.querySelector("span")!;
+    // A sign-in mark's message goes on its own line under the mark.
+    const reason = mark.querySelector<HTMLElement>(".settings-job-needs-reason");
+    const reasonHeight = reason ? reason.getBoundingClientRect().height + parseFloat(getComputedStyle(mark).rowGap) : 0;
     return {
       iconSize: icon ? [icon.width, icon.height] : null,
-      contrast: contrast(getComputedStyle(words).color, background(words)),
-      height: mark.getBoundingClientRect().height,
+      contrast: Math.min(...[words, ...(reason ? [reason] : [])].map((text) => contrast(getComputedStyle(text).color, background(text)))),
+      height: mark.getBoundingClientRect().height - reasonHeight,
     };
   });
   const measurements = {
@@ -42,7 +45,7 @@ export function checkSettingsLayout({ marks = false } = {}) {
   if (!buttonBox || buttonBox.right > columnBox.right + 1 || buttonBox.left < columnBox.left) failures.push("the cloud row's button must stay inside the column");
   if (measurements.cloudRowHeight > 120) failures.push("the cloud row must stay compact");
   if (measurements.cloudMetaContrast < 4.5) failures.push("the cloud row's status needs 4.5:1 contrast");
-  if (marks && needs.length === 0) failures.push("missing the marks of jobs whose provider has no key");
+  if (marks && needs.length === 0) failures.push("missing the marks of jobs whose provider has no key or needs sign-in");
   if (markMeasurements.some((mark) => !mark.iconSize || mark.iconSize[0] < 12)) failures.push("each mark pairs an icon with its words");
   if (markMeasurements.some((mark) => mark.iconSize && mark.iconSize[0] > 20)) failures.push("a mark's icon must be text-sized");
   if (markMeasurements.some((mark) => mark.height > 48)) failures.push("a mark must stay one line high");

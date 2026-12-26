@@ -1007,6 +1007,16 @@ mod tests {
             error.message,
             "Fake Cloud's set-key failed: the key ••• was refused."
         );
+        let error = CommandError::from(ExecutionError::NeedsSignIn {
+            provider: "Fake Cloud".to_owned(),
+            reason: "run fake login".to_owned(),
+        });
+        assert_eq!(error.code, "execution-needs-sign-in");
+        assert_eq!(error.message, "Fake Cloud needs sign-in: run fake login.");
+        assert_eq!(
+            error.action.as_deref(),
+            Some("Sign in to the provider, then Check again.")
+        );
 
         let request: SetExecutionProviderKeyRequest = serde_json::from_value(serde_json::json!({
             "provider": "fake", "key": "secret-789"

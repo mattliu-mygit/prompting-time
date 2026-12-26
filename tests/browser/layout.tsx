@@ -2,6 +2,7 @@ import { render } from "@solidjs/web";
 import "solid-ditto/styles.css";
 import { App } from "../../src/app/App";
 import { createAppStore, type AppApi } from "../../src/app/store";
+import { BridgeError } from "../../src/bridge/api";
 import type { AgentChoices, CloudStatus, ConversationSummary, ExecutionSettings, ProviderId, RoutingProfile } from "../../src/bridge/types";
 import { chatApproval, chatDiagnostics, chatScenario, chatTimeline, listenToChatEvents } from "./chat-fixture";
 import { composerMessages, composerScenario, steerComposerRun, submitComposerMessage } from "./composer-fixture";
@@ -222,7 +223,11 @@ const api: AppApi = {
   loadExecutionSettings: async () => fixtureExecution,
   saveExecutionSettings: async () => fixtureExecution,
   installExecutionProvider: unsupported,
-  checkExecutionProvider: async () => {},
+  // ?signin=needed: Check says the provider needs sign-in, as one does when eevee's check fails with `auth`.
+  checkExecutionProvider: async () => {
+    if (new URLSearchParams(location.search).get("signin") !== "needed") return;
+    throw new BridgeError("execution-needs-sign-in", "Fake Sandboxes needs sign-in: run `fake login`, then check again.", "Sign in to the provider, then Check again.");
+  },
   setExecutionProviderKey: async () => {},
   pickProviderArchive: async () => null,
   syncWithCloud: async () => null,

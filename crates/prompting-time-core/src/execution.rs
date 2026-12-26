@@ -288,6 +288,11 @@ pub enum ExecutionError {
         command: &'static str,
         reason: String,
     },
+    /// The provider's `initialize` or `check`, during a check, failed with eevee's `auth` kind:
+    /// it needs its user to sign in, or its key was refused. `reason` is the provider's message,
+    /// and `provider` its title.
+    #[error("{provider} needs sign-in: {reason}")]
+    NeedsSignIn { provider: String, reason: String },
     #[error("Prompting Time is quitting")]
     Quitting,
     #[error("{context}: {source}")]
@@ -751,10 +756,16 @@ impl Execution {
             step,
             limit,
         };
-        let failed = |error: eevee_sandbox::error::Error| ExecutionError::Failed {
-            provider: program.title.clone(),
-            command: "check",
-            reason: error.message,
+        let failed = |error: eevee_sandbox::error::Error| match error.kind {
+            ErrorKind::Auth => ExecutionError::NeedsSignIn {
+                provider: program.title.clone(),
+                reason: error.message,
+            },
+            _ => ExecutionError::Failed {
+                provider: program.title.clone(),
+                command: "check",
+                reason: error.message,
+            },
         };
         let joined = |error: tokio::task::JoinError| ExecutionError::Io {
             context: format!("could not check {}", program.title),

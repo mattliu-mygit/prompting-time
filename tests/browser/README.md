@@ -216,6 +216,14 @@ on it or around it, nor an aria-label, to show the whole of it when pointed at.
 `?labels=long&work=1&agents=v2&plugins=4&archived=1` with Archived open, where the
 "Chats · example-org/widgets on release" heading and long chat titles are cut.
 
+## Settings
+
+`checkSettingsLayout()` in `check-settings-layout.ts` throws unless Settings opens on General, its
+cloud row stays compact inside the column, and, with `marks: true`, each job's mark pairs a
+text-sized icon with readable words. `scripts/check-browser.js` runs it with `?keys=missing`, whose
+provider has no key, and with `?signin=needed`, whose provider's Check says it needs sign-in, after
+pressing Check.
+
 ## Headings
 
 `checkHeadings()` in `check-headings.ts` throws unless the window has one h1 and no heading sits

@@ -39,7 +39,8 @@ const APPEARANCES: { value: Appearance; label: string }[] = [
  * jobs run by default, and for Prompting Time and each plugin that declares jobs, its default and
  * each job's place, this Mac or a provider installed or set up in the config file, with image
  * settings beside them, all saved in eevee's config; a search box narrows them as the plugin
- * settings form does. Then the providers, each with its version, a Check, and, when it takes one,
+ * settings form does; a job whose provider has no key yet, or whose last Check said it needs
+ * sign-in, says so. Then the providers, each with its version, a Check, and, when it takes one,
  * its API key, which goes once to the provider and is never kept. Last the cloud instance (one row
  * until it is set up), its secrets while it is connected, and the backups from it.
  */
@@ -53,7 +54,44 @@ export function SettingsScreen(props: Props) {
   const [saveError, setSaveError] = createSignal<string | null>(null);
   const [savedNote, setSavedNote] = createSignal(false);
   const [installing, setInstalling] = createSignal(false);
+  const [checkStates, setCheckStates] = createSignal<Readonly<Record<string, CheckState>>>({});
+  const [signIns, setSignIns] = createSignal<Readonly<Record<string, string>>>({});
   let disposed = false;
+  /**
+   * Each provider's Check, by its name and version, so a reinstall starts afresh as its row does:
+   * the row shows the last result, and a job on a provider whose last Check said it needs sign-in
+   * shows that, with Check again, until a Check says otherwise.
+   */
+  const checks: ProviderChecks = {
+    of: (provider) => checkStates()[providerKey(provider)] ?? { kind: "idle" },
+    signIn: (provider) => signIns()[providerKey(provider)] ?? null,
+    async run(provider) {
+      const key = providerKey(provider);
+      if (checks.of(provider).kind === "checking") return { kind: "checking" };
+      const record = (state: CheckState) => {
+        if (!disposed) setCheckStates({ ...checkStates(), [key]: state });
+        return state;
+      };
+      record({ kind: "checking" });
+      let result: CheckState;
+      let signIn: string | null = null;
+      try {
+        await actions.checkExecutionProvider({ provider: provider.name });
+        result = { kind: "ready" };
+      } catch (reason) {
+        const message = messageFor(reason, `Prompting Time could not check ${provider.title}.`);
+        if (reason instanceof Error && "code" in reason && reason.code === "execution-needs-sign-in") signIn = message;
+        result = { kind: "failed", message };
+      }
+      if (!disposed) {
+        const next = { ...signIns() };
+        if (signIn === null) delete next[key];
+        else next[key] = signIn;
+        setSignIns(next);
+      }
+      return record(result);
+    },
+  };
 
   const fields = createMemo(() => {
     const current = settings();
@@ -188,13 +226,13 @@ export function SettingsScreen(props: Props) {
                     <SettingsSearchNotes query={query()} count={search().count} hiddenEdits={hiddenEdits()} onClear={() => setQuery("")} />
                   </div>
                   <div class="settings-fields">
-                    <FieldList fields={search().fields} words={search().words} settings={current()} topDefault={topDefault()} productDefault={productDefault} value={value} onChange={change} disabled={saving()} />
+                    <FieldList fields={search().fields} words={search().words} settings={current()} topDefault={topDefault()} productDefault={productDefault} value={value} onChange={change} disabled={saving()} checks={checks} />
                   </div>
                   <For each={current().products.filter((product) => product.sharesWith !== null)}>
                     {(product) => <p class="plugin-note">{`${product.title} uses the same config section as ${product.sharesWith}; its jobs are listed under ${product.sharesWith}.`}</p>}
                   </For>
                 </form>
-                <Providers settings={current()} actions={actions} onInstall={() => setInstalling(true)} onKeySaved={() => void load()} />
+                <Providers settings={current()} actions={actions} checks={checks} onInstall={() => setInstalling(true)} onKeySaved={() => void load()} />
               </>
             )}
           </Show>
@@ -244,13 +282,15 @@ type FieldProps = {
   disabled: boolean;
   /** The search's words, marked in each group's title and each field's label and hint. */
   words: readonly string[];
+  /** The providers' Checks, whose sign-in failures mark the jobs on them. */
+  checks: ProviderChecks;
 };
 
 /** Fields in their order; a group is keyed by its path, which keeps its fieldset as the query changes. */
 function FieldList(props: FieldProps & { fields: readonly SettingField[] }) {
   return (
     <For each={props.fields} keyed={(field) => (field.kind === "group" ? `group ${JSON.stringify(field.path)}` : field)}>
-      {(field) => <FieldView field={field()} settings={props.settings} topDefault={props.topDefault} productDefault={props.productDefault} words={props.words} value={props.value} onChange={props.onChange} disabled={props.disabled} />}
+      {(field) => <FieldView field={field()} settings={props.settings} topDefault={props.topDefault} productDefault={props.productDefault} words={props.words} value={props.value} onChange={props.onChange} disabled={props.disabled} checks={props.checks} />}
     </For>
   );
 }
@@ -264,7 +304,7 @@ function FieldView(props: FieldProps & { field: SettingField }) {
       return (
         <fieldset class="settings-group">
           <legend><Highlight text={group().title} words={props.words} /></legend>
-          <FieldList fields={group().fields} settings={props.settings} topDefault={props.topDefault} productDefault={props.productDefault} words={props.words} value={props.value} onChange={props.onChange} disabled={props.disabled} />
+          <FieldList fields={group().fields} settings={props.settings} topDefault={props.topDefault} productDefault={props.productDefault} words={props.words} value={props.value} onChange={props.onChange} disabled={props.disabled} checks={props.checks} />
         </fieldset>
       );
     }
@@ -282,16 +322,34 @@ function FieldView(props: FieldProps & { field: SettingField }) {
           ...field.options.map((option) => ({ value: option, label: providerLabel(props.settings, option) })),
         ];
       };
-      // The provider the job runs on as the form stands, when it takes a key and is known to have none.
-      const missingKey = () => {
+      // The provider an editable job runs on as the form stands.
+      const jobProvider = () => {
         const job = located();
         if (!job?.job.editable) return null;
         const name = props.value(field) || props.productDefault(job.product.section);
-        const provider = props.settings.providers.find((item) => item.name === name);
+        return props.settings.providers.find((item) => item.name === name) ?? null;
+      };
+      // That provider, when it takes a key and is known to have none.
+      const missingKey = () => {
+        const provider = jobProvider();
         return provider?.needsKey && provider.forgeKeySet === false ? provider : null;
       };
+      // That provider and its message, when its last Check said it needs sign-in; a missing key comes first.
+      const needsSignIn = () => {
+        const provider = jobProvider();
+        const message = provider && !missingKey() ? props.checks.signIn(provider) : null;
+        return provider && message !== null ? { provider, message } : null;
+      };
+      let jobElement!: HTMLDivElement;
+      // Check again: once the provider is ready, the mark and its button go, so the focus, left on
+      // the page, moves to the job's choice; a focus the user moved elsewhere meanwhile stays.
+      async function checkAgain(provider: ExecutionProvider) {
+        const result = await props.checks.run(provider);
+        const focus = document.activeElement;
+        if (result.kind === "ready" && (focus === null || focus === document.body)) jobElement.querySelector("select")?.focus();
+      }
       return (
-        <div class="settings-job">
+        <div class="settings-job" ref={jobElement}>
           <Select
             label={<Highlight text={field.title} words={props.words} />}
             hint={field.description ? <Highlight text={field.description} words={props.words} /> : undefined}
@@ -306,6 +364,18 @@ function FieldView(props: FieldProps & { field: SettingField }) {
                 <AlertIcon />
                 <span>Needs API key —</span>{" "}
                 <Button onClick={() => document.getElementById(providerKeyId(provider().name))?.focus()}>Add key</Button>
+              </div>
+            )}
+          </Show>
+          <Show when={needsSignIn()}>
+            {(needs) => (
+              <div class="settings-job-needs" role="group" aria-label={`Needs sign-in for ${needs().provider.title}: ${field.title}`}>
+                <AlertIcon />
+                <span>Needs sign-in —</span>{" "}
+                <Button onClick={() => void checkAgain(needs().provider)}>
+                  {props.checks.of(needs().provider).kind === "checking" ? "Checking…" : "Check again"}
+                </Button>
+                <span class="settings-job-needs-reason">{needs().message}</span>
               </div>
             )}
           </Show>
@@ -349,14 +419,14 @@ function usable(provider: ExecutionProvider): boolean {
 }
 
 /** The installed providers and those the config names that aren't installed, and Install provider…. */
-function Providers(props: { settings: ExecutionSettings; actions: ExecutionActions; onInstall(): void; onKeySaved(): void }) {
+function Providers(props: { settings: ExecutionSettings; actions: ExecutionActions; checks: ProviderChecks; onInstall(): void; onKeySaved(): void }) {
   return (
     <section class="plugin-section" aria-labelledby="execution-providers-heading">
       <h2 id="execution-providers-heading" class="section-heading">Providers</h2>
       <Show when={props.settings.providers.length > 0} fallback={<p class="plugin-note">No provider is installed, so every job runs on this Mac.</p>}>
         <ul class="provider-rows">
-          <For each={props.settings.providers} keyed={(provider) => `${provider.name} ${provider.version ?? ""}`}>
-            {(provider) => <ProviderRow provider={provider()} actions={props.actions} onKeySaved={() => props.onKeySaved()} />}
+          <For each={props.settings.providers} keyed={providerKey}>
+            {(provider) => <ProviderRow provider={provider()} actions={props.actions} checks={props.checks} onKeySaved={() => props.onKeySaved()} />}
           </For>
         </ul>
       </Show>
@@ -368,6 +438,14 @@ function Providers(props: { settings: ExecutionSettings; actions: ExecutionActio
 }
 
 type CheckState = { kind: "idle" } | { kind: "checking" } | { kind: "ready" } | { kind: "failed"; message: string };
+/** The providers' Checks, which SettingsScreen keeps so a provider's row and its jobs' marks agree. */
+type ProviderChecks = {
+  of(provider: ExecutionProvider): CheckState;
+  /** The provider's message when its last finished Check said it needs sign-in, else null. */
+  signIn(provider: ExecutionProvider): string | null;
+  /** Checks the provider, unless a Check of it is running, and gives the result. */
+  run(provider: ExecutionProvider): Promise<CheckState>;
+};
 type KeyState = { kind: "idle" } | { kind: "saving" } | { kind: "saved" } | { kind: "failed"; message: string };
 
 /**
@@ -375,25 +453,15 @@ type KeyState = { kind: "idle" } | { kind: "saving" } | { kind: "saved" } | { ki
  * key, a password field whose key goes once to the provider's set-key. The field clears as the key
  * is sent, so Prompting Time holds it no longer than the request.
  */
-function ProviderRow(props: { provider: ExecutionProvider; actions: ExecutionActions; onKeySaved(): void }) {
+function ProviderRow(props: { provider: ExecutionProvider; actions: ExecutionActions; checks: ProviderChecks; onKeySaved(): void }) {
   const keyId = providerKeyId(untrack(() => props.provider.name));
-  const [check, setCheck] = createSignal<CheckState>({ kind: "idle" });
+  const check = () => props.checks.of(props.provider);
   const [key, setKey] = createSignal("");
   const [keyState, setKeyState] = createSignal<KeyState>({ kind: "idle" });
   let disposed = false;
   onSettled(() => () => {
     disposed = true;
   });
-
-  async function runCheck() {
-    setCheck({ kind: "checking" });
-    try {
-      await props.actions.checkExecutionProvider({ provider: props.provider.name });
-      if (!disposed) setCheck({ kind: "ready" });
-    } catch (reason) {
-      if (!disposed) setCheck({ kind: "failed", message: messageFor(reason, `Prompting Time could not check ${props.provider.title}.`) });
-    }
-  }
 
   async function saveKey(event: SubmitEvent) {
     event.preventDefault();
@@ -418,7 +486,7 @@ function ProviderRow(props: { provider: ExecutionProvider; actions: ExecutionAct
         <span class="provider-row-title">{props.provider.title}</span>
         <span class="plugin-meta">{providerMeta(props.provider)}</span>
         <Show when={usable(props.provider)}>
-          <Button aria-label={`Check ${props.provider.title}`} disabled={check().kind === "checking"} onClick={() => void runCheck()}>
+          <Button aria-label={`Check ${props.provider.title}`} disabled={check().kind === "checking"} onClick={() => void props.checks.run(props.provider)}>
             {check().kind === "checking" ? "Checking…" : "Check"}
           </Button>
         </Show>
@@ -457,6 +525,11 @@ function ProviderRow(props: { provider: ExecutionProvider; actions: ExecutionAct
       </Show>
     </li>
   );
+}
+
+/** A provider's name and version, which key its row and its Check. */
+function providerKey(provider: ExecutionProvider): string {
+  return `${provider.name} ${provider.version ?? ""}`;
 }
 
 /** The ID of a provider's key field, which a job's Add key focuses. */

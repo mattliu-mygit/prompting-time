@@ -1704,6 +1704,10 @@ impl From<ExecutionError> for CommandError {
             ),
             ExecutionError::NoAnswer { .. } => ("execution-no-answer", None),
             ExecutionError::Failed { .. } => ("execution-provider-failed", None),
+            ExecutionError::NeedsSignIn { .. } => (
+                "execution-needs-sign-in",
+                Some("Sign in to the provider, then Check again."),
+            ),
             ExecutionError::Quitting => ("shutting-down", None),
             ExecutionError::Io { .. } => ("execution-io-error", None),
         };

@@ -68,6 +68,13 @@ const openSettings = (scheme) => Object.defineProperty(async (page) => {
   await page.getByRole("group", { name: "Cloud instance" }).getByRole("button").waitFor();
 }, "name", { value: `openSettings ${scheme}` });
 
+/** Opens Settings and checks its provider, whose Check says it needs sign-in, so its jobs are marked. */
+const checkForSignIn = (scheme) => Object.defineProperty(async (page) => {
+  await openSettings(scheme)(page);
+  await page.getByRole("button", { name: "Check Fake Sandboxes" }).click();
+  await page.getByRole("group", { name: /^Needs sign-in/ }).first().waitFor();
+}, "name", { value: `checkForSignIn ${scheme}` });
+
 /** [scenario query, viewport, module, call, setup, engine ("webkit"; else Chrome)] */
 const checks = [
   ["?chat=reading", [1440, 900], "check-compact-layout.ts", "checkCompactLayout()"],
@@ -129,10 +136,12 @@ const checks = [
   ["?keys=missing&cloud=connected", [1440, 900], "check-headings.ts", "checkHeadings()", openSettings("light")],
   ["?agents=v2&work=1", [1440, 900], "check-headings.ts", "checkHeadings()", keyboardOpens.settings],
   // Settings: General first, the cloud instance's one row, and the marks of jobs whose provider has
-  // no key, in light and dark, wide and in the narrowest window, with the cloud set up and not.
+  // no key or needs sign-in, in light and dark, wide and in the narrowest window, with the cloud set
+  // up and not.
   ...["light", "dark"].flatMap((scheme) => [
     ["?keys=missing", [1440, 900], "check-settings-layout.ts", "checkSettingsLayout({ marks: true })", openSettings(scheme)],
     ["?keys=missing&cloud=connected", [960, 600], "check-settings-layout.ts", "checkSettingsLayout({ marks: true })", openSettings(scheme)],
+    ["?signin=needed", [960, 600], "check-settings-layout.ts", "checkSettingsLayout({ marks: true })", checkForSignIn(scheme)],
   ]),
 ];
 

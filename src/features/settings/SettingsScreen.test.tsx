@@ -234,6 +234,61 @@ describe("the Settings screen", () => {
     expect(screen.getByRole("combobox", { name: "Reviews" })).toHaveValue("coreweave");
   });
 
+  it("marks each job on a provider whose Check said it needs sign-in, with its message and Check again, until a Check passes", async () => {
+    const settings = fixtureExecution();
+    settings.products[2]!.default = "coreweave";
+    const actions = renderScreen(settings);
+    await screen.findByRole("combobox", { name: "Judge calls" });
+    const providers = screen.getByRole("region", { name: "Providers" });
+    const badges = () => screen.queryAllByRole("group", { name: /^Needs sign-in/ });
+    const signedOut = () => new BridgeError("execution-needs-sign-in", "Fake Sandboxes needs sign-in: run fake login.", "Sign in to the provider, then Check again.");
+    expect(badges()).toEqual([]);
+
+    actions.checkExecutionProvider.mockRejectedValueOnce(signedOut());
+    fireEvent.click(within(providers).getByRole("button", { name: "Check Fake Sandboxes" }));
+    flush();
+    await waitFor(() => expect(badges().map((badge) => badge.getAttribute("aria-label"))).toEqual([
+      "Needs sign-in for Fake Sandboxes: Judge calls",
+      "Needs sign-in for Fake Sandboxes: Tool-using calls",
+    ]));
+    expect(badges()[0]).toHaveTextContent("Needs sign-in — Check againFake Sandboxes needs sign-in: run fake login.");
+    expect(badges()[0]!.querySelector("svg")).not.toBeNull();
+    // The provider's row says it too.
+    expect(within(providers).getByRole("status")).toHaveTextContent("Fake Sandboxes needs sign-in: run fake login.");
+    // A job moved onto the provider is marked as the form stands.
+    choose(screen.getByRole("combobox", { name: "Reviews" }), "coreweave");
+    const reviews = () => screen.getByRole("group", { name: "Needs sign-in for Fake Sandboxes: Reviews" });
+    expect(badges()).toHaveLength(3);
+
+    // Check again while still signed out keeps the marks.
+    actions.checkExecutionProvider.mockRejectedValueOnce(signedOut());
+    let again = within(reviews()).getByRole("button", { name: "Check again" });
+    again.focus();
+    fireEvent.click(again);
+    flush();
+    await waitFor(() => expect(actions.checkExecutionProvider).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(within(reviews()).getByRole("button", { name: "Check again" })).toBeInTheDocument());
+    expect(badges()).toHaveLength(3);
+
+    // Once signed in, Check again passes: the marks go, and the focus moves to the job's choice.
+    again = within(reviews()).getByRole("button", { name: "Check again" });
+    again.focus();
+    fireEvent.click(again);
+    flush();
+    await waitFor(() => expect(badges()).toEqual([]));
+    expect(actions.checkExecutionProvider).toHaveBeenLastCalledWith({ provider: "coreweave" });
+    expect(screen.getByRole("combobox", { name: "Reviews" })).toHaveFocus();
+    expect(within(providers).getByRole("status")).toHaveTextContent("Ready.");
+
+    // A Check that fails for another reason marks no job.
+    actions.checkExecutionProvider.mockRejectedValueOnce(new BridgeError("execution-provider-failed", "Fake Sandboxes's check failed: the region is full.", null));
+    fireEvent.click(within(providers).getByRole("button", { name: "Check Fake Sandboxes" }));
+    flush();
+    expect(await within(providers).findByText("Fake Sandboxes's check failed: the region is full.")).toBeInTheDocument();
+    expect(badges()).toEqual([]);
+    expect(await axeViolations()).toEqual([]);
+  });
+
   it("marks no job on a provider that keeps its own key, which Prompting Time can't see", async () => {
     const settings = fixtureExecution();
     settings.products[2]!.default = "coreweave";

@@ -1610,7 +1610,10 @@ button.queue-count:hover {
   margin-inline-start: auto;
 }
 
-/* A job's place, and under it, when its provider has no key yet, the mark with Add key. */
+/*
+ * A job's place, and under it, when its provider has no key yet, the mark with Add key, or when its
+ * last Check said it needs sign-in, the mark with Check again and the provider's message.
+ */
 .settings-job {
   display: grid;
   gap: var(--s-space-8);
@@ -1629,6 +1632,12 @@ button.queue-count:hover {
   inline-size: var(--s-space-16);
   block-size: var(--s-space-16);
   color: var(--s-warning);
+}
+
+.settings-job-needs-reason {
+  flex-basis: 100%;
+  color: var(--s-text-muted);
+  overflow-wrap: anywhere;
 }
 
 /* What Settings' Cloud row's Manage… shows. */
