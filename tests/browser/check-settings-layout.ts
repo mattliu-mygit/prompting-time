@@ -11,7 +11,7 @@ export function checkSettingsLayout({ marks = false } = {}) {
   };
   const column = required(".settings-screen .plugin-column");
   const columnBox = column.getBoundingClientRect();
-  const headings = [...column.querySelectorAll("h3")].map((heading) => heading.textContent);
+  const headings = [...column.querySelectorAll("h2")].map((heading) => heading.textContent);
   const cloudRow = required('[role="group"][aria-label="Cloud instance"]');
   const cloudButton = cloudRow.querySelector<HTMLElement>("button");
   const buttonBox = cloudButton?.getBoundingClientRect();

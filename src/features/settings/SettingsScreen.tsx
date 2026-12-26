@@ -152,7 +152,7 @@ export function SettingsScreen(props: Props) {
         <div class="plugin-column">
           {/* This device's own settings, which apply at once rather than through the save bar. */}
           <section class="plugin-section" aria-labelledby="general-heading">
-            <h3 id="general-heading" class="section-heading">General</h3>
+            <h2 id="general-heading" class="section-heading">General</h2>
             <Select
               label="Appearance"
               hint="System follows macOS. View › Appearance in the menu bar and ⇧⌘L switch it too."
@@ -181,7 +181,7 @@ export function SettingsScreen(props: Props) {
                     void save();
                   }}
                 >
-                  <h3 id="execution-jobs-heading" class="section-heading">Where agent work runs</h3>
+                  <h2 id="execution-jobs-heading" class="section-heading">Where agent work runs</h2>
                   <p class="plugin-note">Each job runs on this Mac or on a provider. Prompting Time writes your choices to eevee's config, which each product reads when a job starts.</p>
                   <div class="settings-search">
                     <SettingsSearch value={query()} onInput={setQuery} count={search().count} total={search().total} />
@@ -352,7 +352,7 @@ function usable(provider: ExecutionProvider): boolean {
 function Providers(props: { settings: ExecutionSettings; actions: ExecutionActions; onInstall(): void; onKeySaved(): void }) {
   return (
     <section class="plugin-section" aria-labelledby="execution-providers-heading">
-      <h3 id="execution-providers-heading" class="section-heading">Providers</h3>
+      <h2 id="execution-providers-heading" class="section-heading">Providers</h2>
       <Show when={props.settings.providers.length > 0} fallback={<p class="plugin-note">No provider is installed, so every job runs on this Mac.</p>}>
         <ul class="provider-rows">
           <For each={props.settings.providers} keyed={(provider) => `${provider.name} ${provider.version ?? ""}`}>

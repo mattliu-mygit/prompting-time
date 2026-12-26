@@ -139,7 +139,7 @@ export function PluginSettings(props: Props) {
       <div class="plugin-scroll">
         <div class="plugin-column">
           <section class="plugin-section" aria-labelledby="plugin-settings-heading">
-            <h3 id="plugin-settings-heading" class="section-heading">Settings</h3>
+            <h2 id="plugin-settings-heading" class="section-heading">Settings</h2>
             <Show when={editable()} fallback={<p class="plugin-note">{props.plugin.title} cannot print and save its settings, so they cannot be edited here.</p>}>
               <Show when={loadError()}>
                 {(error) => (
@@ -171,7 +171,7 @@ export function PluginSettings(props: Props) {
             </Show>
           </section>
           <section class="plugin-section" aria-labelledby="plugin-about-heading">
-            <h3 id="plugin-about-heading" class="section-heading">About</h3>
+            <h2 id="plugin-about-heading" class="section-heading">About</h2>
             <p>{props.plugin.description}</p>
             <p class="plugin-meta">Version {props.plugin.version} · {sourceText(props.plugin.source)}</p>
           </section>
@@ -377,7 +377,7 @@ function Access(props: { plugin: PluginSnapshot; onRemove(need: PluginNeed): Pro
   return (
     <Show when={needs().length > 0}>
       <section class="plugin-section" aria-labelledby="plugin-access-heading">
-        <h3 id="plugin-access-heading" class="section-heading">Access</h3>
+        <h2 id="plugin-access-heading" class="section-heading">Access</h2>
         <Show
           when={props.plugin.ownUser}
           fallback={<p class="plugin-note">On this Mac, plugins run as you and can already read and delete your files; what {props.plugin.title} asks for applies only on a cloud machine.</p>}
@@ -465,7 +465,7 @@ function ProcessState(props: { plugin: PluginSnapshot; status: PluginStatusRead 
   };
   return (
     <section class="plugin-section" aria-labelledby="plugin-process-heading">
-      <h3 id="plugin-process-heading" class="section-heading">Process</h3>
+      <h2 id="plugin-process-heading" class="section-heading">Process</h2>
       <p class="plugin-state"><StatusDot status={row().status} /><span>{row().meta}</span></p>
       <p class="plugin-note">{sentence()}</p>
       <Show when={props.status?.error}>{(error) => <p class="plugin-note">Its status action failed: {error()}</p>}</Show>
@@ -479,7 +479,7 @@ function Programs(props: { plugin: PluginSnapshot }) {
   const missing = () => missingPrograms(props.plugin);
   return (
     <section class="plugin-section" aria-labelledby="plugin-programs-heading">
-      <h3 id="plugin-programs-heading" class="section-heading">Programs</h3>
+      <h2 id="plugin-programs-heading" class="section-heading">Programs</h2>
       <Show when={props.plugin.settingsError}>
         {(error) => <p role="alert" class="inline-error">Prompting Time could not read the settings that decide which programs are needed: {error()}</p>}
       </Show>
@@ -505,7 +505,7 @@ export function PluginInspector(props: { plugin: PluginSnapshot }) {
   return (
     <>
       <section class="inspector-section" aria-labelledby="plugin-actions-heading">
-        <div class="inspector-section-heading"><h2 id="plugin-actions-heading">Actions</h2></div>
+        <div class="inspector-section-heading"><h3 id="plugin-actions-heading">Actions</h3></div>
         <dl class="inspector-list">
           <For each={props.plugin.actions}>
             {(action) => (
@@ -518,7 +518,7 @@ export function PluginInspector(props: { plugin: PluginSnapshot }) {
         </dl>
       </section>
       <section class="inspector-section" aria-labelledby="plugin-files-heading">
-        <div class="inspector-section-heading"><h2 id="plugin-files-heading">Files</h2></div>
+        <div class="inspector-section-heading"><h3 id="plugin-files-heading">Files</h3></div>
         <dl class="inspector-list">
           <div><dt>Plugin</dt><dd>{props.plugin.folder}</dd></div>
           <div><dt>State</dt><dd>{props.plugin.stateFolder}</dd></div>

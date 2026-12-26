@@ -74,7 +74,7 @@ export function Diagnostics(props: {
   return (
     <section class="inspector-section diagnostics" aria-labelledby="diagnostics-heading">
       <div class="inspector-section-heading">
-        <h2 id="diagnostics-heading">Diagnostics</h2>
+        <h3 id="diagnostics-heading">Diagnostics</h3>
         <button type="button" class="disclosure-button" aria-expanded={open() ? "true" : "false"} aria-controls="diagnostics-content" aria-label={`${open() ? "Collapse" : "Expand"} diagnostics`} onClick={toggle}>{open() ? "−" : "+"}</button>
       </div>
       <Show when={open()}>

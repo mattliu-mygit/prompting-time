@@ -51,7 +51,7 @@ describe("a background agent's settings", () => {
   it("puts its settings first, then About, Process, and Programs below them", async () => {
     renderSettings();
     await screen.findByRole("spinbutton", { name: "Poll every" });
-    expect(screen.getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent)).toEqual(["Settings", "About", "Process", "Programs"]);
+    expect(screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual(["Settings", "About", "Process", "Programs"]);
   });
 
   it("draws its fields from the settings schema with the values get-settings printed", async () => {

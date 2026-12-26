@@ -673,9 +673,22 @@ describe("Inspector", () => {
   it("keeps section collapse as local presentation state", async () => {
     renderInspector({ conversation: conversation, refreshVersion: 0, actions: actions() });
     await screen.findByText("Continued with Codex for this line of work.");
-    click(screen.getByRole("button", { name: "Collapse routing" }));
+    click(screen.getByRole("button", { name: "Collapse Routing" }));
     expect(screen.queryByText("Continued with Codex for this line of work.")).not.toBeInTheDocument();
-    click(screen.getByRole("button", { name: "Expand routing" }));
+    click(screen.getByRole("button", { name: "Expand Routing" }));
     expect(screen.getByText("Continued with Codex for this line of work.")).toBeVisible();
+  });
+
+  it("puts its sections under the Inspector's heading, each fold named by its section", async () => {
+    const workspace = await actions().inspectWorkspace({ conversationId: "conversation-1" });
+    const api = actions({ inspectWorkspace: vi.fn().mockResolvedValue({ ...workspace, activeDescendantCount: 1 }) });
+    renderInspector({ conversation, refreshVersion: 0, actions: api });
+    expect(await screen.findByText("1 active descendant")).toBeVisible();
+    expect(screen.getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent)).toEqual([
+      "Provider run history", "Routing", "Workspace", "Active child conversations", "Context handoff", "Provider versions", "Diagnostics",
+    ]);
+    click(screen.getByRole("button", { name: "Collapse Active child conversations" }));
+    expect(screen.queryByText("1 active descendant")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Expand Active child conversations" })).toHaveAttribute("aria-expanded", "false");
   });
 });

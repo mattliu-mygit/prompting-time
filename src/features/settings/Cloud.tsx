@@ -104,7 +104,7 @@ export function Cloud(props: Props) {
 
   return (
     <section class="plugin-section" aria-labelledby="cloud-heading">
-      <h3 id="cloud-heading" class="section-heading">Cloud</h3>
+      <h2 id="cloud-heading" class="section-heading">Cloud</h2>
       <div class="provider-row" role="group" aria-label="Cloud instance">
         <div class="provider-row-head">
           <span class="provider-row-title">Cloud instance</span>

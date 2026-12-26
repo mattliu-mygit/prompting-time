@@ -207,6 +207,14 @@ gives Wooper's actions and groups, and the `?agents=v2` plugin sits beside it ti
 server must serve that checkout (`server.fs.allow`) and its built page
 (`PROMPTING_TIME_FIXTURE_PAGE`); the script sets both.
 
+## Headings
+
+`checkHeadings()` in `check-headings.ts` throws unless the window has one h1 and no heading sits
+more than one level below the heading before it. `scripts/check-browser.js` runs it on
+`?chat=approval` with the inspector open (its sections are h3s under "Inspector"), on Settings
+with `?keys=missing&cloud=connected`, and on Fixture runs' Settings from ⋯ → Settings, whose
+sections are h2s under the plugin's name.
+
 ## Chat readability and streaming
 
 Use `?chat=reading` for a formatted coding answer, a table/code block, compact activity,

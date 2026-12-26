@@ -118,7 +118,7 @@ export function Secrets(props: Props) {
 
   return (
     <section class="plugin-section" aria-labelledby="secrets-heading">
-      <h3 id="secrets-heading" class="section-heading">Secrets</h3>
+      <h2 id="secrets-heading" class="section-heading">Secrets</h2>
       <p class="plugin-note">The secrets the cloud uses. Forge holds each value; Prompting Time never shows one.</p>
       <div>
         <Button disabled={busy()} onClick={() => setDialog({ mode: "source", row: null })}>Add a secret</Button>
@@ -148,7 +148,7 @@ export function Secrets(props: Props) {
               </For>
             </ul>
             <Show when={current().unmanaged.length > 0}>
-              <h4 class="section-heading">In Forge, not managed</h4>
+              <h3 class="section-heading">In Forge, not managed</h3>
               <ul class="provider-rows" aria-label="In Forge, not managed">
                 <For each={current().unmanaged} keyed={(name) => name}>
                   {(name) => (

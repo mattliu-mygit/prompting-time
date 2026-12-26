@@ -188,7 +188,7 @@ describe("the Settings screen", () => {
   it("opens on General's Appearance, then where agent work runs and its providers, with the cloud, secrets, and backups after them", async () => {
     renderScreen(fixtureExecution(), "connected");
     await screen.findByRole("combobox", { name: "Reviews" });
-    const headings = screen.getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent);
+    const headings = screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent);
     expect(headings.slice(0, 3)).toEqual(["General", "Where agent work runs", "Providers"]);
     expect(headings.indexOf("Cloud")).toBeGreaterThan(1);
     expect(headings.indexOf("Backups")).toBeGreaterThan(headings.indexOf("Cloud"));

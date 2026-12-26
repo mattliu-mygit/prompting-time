@@ -112,7 +112,7 @@ export function Backups(props: Props) {
 
   return (
     <section class="plugin-section" aria-labelledby="backups-heading">
-      <h3 id="backups-heading" class="section-heading">Backups</h3>
+      <h2 id="backups-heading" class="section-heading">Backups</h2>
       {/* Backups come from the cloud: without one, nothing here can run, though backups made before stay listed. */}
       <Show
         when={props.cloud !== "off"}

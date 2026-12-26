@@ -120,6 +120,11 @@ const checks = [
   ["?composer=send&labels=long&profile=usageBalance&ring=empty", [1024, 768], "check-composer-layout.ts", "checkComposerLayout({ emptyRing: true })"],
   ["?composer=send&labels=long&profile=usageBalance&ring=empty", [960, 600], "check-composer-layout.ts", "checkComposerLayout({ emptyRing: true })"],
   ["?composer=send&labels=long&profile=usageBalance&ring=empty", [768, 480], "check-composer-layout.ts", "checkComposerLayout({ emptyRing: true })"],
+  // One h1, and no heading more than one level below the one before it: in a chat with the
+  // inspector open, in Settings, and in a plugin's Settings.
+  ["?chat=approval", [1440, 900], "check-headings.ts", "checkHeadings()", showInspector],
+  ["?keys=missing&cloud=connected", [1440, 900], "check-headings.ts", "checkHeadings()", openSettings("light")],
+  ["?agents=v2&work=1", [1440, 900], "check-headings.ts", "checkHeadings()", keyboardOpens.settings],
   // Settings: General first, the cloud instance's one row, and the marks of jobs whose provider has
   // no key, in light and dark, wide and in the narrowest window, with the cloud set up and not.
   ...["light", "dark"].flatMap((scheme) => [

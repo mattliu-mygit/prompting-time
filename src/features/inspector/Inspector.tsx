@@ -294,7 +294,7 @@ export function Inspector(props: InspectorProps) {
               </>
             ))}
             <Show when={props.conversation.capabilities.canSend}>
-              {section("children", "Active child conversations", () => <p>{current().activeDescendantCount} active descendants</p>)}
+              {section("children", "Active child conversations", () => <p>{current().activeDescendantCount === 1 ? "1 active descendant" : `${current().activeDescendantCount} active descendants`}</p>)}
             </Show>
             <Show when={props.conversation.capabilities.canRoute}>
               {section("handoff", "Context handoff", () => (
@@ -325,8 +325,8 @@ export function Inspector(props: InspectorProps) {
 function RunDetail(props: { run: RunAuditDetailSnapshot }) {
   return (
     <div class="run-audit-detail">
-      <h3>{providerNames[props.run.provider]} run detail</h3>
-      <h4>Thinking</h4>
+      <h4>{providerNames[props.run.provider]} run detail</h4>
+      <h5>Thinking</h5>
       <Show when={props.run.thinkingDecision} fallback={<p>No thinking decision was recorded for this run.</p>}>
         <p>
           Requested: {props.run.thinkingDecision.requestedEffort ?? "Provider default"} · configured: {props.run.thinkingConfiguration ? props.run.thinkingConfiguration.configuredEffort ?? "not set" : "unreported"} · model: {props.run.thinkingConfiguration?.model ?? "unreported"}
@@ -347,8 +347,8 @@ function InspectorSection(props: { id: string; title: string; collapsed: boolean
   return (
     <section class="inspector-section" aria-labelledby={`inspector-${props.id}-heading`}>
       <div class="inspector-section-heading">
-        <h2 id={`inspector-${props.id}-heading`}>{props.title}</h2>
-        <button type="button" class="disclosure-button" aria-expanded={props.collapsed ? "false" : "true"} aria-controls={`inspector-${props.id}-content`} aria-label={`${props.collapsed ? "Expand" : "Collapse"} ${props.id}`} onClick={() => props.onToggle(props.id)}>
+        <h3 id={`inspector-${props.id}-heading`}>{props.title}</h3>
+        <button type="button" class="disclosure-button" aria-expanded={props.collapsed ? "false" : "true"} aria-controls={`inspector-${props.id}-content`} aria-label={`${props.collapsed ? "Expand" : "Collapse"} ${props.title}`} onClick={() => props.onToggle(props.id)}>
           {props.collapsed ? "+" : "−"}
         </button>
       </div>

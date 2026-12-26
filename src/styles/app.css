@@ -1196,7 +1196,7 @@ button.queue-count:hover {
 }
 
 .pane-heading h2,
-.inspector-section-heading h2,
+.inspector-section-heading h3,
 .section-heading {
   margin: 0;
   color: var(--s-text-muted);
@@ -1268,8 +1268,8 @@ button.queue-count:hover {
   gap: var(--s-space-4);
 }
 
-.run-audit-detail h3,
-.run-audit-detail h4 {
+.run-audit-detail h4,
+.run-audit-detail h5 {
   margin: var(--s-space-8) 0 0;
   font-size: var(--s-size-sm);
 }
